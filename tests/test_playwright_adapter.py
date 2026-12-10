@@ -58,7 +58,7 @@ class FakePage:
         self.handlers = {}
         self.body_text = "Welcome"
         self.aria_supported = True
-        self.aria_tree = '- main:\\n  - heading "Welcome"\\n  - button "Save"'
+        self.aria_tree = '- main:\n  - heading "Welcome"\n  - button "Save"'
         self.after_click_text = "Saved successfully"
         self.after_click_url = None
         self.target_visible = True
