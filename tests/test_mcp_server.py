@@ -35,6 +35,17 @@ def build_runtime(allowed=("state.read",)):
 
 
 class MCPServerTests(unittest.TestCase):
+    def test_default_factory_constructs_official_mcp_server(self):
+        try:
+            from mcp.server import MCPServer
+        except ImportError:
+            self.skipTest("Optional MCP dependency is not installed.")
+
+        runtime, _adapter = build_runtime()
+        server = create_mcp_server(runtime)
+
+        self.assertIsInstance(server, MCPServer)
+
     def test_server_registers_read_only_tools(self):
         runtime, _adapter = build_runtime()
         server = create_mcp_server(runtime, server_factory=FakeMCPServer)
