@@ -156,7 +156,7 @@ class MCPFabricAdapterTests(unittest.TestCase):
         self.assertEqual(block_call["from"], {"x": -2, "y": 62, "z": -8})
         self.assertEqual(block_call["to"], {"x": 6, "y": 66, "z": 0})
         self.assertEqual(block_call["maxBlocks"], 405)
-        self.assertNotIn("includeAir", block_call.keys() - {"includeAir"})
+        self.assertFalse(block_call["includeAir"])
 
     def test_world_scan_is_skipped_without_local_player_state_or_server(self):
         client = FakeRPCClient({
