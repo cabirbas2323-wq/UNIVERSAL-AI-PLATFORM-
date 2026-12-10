@@ -8,11 +8,13 @@ from __future__ import annotations
 import http.client
 import json
 import math
+from collections import deque
 from collections.abc import Iterable
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 from uair.adapter import EnvironmentAdapter
+from uair.events import EventBus, RuntimeEvent
 from uair.models import (
     ActionExecution, ActionRequest, Capability, EnvironmentDescriptor,
     Observation, ObservationKind, VerificationResult,
@@ -122,6 +124,7 @@ class MCPFabricAdapter(EnvironmentAdapter):
         max_entities: int = 100,
         block_scan_radius: int = 4,
         block_scan_vertical: int = 2,
+        event_bus: EventBus | None = None,
     ) -> None:
         if not 1 <= event_limit <= 100:
             raise ValueError("event_limit must be between 1 and 100.")
@@ -135,6 +138,8 @@ class MCPFabricAdapter(EnvironmentAdapter):
         self._max_entities = max_entities
         self._block_scan_radius = block_scan_radius
         self._block_scan_vertical = block_scan_vertical
+        self.events = event_bus or EventBus(history_limit=500)
+        self._seen_event_signatures: deque[tuple[str, str, str]] = deque(maxlen=500)
         self._descriptor = EnvironmentDescriptor(
             environment_id=environment_id,
             name="Minecraft through MCP Fabric",
@@ -176,6 +181,37 @@ class MCPFabricAdapter(EnvironmentAdapter):
         except Exception as exc:
             return None, type(exc).__name__
 
+    def _forward_events(self, result: Any) -> None:
+        """Publish new game events to the shared bus without trusting their text."""
+        if not isinstance(result, dict):
+            return
+        events = result.get("events")
+        if not isinstance(events, list):
+            return
+        for item in events[: self._event_limit]:
+            if not isinstance(item, dict):
+                continue
+            event_id = item.get("id")
+            event_type = item.get("type")
+            game_time = item.get("gameTime")
+            if event_id is None or event_type is None:
+                continue
+            signature = (str(event_id), str(event_type), str(game_time))
+            if signature in self._seen_event_signatures:
+                continue
+            self._seen_event_signatures.append(signature)
+            self.events.publish(
+                RuntimeEvent(
+                    topic="minecraft.event",
+                    environment_id=self.descriptor.environment_id,
+                    payload={
+                        "untrusted": True,
+                        "source": "mcpfabric.events.getRecent",
+                        "event": item,
+                    },
+                )
+            )
+
     @staticmethod
     def _player_center(player_state: Any) -> tuple[float, float, float] | None:
         if not isinstance(player_state, dict):
@@ -201,6 +237,7 @@ class MCPFabricAdapter(EnvironmentAdapter):
         recent_events, events_error = self._optional_call(
             "events.getRecent", {"limit": self._event_limit}
         )
+        self._forward_events(recent_events)
 
         state_observation = Observation(
             environment_id=self.descriptor.environment_id,
