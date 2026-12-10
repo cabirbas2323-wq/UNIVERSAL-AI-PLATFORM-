@@ -67,6 +67,21 @@ class AdapterSDKTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             AdapterManifest.from_dict(value)
 
+    def test_repository_example_manifest_loads_and_registers(self):
+        root = Path(__file__).resolve().parents[1]
+        example_manifest = load_manifest(root / "examples" / "manifests" / "memory-adapter.json")
+        self.assertEqual(example_manifest.adapter_id, "memory")
+
+        registry = AdapterRegistry()
+        report = register_adapter(
+            registry,
+            MemoryAdapter(),
+            example_manifest,
+            check_observations=True,
+        )
+        self.assertTrue(report.valid)
+        self.assertEqual(registry.get("memory-demo").descriptor.adapter_name, "memory")
+
     def test_load_manifest_reads_one_explicit_json_file(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "adapter.json"

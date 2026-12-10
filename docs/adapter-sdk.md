@@ -35,7 +35,11 @@ The manifest identity must match adapter.descriptor.adapter_name, and its capabi
         check_observations=True,
     )
 
-The JSON loader rejects unknown fields, invalid types and oversized manifests. Registration validates the adapter before mutating the registry. It never imports Python modules, scans plugin folders, or runs code discovery. Supply only adapter instances obtained from a trusted source.
+The JSON loader rejects unknown fields, invalid types and oversized manifests. A working example is included at examples/manifests/memory-adapter.json; run it with:
+
+    python examples/register_memory_adapter.py
+
+Registration validates the adapter before mutating the registry. It never imports Python modules, scans plugin folders, or runs code discovery. Supply only adapter instances obtained from a trusted source.
 
 The manifest protocol version must match the runtime's supported adapter protocol. A manifest is not proof that its declared optional dependencies are installed; the host remains responsible for dependency installation and compatibility.
 

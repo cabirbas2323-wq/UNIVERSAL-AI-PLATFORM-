@@ -1,0 +1,15 @@
+{
+  "adapter_id": "memory",
+  "version": "1.0.0",
+  "display_name": "Universal AI in-memory reference adapter",
+  "description": "Deterministic example adapter used by SDK quickstarts and tests.",
+  "capabilities": [
+    "state.read",
+    "entity.create"
+  ],
+  "supported_platforms": [
+    "any"
+  ],
+  "required_extras": [],
+  "protocol_version": 1
+}
