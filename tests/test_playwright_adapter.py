@@ -137,6 +137,16 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.assertEqual(result.status, ActionStatus.FAILED)
         self.assertEqual(page.click_count, 0)
 
+    def test_redirect_outside_allowlist_is_not_reported_as_verified(self):
+        page = FakePage()
+        page.after_click_url = "https://outside.example/redirect"
+        adapter = PlaywrightAdapter(page, environment_id="browser-demo", allow_interactions=True)
+        runtime = make_runtime(adapter, allowed={"browser.click"})
+        result = runtime.perform(click_action(), approved=True)
+        self.assertEqual(result.status, ActionStatus.EXECUTED_UNVERIFIED)
+        self.assertIn("outside allowed origins", result.message)
+        self.assertEqual(page.click_count, 1)
+
     def test_wrong_postcondition_is_not_reported_as_verified(self):
         page = FakePage()
         adapter = PlaywrightAdapter(page, environment_id="browser-demo", allow_interactions=True)

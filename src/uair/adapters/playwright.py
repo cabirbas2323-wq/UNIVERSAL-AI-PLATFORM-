@@ -212,7 +212,7 @@ class PlaywrightAdapter(EnvironmentAdapter):
             return ActionExecution(False, message="Target element is not visible.")
 
         metadata = locator.evaluate(_TARGET_METADATA_SCRIPT)
-        if metadata.get("target") == "_blank":
+        if str(metadata.get("target") or "").lower() == "_blank":
             return ActionExecution(False, message="New-tab targets are not supported by this adapter.")
         for candidate in (metadata.get("href"), metadata.get("form_action")):
             if candidate:
@@ -229,6 +229,12 @@ class PlaywrightAdapter(EnvironmentAdapter):
         before_url = str(self._page.url)
         locator.click(timeout=5_000)
         after_url = str(self._page.url)
+        try:
+            post_click_origin_allowed = _origin(after_url) in self._allowed_origins
+        except ValueError:
+            # The click may have executed and navigated to a non-HTTP URL. Keep
+            # that fact as unverified instead of misreporting the click as failed.
+            post_click_origin_allowed = False
         return ActionExecution(
             True,
             output={
@@ -237,7 +243,7 @@ class PlaywrightAdapter(EnvironmentAdapter):
                 "after_url": after_url,
                 "expected_url": expected_absolute,
                 "expected_text": expected_text,
-                "post_click_origin_allowed": _origin(after_url) in self._allowed_origins,
+                "post_click_origin_allowed": post_click_origin_allowed,
             },
             message="Playwright dispatched the click; postconditions still need verification.",
         )
