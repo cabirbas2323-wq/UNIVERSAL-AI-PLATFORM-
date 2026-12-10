@@ -30,7 +30,7 @@ Inspect the resulting state independently where possible. Return VerificationRes
 
 PlaywrightAdapter accepts an existing synchronous Playwright Page; the optional dependency is installed with pip install -e ".[browser]".
 
-- browser.read returns a bounded structured DOM snapshot: URL, title, body text, and metadata for links, buttons, form controls, and ARIA-role elements.
+- browser.read returns a bounded structured DOM snapshot: URL, title, body text, and metadata for links, buttons, form controls, and ARIA-role elements. With Playwright 1.49+, it also includes the page's ARIA accessibility snapshot as separate evidence.
 - The snapshot intentionally omits input values, including passwords and other potentially sensitive field contents.
 - browser.click is not advertised unless allow_interactions=True. It is a WRITE capability and still requires runtime allowlisting and explicit action approval.
 - Clicks require a unique visible selector and an expected URL and/or text postcondition. External links/form targets and _blank targets are refused.
@@ -38,7 +38,7 @@ PlaywrightAdapter accepts an existing synchronous Playwright Page; the optional 
 
 Main-frame navigation, DOM-content-loaded, and load lifecycle events are forwarded to the adapter EventBus. Subframe navigations are ignored by the top-level navigation topic.
 
-The adapter does not yet expose Playwright's accessibility snapshot or detailed network/request event stream, and it does not inspect canvas/WebGL rendering. Those are separate follow-up work.
+The adapter does not yet expose detailed network/request event streams, and it does not inspect canvas/WebGL rendering. Those remain follow-up work.
 
 ## Compatibility and testing
 

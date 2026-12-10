@@ -26,7 +26,7 @@ The runtime normalizes structured state, event streams, visual observations, and
 - Deny-by-default permission policy with mandatory approval for write/destructive capabilities.
 - Action execution with separate post-action verification.
 - In-memory example adapter and standard-library unit tests.
-- **Playwright browser adapter:** DOM-first snapshots, bounded text and interactive-element metadata, main-frame navigation/load events, same-origin allowlist, read-only default, and approval-gated click actions with explicit postconditions.
+- **Playwright browser adapter:** DOM and optional ARIA accessibility-tree snapshots, bounded text and interactive-element metadata, main-frame navigation/load events, same-origin allowlist, read-only default, and approval-gated click actions with explicit postconditions.
 
 ## Quick start
 
@@ -89,7 +89,7 @@ The adapter accepts an existing **synchronous Playwright Page**. It does not lau
 
 For an explicitly controlled test page, click actions can be enabled using allow_interactions=True, browser.click in the runtime allowlist, and approved=True on the action request. The action must provide an expected_url and/or expected_text so the postcondition can be checked. Only one visible element may match the selector. External link/form targets and new-tab targets are blocked.
 
-The adapter uses the page's DOM; this is not a guarantee that every DOM element is visible to the user, and it does not capture canvas/WebGL/game rendering. A page's script can still initiate navigation or network activity. Use a disposable browser context and enforce network egress restrictions for untrusted pages; the origin check is not a full browser sandbox.
+The adapter uses the page's DOM and, with Playwright 1.49 or newer, captures the ARIA accessibility tree as a separate evidence field. A missing/failed ARIA snapshot does not discard the DOM evidence. This is not a guarantee that every DOM element is visible to the user, and it does not capture canvas/WebGL/game rendering. A page's script can still initiate navigation or network activity. Use a disposable browser context and enforce network egress restrictions for untrusted pages; the origin check is not a full browser sandbox.
 
 ## Architecture
 
@@ -123,7 +123,7 @@ An adapter must report only data it is authorized and technically able to access
 - [x] Runtime contracts and evidence model
 - [x] Capability policy and action verification flow
 - [x] In-memory reference adapter and tests
-- [x] Playwright DOM snapshot adapter and fake-page contract tests
+- [x] Playwright DOM and ARIA snapshot adapter with fake-page contract tests
 - [x] Browser main-frame navigation/load events forwarded to the runtime event bus
 - [ ] Browser accessibility tree and richer network/event-stream integration
 - [ ] Persistent event/state store and streaming transport

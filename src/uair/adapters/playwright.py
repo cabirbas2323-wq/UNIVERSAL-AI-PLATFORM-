@@ -79,14 +79,16 @@ class PlaywrightAdapter(EnvironmentAdapter):
         allow_interactions: bool = False,
         max_body_chars: int = 12_000,
         max_elements: int = 100,
+        max_accessibility_chars: int = 10_000,
         event_bus: EventBus | None = None,
     ) -> None:
-        if max_body_chars < 1 or max_elements < 1:
+        if max_body_chars < 1 or max_elements < 1 or max_accessibility_chars < 1:
             raise ValueError("Observation limits must be positive.")
         self._page = page
         self._allow_interactions = allow_interactions
         self._max_body_chars = max_body_chars
         self._max_elements = max_elements
+        self._max_accessibility_chars = max_accessibility_chars
         self.events = event_bus or EventBus()
 
         current_origin = _origin(str(page.url))
@@ -118,6 +120,7 @@ class PlaywrightAdapter(EnvironmentAdapter):
             read_capability="browser.read",
             metadata={
                 "browser": "Playwright sync API",
+                "accessibility_snapshot": "optional_locator_aria_snapshot",
                 "mode": "read_write" if allow_interactions else "read_only",
                 "allowed_origins": sorted(
                     f"{scheme}://{host}:{port}"
@@ -163,10 +166,31 @@ class PlaywrightAdapter(EnvironmentAdapter):
         self._ensure_current_origin_allowed()
         url = str(self._page.url)
         title = str(self._page.title())
-        body_text = self._page.locator("body").inner_text(timeout=5_000)
+        body_locator = self._page.locator("body")
+        body_text = body_locator.inner_text(timeout=5_000)
         truncated = len(body_text) > self._max_body_chars
         if truncated:
             body_text = body_text[: self._max_body_chars]
+
+        accessibility_snapshot = None
+        accessibility_snapshot_error = None
+        accessibility_snapshot_truncated = False
+        aria_snapshot = getattr(body_locator, "aria_snapshot", None)
+        if callable(aria_snapshot):
+            try:
+                accessibility_snapshot = aria_snapshot(timeout=5_000)
+                if not isinstance(accessibility_snapshot, str):
+                    accessibility_snapshot = None
+                    accessibility_snapshot_error = "unexpected_return_type"
+                elif len(accessibility_snapshot) > self._max_accessibility_chars:
+                    accessibility_snapshot = accessibility_snapshot[: self._max_accessibility_chars]
+                    accessibility_snapshot_truncated = True
+            except Exception as exc:
+                # DOM inspection remains useful when an installed Playwright/browser
+                # cannot produce an accessibility snapshot for this page.
+                accessibility_snapshot_error = type(exc).__name__
+        else:
+            accessibility_snapshot_error = "not_supported_by_installed_playwright"
 
         elements = self._page.locator(
             "a,button,input,select,textarea,[role]"
@@ -181,6 +205,10 @@ class PlaywrightAdapter(EnvironmentAdapter):
                 "title": title,
                 "body_text": body_text,
                 "body_text_truncated": truncated,
+                "accessibility_snapshot": accessibility_snapshot,
+                "accessibility_snapshot_available": accessibility_snapshot is not None,
+                "accessibility_snapshot_truncated": accessibility_snapshot_truncated,
+                "accessibility_snapshot_error": accessibility_snapshot_error,
                 "interactive_elements": elements,
                 "element_count_returned": len(elements),
                 "evidence_source": "playwright_dom",

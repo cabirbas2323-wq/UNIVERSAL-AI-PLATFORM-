@@ -30,6 +30,11 @@ class FakeLocator:
     def evaluate_all(self, script, limit):
         return self.page.elements[:limit]
 
+    def aria_snapshot(self, timeout=0):
+        if not self.page.aria_supported:
+            raise NotImplementedError("ARIA snapshot is disabled in this fake page.")
+        return self.page.aria_tree
+
     def count(self):
         return self.page.selector_counts.get(self.selector, 1)
 
@@ -52,6 +57,8 @@ class FakePage:
         self.main_frame = FakeFrame(self)
         self.handlers = {}
         self.body_text = "Welcome"
+        self.aria_supported = True
+        self.aria_tree = '- main:\\n  - heading "Welcome"\\n  - button "Save"'
         self.after_click_text = "Saved successfully"
         self.after_click_url = None
         self.target_visible = True
@@ -110,8 +117,23 @@ class PlaywrightAdapterTests(unittest.TestCase):
         self.assertEqual(observation.data["url"], "https://example.test/start")
         self.assertEqual(observation.data["title"], "Example app")
         self.assertEqual(observation.data["interactive_elements"][0]["text"], "Save")
+        self.assertTrue(observation.data["accessibility_snapshot_available"])
+        self.assertIn('button "Save"', observation.data["accessibility_snapshot"])
         self.assertEqual(observation.source_reference, page.url)
         self.assertIsNone(observation.visible_to_user)
+
+    def test_accessibility_snapshot_failure_keeps_dom_observation_available(self):
+        page = FakePage()
+        page.aria_supported = False
+        adapter = PlaywrightAdapter(page, environment_id="browser-demo")
+        runtime = make_runtime(adapter, allowed={"browser.read"})
+
+        observation = runtime.observe("browser-demo")[0]
+
+        self.assertIsNone(observation.data["accessibility_snapshot"])
+        self.assertFalse(observation.data["accessibility_snapshot_available"])
+        self.assertEqual(observation.data["accessibility_snapshot_error"], "NotImplementedError")
+        self.assertEqual(observation.data["body_text"], "Welcome")
 
     def test_interaction_capability_is_absent_by_default(self):
         page = FakePage()

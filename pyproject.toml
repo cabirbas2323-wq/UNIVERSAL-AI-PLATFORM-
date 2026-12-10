@@ -21,7 +21,7 @@ classifiers = [
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
-browser = ["playwright>=1.48"]
+browser = ["playwright>=1.49"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
