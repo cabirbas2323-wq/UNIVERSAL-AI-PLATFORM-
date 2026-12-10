@@ -6,7 +6,7 @@ Universal AI Platform is being built around one core idea: an agent should under
 
 The runtime normalizes structured state, event streams, visual observations, and explicitly marked inferences. It gives adapters one contract, applies deny-by-default capability permissions, and verifies actions against the environment after execution.
 
-> This repository is an early foundation, not a finished universal automation product. It now includes a browser adapter, a Windows UI Automation reader, and a read-only Minecraft adapter for MCP Fabric.
+> This repository is an early foundation, not a finished universal automation product. It now includes a browser adapter, Windows UI Automation, Linux AT-SPI and macOS Accessibility readers, plus a read-only Minecraft adapter for MCP Fabric.
 
 ## Design principles
 

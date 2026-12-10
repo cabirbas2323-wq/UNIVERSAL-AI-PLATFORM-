@@ -69,3 +69,45 @@ Grant the Python host process Accessibility access in System Settings > Privacy 
 The macOS provider uses application-scoped AXUIElement trees. It checks the host's Accessibility trust state, bounds applications/nodes/depth, and does not request AXValue or text contents. Application and window titles can still contain private information; handle observations as sensitive. Some apps expose incomplete accessibility trees, and permission or runtime restrictions can prevent access.
 
 All three desktop providers are read-only. Linux AT-SPI and macOS AXUIElement integrations are tested with deterministic fake API objects in CI; a live desktop session is still required for end-to-end validation on each operating system.
+
+
+## Linux provider: AT-SPI
+
+On Debian/Ubuntu install the distribution-provided bindings and accessibility bus:
+
+    sudo apt install python3-pyatspi at-spi2-core
+
+The Linux provider is LinuxAtSpiDesktopAdapter. AT-SPI Python bindings are supplied by the Linux distribution and are intentionally not installed from PyPI. Use a Python interpreter that can import the distribution's pyatspi module; a virtual environment may need system site packages enabled.
+
+    from uair.adapters import LinuxAtSpiDesktopAdapter
+    from uair import AdapterRegistry, EnvironmentRuntime, PermissionPolicy
+
+    adapter = LinuxAtSpiDesktopAdapter(environment_id="my-linux-desktop")
+    registry = AdapterRegistry()
+    registry.register(adapter)
+    runtime = EnvironmentRuntime(
+        registry=registry,
+        policy=PermissionPolicy(allowed_capabilities=frozenset({"desktop.read"})),
+    )
+    observation = runtime.observe("my-linux-desktop")[0]
+    print(observation.data["applications"])
+
+This provider reads the AT-SPI application/control tree with limits on applications, nodes, and depth. It deliberately does not request text or value attributes from entry, text, terminal, or document-content roles. The graphical session and accessibility bus must be active; coverage also depends on applications exposing AT-SPI information.
+
+## macOS provider: Apple Accessibility API
+
+Install the optional frameworks:
+
+    python -m pip install -e ".[macos-desktop]"
+
+Grant the Python host process Accessibility access in System Settings > Privacy & Security > Accessibility. The provider is MacOSAccessibilityDesktopAdapter:
+
+    from uair.adapters import MacOSAccessibilityDesktopAdapter
+
+    adapter = MacOSAccessibilityDesktopAdapter(environment_id="my-macos-desktop")
+    observation = tuple(adapter.observe())[0]
+    print(observation.data["applications"])
+
+The macOS provider uses application-scoped AXUIElement trees. It checks the host's Accessibility trust state, bounds applications/nodes/depth, and does not request AXValue or text contents. Application and window titles can still contain private information; handle observations as sensitive. Some apps expose incomplete accessibility trees, and permission or runtime restrictions can prevent access.
+
+All three desktop providers are read-only. Linux AT-SPI and macOS AXUIElement integrations are tested with deterministic fake API objects in CI; a live desktop session is still required for end-to-end validation on each operating system.
