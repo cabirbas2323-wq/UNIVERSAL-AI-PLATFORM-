@@ -125,6 +125,7 @@ class PlaywrightAdapter(EnvironmentAdapter):
                 ),
             },
         )
+        self._bind_page_events()
 
     @property
     def descriptor(self) -> EnvironmentDescriptor:
