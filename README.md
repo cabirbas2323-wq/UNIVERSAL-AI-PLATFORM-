@@ -26,7 +26,7 @@ The runtime normalizes structured state, event streams, visual observations, and
 - Deny-by-default permission policy with mandatory approval for write/destructive capabilities.
 - Action execution with separate post-action verification.
 - In-memory example adapter and standard-library unit tests.
-- **Playwright browser adapter:** DOM-first snapshots, bounded text and interactive-element metadata, same-origin allowlist, read-only default, and approval-gated click actions with explicit postconditions.
+- **Playwright browser adapter:** DOM-first snapshots, bounded text and interactive-element metadata, main-frame navigation/load events, same-origin allowlist, read-only default, and approval-gated click actions with explicit postconditions.
 
 ## Quick start
 
@@ -78,6 +78,10 @@ The adapter accepts an existing **synchronous Playwright Page**. It does not lau
             ),
         )
 
+        adapter.events.subscribe(
+            "browser.navigation",
+            lambda event: print("Navigation:", event.payload["url"]),
+        )
         snapshot = runtime.observe("example-browser")[0]
         print(snapshot.data["title"])
         print(snapshot.data["interactive_elements"])
@@ -120,7 +124,8 @@ An adapter must report only data it is authorized and technically able to access
 - [x] Capability policy and action verification flow
 - [x] In-memory reference adapter and tests
 - [x] Playwright DOM snapshot adapter and fake-page contract tests
-- [ ] Browser accessibility tree and event-stream integration
+- [x] Browser main-frame navigation/load events forwarded to the runtime event bus
+- [ ] Browser accessibility tree and richer network/event-stream integration
 - [ ] Persistent event/state store and streaming transport
 - [ ] Desktop accessibility adapter
 - [ ] Game adapter SDK and first supported integration

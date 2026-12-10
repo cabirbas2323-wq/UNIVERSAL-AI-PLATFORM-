@@ -9,6 +9,7 @@ from collections.abc import Iterable
 from urllib.parse import urljoin, urlsplit
 
 from uair.adapter import EnvironmentAdapter
+from uair.events import EventBus, RuntimeEvent
 from uair.models import (
     ActionExecution, ActionRequest, Capability, CapabilityRisk,
     EnvironmentDescriptor, Observation, ObservationKind, VerificationResult,
@@ -78,6 +79,7 @@ class PlaywrightAdapter(EnvironmentAdapter):
         allow_interactions: bool = False,
         max_body_chars: int = 12_000,
         max_elements: int = 100,
+        event_bus: EventBus | None = None,
     ) -> None:
         if max_body_chars < 1 or max_elements < 1:
             raise ValueError("Observation limits must be positive.")
@@ -85,6 +87,7 @@ class PlaywrightAdapter(EnvironmentAdapter):
         self._allow_interactions = allow_interactions
         self._max_body_chars = max_body_chars
         self._max_elements = max_elements
+        self.events = event_bus or EventBus()
 
         current_origin = _origin(str(page.url))
         configured_origins = (
@@ -125,6 +128,30 @@ class PlaywrightAdapter(EnvironmentAdapter):
     @property
     def descriptor(self) -> EnvironmentDescriptor:
         return self._descriptor
+
+    def _bind_page_events(self) -> None:
+        """Forward main-frame lifecycle events to the adapter's event bus."""
+        on = getattr(self._page, "on", None)
+        if not callable(on):
+            return
+        on("framenavigated", self._on_frame_navigated)
+        on("domcontentloaded", lambda: self._publish_event("browser.dom_content_loaded"))
+        on("load", lambda: self._publish_event("browser.load"))
+
+    def _publish_event(self, topic: str, url: str | None = None) -> None:
+        self.events.publish(
+            RuntimeEvent(
+                topic=topic,
+                environment_id=self.descriptor.environment_id,
+                payload={"url": url or str(self._page.url), "adapter": "playwright"},
+            )
+        )
+
+    def _on_frame_navigated(self, frame) -> None:
+        main_frame = getattr(self._page, "main_frame", None)
+        if main_frame is not None and frame != main_frame:
+            return
+        self._publish_event("browser.navigation", str(getattr(frame, "url", self._page.url)))
 
     def _ensure_current_origin_allowed(self) -> None:
         if _origin(str(self._page.url)) not in self._allowed_origins:

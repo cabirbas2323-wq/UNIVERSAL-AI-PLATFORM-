@@ -7,6 +7,16 @@ from uair.models import ActionRequest, ActionStatus, ObservationKind
 from uair.policy import PermissionPolicy
 from uair.registry import AdapterRegistry
 from uair.runtime import EnvironmentRuntime
+from uair.events import EventBus
+
+
+class FakeFrame:
+    def __init__(self, page):
+        self.page = page
+
+    @property
+    def url(self):
+        return self.page.url
 
 
 class FakeLocator:
@@ -39,6 +49,8 @@ class FakeLocator:
 class FakePage:
     def __init__(self):
         self.url = "https://example.test/start"
+        self.main_frame = FakeFrame(self)
+        self.handlers = {}
         self.body_text = "Welcome"
         self.after_click_text = "Saved successfully"
         self.after_click_url = None
@@ -55,6 +67,13 @@ class FakePage:
             "input_type": None, "placeholder": None, "href": None,
             "disabled": False, "rendered": True,
         }]
+
+    def on(self, event_name, handler):
+        self.handlers.setdefault(event_name, []).append(handler)
+
+    def emit(self, event_name, *args):
+        for handler in self.handlers.get(event_name, []):
+            handler(*args)
 
     def title(self):
         return "Example app"
@@ -154,6 +173,31 @@ class PlaywrightAdapterTests(unittest.TestCase):
         result = runtime.perform(click_action("This message never appears"), approved=True)
         self.assertEqual(result.status, ActionStatus.EXECUTED_UNVERIFIED)
         self.assertEqual(page.click_count, 1)
+
+    def test_main_frame_navigation_is_forwarded_to_event_bus(self):
+        page = FakePage()
+        bus = EventBus()
+        received = []
+        bus.subscribe("browser.navigation", received.append)
+        PlaywrightAdapter(page, environment_id="browser-demo", event_bus=bus)
+
+        page.url = "https://example.test/next"
+        page.emit("framenavigated", page.main_frame)
+
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0].environment_id, "browser-demo")
+        self.assertEqual(received[0].payload["url"], "https://example.test/next")
+
+    def test_subframe_navigation_is_not_reported_as_top_level_navigation(self):
+        page = FakePage()
+        bus = EventBus()
+        received = []
+        bus.subscribe("browser.navigation", received.append)
+        PlaywrightAdapter(page, environment_id="browser-demo", event_bus=bus)
+
+        page.emit("framenavigated", FakeFrame(page))
+
+        self.assertEqual(received, [])
 
     def test_external_origin_is_rejected_at_construction(self):
         page = FakePage()
