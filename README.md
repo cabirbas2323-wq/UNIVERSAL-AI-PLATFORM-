@@ -32,9 +32,9 @@ The runtime normalizes structured state, event streams, visual observations, and
 
 Requires Python 3.11 or newer.
 
-Install the package:
+Install the package and the optional integrations you need:
 
-    python -m pip install -e ".[test,browser]"
+    python -m pip install -e ".[test,browser,mcp]"
 
 Install the Playwright browser binary (one-time setup):
 
@@ -91,6 +91,15 @@ For an explicitly controlled test page, click actions can be enabled using allow
 
 The adapter uses the page's DOM and, with Playwright 1.49 or newer, captures the ARIA accessibility tree as a separate evidence field. A missing/failed ARIA snapshot does not discard the DOM evidence. This is not a guarantee that every DOM element is visible to the user, and it does not capture canvas/WebGL/game rendering. A page's script can still initiate navigation or network activity. Use a disposable browser context and enforce network egress restrictions for untrusted pages; the origin check is not a full browser sandbox.
 
+## MCP server for AI hosts
+
+The optional MCP bridge exposes read-only environment discovery, structured observations, and recent events to compatible AI hosts:
+
+    python -m pip install -e ".[mcp]"
+    python examples/mcp_memory_server.py
+
+The server uses stdio for local hosts. It does not expose action execution yet; AI agents cannot self-approve clicks or writes. See docs/mcp-integration.md.
+
 ## Architecture
 
     AI agents / orchestration layer
@@ -129,6 +138,8 @@ An adapter must report only data it is authorized and technically able to access
 - [ ] Persistent event/state store and streaming transport
 - [ ] Desktop accessibility adapter
 - [ ] Game adapter SDK and first supported integration
+- [x] Read-only MCP bridge for environment discovery, observation, and events
+- [ ] Human approval channel and audited action tools
 - [ ] Agent-provider bridge and multi-agent workspace layer
 - [ ] Plugin discovery, lifecycle, isolation, and signing
 - [ ] Observability, tracing, and conformance test suite

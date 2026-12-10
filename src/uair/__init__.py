@@ -1,6 +1,7 @@
 """Universal AI Environment Runtime."""
 
 from uair.adapters import MemoryAdapter
+from uair.mcp_server import create_mcp_server
 from uair.models import (
     ActionExecution,
     ActionRequest,
@@ -33,4 +34,5 @@ __all__ = [
     "PermissionDecision",
     "PermissionPolicy",
     "VerificationResult",
+    "create_mcp_server",
 ]
