@@ -20,7 +20,24 @@ Third-party integrations implement EnvironmentAdapter and publish an AdapterMani
     if not report.valid:
         raise RuntimeError(report.issues)
 
-The manifest identity must match adapter.descriptor.adapter_name, and its capability set must match the descriptor. The descriptor must declare a READ capability for runtime observations. check_observations=True performs one observation smoke check and validates evidence IDs and provenance.
+The manifest identity must match adapter.descriptor.adapter_name, and its capability set must match the descriptor. The descriptor must declare a READ capability for runtime observations. check_observations=True performs a bounded observation smoke check and validates evidence IDs, provenance, JSON compatibility and payload size.
+
+## Load and register explicitly
+
+    from uair import AdapterRegistry, load_manifest, register_adapter
+
+    manifest = load_manifest("./trusted-adapters/weather/adapter.json")
+    registry = AdapterRegistry()
+    report = register_adapter(
+        registry,
+        adapter_instance,
+        manifest,
+        check_observations=True,
+    )
+
+The JSON loader rejects unknown fields, invalid types and oversized manifests. Registration validates the adapter before mutating the registry. It never imports Python modules, scans plugin folders, or runs code discovery. Supply only adapter instances obtained from a trusted source.
+
+The manifest protocol version must match the runtime's supported adapter protocol. A manifest is not proof that its declared optional dependencies are installed; the host remains responsible for dependency installation and compatibility.
 
 ## Plugin loading
 

@@ -1,6 +1,13 @@
 """Universal AI Environment Runtime."""
 
-from uair.adapter_sdk import AdapterManifest, AdapterValidationReport, validate_adapter
+from uair.adapter_sdk import (
+    AdapterManifest,
+    AdapterRegistrationError,
+    AdapterValidationReport,
+    load_manifest,
+    register_adapter,
+    validate_adapter,
+)
 from uair.adapters import MemoryAdapter
 from uair.mcp_server import create_mcp_server
 from uair.models import (
@@ -25,6 +32,7 @@ __all__ = [
     "ActionResult",
     "ActionStatus",
     "AdapterManifest",
+    "AdapterRegistrationError",
     "AdapterRegistry",
     "AdapterValidationReport",
     "Capability",
@@ -38,5 +46,7 @@ __all__ = [
     "PermissionPolicy",
     "VerificationResult",
     "create_mcp_server",
+    "load_manifest",
+    "register_adapter",
     "validate_adapter",
 ]

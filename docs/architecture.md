@@ -40,7 +40,7 @@ Each environment is registered by a unique environment ID. The adapter is respon
 - **Context layer:** entity relationships, state snapshots, temporal context, and visibility.
 - **Action layer:** planning hand-off, capability checks, confirmations, execution, and verification.
 - **Agent layer:** provider sessions, routing, teams, rooms, budgets, and task orchestration.
-- **Adapter SDK:** manifests, capability matching, platform declarations, and observation conformance checks.
+- **Adapter SDK:** bounded manifest loading, protocol/platform checks, capability matching, observation conformance checks, and validate-before-register lifecycle.
 - **Plugin layer:** explicit allowlisted loading, compatibility, process isolation, permissions, signing, and lifecycle.
 
 Agent orchestration is deliberately outside the first runtime milestone. It can later integrate the maintainer's existing multi-agent repositories without coupling the environment contract to a single model provider.

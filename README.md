@@ -104,7 +104,7 @@ For a local MCP Fabric installation, install the optional integration with pytho
 
 ## Adapter SDK
 
-Third-party developers can publish an AdapterManifest and run validate_adapter to check adapter metadata and observations. See docs/adapter-sdk.md.
+Third-party developers can publish a bounded JSON AdapterManifest, load it explicitly, validate adapter metadata/observations, and register only valid adapters. No untrusted Python entry points are auto-imported. See docs/adapter-sdk.md.
 
 ## MCP server for AI hosts
 
