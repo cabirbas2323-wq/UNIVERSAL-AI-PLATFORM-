@@ -34,19 +34,19 @@ def create_action():
 
 class RuntimeTests(unittest.TestCase):
     def test_policy_denies_by_default(self):
-        runtime = build_runtime(allowed=())
+        runtime = build_runtime(allowed={"state.read"})
         result = runtime.perform(create_action(), approved=True)
         self.assertEqual(result.status, ActionStatus.BLOCKED)
         self.assertEqual(runtime.observe("memory-demo")[0].data["entities"], [])
 
     def test_write_requires_explicit_approval(self):
-        runtime = build_runtime(allowed={"entity.create"})
+        runtime = build_runtime(allowed={"entity.create", "state.read"})
         result = runtime.perform(create_action(), approved=False)
         self.assertEqual(result.status, ActionStatus.BLOCKED)
         self.assertEqual(runtime.observe("memory-demo")[0].data["entities"], [])
 
     def test_approved_action_is_verified_against_state(self):
-        runtime = build_runtime(allowed={"entity.create"})
+        runtime = build_runtime(allowed={"entity.create", "state.read"})
         result = runtime.perform(create_action(), approved=True)
         self.assertEqual(result.status, ActionStatus.VERIFIED)
         self.assertTrue(result.verification.verified)
@@ -73,11 +73,22 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(result.status, ActionStatus.BLOCKED)
 
     def test_observation_provenance_is_preserved(self):
-        runtime = build_runtime()
+        runtime = build_runtime(allowed={"state.read"})
         observation = runtime.observe("memory-demo")[0]
         self.assertEqual(observation.kind, ObservationKind.STRUCTURED_STATE)
         self.assertEqual(observation.adapter_name, "memory")
         self.assertEqual(observation.source_reference, "memory://world/state")
+
+    def test_observation_requires_read_permission(self):
+        runtime = build_runtime(allowed=())
+        with self.assertRaises(PermissionError):
+            runtime.observe("memory-demo")
+
+    def test_action_without_read_permission_is_not_reported_as_verified(self):
+        runtime = build_runtime(allowed={"entity.create"})
+        result = runtime.perform(create_action(), approved=True)
+        self.assertEqual(result.status, ActionStatus.EXECUTED_UNVERIFIED)
+        self.assertIn("verification was skipped", result.message)
 
     def test_invalid_observation_confidence_is_rejected(self):
         with self.assertRaises(ValueError):

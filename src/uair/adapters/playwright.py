@@ -115,6 +115,7 @@ class PlaywrightAdapter(EnvironmentAdapter):
             name="Playwright browser page",
             adapter_name="playwright",
             capabilities=tuple(capabilities),
+            read_capability="browser.read",
             metadata={
                 "browser": "Playwright sync API",
                 "mode": "read_write" if allow_interactions else "read_only",

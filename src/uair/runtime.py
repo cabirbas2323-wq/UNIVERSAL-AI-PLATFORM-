@@ -23,6 +23,12 @@ class EnvironmentRuntime:
 
     def observe(self, environment_id: str) -> tuple[Observation, ...]:
         adapter = self.registry.get(environment_id)
+        descriptor = adapter.descriptor
+        if descriptor.read_capability is None:
+            raise PermissionError("Adapter has not declared a read capability.")
+        decision = self.policy.authorize(descriptor, descriptor.read_capability)
+        if not decision.allowed:
+            raise PermissionError(decision.reason)
         observations = tuple(adapter.observe())
         for observation in observations:
             if not isinstance(observation, Observation):
@@ -64,6 +70,25 @@ class EnvironmentRuntime:
                 environment_id=action.environment_id,
                 status=ActionStatus.FAILED,
                 message=execution.message or "The adapter reported an execution failure.",
+                execution=execution,
+            )
+
+        read_capability = adapter.descriptor.read_capability
+        if read_capability is None:
+            return ActionResult(
+                action_id=action.action_id,
+                environment_id=action.environment_id,
+                status=ActionStatus.EXECUTED_UNVERIFIED,
+                message="Action executed, but verification was skipped because the adapter has no declared read capability.",
+                execution=execution,
+            )
+        read_decision = self.policy.authorize(adapter.descriptor, read_capability)
+        if not read_decision.allowed:
+            return ActionResult(
+                action_id=action.action_id,
+                environment_id=action.environment_id,
+                status=ActionStatus.EXECUTED_UNVERIFIED,
+                message=f"Action executed, but verification was skipped: {read_decision.reason}",
                 execution=execution,
             )
 

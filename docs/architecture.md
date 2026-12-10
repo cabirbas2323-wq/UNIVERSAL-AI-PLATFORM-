@@ -17,13 +17,15 @@ A native API can describe objects that are not currently visible to the user. Vi
 
 ## Action lifecycle
 
-1. Receive an ActionRequest with a required capability.
-2. Confirm the adapter declares that capability.
-3. Evaluate the deny-by-default policy.
-4. Require an approval signal for write/destructive capabilities.
-5. Ask the adapter to execute the action.
-6. Ask the adapter to verify the resulting state.
-7. Return VERIFIED only when verification evidence says the result is present. An executed action without successful verification is EXECUTED_UNVERIFIED.
+1. A read operation requires the adapter's declared read capability to be allowlisted.
+2. Receive an ActionRequest with a required capability.
+3. Confirm the adapter declares that capability.
+4. Evaluate the deny-by-default policy.
+5. Require an approval signal for write/destructive capabilities.
+6. Ask the adapter to execute the action.
+7. Before post-action verification, also require the adapter's read capability. If it is not allowed, report EXECUTED_UNVERIFIED and do not inspect state.
+8. Ask the adapter to verify the resulting state.
+9. Return VERIFIED only when verification evidence says the result is present. An executed action without successful verification is EXECUTED_UNVERIFIED.
 
 The approval flag in this prototype is an integration seam, not a complete human-approval workflow. Production deployments need authenticated identities, approval records, tenant scoping, and audit trails.
 

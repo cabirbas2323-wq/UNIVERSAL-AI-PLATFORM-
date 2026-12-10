@@ -53,6 +53,7 @@ class EnvironmentDescriptor:
     adapter_name: str
     capabilities: tuple[Capability, ...] = ()
     metadata: dict[str, Any] = field(default_factory=dict)
+    read_capability: str | None = None
 
     def __post_init__(self) -> None:
         if not self.environment_id.strip():
@@ -62,6 +63,12 @@ class EnvironmentDescriptor:
         names = [capability.name for capability in self.capabilities]
         if len(names) != len(set(names)):
             raise ValueError("Capability names must be unique per environment.")
+        if self.read_capability is not None:
+            if not self.read_capability.strip():
+                raise ValueError("Read capability cannot be empty.")
+            read_capability = self.capability(self.read_capability)
+            if read_capability is None or read_capability.risk != CapabilityRisk.READ:
+                raise ValueError("Read capability must name a declared READ capability.")
 
     def capability(self, name: str) -> Capability | None:
         return next((item for item in self.capabilities if item.name == name), None)

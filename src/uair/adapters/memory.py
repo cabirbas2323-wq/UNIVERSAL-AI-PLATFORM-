@@ -23,6 +23,7 @@ class MemoryAdapter(EnvironmentAdapter):
             environment_id=environment_id,
             name="In-memory demonstration environment",
             adapter_name="memory",
+            read_capability="state.read",
             capabilities=(
                 Capability("state.read", "Read the simulated environment state."),
                 Capability(

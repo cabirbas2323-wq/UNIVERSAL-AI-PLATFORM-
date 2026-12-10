@@ -4,7 +4,7 @@ Every adapter subclasses EnvironmentAdapter and implements four pieces of behavi
 
 ## Descriptor
 
-The descriptor supplies a stable environment ID, display name, adapter name, metadata, and a unique list of capabilities. Capability risk is READ, WRITE, or DESTRUCTIVE.
+The descriptor supplies a stable environment ID, display name, adapter name, metadata, and a unique list of capabilities. Capability risk is READ, WRITE, or DESTRUCTIVE. Every adapter must set read_capability to the name of one of its declared READ capabilities. The runtime checks this permission before observe() and before post-action verification.
 
 Do not advertise a capability unless the adapter can enforce it. Do not imply access to server-authoritative or private state when the environment does not expose that state to the user.
 
@@ -36,7 +36,9 @@ PlaywrightAdapter accepts an existing synchronous Playwright Page; the optional 
 - Clicks require a unique visible selector and an expected URL and/or text postcondition. External links/form targets and _blank targets are refused.
 - The adapter checks the current page origin before reading and after a click. This is an extra guard, not a network sandbox: page scripts can initiate their own requests or redirects. For untrusted content, use a disposable browser context plus network egress restrictions.
 
-The adapter does not yet expose Playwright's accessibility snapshot or browser event stream, and it does not inspect canvas/WebGL rendering. Those are separate evidence adapters/follow-up work.
+Main-frame navigation, DOM-content-loaded, and load lifecycle events are forwarded to the adapter EventBus. Subframe navigations are ignored by the top-level navigation topic.
+
+The adapter does not yet expose Playwright's accessibility snapshot or detailed network/request event stream, and it does not inspect canvas/WebGL rendering. Those are separate follow-up work.
 
 ## Compatibility and testing
 
