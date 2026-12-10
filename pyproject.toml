@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "universal-ai-environment-runtime"
-version = "0.3.0"
+version = "0.4.0"
 description = "A source-aware, permissioned runtime for AI agents interacting with digital environments."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -23,6 +23,8 @@ classifiers = [
 test = ["pytest>=8"]
 browser = ["playwright>=1.49"]
 mcp = ["mcp[cli]>=2.0,<3"]
+desktop = ["pywinauto>=0.6.9,<1; platform_system == 'Windows'"]
+game = []
 
 [tool.setuptools.packages.find]
 where = ["src"]

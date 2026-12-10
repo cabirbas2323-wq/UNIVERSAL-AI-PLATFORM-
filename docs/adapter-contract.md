@@ -43,3 +43,11 @@ The adapter does not yet expose detailed network/request event streams, and it d
 ## Compatibility and testing
 
 Adapters should publish supported environment versions, optional features, permission requirements, and known limitations in descriptor metadata or dedicated documentation. Each adapter needs contract tests for observation identity/provenance, denied actions, input validation, execution failures, and post-action verification.
+
+
+## Built-in platform and game adapters
+
+- Windows desktop: PywinautoDesktopAdapter uses the optional pywinauto UIA backend. It is read-only, bounds the number of windows/controls, and deliberately avoids reading common text/value control types.
+- Minecraft: MCPFabricAdapter connects to the local MCP Fabric bridge using a loopback-only bearer-token HTTP client. It exposes only game.read and labels game-authored text/events as untrusted.
+
+These are separate integrations behind the same contract. The Windows provider does not claim Linux/macOS support; the Minecraft integration does not generalize to unrelated games.

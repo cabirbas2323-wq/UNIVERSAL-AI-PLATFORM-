@@ -35,11 +35,12 @@ Each environment is registered by a unique environment ID. The adapter is respon
 
 ## Planned layers
 
-- **Environment adapters:** browser, desktop, games, creative tools, developer tools, and service APIs.
+- **Environment adapters:** browser, Windows desktop UIA, Minecraft through MCP Fabric, other games, creative tools, developer tools, and service APIs.
 - **Evidence/event layer:** normalization, timestamps, provenance, change streams, and persistence.
 - **Context layer:** entity relationships, state snapshots, temporal context, and visibility.
 - **Action layer:** planning hand-off, capability checks, confirmations, execution, and verification.
 - **Agent layer:** provider sessions, routing, teams, rooms, budgets, and task orchestration.
-- **Plugin layer:** discovery, manifests, compatibility, isolation, permissions, signing, and lifecycle.
+- **Adapter SDK:** manifests, capability matching, platform declarations, and observation conformance checks.
+- **Plugin layer:** explicit allowlisted loading, compatibility, process isolation, permissions, signing, and lifecycle.
 
 Agent orchestration is deliberately outside the first runtime milestone. It can later integrate the maintainer's existing multi-agent repositories without coupling the environment contract to a single model provider.

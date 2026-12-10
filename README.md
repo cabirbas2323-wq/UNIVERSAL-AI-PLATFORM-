@@ -6,7 +6,7 @@ Universal AI Platform is being built around one core idea: an agent should under
 
 The runtime normalizes structured state, event streams, visual observations, and explicitly marked inferences. It gives adapters one contract, applies deny-by-default capability permissions, and verifies actions against the environment after execution.
 
-> This repository is an early foundation, not a finished universal automation product. A working Playwright browser adapter is now included; desktop, game, and creative-app adapters remain roadmap items.
+> This repository is an early foundation, not a finished universal automation product. It now includes a browser adapter, a Windows UI Automation reader, and a read-only Minecraft adapter for MCP Fabric.
 
 ## Design principles
 
@@ -26,7 +26,10 @@ The runtime normalizes structured state, event streams, visual observations, and
 - Deny-by-default permission policy with mandatory approval for write/destructive capabilities.
 - Action execution with separate post-action verification.
 - In-memory example adapter and standard-library unit tests.
-- **Playwright browser adapter:** DOM and optional ARIA accessibility-tree snapshots, bounded text and interactive-element metadata, main-frame navigation/load events, same-origin allowlist, read-only default, and approval-gated click actions with explicit postconditions.
+- **Playwright browser adapter:** DOM and optional ARIA accessibility-tree snapshots, bounded metadata, lifecycle events, read-only default, and approval-gated clicks.
+- **Windows desktop adapter:** UIA window/control metadata with bounded snapshots and omission of common text/value controls.
+- **Minecraft adapter:** read-only MCP Fabric bridge client for native game status, local player state, time/weather, and untrusted game events.
+- **Adapter SDK:** manifests and a conformance validator for third-party integrations.
 
 ## Quick start
 
@@ -91,6 +94,18 @@ For an explicitly controlled test page, click actions can be enabled using allow
 
 The adapter uses the page's DOM and, with Playwright 1.49 or newer, captures the ARIA accessibility tree as a separate evidence field. A missing/failed ARIA snapshot does not discard the DOM evidence. This is not a guarantee that every DOM element is visible to the user, and it does not capture canvas/WebGL/game rendering. A page's script can still initiate navigation or network activity. Use a disposable browser context and enforce network egress restrictions for untrusted pages; the origin check is not a full browser sandbox.
 
+## Desktop adapter
+
+On Windows, install the optional dependency with python -m pip install -e ".[desktop]". The current desktop provider is read-only and uses Windows UI Automation. Linux AT-SPI and macOS Accessibility providers are not implemented yet. See docs/desktop-adapter.md.
+
+## Minecraft adapter
+
+For a local MCP Fabric installation, install the optional integration with python -m pip install -e ".[game]" and pass a loopback bridge URL plus its read-only token to MCPFabricHTTPClient. It cannot modify the game. See docs/minecraft-adapter.md.
+
+## Adapter SDK
+
+Third-party developers can publish an AdapterManifest and run validate_adapter to check adapter metadata and observations. See docs/adapter-sdk.md.
+
 ## MCP server for AI hosts
 
 The optional MCP bridge exposes read-only environment discovery, structured observations, and recent events to compatible AI hosts:
@@ -120,8 +135,8 @@ See docs/architecture.md and docs/adapter-contract.md.
 ## Planned adapters
 
 - Browser: DOM, accessibility tree, browser events, and Playwright integration. Initial DOM adapter implemented.
-- Desktop: accessibility APIs, window/application state, and visual fallback.
-- Games: supported game/mod/plugin APIs, world state, entity state, events, and visibility information.
+- Desktop: Windows UIA read adapter implemented; Linux/macOS accessibility providers and visual fallback remain future work.
+- Games: Minecraft/MCP Fabric read adapter implemented; other game/mod/plugin APIs and visibility information remain future work.
 - Creative tools: scene graphs, layers, nodes, objects, and application events.
 - Developer tools: syntax trees, symbols, diagnostics, terminal/task results, and editor APIs.
 
@@ -136,8 +151,10 @@ An adapter must report only data it is authorized and technically able to access
 - [x] Browser main-frame navigation/load events forwarded to the runtime event bus
 - [ ] Browser accessibility tree and richer network/event-stream integration
 - [ ] Persistent event/state store and streaming transport
-- [ ] Desktop accessibility adapter
-- [ ] Game adapter SDK and first supported integration
+- [x] Windows UI Automation read adapter
+- [ ] Linux AT-SPI and macOS Accessibility adapters
+- [x] Adapter manifest SDK and contract validator
+- [x] Minecraft MCP Fabric read-only integration
 - [x] Read-only MCP bridge for environment discovery, observation, and events
 - [ ] Human approval channel and audited action tools
 - [ ] Agent-provider bridge and multi-agent workspace layer
