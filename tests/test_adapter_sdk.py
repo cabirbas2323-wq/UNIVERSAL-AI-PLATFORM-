@@ -33,7 +33,7 @@ class AdapterSDKTests(unittest.TestCase):
 
     def test_manifest_rejects_one_character_capability_or_empty_identifier(self):
         with self.assertRaises(ValueError):
-            AdapterManifest("m", "1.0.0", "Bad", "Bad manifest", ("state.read",))
+            AdapterManifest("", "1.0.0", "Bad", "Bad manifest", ("state.read",))
         with self.assertRaises(ValueError):
             AdapterManifest("example.adapter", "1.0.0", "Bad", "Bad manifest", ("?",))
 
