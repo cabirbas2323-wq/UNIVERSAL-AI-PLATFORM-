@@ -1,0 +1,31 @@
+# Adapter contract
+
+Every adapter subclasses EnvironmentAdapter and implements four pieces of behavior.
+
+## Descriptor
+
+The descriptor supplies a stable environment ID, display name, adapter name, metadata, and a unique list of capabilities. Capability risk is READ, WRITE, or DESTRUCTIVE.
+
+Do not advertise a capability unless the adapter can enforce it. Do not imply access to server-authoritative or private state when the environment does not expose that state to the user.
+
+## observe()
+
+Return zero or more Observation objects. Every observation must identify the same environment and adapter as the descriptor.
+
+Use STRUCTURED_STATE only for facts returned by a supported structured/native interface. Use EVENT for discrete changes, VISUAL for rendered-image evidence, and INFERENCE for derived guesses. Keep confidence, timestamp, and source reference where available.
+
+A screenshot does not prove that an object exists in the underlying world model. A world-state API does not prove that the object is visible in the current viewport. Use visible_to_user only when the adapter has a defensible basis for that claim.
+
+## execute(action)
+
+The runtime authorizes the requested capability before calling execute(). The adapter must still validate the operation, input values, target, and environment-side authorization. Never pass untrusted parameters to a shell or privileged command without strict validation.
+
+Return ActionExecution(success=False, ...) when the operation did not happen. A successful response means only that the adapter believes the operation was accepted; it is not final verification.
+
+## verify(action, execution)
+
+Inspect the resulting state independently where possible. Return VerificationResult(verified=True, evidence_ids=..., note=...) only when the postcondition is supported by evidence. If the environment does not expose a reliable check, return verified=False.
+
+## Compatibility and testing
+
+Adapters should publish supported environment versions, optional features, permission requirements, and known limitations in descriptor metadata or dedicated documentation. Each adapter needs contract tests for observation identity/provenance, denied actions, input validation, execution failures, and post-action verification.
