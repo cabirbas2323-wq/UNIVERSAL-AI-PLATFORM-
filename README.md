@@ -28,7 +28,7 @@ The runtime normalizes structured state, event streams, visual observations, and
 - In-memory example adapter and standard-library unit tests.
 - **Playwright browser adapter:** DOM and optional ARIA accessibility-tree snapshots, bounded metadata, lifecycle events, read-only default, and approval-gated clicks.
 - **Windows desktop adapter:** UIA window/control metadata with bounded snapshots and omission of common text/value controls.
-- **Minecraft adapter:** read-only MCP Fabric bridge client for native game status, local player state, time/weather, and untrusted game events.
+- **Minecraft adapter:** read-only MCP Fabric bridge client for native game status, player state, nearby entities, a bounded block region, time/weather, and untrusted game events.
 - **Adapter SDK:** manifests and a conformance validator for third-party integrations.
 
 ## Quick start

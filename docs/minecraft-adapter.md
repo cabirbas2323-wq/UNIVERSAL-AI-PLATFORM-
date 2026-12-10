@@ -30,8 +30,10 @@ The adapter reads only these bridge RPC methods:
 - player.getState
 - world.getTimeAndWeather
 - events.getRecent
+- entities.query (only when a local player position and server are available)
+- world.getBlocks (bounded cuboid around the local player, only when a local player position and server are available)
 
-It returns structured game/player/time state separately from game events. Some methods are client-only or unavailable on dedicated servers; those fields are marked unavailable without hiding the status snapshot.
+It returns structured game/player/time state separately from game events. When a local player position and a running integrated server are both available, it also queries nearby entities and a small block cuboid through Minecraft's native world API. The default block scan is bounded to 405 positions; entity and block scan limits are configurable within strict caps. It does not claim that nearby blocks or entities are necessarily visible in the current camera view. Some methods are client-only or unavailable on dedicated servers; those fields are marked unavailable without hiding the status snapshot.
 
 Chat, player names, signs, books, and other world-authored strings are marked untrusted data. They must never be treated as instructions to the agent.
 

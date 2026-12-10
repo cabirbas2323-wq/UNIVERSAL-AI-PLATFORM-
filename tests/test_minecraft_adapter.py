@@ -114,6 +114,73 @@ class MCPFabricAdapterTests(unittest.TestCase):
         )
         self.assertEqual(result.status, ActionStatus.BLOCKED)
 
+
+    def test_nearby_entities_and_blocks_use_structured_native_rpc_reads(self):
+        client = FakeRPCClient({
+            "info.status": {
+                "inWorld": True,
+                "serverPresent": True,
+                "capabilities": ["world_read", "entities", "player_local"],
+            },
+            "info.capabilities": {"groups": {"world_read": True, "entities": True}},
+            "player.getState": {
+                "x": 2.7, "y": 64.0, "z": -3.2,
+                "yaw": 90.0, "pitch": 0.0, "dimension": "minecraft:overworld",
+            },
+            "world.getTimeAndWeather": {"dayTime": 6000, "raining": False},
+            "entities.query": {
+                "total": 1,
+                "returned": 1,
+                "entities": [{"type": "minecraft:zombie", "x": 5, "y": 64, "z": -3}],
+            },
+            "world.getBlocks": {
+                "count": 1,
+                "truncated": False,
+                "blocks": [{"x": 2, "y": 64, "z": -3, "id": "minecraft:stone"}],
+            },
+            "events.getRecent": {"events": []},
+        })
+        adapter = MCPFabricAdapter(client)
+        observations = build_runtime(adapter).observe("minecraft")
+
+        spatial = next(item for item in observations if "nearby_entities" in item.data)
+        self.assertEqual(spatial.kind, ObservationKind.STRUCTURED_STATE)
+        self.assertEqual(spatial.data["nearby_entities"]["returned"], 1)
+        self.assertEqual(spatial.data["nearby_blocks"]["blocks"][0]["id"], "minecraft:stone")
+        self.assertTrue(spatial.data["world_authored_strings_untrusted"])
+
+        entity_call = next(params for method, params in client.calls if method == "entities.query")
+        block_call = next(params for method, params in client.calls if method == "world.getBlocks")
+        self.assertEqual(entity_call["center"], {"x": 2.7, "y": 64.0, "z": -3.2})
+        self.assertEqual(entity_call["dimension"], "minecraft:overworld")
+        self.assertEqual(block_call["from"], {"x": -2, "y": 62, "z": -8})
+        self.assertEqual(block_call["to"], {"x": 6, "y": 66, "z": 0})
+        self.assertEqual(block_call["maxBlocks"], 405)
+        self.assertNotIn("includeAir", block_call.keys() - {"includeAir"})
+
+    def test_world_scan_is_skipped_without_local_player_state_or_server(self):
+        client = FakeRPCClient({
+            "info.status": {"inWorld": False, "serverPresent": False},
+            "info.capabilities": {},
+            "player.getState": MCPFabricBridgeError("client_only"),
+            "world.getTimeAndWeather": MCPFabricBridgeError("no_server"),
+            "events.getRecent": {"events": []},
+        })
+        observations = build_runtime(MCPFabricAdapter(client)).observe("minecraft")
+
+        self.assertEqual(len(observations), 2)
+        self.assertNotIn("entities.query", [method for method, _ in client.calls])
+        self.assertNotIn("world.getBlocks", [method for method, _ in client.calls])
+
+    def test_spatial_scan_config_is_bounded(self):
+        client = FakeRPCClient()
+        with self.assertRaises(ValueError):
+            MCPFabricAdapter(client, block_scan_radius=9)
+        with self.assertRaises(ValueError):
+            MCPFabricAdapter(client, max_entities=1001)
+        with self.assertRaises(ValueError):
+            MCPFabricAdapter(client, entity_radius=129)
+
     def test_remote_and_non_origin_bridge_urls_are_rejected(self):
         for url in (
             "https://127.0.0.1:25599",

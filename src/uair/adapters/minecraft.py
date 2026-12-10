@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 from collections.abc import Iterable
 from typing import Any, Protocol
 from urllib.parse import urlsplit
@@ -117,11 +118,23 @@ class MCPFabricAdapter(EnvironmentAdapter):
         client: RPCClient,
         environment_id: str = "minecraft",
         event_limit: int = 25,
+        entity_radius: int = 24,
+        max_entities: int = 100,
+        block_scan_radius: int = 4,
+        block_scan_vertical: int = 2,
     ) -> None:
         if not 1 <= event_limit <= 100:
             raise ValueError("event_limit must be between 1 and 100.")
+        if not 1 <= entity_radius <= 128 or not 1 <= max_entities <= 1000:
+            raise ValueError("entity_radius/max_entities are outside safe limits.")
+        if not 0 <= block_scan_radius <= 8 or not 0 <= block_scan_vertical <= 4:
+            raise ValueError("block scan radius is outside safe limits.")
         self._client = client
         self._event_limit = event_limit
+        self._entity_radius = entity_radius
+        self._max_entities = max_entities
+        self._block_scan_radius = block_scan_radius
+        self._block_scan_vertical = block_scan_vertical
         self._descriptor = EnvironmentDescriptor(
             environment_id=environment_id,
             name="Minecraft through MCP Fabric",
@@ -142,6 +155,8 @@ class MCPFabricAdapter(EnvironmentAdapter):
                     "info.capabilities",
                     "player.getState",
                     "world.getTimeAndWeather",
+                    "entities.query",
+                    "world.getBlocks",
                     "events.getRecent",
                 ],
             },
@@ -160,6 +175,20 @@ class MCPFabricAdapter(EnvironmentAdapter):
             return None, exc.code
         except Exception as exc:
             return None, type(exc).__name__
+
+    @staticmethod
+    def _player_center(player_state: Any) -> tuple[float, float, float] | None:
+        if not isinstance(player_state, dict):
+            return None
+        values = (player_state.get("x"), player_state.get("y"), player_state.get("z"))
+        if any(
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            for value in values
+        ):
+            return None
+        return float(values[0]), float(values[1]), float(values[2])
 
     def observe(self) -> Iterable[Observation]:
         status = self._client.call("info.status", {})
@@ -191,6 +220,72 @@ class MCPFabricAdapter(EnvironmentAdapter):
             visible_to_user=None,
         )
         results = [state_observation]
+
+        # Query nearby entities and blocks only when a local player position and
+        # a running game server are both available. Coordinates come from the
+        # game's player API; block coordinates are floored like BlockPos.containing.
+        center = self._player_center(player_state)
+        if status.get("serverPresent") is True and center is not None:
+            x, y, z = center
+            dimension = player_state.get("dimension")
+            entity_params: dict[str, Any] = {
+                "center": {"x": x, "y": y, "z": z},
+                "radius": self._entity_radius,
+                "includePlayers": True,
+                "onlyLiving": False,
+                "maxResults": self._max_entities,
+            }
+            block_radius = self._block_scan_radius
+            vertical_radius = self._block_scan_vertical
+            min_x, max_x = math.floor(x) - block_radius, math.floor(x) + block_radius
+            min_y, max_y = math.floor(y) - vertical_radius, math.floor(y) + vertical_radius
+            min_z, max_z = math.floor(z) - block_radius, math.floor(z) + block_radius
+            block_volume = (
+                (max_x - min_x + 1)
+                * (max_y - min_y + 1)
+                * (max_z - min_z + 1)
+            )
+            block_params: dict[str, Any] = {
+                "from": {"x": min_x, "y": min_y, "z": min_z},
+                "to": {"x": max_x, "y": max_y, "z": max_z},
+                "includeAir": False,
+                "includeState": True,
+                "maxBlocks": block_volume,
+            }
+            if isinstance(dimension, str) and dimension:
+                entity_params["dimension"] = dimension
+                block_params["dimension"] = dimension
+
+            nearby_entities, entities_error = self._optional_call(
+                "entities.query", entity_params
+            )
+            nearby_blocks, blocks_error = self._optional_call(
+                "world.getBlocks", block_params
+            )
+            results.append(
+                Observation(
+                    environment_id=self.descriptor.environment_id,
+                    adapter_name=self.descriptor.adapter_name,
+                    kind=ObservationKind.STRUCTURED_STATE,
+                    data={
+                        "center": {"x": x, "y": y, "z": z},
+                        "dimension": dimension,
+                        "nearby_entities": nearby_entities,
+                        "nearby_entities_error": entities_error,
+                        "nearby_blocks": nearby_blocks,
+                        "nearby_blocks_error": blocks_error,
+                        "entity_radius": self._entity_radius,
+                        "block_scan_bounds": {
+                            "from": block_params["from"],
+                            "to": block_params["to"],
+                        },
+                        "world_authored_strings_untrusted": True,
+                        "evidence_source": "minecraft_native_world_and_entity_apis_via_mcpfabric",
+                    },
+                    source_reference="mcpfabric://entities.query+world.getBlocks",
+                    visible_to_user=None,
+                )
+            )
 
         if recent_events is not None:
             results.append(
