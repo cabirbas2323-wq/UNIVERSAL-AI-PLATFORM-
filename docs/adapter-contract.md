@@ -26,6 +26,18 @@ Return ActionExecution(success=False, ...) when the operation did not happen. A 
 
 Inspect the resulting state independently where possible. Return VerificationResult(verified=True, evidence_ids=..., note=...) only when the postcondition is supported by evidence. If the environment does not expose a reliable check, return verified=False.
 
+## Playwright browser adapter
+
+PlaywrightAdapter accepts an existing synchronous Playwright Page; the optional dependency is installed with pip install -e ".[browser]".
+
+- browser.read returns a bounded structured DOM snapshot: URL, title, body text, and metadata for links, buttons, form controls, and ARIA-role elements.
+- The snapshot intentionally omits input values, including passwords and other potentially sensitive field contents.
+- browser.click is not advertised unless allow_interactions=True. It is a WRITE capability and still requires runtime allowlisting and explicit action approval.
+- Clicks require a unique visible selector and an expected URL and/or text postcondition. External links/form targets and _blank targets are refused.
+- The adapter checks the current page origin before reading and after a click. This is an extra guard, not a network sandbox: page scripts can initiate their own requests or redirects. For untrusted content, use a disposable browser context plus network egress restrictions.
+
+The adapter does not yet expose Playwright's accessibility snapshot or browser event stream, and it does not inspect canvas/WebGL rendering. Those are separate evidence adapters/follow-up work.
+
 ## Compatibility and testing
 
 Adapters should publish supported environment versions, optional features, permission requirements, and known limitations in descriptor metadata or dedicated documentation. Each adapter needs contract tests for observation identity/provenance, denied actions, input validation, execution failures, and post-action verification.

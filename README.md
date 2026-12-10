@@ -6,7 +6,7 @@ Universal AI Platform is being built around one core idea: an agent should under
 
 The runtime normalizes structured state, event streams, visual observations, and explicitly marked inferences. It gives adapters one contract, applies deny-by-default capability permissions, and verifies actions against the environment after execution.
 
-> This repository is an early foundation, not a finished universal automation product. Browser, desktop, game, and creative-app adapters are roadmap items; the in-memory adapter is currently the executable reference implementation.
+> This repository is an early foundation, not a finished universal automation product. A working Playwright browser adapter is now included; desktop, game, and creative-app adapters remain roadmap items.
 
 ## Design principles
 
@@ -26,24 +26,66 @@ The runtime normalizes structured state, event streams, visual observations, and
 - Deny-by-default permission policy with mandatory approval for write/destructive capabilities.
 - Action execution with separate post-action verification.
 - In-memory example adapter and standard-library unit tests.
+- **Playwright browser adapter:** DOM-first snapshots, bounded text and interactive-element metadata, same-origin allowlist, read-only default, and approval-gated click actions with explicit postconditions.
 
 ## Quick start
 
 Requires Python 3.11 or newer.
 
-Install the package in editable mode:
+Install the package:
 
-    python -m pip install -e ".[test]"
+    python -m pip install -e ".[test,browser]"
+
+Install the Playwright browser binary (one-time setup):
+
+    python -m playwright install chromium
 
 Run the tests:
 
     python -m unittest discover -s tests -v
 
-Run the reference example:
+Run the in-memory reference example:
 
     python examples/quickstart.py
 
-The example uses an in-memory simulation. It makes no network calls and does not require model credentials.
+The in-memory example makes no network calls and requires no model credentials.
+
+## Browser adapter
+
+The adapter accepts an existing **synchronous Playwright Page**. It does not launch a browser, log in, or take control of a user's browser profile for you.
+
+    from playwright.sync_api import sync_playwright
+    from uair import AdapterRegistry, EnvironmentRuntime, PermissionPolicy
+    from uair.adapters import PlaywrightAdapter
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto("https://example.com")
+
+        adapter = PlaywrightAdapter(
+            page,
+            environment_id="example-browser",
+            allowed_origins=["https://example.com"],
+            allow_interactions=False,
+        )
+        registry = AdapterRegistry()
+        registry.register(adapter)
+        runtime = EnvironmentRuntime(
+            registry=registry,
+            policy=PermissionPolicy(
+                allowed_capabilities=frozenset({"browser.read"})
+            ),
+        )
+
+        snapshot = runtime.observe("example-browser")[0]
+        print(snapshot.data["title"])
+        print(snapshot.data["interactive_elements"])
+        browser.close()
+
+For an explicitly controlled test page, click actions can be enabled using allow_interactions=True, browser.click in the runtime allowlist, and approved=True on the action request. The action must provide an expected_url and/or expected_text so the postcondition can be checked. Only one visible element may match the selector. External link/form targets and new-tab targets are blocked.
+
+The adapter uses the page's DOM; this is not a guarantee that every DOM element is visible to the user, and it does not capture canvas/WebGL/game rendering. A page's script can still initiate navigation or network activity. Use a disposable browser context and enforce network egress restrictions for untrusted pages; the origin check is not a full browser sandbox.
 
 ## Architecture
 
@@ -60,11 +102,11 @@ The example uses an in-memory simulation. It makes no network calls and does not
                 |
       Native state + events + visual fallback
 
-See [docs/architecture.md](docs/architecture.md) and [docs/adapter-contract.md](docs/adapter-contract.md).
+See docs/architecture.md and docs/adapter-contract.md.
 
 ## Planned adapters
 
-- Browser: DOM, accessibility tree, browser events, and Playwright integration.
+- Browser: DOM, accessibility tree, browser events, and Playwright integration. Initial DOM adapter implemented.
 - Desktop: accessibility APIs, window/application state, and visual fallback.
 - Games: supported game/mod/plugin APIs, world state, entity state, events, and visibility information.
 - Creative tools: scene graphs, layers, nodes, objects, and application events.
@@ -77,7 +119,8 @@ An adapter must report only data it is authorized and technically able to access
 - [x] Runtime contracts and evidence model
 - [x] Capability policy and action verification flow
 - [x] In-memory reference adapter and tests
-- [ ] Browser adapter prototype
+- [x] Playwright DOM snapshot adapter and fake-page contract tests
+- [ ] Browser accessibility tree and event-stream integration
 - [ ] Persistent event/state store and streaming transport
 - [ ] Desktop accessibility adapter
 - [ ] Game adapter SDK and first supported integration
@@ -91,8 +134,8 @@ The maintainer's existing repositories contain candidate integration points for 
 
 ## Security
 
-See [SECURITY.md](SECURITY.md). Never commit API keys, session cookies, access tokens, or local authentication files. Do not expose an adapter endpoint to a network without authentication, authorization, and transport protections.
+See SECURITY.md. Never commit API keys, session cookies, access tokens, or local authentication files. Do not expose an adapter endpoint to a network without authentication, authorization, and transport protections.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See LICENSE.
