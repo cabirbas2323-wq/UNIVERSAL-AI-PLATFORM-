@@ -57,7 +57,7 @@ class RuntimeTests(unittest.TestCase):
             def verify(self, action, execution):
                 return VerificationResult(False, note="State could not be checked.")
 
-        runtime = build_runtime(UnverifiableAdapter(), allowed={"entity.create"})
+        runtime = build_runtime(UnverifiableAdapter(), allowed={"entity.create", "state.read"})
         result = runtime.perform(create_action(), approved=True)
         self.assertEqual(result.status, ActionStatus.EXECUTED_UNVERIFIED)
         self.assertIn("could not be checked", result.message)
