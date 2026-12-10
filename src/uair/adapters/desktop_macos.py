@@ -212,8 +212,9 @@ class MacOSAccessibilityDesktopAdapter(EnvironmentAdapter):
             data={
                 "applications": apps,
                 "application_count_returned": len(apps),
-                "applications_truncated": len(apps) < min(
-                    len(self._applications), self._max_applications
+                "applications_truncated": (
+                    len(self._applications) > self._max_applications
+                    or len(apps) < len(self._applications[: self._max_applications])
                 ),
                 "nodes_visited": total_nodes,
                 "errors": errors,

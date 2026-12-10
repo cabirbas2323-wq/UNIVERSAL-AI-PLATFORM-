@@ -24,6 +24,10 @@ test = ["pytest>=8"]
 browser = ["playwright>=1.49"]
 mcp = ["mcp[cli]>=2.0,<3"]
 desktop = ["pywinauto>=0.6.9,<1; platform_system == 'Windows'"]
+macos-desktop = [
+  "pyobjc-framework-ApplicationServices>=10.0; platform_system == 'Darwin'",
+  "pyobjc-framework-Cocoa>=10.0; platform_system == 'Darwin'",
+]
 game = []
 
 [tool.setuptools.packages.find]

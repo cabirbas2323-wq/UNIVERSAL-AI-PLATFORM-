@@ -27,7 +27,7 @@ The runtime normalizes structured state, event streams, visual observations, and
 - Action execution with separate post-action verification.
 - In-memory example adapter and standard-library unit tests.
 - **Playwright browser adapter:** DOM and optional ARIA accessibility-tree snapshots, bounded metadata, lifecycle events, read-only default, and approval-gated clicks.
-- **Windows desktop adapter:** UIA window/control metadata with bounded snapshots and omission of common text/value controls.
+- **Desktop adapters:** Windows UIA, Linux AT-SPI, and macOS AXUIElement read-only providers with bounded trees and omission of text/value contents.
 - **Minecraft adapter:** read-only MCP Fabric bridge client for native game status, player state, nearby entities, a bounded block region, time/weather, and untrusted game events.
 - **Adapter SDK:** manifests and a conformance validator for third-party integrations.
 
@@ -96,7 +96,7 @@ The adapter uses the page's DOM and, with Playwright 1.49 or newer, captures the
 
 ## Desktop adapter
 
-On Windows, install the optional dependency with python -m pip install -e ".[desktop]". The current desktop provider is read-only and uses Windows UI Automation. Linux AT-SPI and macOS Accessibility providers are not implemented yet. See docs/desktop-adapter.md.
+Windows: install python -m pip install -e ".[desktop]". Linux: install python3-pyatspi and at-spi2-core from your distribution. macOS: install python -m pip install -e ".[macos-desktop]" and grant Accessibility permission to the host process. All three providers are read-only. See docs/desktop-adapter.md.
 
 ## Minecraft adapter
 
@@ -152,7 +152,7 @@ An adapter must report only data it is authorized and technically able to access
 - [ ] Browser accessibility tree and richer network/event-stream integration
 - [ ] Persistent event/state store and streaming transport
 - [x] Windows UI Automation read adapter
-- [ ] Linux AT-SPI and macOS Accessibility adapters
+- [x] Linux AT-SPI and macOS Accessibility read adapters (fake-provider CI tests; live OS smoke tests pending)
 - [x] Adapter manifest SDK and contract validator
 - [x] Minecraft MCP Fabric read-only integration
 - [x] Read-only MCP bridge for environment discovery, observation, and events
