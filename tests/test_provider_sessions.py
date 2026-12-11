@@ -19,15 +19,20 @@ class FakeProvider:
         self.requests.append(request)
         return ProviderResult(session_id="native-1", output="started", status="running")
 
-    def send_message(self, session_id, message):
-        self.messages.append((session_id, message))
-        return ProviderResult(session_id=session_id, output="reply", status="running")
+    def send_message(self, session_id, message, context=None):
+        self.messages.append((session_id, message, context))
+        return ProviderResult(
+            session_id=session_id, output="reply", status="running", metadata=context
+        )
 
-    def stop_session(self, session_id):
+    def stop_session(self, session_id, context=None):
         self.stopped = session_id
+        self.stopped_context = context
 
-    def resume_session(self, session_id):
-        return ProviderResult(session_id=session_id, output="resumed", status="running")
+    def resume_session(self, session_id, context=None):
+        return ProviderResult(
+            session_id=session_id, output="resumed", status="running", metadata=context
+        )
 
 
 class ProviderSessionCoordinatorTests(unittest.TestCase):
@@ -106,6 +111,30 @@ class ProviderSessionCoordinatorTests(unittest.TestCase):
         )
         self.assertEqual(resumed.status.value, "running")
         self.assertEqual(response.output, "resumed")
+
+    def test_provider_context_is_persisted_with_owner_identity(self):
+        session, _ = self.coordinator.start_session(
+            actor_user_id="owner",
+            agent_id=self.agent.id,
+            room_id=self.room.id,
+            instruction="Start",
+            working_directory="/srv/workspaces/project",
+        )
+        self.assertEqual(session.provider_metadata["owner_user_id"], "owner")
+        self.assertEqual(
+            session.provider_metadata["working_directory"],
+            "/srv/workspaces/project",
+        )
+        response = self.coordinator.send_message(
+            actor_user_id="member",
+            session_id=session.id,
+            message="Continue",
+        )
+        self.assertEqual(response.output, "reply")
+        self.assertEqual(
+            self.provider.messages[-1][2]["owner_user_id"],
+            "owner",
+        )
 
     def test_shared_initiator_can_control_only_when_explicitly_enabled(self):
         session, _ = self.coordinator.start_session(
