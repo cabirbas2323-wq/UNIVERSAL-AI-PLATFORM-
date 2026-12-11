@@ -50,7 +50,7 @@ class CoordinateSpaceTests(unittest.TestCase):
             offset_x_to_parent=100, offset_y_to_parent=50,
         ))
 
-        result = space.to_root(CoordinateRect("element.local", 0, 0, 200, 80))
+        result = space.to_root_rect(CoordinateRect("element.local", 0, 0, 200, 80))
         self.assertEqual(result, CoordinateRect("screen", 240, 160, 400, 160))
 
     def test_converts_root_point_back_to_child_frame(self):
@@ -131,7 +131,7 @@ class CoordinateSpaceTests(unittest.TestCase):
             offset_x_to_parent=20, offset_y_to_parent=30,
         ))
         self.assertEqual(
-            space.to_root(CoordinateRect("centered", -50, -20, 100, 40)),
+            space.to_root_rect(CoordinateRect("centered", -50, -20, 100, 40)),
             CoordinateRect("screen", 70, 60, 100, 40),
         )
 
