@@ -158,8 +158,15 @@ class CollaborationService:
         SessionStatus.FAILED: {SessionStatus.CREATED},
     }
 
-    def __init__(self, database: str | Path = ":memory:") -> None:
+    def __init__(
+        self,
+        database: str | Path = ":memory:",
+        max_agents_per_workspace: int = 50,
+    ) -> None:
+        if isinstance(max_agents_per_workspace, bool) or max_agents_per_workspace < 1:
+            raise ValueError("max_agents_per_workspace must be a positive integer.")
         self.database = str(database)
+        self.max_agents_per_workspace = max_agents_per_workspace
         self._lock = threading.RLock()
         self._db = sqlite3.connect(
             self.database,
@@ -364,6 +371,13 @@ class CollaborationService:
             actor_role = self._workspace_role(actor_user_id, workspace_id)
             if actor_role not in {WorkspaceRole.OWNER, WorkspaceRole.ADMIN}:
                 raise AccessDenied("Only workspace owners or admins can add members.")
+            workspace = db.execute(
+                "SELECT owner_user_id FROM workspaces WHERE id=?", (workspace_id,)
+            ).fetchone()
+            if user_id == workspace["owner_user_id"]:
+                raise ValueError("The workspace owner's role cannot be changed here.")
+            if role == WorkspaceRole.ADMIN and actor_role != WorkspaceRole.OWNER:
+                raise AccessDenied("Only the workspace owner can grant admin privileges.")
             db.execute(
                 """INSERT INTO workspace_memberships(workspace_id,user_id,role,created_at)
                    VALUES(?,?,?,?)
@@ -492,6 +506,14 @@ class CollaborationService:
             role = self._workspace_role(actor_user_id, workspace_id)
             if role == WorkspaceRole.VIEWER:
                 raise AccessDenied("Viewer role cannot register agents.")
+            current_agent_count = db.execute(
+                "SELECT COUNT(*) AS count FROM agents WHERE workspace_id=?",
+                (workspace_id,),
+            ).fetchone()["count"]
+            if current_agent_count >= self.max_agents_per_workspace:
+                raise ValueError(
+                    f"Workspace agent limit reached ({self.max_agents_per_workspace})."
+                )
             db.execute(
                 """INSERT INTO agents
                    (id,workspace_id,owner_user_id,name,provider_id,visibility,shared_execution,created_at)
