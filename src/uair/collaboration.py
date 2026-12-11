@@ -113,6 +113,7 @@ class AgentSession:
     provider_session_id: str | None
     created_at: str
     updated_at: str
+    provider_metadata: dict[str, object] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -268,7 +269,8 @@ class CollaborationService:
             status TEXT NOT NULL CHECK(status IN ('created','running','stopped','failed')),
             provider_session_id TEXT,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            provider_metadata TEXT NOT NULL DEFAULT '{}'
         );
         CREATE TABLE IF NOT EXISTS tasks (
             id TEXT PRIMARY KEY,
@@ -290,6 +292,14 @@ class CollaborationService:
         """
         with self._lock:
             self._db.executescript(schema)
+            session_columns = {
+                row["name"]
+                for row in self._db.execute("PRAGMA table_info(agent_sessions)")
+            }
+            if "provider_metadata" not in session_columns:
+                self._db.execute(
+                    "ALTER TABLE agent_sessions ADD COLUMN provider_metadata TEXT NOT NULL DEFAULT '{}'"
+                )
 
     def _workspace_role(self, user_id: str, workspace_id: str) -> WorkspaceRole:
         row = self._db.execute(
@@ -722,6 +732,7 @@ class CollaborationService:
         session_id: str,
         status: SessionStatus,
         provider_session_id: str | None = None,
+        provider_metadata: dict[str, object] | None = None,
     ) -> AgentSession:
         status = SessionStatus(status)
         with self._transaction() as db:
@@ -739,10 +750,30 @@ class CollaborationService:
                 raise ValueError(f"Invalid session transition: {current.value} -> {status.value}")
             if provider_session_id is not None:
                 provider_session_id = _required_text(provider_session_id, "provider_session_id")
+            if provider_metadata is not None:
+                if not isinstance(provider_metadata, dict):
+                    raise ValueError("provider_metadata must be an object.")
+                try:
+                    encoded_metadata = json.dumps(
+                        provider_metadata, ensure_ascii=False, separators=(",", ":")
+                    )
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("provider_metadata must contain JSON-compatible values.") from exc
+                if len(encoded_metadata) > 8_192:
+                    raise ValueError("provider_metadata exceeds the 8 KiB limit.")
+            else:
+                encoded_metadata = row["provider_metadata"] or "{}"
             db.execute(
-                """UPDATE agent_sessions SET status=?,provider_session_id=?,updated_at=?
+                """UPDATE agent_sessions
+                   SET status=?,provider_session_id=?,provider_metadata=?,updated_at=?
                    WHERE id=?""",
-                (status.value, provider_session_id or row["provider_session_id"], _now(), session_id),
+                (
+                    status.value,
+                    provider_session_id or row["provider_session_id"],
+                    encoded_metadata,
+                    _now(),
+                    session_id,
+                ),
             )
             updated = db.execute(
                 "SELECT * FROM agent_sessions WHERE id=?", (session_id,)
@@ -761,6 +792,7 @@ class CollaborationService:
             provider_session_id=row["provider_session_id"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            provider_metadata=json.loads(row["provider_metadata"] or "{}"),
         )
 
     def create_task(
