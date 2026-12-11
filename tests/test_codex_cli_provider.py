@@ -148,6 +148,31 @@ class CodexCliProviderTests(unittest.TestCase):
                 runner=self.runner,
             )
 
+    def test_multi_account_provider_requires_separate_codex_homes(self):
+        second_root = Path(self.temp.name) / "second-workspace"
+        second_root.mkdir()
+        (second_root / ".git").mkdir()
+        with self.assertRaises(ValueError):
+            CodexCliProvider(
+                workspace_roots={
+                    "owner-1": [self.root],
+                    "owner-2": [second_root],
+                },
+                runner=self.runner,
+            )
+
+    def test_owner_specific_codex_home_is_passed_to_the_child_process(self):
+        codex_home = Path(self.temp.name) / "owner-codex-home"
+        codex_home.mkdir()
+        isolated = CodexCliProvider(
+            workspace_roots={"owner-1": [self.root]},
+            codex_home_by_owner={"owner-1": codex_home},
+            runner=self.runner,
+        )
+        isolated.start_session(self.request)
+        _, kwargs = self.runner.calls[-1]
+        self.assertEqual(kwargs["env"]["CODEX_HOME"], str(codex_home.resolve()))
+
     def test_rejects_follow_up_when_session_context_is_missing(self):
         with self.assertRaises(ValueError):
             self.provider.send_message(THREAD_ID, "Continue", None)
