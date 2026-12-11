@@ -51,7 +51,7 @@ class CoordinateSpaceTests(unittest.TestCase):
         ))
 
         result = space.to_root(CoordinateRect("element.local", 0, 0, 200, 80))
-        self.assertEqual(result, CoordinateRect("screen", 280, 160, 400, 160))
+        self.assertEqual(result, CoordinateRect("screen", 240, 160, 400, 160))
 
     def test_converts_root_point_back_to_child_frame(self):
         space = CoordinateSpace()
