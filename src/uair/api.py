@@ -74,6 +74,7 @@ class PluginAttach(_InputModel):
 
 class SessionStart(_InputModel):
     instruction: str = Field(min_length=1, max_length=50_000)
+    working_directory: str | None = Field(default=None, max_length=2_048)
     metadata: dict[str, Any] | None = None
 
 
@@ -85,7 +86,11 @@ def _serialize(value: Any) -> Any:
     if isinstance(value, Enum):
         return value.value
     if is_dataclass(value):
-        return {field.name: _serialize(getattr(value, field.name)) for field in fields(value)}
+        return {
+            field.name: _serialize(getattr(value, field.name))
+            for field in fields(value)
+            if field.name != "provider_metadata"
+        }
     if isinstance(value, dict):
         return {str(key): _serialize(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):
@@ -312,6 +317,7 @@ def create_api_app(
             agent_id=agent_id,
             room_id=room_id,
             instruction=payload.instruction,
+            working_directory=payload.working_directory,
             metadata=payload.metadata,
         )
         return {
