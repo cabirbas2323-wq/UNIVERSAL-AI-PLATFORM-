@@ -40,6 +40,7 @@ from uair.plugins import PluginCatalog, PluginManifest
 from uair.policy import PermissionDecision, PermissionPolicy
 from uair.providers import (
     AgentProvider,
+    CodexCliProvider,
     ProviderRegistry,
     ProviderResult,
     ProviderSessionCoordinator,
@@ -71,6 +72,7 @@ __all__ = [
     "AgentVisibility",
     "Capability",
     "CapabilityRisk",
+    "CodexCliProvider",
     "CollaborationService",
     "CoordinateFrame",
     "CoordinateOrigin",
