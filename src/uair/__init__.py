@@ -42,6 +42,7 @@ from uair.providers import (
     AgentProvider,
     ProviderRegistry,
     ProviderResult,
+    ProviderSessionCoordinator,
     ProviderStartRequest,
 )
 from uair.registry import AdapterRegistry
@@ -75,6 +76,7 @@ __all__ = [
     "PluginManifest",
     "ProviderRegistry",
     "ProviderResult",
+    "ProviderSessionCoordinator",
     "ProviderStartRequest",
     "RegisteredAgent",
     "ResourceNotFound",
