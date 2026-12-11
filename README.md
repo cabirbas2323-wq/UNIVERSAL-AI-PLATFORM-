@@ -32,7 +32,8 @@ The runtime normalizes structured state, event streams, visual observations, and
 - **Adapter SDK:** manifests and a conformance validator for third-party integrations.
 - **Collaboration core:** persistent SQLite workspaces, workspace memberships, public/private rooms, room roles, personal/shared agent records, session metadata, and task lifecycle management.
 - **Plugin catalog:** strict manifest validation, room-type recommendations, and manager-approved plugin metadata attached to rooms. Plugin code is never auto-imported or executed.
-- **Provider contract:** a provider-neutral session lifecycle interface and explicit registry for Codex, Claude, Gemini, and other adapters. No vendor credentials are stored by the collaboration core.
+- **Provider contract:** a provider-neutral session lifecycle interface, explicit registry, and session coordinator for Codex, Claude, Gemini, and other adapters. No vendor credentials are stored by the collaboration core; concrete vendor adapters are not shipped yet.
+- **HTTP API:** optional FastAPI endpoints for authenticated workspace, room, agent-record, task, plugin-manifest, and registered-provider session operations. The host must inject a real authentication resolver.
 
 ## Quick start
 
@@ -55,6 +56,12 @@ Run the in-memory reference example:
     python examples/quickstart.py
 
 The in-memory example makes no network calls and requires no model credentials.
+
+Install the optional HTTP API and ASGI server with:
+
+    python -m pip install -e ".[api]"
+
+The API requires a trusted identity resolver from your host application's authentication system. See [docs/http-api.md](docs/http-api.md) before exposing it to a network. It intentionally has no insecure default login or user-ID header authentication.
 
 The collaboration service uses SQLite from the Python standard library:
 ```python
@@ -211,7 +218,8 @@ See [docs/collaboration-core.md](docs/collaboration-core.md) for setup, usage, a
 - [x] Validated plugin manifest catalog and room-type recommendations
 - [x] Manager-approved plugin metadata attachment to rooms
 - [ ] Live Codex / Claude / Gemini provider adapters and authenticated account consent flow
-- [ ] REST/WebSocket API and human-facing company/room dashboard
+- [x] Authenticated REST API foundation (host-provided identity resolver required)
+- [ ] WebSocket/SSE event stream and human-facing company/room dashboard
 - [ ] Plugin discovery from connected tool servers, process isolation, signing, and revocation
 - [ ] Observability, tracing, and conformance test suite
 
