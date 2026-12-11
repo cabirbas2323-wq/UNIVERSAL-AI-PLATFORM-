@@ -129,6 +129,42 @@ class PlaywrightDOMEventMonitorTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "not started"):
             await monitor.collect_events()
 
+    async def test_untrusted_extra_dom_fields_are_removed_from_event_payload(self):
+        page = EventCapablePage()
+        monitor = PlaywrightDOMEventMonitor(page, environment_id="browser-1")
+        await monitor.start()
+        page.queue = [raw_event(1, "dom.node.added", {
+            "target": {
+                "tag": "button", "role": "button",
+                "label": "PRIVATE LABEL", "text": "PRIVATE TEXT",
+                "href": "https://secret.example/path?token=hidden"
+            },
+            "added_count": 1,
+            "added": [{"tag": "input", "role": "textbox", "value": "secret-value"}],
+            "form_value": "secret-form-value"
+        })]
+        events = await monitor.collect_events()
+        rendered = repr(events)
+        for secret in ("PRIVATE LABEL", "PRIVATE TEXT", "secret.example", "hidden", "secret-value", "secret-form-value"):
+            self.assertNotIn(secret, rendered)
+
+    async def test_fractional_scroll_coordinates_are_preserved(self):
+        page = EventCapablePage()
+        monitor = PlaywrightDOMEventMonitor(page, environment_id="browser-1")
+        await monitor.start()
+        page.queue = [raw_event(1, "page.scrolled", {"x": 0.5, "y": 12.25})]
+        events = await monitor.collect_events()
+        self.assertEqual(events[0].payload["x"], 0.5)
+        self.assertEqual(events[0].payload["y"], 12.25)
+
+    async def test_invalid_visibility_payload_raises_value_error(self):
+        page = EventCapablePage()
+        monitor = PlaywrightDOMEventMonitor(page, environment_id="browser-1")
+        await monitor.start()
+        page.queue = [raw_event(1, "page.visibility.changed", {"state": []})]
+        with self.assertRaisesRegex(ValueError, "visibility state"):
+            await monitor.collect_events()
+
 
 class PlaywrightEventObservationIntegrationTests(unittest.IsolatedAsyncioTestCase):
     async def test_browser_observation_includes_incremental_events_when_monitor_is_attached(self):

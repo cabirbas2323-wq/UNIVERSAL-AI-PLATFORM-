@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-from uap_environment.models import EnvironmentEvent, EvidenceSource
+from uap_environment.models import EnvironmentEvent
 
 
 class EnvironmentEventSchemaTests(unittest.TestCase):
@@ -13,7 +13,7 @@ class EnvironmentEventSchemaTests(unittest.TestCase):
             payload={"target": {"tag": "button"}},
         )
         self.assertEqual(event.schema_version, 1)
-        self.assertEqual(event.sequence, None)
+        self.assertIsNone(event.sequence)
 
     def test_event_keeps_monotonic_sequence_when_provided(self):
         event = EnvironmentEvent(
@@ -32,6 +32,15 @@ class EnvironmentEventSchemaTests(unittest.TestCase):
                 event_type="dom.node.added",
                 occurred_at=datetime.now(timezone.utc),
                 schema_version=2,
+            )
+
+    def test_event_rejects_non_integer_schema_version(self):
+        with self.assertRaisesRegex(ValueError, "schema_version"):
+            EnvironmentEvent(
+                event_id="browser:doc-a:1",
+                event_type="dom.node.added",
+                occurred_at=datetime.now(timezone.utc),
+                schema_version=1.0,
             )
 
     def test_event_rejects_negative_sequence(self):
