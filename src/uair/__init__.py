@@ -48,6 +48,13 @@ from uair.providers import (
 from uair.registry import AdapterRegistry
 from uair.runtime import EnvironmentRuntime
 from uair.security import AccessDenied, ResourceNotFound
+from uair.spatial import (
+    CoordinateFrame,
+    CoordinateOrigin,
+    CoordinatePoint,
+    CoordinateRect,
+    CoordinateSpace,
+)
 
 __all__ = [
     "AccessDenied",
@@ -65,6 +72,11 @@ __all__ = [
     "Capability",
     "CapabilityRisk",
     "CollaborationService",
+    "CoordinateFrame",
+    "CoordinateOrigin",
+    "CoordinatePoint",
+    "CoordinateRect",
+    "CoordinateSpace",
     "EnvironmentDescriptor",
     "EnvironmentRuntime",
     "MemoryAdapter",
