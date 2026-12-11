@@ -1,0 +1,42 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "universal-ai-environment-runtime"
+version = "0.4.0"
+description = "A source-aware, permissioned runtime for AI agents interacting with digital environments."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Universal AI Platform contributors" }]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8", "httpx>=0.27,<1"]
+api = ["fastapi>=0.115,<1", "uvicorn[standard]>=0.30,<1"]
+browser = ["playwright>=1.49"]
+mcp = ["mcp[cli]>=2.0,<3"]
+desktop = ["pywinauto>=0.6.9,<1; platform_system == 'Windows'"]
+macos-desktop = [
+  "pyobjc-framework-ApplicationServices>=10.0; platform_system == 'Darwin'",
+  "pyobjc-framework-Cocoa>=10.0; platform_system == 'Darwin'",
+]
+game = []
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.setuptools.package-data]
+uair = ["dashboard.html"]

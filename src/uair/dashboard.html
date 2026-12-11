@@ -1,0 +1,336 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Universal AI Platform</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1020;--panel:#121a2d;--panel2:#18233a;--line:#293752;--text:#e7edf8;--muted:#9aa9c1;--accent:#86a9ff;--good:#6ed6a2;--bad:#ff8c8c}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#152440 0,#0b1020 55%);color:var(--text);font:14px/1.5 Inter,ui-sans-serif,system-ui,sans-serif}
+header{padding:24px clamp(18px,4vw,56px);border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:16px}
+h1{font-size:22px;margin:0;letter-spacing:-.03em}h2{font-size:16px;margin:0 0 14px}h3{font-size:13px;margin:0 0 10px;color:#c9d6eb}
+.sub{color:var(--muted);margin-top:4px}.tag{border:1px solid var(--line);border-radius:99px;padding:5px 10px;color:var(--muted);font-size:12px}
+main{max-width:1400px;margin:auto;padding:24px clamp(16px,4vw,56px) 60px}
+.notice{background:#14243b;border:1px solid #2c456b;padding:12px 14px;border-radius:12px;color:#c8d8f3;margin-bottom:20px}
+.layout{display:grid;grid-template-columns:260px minmax(0,1fr);gap:18px}
+.panel{background:rgba(18,26,45,.92);border:1px solid var(--line);border-radius:16px;padding:18px;min-width:0}
+.stack{display:grid;gap:14px}.field{display:grid;gap:6px;margin-bottom:10px}label{font-size:12px;color:var(--muted)}
+input,select,textarea{width:100%;background:#0c1425;border:1px solid var(--line);border-radius:9px;color:var(--text);padding:10px 11px;font:inherit;min-width:0}
+textarea{min-height:88px;resize:vertical}button{border:1px solid #5676bd;background:#274477;color:white;border-radius:9px;padding:9px 13px;font:inherit;cursor:pointer}
+button.secondary{background:#17243a;border-color:var(--line);color:#d6e2f5}button:disabled{opacity:.5;cursor:not-allowed}
+.row{display:flex;gap:8px;align-items:center}.row>*{flex:1}.row button{flex:0 0 auto}
+.item{border:1px solid var(--line);background:#10192a;border-radius:10px;padding:10px 12px;margin:7px 0;cursor:pointer}
+.item.active{border-color:var(--accent);background:#172743}.item small{display:block;color:var(--muted);margin-top:3px}
+.kv{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:12px}
+.columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.output{white-space:pre-wrap;overflow-wrap:anywhere;background:#0b1322;border:1px solid var(--line);padding:12px;border-radius:10px;max-height:260px;overflow:auto}
+.events{max-height:220px;overflow:auto}.event{padding:8px 0;border-bottom:1px solid var(--line);font-size:12px}.event b{color:#bfd1ff}
+#status{color:var(--muted);font-size:12px}.ok{color:var(--good)!important}.error{color:var(--bad)!important}
+@media(max-width:850px){.layout{grid-template-columns:1fr}.columns{grid-template-columns:1fr}header{align-items:flex-start;flex-direction:column}}
+</style>
+</head>
+<body>
+<header><div><h1>Universal AI Platform</h1><div class="sub">Rooms, agents, tasks and connected environments</div></div><span class="tag">Control plane preview</span></header>
+<main>
+<div class="notice"><b>Authentication is provided by the host application.</b> This dashboard does not create accounts or store passwords. It uses your existing authenticated browser session. Provider credentials remain in the local provider profile.</div>
+<div id="status">Connecting to the API…</div>
+<div class="layout">
+<aside class="stack">
+<section class="panel">
+<h2>Workspace</h2>
+<div class="field"><label for="workspaceSelect">Your workspaces</label><select id="workspaceSelect"></select></div>
+<form id="workspaceForm"><div class="field"><label for="workspaceName">New workspace name</label><input id="workspaceName" required maxlength="120" placeholder="My workspace"></div><button type="submit">Create workspace</button></form>
+</section>
+<section class="panel">
+<h2>Rooms</h2>
+<div id="roomList"></div>
+<form id="roomForm"><div class="field"><label for="roomName">Room name</label><input id="roomName" required maxlength="120" placeholder="Research"></div><div class="field"><label for="roomKind">Room type</label><select id="roomKind"><option value="general">General</option><option value="software">Software</option><option value="research">Research</option><option value="creative">Creative</option><option value="browser">Browser</option><option value="game">Game</option></select></div><div class="field"><label for="roomVisibility">Visibility</label><select id="roomVisibility"><option value="private">Private</option><option value="workspace">Workspace</option></select></div><button type="submit">Create room</button></form>
+</section>
+</aside>
+<div class="stack">
+<section class="panel">
+<div class="row"><div><h2 id="roomTitle">Select a room</h2><div class="sub" id="roomMeta">Room activity and resources appear here.</div></div><span class="tag" id="roomBadge">No room selected</span></div>
+</section>
+<div class="columns">
+<section class="panel">
+<h2>Agents</h2>
+<div id="agentList"></div>
+<form id="agentForm">
+<div class="field"><label for="agentName">Agent name</label><input id="agentName" required maxlength="120" placeholder="Project assistant"></div>
+<div class="field"><label for="providerId">Provider ID</label><select id="providerId"><option value="">Loading registered providers…</option></select></div>
+<div class="field"><label for="agentVisibility">Agent visibility</label><select id="agentVisibility"><option value="personal">Personal</option><option value="shared">Shared</option></select></div>
+<div class="field"><label for="sharedExecution">Allow other room members to execute this shared agent</label><select id="sharedExecution"><option value="false">No</option><option value="true">Yes, explicit consent</option></select></div>
+<button type="submit">Register and attach</button>
+</form>
+</section>
+<section class="panel">
+<h2>Tasks</h2>
+<div id="taskList"></div>
+<form id="taskForm">
+<div class="field"><label for="taskTitle">Task title</label><input id="taskTitle" required maxlength="240" placeholder="Review project structure"></div>
+<div class="field"><label for="taskAgent">Assign agent (optional)</label><select id="taskAgent"><option value="">Unassigned</option></select></div>
+<button type="submit">Create task</button>
+</form>
+</section>
+</div>
+<section class="panel">
+<h2>Start a provider session</h2>
+<div class="columns">
+<div>
+<div class="field"><label for="sessionAgent">Agent</label><select id="sessionAgent"></select></div>
+<div class="field"><label for="workingDirectory">Git project directory (inside the owner's allowlist)</label><input id="workingDirectory" placeholder="/path/to/your/project"></div>
+<div class="field"><label for="instruction">Instruction</label><textarea id="instruction" placeholder="Inspect this project and explain its structure."></textarea></div>
+<button id="startSession" type="button">Start session</button>
+</div>
+<div>
+<div class="field"><label for="sessionId">Session ID</label><input id="sessionId" placeholder="Returned session ID"></div>
+<div class="field"><label for="message">Follow-up message</label><textarea id="message" placeholder="Ask the agent to continue…"></textarea></div>
+<div class="row"><button id="sendMessage" type="button" class="secondary">Send</button><button id="stopSession" type="button" class="secondary">Stop</button><button id="resumeSession" type="button" class="secondary">Resume</button></div>
+</div>
+</div>
+<h3 style="margin-top:16px">Provider output</h3><div id="providerOutput" class="output">No provider session started.</div>
+</section>
+<section class="panel">
+<div class="row"><div><h2>Live room events</h2><div class="sub">Task and agent-session changes for the selected room.</div></div><span class="tag" id="eventStatus">Disconnected</span></div>
+<div id="eventList" class="events"></div>
+</section>
+</div>
+</div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let workspaceId = "";
+let roomId = "";
+let agents = [];
+let eventSource = null;
+
+async function api(path, options) {
+  const config = Object.assign({credentials:"same-origin",headers:{"Content-Type":"application/json"}}, options || {});
+  const response = await fetch(path, config);
+  const body = await response.text();
+  let data = null;
+  try { data = body ? JSON.parse(body) : null; } catch (_) { data = body; }
+  if (!response.ok) throw new Error((data && data.detail) || ("HTTP " + response.status));
+  return data;
+}
+function status(message, isError) {
+  $("status").textContent = message;
+  $("status").className = isError ? "error" : "ok";
+}
+function selectedRoom() {
+  return roomId && workspaceId;
+}
+function addEvent(type, data) {
+  const node = document.createElement("div");
+  node.className = "event";
+  const title = document.createElement("b");
+  title.textContent = type;
+  const detail = document.createElement("div");
+  detail.textContent = JSON.stringify(data);
+  node.append(title, detail);
+  $("eventList").prepend(node);
+  while ($("eventList").children.length > 50) $("eventList").lastChild.remove();
+}
+function stopEvents() {
+  if (eventSource) eventSource.close();
+  eventSource = null;
+  $("eventStatus").textContent = "Disconnected";
+}
+function connectEvents() {
+  stopEvents();
+  if (!roomId) return;
+  eventSource = new EventSource("/v1/rooms/" + encodeURIComponent(roomId) + "/events");
+  eventSource.onopen = () => $("eventStatus").textContent = "Connected";
+  eventSource.onerror = () => $("eventStatus").textContent = "Reconnecting";
+  ["room.created","task.created","task.updated","agent.session.updated"].forEach((name) => {
+    eventSource.addEventListener(name, (event) => {
+      try { addEvent(name, JSON.parse(event.data)); } catch (_) { addEvent(name, {message:"Invalid event payload"}); }
+      if (name.startsWith("task.")) loadTasks().catch((error) => status(error.message, true));
+    });
+  });
+}
+async function loadProviders() {
+  const result = await api("/v1/providers");
+  const select = $("providerId");
+  select.replaceChildren();
+  if (!result.providers.length) {
+    select.add(new Option("No provider adapter registered",""));
+    return;
+  }
+  result.providers.forEach((provider) => select.add(new Option(provider, provider)));
+}
+async function loadWorkspaces() {
+  const items = await api("/v1/workspaces");
+  $("workspaceSelect").replaceChildren();
+  items.forEach((item) => {
+    const option = document.createElement("option");
+    option.value = item.id;
+    option.textContent = item.name;
+    $("workspaceSelect").append(option);
+  });
+  if (!items.length) {
+    workspaceId = "";
+    roomId = "";
+    $("roomList").textContent = "Create a workspace to get started.";
+    return;
+  }
+  workspaceId = items[0].id;
+  $("workspaceSelect").value = workspaceId;
+  await loadRooms();
+}
+async function loadRooms() {
+  const rooms = await api("/v1/workspaces/" + encodeURIComponent(workspaceId) + "/rooms");
+  $("roomList").replaceChildren();
+  rooms.forEach((room) => {
+    const item = document.createElement("div");
+    item.className = "item" + (room.id === roomId ? " active" : "");
+    const title = document.createElement("b");
+    title.textContent = room.name;
+    const small = document.createElement("small");
+    small.textContent = room.kind + " · " + room.visibility;
+    item.append(title, small);
+    item.onclick = () => selectRoom(room.id);
+    $("roomList").append(item);
+  });
+  if (!rooms.some((room) => room.id === roomId)) {
+    roomId = rooms.length ? rooms[0].id : "";
+  }
+  if (roomId) await selectRoom(roomId);
+  else {
+    stopEvents();
+    $("roomTitle").textContent = "No room selected";
+    $("roomMeta").textContent = "Create a room to start adding agents and tasks.";
+    $("agentList").textContent = "";
+    $("taskList").textContent = "";
+  }
+}
+async function selectRoom(id) {
+  roomId = id;
+  const room = await api("/v1/rooms/" + encodeURIComponent(id));
+  $("roomTitle").textContent = room.name;
+  $("roomMeta").textContent = room.kind + " · " + room.visibility;
+  $("roomBadge").textContent = "Room active";
+  await Promise.all([loadAgents(), loadTasks()]);
+  connectEvents();
+  await loadRoomsHighlight();
+}
+async function loadRoomsHighlight() {
+  Array.from($("roomList").children).forEach((node) => {
+    node.classList.toggle("active", node.textContent.startsWith($("roomTitle").textContent));
+  });
+}
+async function loadAgents() {
+  agents = await api("/v1/rooms/" + encodeURIComponent(roomId) + "/agents");
+  $("agentList").replaceChildren();
+  $("taskAgent").replaceChildren(new Option("Unassigned",""));
+  $("sessionAgent").replaceChildren();
+  agents.forEach((agent) => {
+    const item = document.createElement("div");
+    item.className = "item";
+    const title = document.createElement("b");
+    title.textContent = agent.name;
+    const small = document.createElement("small");
+    small.textContent = agent.provider_id + " · " + agent.visibility;
+    item.append(title, small);
+    $("agentList").append(item);
+    $("taskAgent").add(new Option(agent.name, agent.id));
+    $("sessionAgent").add(new Option(agent.name + " (" + agent.provider_id + ")", agent.id));
+  });
+}
+async function loadTasks() {
+  const tasks = await api("/v1/rooms/" + encodeURIComponent(roomId) + "/tasks");
+  $("taskList").replaceChildren();
+  tasks.forEach((task) => {
+    const item = document.createElement("div");
+    item.className = "item";
+    const title = document.createElement("b");
+    title.textContent = task.title;
+    const small = document.createElement("small");
+    small.textContent = task.status + (task.assigned_agent_id ? " · assigned" : "");
+    item.append(title, small);
+    $("taskList").append(item);
+  });
+}
+$("workspaceSelect").addEventListener("change", async () => {
+  workspaceId = $("workspaceSelect").value;
+  roomId = "";
+  try { await loadRooms(); status("Workspace loaded."); } catch (error) { status(error.message,true); }
+});
+$("workspaceForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const workspace = await api("/v1/workspaces", {method:"POST",body:JSON.stringify({name:$("workspaceName").value})});
+    $("workspaceName").value = "";
+    await loadWorkspaces();
+    $("workspaceSelect").value = workspace.id;
+    workspaceId = workspace.id;
+    await loadRooms();
+    status("Workspace created.");
+  } catch (error) { status(error.message,true); }
+});
+$("roomForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!workspaceId) return status("Create or select a workspace first.",true);
+  try {
+    const room = await api("/v1/workspaces/" + encodeURIComponent(workspaceId) + "/rooms", {method:"POST",body:JSON.stringify({name:$("roomName").value,kind:$("roomKind").value,visibility:$("roomVisibility").value})});
+    $("roomName").value = "";
+    roomId = room.id;
+    await loadRooms();
+    status("Room created.");
+  } catch (error) { status(error.message,true); }
+});
+$("agentForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!selectedRoom()) return status("Select a room first.",true);
+  const visibility = $("agentVisibility").value;
+  const provider = $("providerId").value;
+  if (!provider) return status("No provider adapter is registered in the host application.",true);
+  try {
+    const agent = await api("/v1/workspaces/" + encodeURIComponent(workspaceId) + "/agents", {method:"POST",body:JSON.stringify({name:$("agentName").value,provider_id:provider,visibility:visibility,shared_execution:visibility === "shared" && $("sharedExecution").value === "true"})});
+    await api("/v1/rooms/" + encodeURIComponent(roomId) + "/agents/" + encodeURIComponent(agent.id), {method:"POST"});
+    $("agentName").value = "";
+    await loadAgents();
+    status("Agent registered and attached to the room.");
+  } catch (error) { status(error.message,true); }
+});
+$("taskForm").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (!selectedRoom()) return status("Select a room first.",true);
+  try {
+    await api("/v1/rooms/" + encodeURIComponent(roomId) + "/tasks", {method:"POST",body:JSON.stringify({title:$("taskTitle").value,assigned_agent_id:$("taskAgent").value || null})});
+    $("taskTitle").value = "";
+    await loadTasks();
+    status("Task created.");
+  } catch (error) { status(error.message,true); }
+});
+$("startSession").addEventListener("click", async () => {
+  if (!roomId || !$("sessionAgent").value) return status("Select a room and agent first.",true);
+  try {
+    const result = await api("/v1/rooms/" + encodeURIComponent(roomId) + "/agents/" + encodeURIComponent($("sessionAgent").value) + "/sessions", {method:"POST",body:JSON.stringify({instruction:$("instruction").value,working_directory:$("workingDirectory").value || null})});
+    $("sessionId").value = result.session.provider_session_id || "";
+    $("providerOutput").textContent = result.provider_result.output || "Session started. The provider returned no final text.";
+    status("Provider session started.");
+  } catch (error) { status(error.message,true); }
+});
+$("sendMessage").addEventListener("click", async () => {
+  try {
+    const result = await api("/v1/sessions/" + encodeURIComponent($("sessionId").value) + "/messages", {method:"POST",body:JSON.stringify({message:$("message").value})});
+    $("providerOutput").textContent = result.output || "";
+    $("message").value = "";
+  } catch (error) { status(error.message,true); }
+});
+$("stopSession").addEventListener("click", async () => {
+  try { await api("/v1/sessions/" + encodeURIComponent($("sessionId").value) + "/stop", {method:"POST"}); status("Session marked stopped."); }
+  catch (error) { status(error.message,true); }
+});
+$("resumeSession").addEventListener("click", async () => {
+  try {
+    const result = await api("/v1/sessions/" + encodeURIComponent($("sessionId").value) + "/resume", {method:"POST"});
+    $("providerOutput").textContent = result.provider_result.output || "";
+    status("Session resumed.");
+  } catch (error) { status(error.message,true); }
+});
+loadWorkspaces().then(loadProviders).then(() => status("Connected. Select a room to begin.")).catch((error) => status("API unavailable or not authenticated: " + error.message,true));
+</script>
+</body>
+</html>

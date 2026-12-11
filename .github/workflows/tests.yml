@@ -1,0 +1,29 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Keep one current matrix per branch. Each push also triggers the PR event;
+# sharing the group prevents stale queued matrices from piling up.
+concurrency:
+  group: tests-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install package
+        run: python -m pip install -e ".[api,test,mcp,desktop,macos-desktop]"
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
