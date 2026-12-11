@@ -173,6 +173,7 @@ _INSTALL_SCRIPT = r"""
 
   if (!attach()) {
     document.addEventListener("DOMContentLoaded", attach, {once: true});
+    state.listeners.push([document, "DOMContentLoaded", attach]);
   }
   window[key] = state;
   return {document_id: state.document_id, installed: true};
