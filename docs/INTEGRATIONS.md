@@ -22,6 +22,14 @@
 5. **Protect browser and desktop data.** Browser profiles, cookies, personal tabs, credentials, and page content must remain scoped to the authorized user/session. Never forward all observed page data to every agent by default.
 6. **Recheck upstream health before adoption.** Before each integration, inspect the exact fork/source commit, maintenance activity, dependency tree, security advisories, license notices, compatibility, and tests.
 
+## Implemented first browser adapter
+
+A first-party, read-only adapter now lives at packages/adapters/playwright. It accepts an already-authorized Playwright asynchronous Page and emits the shared observation contract. It is deliberately separate from the core package and does not install a browser, create a profile, or select a user's tabs.
+
+The adapter's defaults avoid page-title and arbitrary visible-text capture. It does not collect form values, passwords, cookies, storage, or full URLs. Viewport rectangles are expressed in CSS pixels and are not converted to physical screen coordinates without window geometry.
+
+This is a narrow first implementation, not a full replacement for Playwright MCP. It does not yet subscribe to incremental DOM events, capture screenshots, expose a full accessibility tree, or execute browser actions.
+
 ## What is not integrated yet
 
 No candidate above is currently a runtime dependency. This milestone intentionally adds only the shared contracts and tests. The next practical integration should be a read-only browser adapter with local fixtures, followed by permission-checked actions once the authorization layer exists.

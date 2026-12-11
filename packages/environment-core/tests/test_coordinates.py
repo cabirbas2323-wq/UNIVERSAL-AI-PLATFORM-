@@ -95,6 +95,17 @@ class CoordinateFrameTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "screen offset is unknown"):
             frame.to_screen_point(Point2D(100, 50))
 
+    def test_screen_offsets_must_be_both_known_or_both_unknown(self):
+        with self.assertRaisesRegex(ValueError, "both be known"):
+            CoordinateFrame(
+                "invalid-offset",
+                CoordinateSpace.VIEWPORT,
+                width=800,
+                height=600,
+                screen_offset_x=100,
+                screen_offset_y=None,
+            )
+
     def test_dimensions_must_be_positive(self):
         with self.assertRaises(ValueError):
             CoordinateFrame("bad", CoordinateSpace.SCREEN, width=0, height=10)

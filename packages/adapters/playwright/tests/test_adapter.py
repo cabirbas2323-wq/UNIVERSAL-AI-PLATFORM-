@@ -1,5 +1,4 @@
 import unittest
-from datetime import timezone
 
 from uap_environment import ObservationRequest
 from uap_environment.coordinates import CoordinateSpace
@@ -78,7 +77,7 @@ class PlaywrightBrowserAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("page_title", observation.metadata)
         self.assertEqual(observation.metadata["page_origin"], "https://example.test")
 
-    async def test_sensitive_query_parameters_are_not_forwarded(self):
+    async def test_sensitive_query_parameters_and_paths_are_not_forwarded(self):
         adapter = PlaywrightBrowserAdapter(FakePage(), environment_id="browser-1")
         observation = await adapter.observe(
             ObservationRequest(environment_id="browser-1", requested_by="user-1")
@@ -106,22 +105,32 @@ class PlaywrightBrowserAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_password_fields_are_never_collected(self):
         page = FakePage()
-        page.evaluate = self.password_field_fixture
+
+        async def password_field_fixture(script, argument):
+            return {
+                "viewport": {"width": 800, "height": 600, "scrollX": 0, "scrollY": 0},
+                "devicePixelRatio": 1,
+                "origin": "https://example.test",
+                "title": "Login",
+                "readyState": "complete",
+                "elements": [
+                    {
+                        "tag": "input",
+                        "index": 0,
+                        "role": "textbox",
+                        "label": "Password",
+                        "bounds": {"x": 0, "y": 0, "width": 200, "height": 32},
+                        "enabled": True,
+                        "inputType": "password",
+                    }
+                ],
+            }
+        page.evaluate = password_field_fixture
         adapter = PlaywrightBrowserAdapter(page, environment_id="browser-1")
         observation = await adapter.observe(
             ObservationRequest(environment_id="browser-1", requested_by="user-1")
         )
         self.assertEqual(len(observation.elements), 0)
-
-    async def password_field_fixture(self, script, argument):
-        return {
-            "viewport": {"width": 800, "height": 600, "scrollX": 0, "scrollY": 0},
-            "devicePixelRatio": 1,
-            "origin": "https://example.test",
-            "title": "Login",
-            "readyState": "complete",
-            "elements": [],
-        }
 
     async def test_adapter_declares_read_only_capabilities(self):
         adapter = PlaywrightBrowserAdapter(FakePage(), environment_id="browser-1")
@@ -129,6 +138,28 @@ class PlaywrightBrowserAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(CoordinateSpace.VIEWPORT, descriptor.supported_spaces)
         self.assertNotIn("execute", descriptor.capabilities)
         self.assertEqual(descriptor.metadata["access_mode"], "read_only")
+
+    async def test_visual_requests_are_rejected_instead_of_ignored(self):
+        adapter = PlaywrightBrowserAdapter(FakePage(), environment_id="browser-1")
+        with self.assertRaisesRegex(NotImplementedError, "visual evidence"):
+            await adapter.observe(
+                ObservationRequest(
+                    environment_id="browser-1",
+                    requested_by="user-1",
+                    include_visual_evidence=True,
+                )
+            )
+
+    async def test_incremental_event_requests_are_rejected_until_supported(self):
+        adapter = PlaywrightBrowserAdapter(FakePage(), environment_id="browser-1")
+        with self.assertRaisesRegex(NotImplementedError, "event subscriptions"):
+            await adapter.observe(
+                ObservationRequest(
+                    environment_id="browser-1",
+                    requested_by="user-1",
+                    since_event_id="event-123",
+                )
+            )
 
 
 if __name__ == "__main__":
