@@ -144,6 +144,48 @@ class CollaborationServiceTests(unittest.TestCase):
                 assigned_agent_id=agent.id,
             )
 
+    def test_workspace_agent_limit_defaults_to_fifty(self):
+        for index in range(50):
+            self.service.register_agent(
+                actor_user_id="alice",
+                workspace_id=self.workspace.id,
+                name=f"Agent {index}",
+                provider_id="codex-cli",
+                visibility=AgentVisibility.PERSONAL,
+            )
+        with self.assertRaises(ValueError):
+            self.service.register_agent(
+                actor_user_id="alice",
+                workspace_id=self.workspace.id,
+                name="Agent 51",
+                provider_id="codex-cli",
+                visibility=AgentVisibility.PERSONAL,
+            )
+
+    def test_admin_cannot_promote_another_member_to_admin(self):
+        self.service.add_workspace_member(
+            actor_user_id="alice",
+            workspace_id=self.workspace.id,
+            user_id="admin",
+            role=WorkspaceRole.ADMIN,
+        )
+        with self.assertRaises(AccessDenied):
+            self.service.add_workspace_member(
+                actor_user_id="admin",
+                workspace_id=self.workspace.id,
+                user_id="bob",
+                role=WorkspaceRole.ADMIN,
+            )
+
+    def test_workspace_owner_role_cannot_be_changed_through_member_invites(self):
+        with self.assertRaises(ValueError):
+            self.service.add_workspace_member(
+                actor_user_id="alice",
+                workspace_id=self.workspace.id,
+                user_id="alice",
+                role=WorkspaceRole.ADMIN,
+            )
+
     def test_database_persists_workspace_members_rooms_and_agents(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "workspace.sqlite3"
