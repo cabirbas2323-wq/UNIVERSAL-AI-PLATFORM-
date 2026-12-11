@@ -181,17 +181,33 @@ def create_api_app(
                             pass
                     queue.put_nowait(event)
 
-                loop.call_soon_threadsafe(add_event)
+                if loop.is_closed():
+                    return
+                try:
+                    loop.call_soon_threadsafe(add_event)
+                except RuntimeError:
+                    # The client disconnected while an adapter was publishing.
+                    return
 
             collaboration.events.subscribe("collaboration.changed", enqueue)
             try:
                 yield ": connected\\n\\n"
                 while not await request.is_disconnected():
                     try:
+                        collaboration.get_room(user_id, room_id)
+                    except (AccessDenied, ResourceNotFound):
+                        break
+                    try:
                         event = await asyncio.wait_for(queue.get(), timeout=15.0)
                     except asyncio.TimeoutError:
                         yield ": keep-alive\\n\\n"
                         continue
+                    try:
+                        # Re-check access immediately before sending each event so
+                        # revoked memberships do not keep receiving room updates.
+                        collaboration.get_room(user_id, room_id)
+                    except (AccessDenied, ResourceNotFound):
+                        break
                     event_type = str(event.payload.get("event_type", "message"))
                     data = json.dumps(
                         event.payload,
