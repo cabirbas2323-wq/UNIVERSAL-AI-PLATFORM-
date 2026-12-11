@@ -34,6 +34,7 @@ The runtime normalizes structured state, event streams, visual observations, and
 - **Plugin catalog:** strict manifest validation, room-type recommendations, and manager-approved plugin metadata attached to rooms. Plugin code is never auto-imported or executed.
 - **Provider contract:** a provider-neutral session lifecycle interface, explicit registry, and session coordinator for Codex, Claude, Gemini, and other adapters. No vendor credentials are stored by the collaboration core; concrete vendor adapters are not shipped yet.
 - **HTTP API:** optional FastAPI endpoints for authenticated workspace, room, agent-record, task, plugin-manifest, and registered-provider session operations. The host must inject a real authentication resolver.
+- **Coordinate SDK:** shared screen/window/viewport/element coordinate frames with explicit origins, offsets, unit labels, scale transforms, and reversible point/rectangle conversion. Adapters must provide measured transforms; the SDK does not guess them.
 
 ## Quick start
 
@@ -180,7 +181,7 @@ The server uses stdio for local hosts. It does not expose action execution yet; 
 
 The platform does not include its own autonomous planner. The connected AI decides what work should be done and which available rooms, agents, and tools it needs. The platform stores collaboration state and enforces membership, capability, and room boundaries.
 
-See docs/architecture.md, docs/adapter-contract.md, and docs/collaboration-core.md.
+See docs/architecture.md, docs/adapter-contract.md, docs/collaboration-core.md, and docs/coordinate-frames.md.
 
 ## Planned adapters
 
@@ -205,6 +206,7 @@ See [docs/collaboration-core.md](docs/collaboration-core.md) for setup, usage, a
 - [x] In-memory reference adapter and tests
 - [x] Playwright DOM and ARIA snapshot adapter with fake-page contract tests
 - [x] Browser main-frame navigation/load events forwarded to the runtime event bus
+- [ ] Browser screenshot/visual evidence transport to vision-capable AI hosts
 - [ ] Browser accessibility tree and richer network/event-stream integration
 - [ ] Persistent event/state store and streaming transport
 - [x] Windows UI Automation read adapter
@@ -221,6 +223,7 @@ See [docs/collaboration-core.md](docs/collaboration-core.md) for setup, usage, a
 - [x] Authenticated REST API foundation (host-provided identity resolver required)
 - [ ] WebSocket/SSE event stream and human-facing company/room dashboard
 - [ ] Plugin discovery from connected tool servers, process isolation, signing, and revocation
+- [x] Common coordinate frame/point/rectangle transform utility
 - [ ] Observability, tracing, and conformance test suite
 
 ## Related repositories
