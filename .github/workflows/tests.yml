@@ -8,8 +8,8 @@ permissions:
   contents: read
 
 jobs:
-  environment-core:
-    name: Environment Core (Python ${{ matrix.python-version }})
+  python-tests:
+    name: Python tests (${{ matrix.python-version }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -24,5 +24,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run Environment Core tests
         env:
-          PYTHONPATH: packages/environment-core/src
+          PYTHONPATH: packages/environment-core/src:packages/adapters/playwright/src
         run: python -m unittest discover -s packages/environment-core/tests -v
+      - name: Run browser adapter tests
+        env:
+          PYTHONPATH: packages/environment-core/src:packages/adapters/playwright/src
+        run: python -m unittest discover -s packages/adapters/playwright/tests -v

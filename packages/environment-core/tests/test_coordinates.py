@@ -83,6 +83,18 @@ class CoordinateFrameTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "camera/projection"):
             frame.to_screen_point(Point2D(10, 20))
 
+    def test_viewport_without_window_geometry_cannot_claim_screen_coordinates(self):
+        frame = CoordinateFrame(
+            "browser-viewport",
+            CoordinateSpace.VIEWPORT,
+            width=1280,
+            height=720,
+            screen_offset_x=None,
+            screen_offset_y=None,
+        )
+        with self.assertRaisesRegex(ValueError, "screen offset is unknown"):
+            frame.to_screen_point(Point2D(100, 50))
+
     def test_dimensions_must_be_positive(self):
         with self.assertRaises(ValueError):
             CoordinateFrame("bad", CoordinateSpace.SCREEN, width=0, height=10)
