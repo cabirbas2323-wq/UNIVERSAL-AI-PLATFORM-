@@ -149,16 +149,17 @@ class ProviderSessionCoordinator:
         )
         try:
             result = self._require_result(provider.start_session(request))
+            provider_context = dict(result.metadata or {})
+            provider_context.setdefault("owner_user_id", agent.owner_user_id)
+            provider_context.setdefault("workspace_id", agent.workspace_id)
+            if working_directory:
+                provider_context.setdefault("working_directory", working_directory)
             updated = self.store.update_session_status(
                 actor_user_id=agent.owner_user_id,
                 session_id=session.id,
                 status="running",
                 provider_session_id=result.session_id,
-                provider_metadata={
-                    **(result.metadata or {}),
-                    "owner_user_id": agent.owner_user_id,
-                    "workspace_id": agent.workspace_id,
-                },
+                provider_metadata=provider_context,
             )
         except Exception:
             self.store.update_session_status(
@@ -483,5 +484,9 @@ class CodexCliProvider:
             session_id=session_id,
             output="The saved Codex CLI thread is ready. Send a message to continue it.",
             status="ready",
-            metadata={"working_directory": str(workspace)},
+            metadata={
+                **context,
+                "working_directory": str(workspace),
+                "owner_user_id": owner_user_id,
+            },
         )
