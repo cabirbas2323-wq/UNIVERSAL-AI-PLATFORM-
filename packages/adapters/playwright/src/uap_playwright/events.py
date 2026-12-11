@@ -360,7 +360,10 @@ class PlaywrightDOMEventMonitor:
         if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
             raise ValueError("Playwright event timestamp is invalid")
         payload = _sanitize_payload(event_type, raw.get("payload", {}))
-        occurred_at = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc)
+        try:
+            occurred_at = datetime.fromtimestamp(timestamp / 1000, tz=timezone.utc)
+        except (OverflowError, OSError, ValueError) as exc:
+            raise ValueError("Playwright event timestamp is out of range") from exc
         return EnvironmentEvent(
             event_id=f"{self._environment_id}:{document_id}:{sequence}",
             event_type=event_type,
@@ -438,14 +441,19 @@ def _sanitize_payload(event_type: str, value: object) -> dict[str, object]:
 
     if event_type == "page.scrolled":
         return {
-            "x": _bounded_count(value.get("x"), "x"),
-            "y": _bounded_count(value.get("y"), "y"),
+            "x": _non_negative_number(value.get("x"), "x"),
+            "y": _non_negative_number(value.get("y"), "y"),
         }
 
     if event_type == "page.visibility.changed":
         state = value.get("state")
-        if state not in {"visible", "hidden", "prerender", "unknown"}:
+        if not isinstance(state, str) or state not in {"visible", "hidden", "prerender", "unknown"}:
             raise ValueError("Playwright visibility state is invalid")
         return {"state": state}
 
     return {}
+
+def _non_negative_number(value: object, name: str) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite non-negative number")
+    return value

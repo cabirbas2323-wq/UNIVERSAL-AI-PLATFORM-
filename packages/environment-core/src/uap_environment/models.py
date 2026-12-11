@@ -76,7 +76,7 @@ class EnvironmentEvent:
         _non_empty("event_id", self.event_id)
         _non_empty("event_type", self.event_type)
         _aware("occurred_at", self.occurred_at)
-        if isinstance(self.schema_version, bool) or self.schema_version != 1:
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version != 1:
             raise ValueError("schema_version must be the supported version 1")
         if self.sequence is not None:
             if isinstance(self.sequence, bool) or not isinstance(self.sequence, int) or self.sequence < 0:
