@@ -443,7 +443,6 @@ class CollaborationService:
                     "room_id": room_id,
                     "event_type": "room.created",
                     "room_name": name,
-                    "actor_user_id": actor_user_id,
                 },
             )
         )
