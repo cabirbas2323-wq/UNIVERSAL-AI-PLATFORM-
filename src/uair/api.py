@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from uair.collaboration import (
@@ -226,6 +227,15 @@ def create_api_app(
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard(_: str = Depends(current_user)) -> HTMLResponse:
+        dashboard_file = Path(__file__).with_name("dashboard.html")
+        return HTMLResponse(dashboard_file.read_text(encoding="utf-8"))
+
+    @app.get("/v1/workspaces")
+    def list_workspaces(user_id: str = Depends(current_user)) -> list[dict[str, Any]]:
+        return _serialize(collaboration.list_workspaces(user_id))
 
     @app.post("/v1/workspaces", status_code=201)
     def create_workspace(
