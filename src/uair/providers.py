@@ -154,7 +154,11 @@ class ProviderSessionCoordinator:
                 session_id=session.id,
                 status="running",
                 provider_session_id=result.session_id,
-                provider_metadata=result.metadata or {},
+                provider_metadata={
+                    **(result.metadata or {}),
+                    "owner_user_id": agent.owner_user_id,
+                    "workspace_id": agent.workspace_id,
+                },
             )
         except Exception:
             self.store.update_session_status(
@@ -418,7 +422,11 @@ class CodexCliProvider:
             session_id=thread_id,
             output=output,
             status="completed",
-            metadata={"working_directory": str(workspace)},
+            metadata={
+                "working_directory": str(workspace),
+                "owner_user_id": request.user_id,
+                "workspace_id": request.workspace_id,
+            },
         )
 
     def send_message(
@@ -429,11 +437,12 @@ class CodexCliProvider:
     ) -> ProviderResult:
         if not isinstance(context, dict):
             raise ValueError("The saved Codex workspace context is missing.")
+        owner_user_id = context.get("owner_user_id")
+        if not isinstance(owner_user_id, str) or not owner_user_id.strip():
+            raise ValueError("The saved Codex account owner context is missing.")
         workspace = self._resolve_workspace(
-            str(context.get("owner_user_id") or ""),
+            owner_user_id,
             context.get("working_directory"),
-        ) if context.get("owner_user_id") else self._resolve_workspace_from_roots(
-            context.get("working_directory")
         )
         output, resumed_id = self._execute(
             workspace,
@@ -447,29 +456,6 @@ class CodexCliProvider:
             metadata=dict(context),
         )
 
-    def _resolve_workspace_from_roots(self, requested_path: Any) -> Path:
-        if not isinstance(requested_path, str) or not requested_path.strip():
-            raise ValueError("The saved Codex workspace context is missing.")
-        try:
-            candidate = Path(requested_path).expanduser().resolve(strict=True)
-        except OSError as exc:
-            raise ValueError("The saved Codex workspace is no longer available.") from exc
-        if not candidate.is_dir():
-            raise ValueError("The saved Codex workspace is not a directory.")
-        if not any(
-            self._is_within(candidate, root)
-            for roots in self.workspace_roots.values()
-            for root in roots
-        ):
-            raise PermissionError("The saved Codex workspace is no longer allowlisted.")
-        if not any(
-            (ancestor / ".git").exists()
-            for ancestor in (candidate, *candidate.parents)
-            if any(self._is_within(ancestor, root) for roots in self.workspace_roots.values() for root in roots)
-        ):
-            raise ValueError("The saved Codex workspace is no longer inside a Git repository.")
-        return candidate
-
     def stop_session(
         self, session_id: str, context: dict[str, Any] | None = None
     ) -> None:
@@ -478,7 +464,10 @@ class CodexCliProvider:
         self._validate_thread_id(session_id)
         if not isinstance(context, dict):
             raise ValueError("The saved Codex workspace context is missing.")
-        self._resolve_workspace_from_roots(context.get("working_directory"))
+        owner_user_id = context.get("owner_user_id")
+        if not isinstance(owner_user_id, str) or not owner_user_id.strip():
+            raise ValueError("The saved Codex account owner context is missing.")
+        self._resolve_workspace(owner_user_id, context.get("working_directory"))
 
     def resume_session(
         self, session_id: str, context: dict[str, Any] | None = None
@@ -486,7 +475,10 @@ class CodexCliProvider:
         self._validate_thread_id(session_id)
         if not isinstance(context, dict):
             raise ValueError("The saved Codex workspace context is missing.")
-        workspace = self._resolve_workspace_from_roots(context.get("working_directory"))
+        owner_user_id = context.get("owner_user_id")
+        if not isinstance(owner_user_id, str) or not owner_user_id.strip():
+            raise ValueError("The saved Codex account owner context is missing.")
+        workspace = self._resolve_workspace(owner_user_id, context.get("working_directory"))
         return ProviderResult(
             session_id=session_id,
             output="The saved Codex CLI thread is ready. Send a message to continue it.",
