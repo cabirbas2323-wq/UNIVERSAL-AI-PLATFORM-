@@ -5,6 +5,12 @@ on:
     branches: [main, "feat/**"]
   pull_request:
 
+# Keep one current matrix per branch. Each push also triggers the PR event;
+# sharing the group prevents stale queued matrices from piling up.
+concurrency:
+  group: tests-${{ github.event.pull_request.head.ref || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unit-tests:
     strategy:
