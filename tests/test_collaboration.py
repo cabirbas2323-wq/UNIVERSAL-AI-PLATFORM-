@@ -91,6 +91,59 @@ class CollaborationServiceTests(unittest.TestCase):
                 actor_user_id="bob", agent_id=agent.id, room_id=self.room.id
             )
 
+    def test_room_agent_listing_hides_other_users_personal_agents(self):
+        personal = self.service.register_agent(
+            actor_user_id="alice",
+            workspace_id=self.workspace.id,
+            name="Private Codex",
+            provider_id="codex-cli",
+            visibility=AgentVisibility.PERSONAL,
+        )
+        shared = self.service.register_agent(
+            actor_user_id="alice",
+            workspace_id=self.workspace.id,
+            name="Team Agent",
+            provider_id="gemini-cli",
+            visibility=AgentVisibility.SHARED,
+            shared_execution=False,
+        )
+        for agent in (personal, shared):
+            self.service.attach_agent_to_room(
+                actor_user_id="alice", room_id=self.room.id, agent_id=agent.id
+            )
+        self.assertEqual(
+            tuple(agent.id for agent in self.service.list_agents(
+                actor_user_id="bob", room_id=self.room.id
+            )),
+            (shared.id,),
+        )
+        self.assertEqual(
+            tuple(agent.id for agent in self.service.list_agents(
+                actor_user_id="alice", room_id=self.room.id
+            )),
+            (personal.id, shared.id),
+        )
+
+    def test_non_owner_cannot_assign_shared_agent_without_execution_consent(self):
+        agent = self.service.register_agent(
+            actor_user_id="alice",
+            workspace_id=self.workspace.id,
+            name="Shared but not executable",
+            provider_id="codex-cli",
+            visibility=AgentVisibility.SHARED,
+            shared_execution=False,
+        )
+        self.service.attach_agent_to_room(
+            actor_user_id="alice", room_id=self.room.id, agent_id=agent.id
+        )
+        with self.assertRaises(AccessDenied):
+            self.service.create_task(
+                actor_user_id="bob",
+                room_id=self.room.id,
+                title="Should not be assignable",
+                assigned_agent_id=agent.id,
+            )
+
     def test_shared_agent_requires_explicit_shared_execution_consent(self):
         agent = self.service.register_agent(
             actor_user_id="alice",
