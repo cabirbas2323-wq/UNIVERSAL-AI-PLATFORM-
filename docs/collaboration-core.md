@@ -111,7 +111,9 @@ A manifest is metadata only. The catalog does not import Python modules, install
 - `stop_session(session_id)`
 - `resume_session(session_id)`
 
-The registry only accepts explicitly registered providers that implement the full lifecycle. This change does not yet ship authenticated Codex, Claude Code, Gemini CLI, or hosted API provider adapters. Provider session records in SQLite are bookkeeping metadata; they are not proof that an external process is running.
+The registry only accepts explicitly registered providers that implement the full lifecycle. `ProviderSessionCoordinator` connects the collaboration metadata service to a registered provider: it starts a provider session under the agent owner's account, separately records the initiating collaborator, forwards messages, and coordinates stop/resume. Provider output is never written into a shared room automatically; the host application decides what result to publish.
+
+This change does not yet ship authenticated Codex, Claude Code, Gemini CLI, or hosted API provider adapters. Provider session records in SQLite are bookkeeping metadata; they are not proof that an external process is running unless a registered provider has successfully acknowledged the operation.
 
 The existing `codex-multi-agent` repository is a separate candidate integration. It should be connected through a deliberate provider/host adapter rather than copied wholesale into this package, because the Universal AI Platform's collaboration core must remain provider-neutral and must not silently take over planning.
 
