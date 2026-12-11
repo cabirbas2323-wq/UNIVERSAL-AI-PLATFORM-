@@ -28,8 +28,8 @@ A first-party, read-only adapter now lives at packages/adapters/playwright. It a
 
 The adapter's defaults avoid page-title and arbitrary visible-text capture. It does not collect form values, passwords, cookies, storage, or full URLs. Viewport rectangles are expressed in CSS pixels and are not converted to physical screen coordinates without window geometry.
 
-This is a narrow first implementation, not a full replacement for Playwright MCP. It does not yet subscribe to incremental DOM events, capture screenshots, expose a full accessibility tree, or execute browser actions.
+This is a narrow first implementation, not a full replacement for Playwright MCP. It does not yet subscribe to incremental DOM events, capture screenshots, expose a full accessibility tree, or execute browser actions. A real Chromium integration test now runs in CI on Python 3.11 and 3.12 against a local HTML fixture; separate fake-page unit tests cover adapter edge cases.
 
 ## What is not integrated yet
 
-No candidate above is currently a runtime dependency. This milestone intentionally adds only the shared contracts and tests. The next practical integration should be a read-only browser adapter with local fixtures, followed by permission-checked actions once the authorization layer exists.
+No candidate above is currently a runtime dependency; the first-party Playwright adapter is optional and accepts a caller-owned Page object. The next environment milestone is incremental DOM/event observation and adapter registration. Permission-checked browser actions remain blocked on the authorization layer.
