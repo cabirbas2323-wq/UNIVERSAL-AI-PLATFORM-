@@ -47,6 +47,7 @@ The dashboard is intentionally not an authentication system. It does not create 
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/v1/providers` | List only provider adapters explicitly registered by the host |
 | GET | `/v1/workspaces` | List only workspaces the authenticated user belongs to |
 | POST | `/v1/workspaces` | Create a workspace for the authenticated user |
 | GET | `/v1/workspaces/{workspace_id}` | Read workspace metadata |
