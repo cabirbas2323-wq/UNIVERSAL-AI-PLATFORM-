@@ -1,0 +1,54 @@
+# Roadmap
+
+The roadmap is intentionally incremental. The stated long-term capability of coordinating up to 50 agents is a scale target, not a claim about the current implementation.
+
+## Milestone 0 — foundation
+
+- [x] Create a documented modular repository layout.
+- [x] Define framework-independent environment coordinate, observation, adapter, and action-result contracts.
+- [x] Add deterministic unit tests for coordinate conversion and contract invariants.
+- [x] Add a CI workflow that runs the Environment Core tests on Python 3.11 and 3.12.
+- [ ] Add package publishing checks.
+
+## Milestone 1 — environment event and adapter runtime
+
+- [ ] Define versioned observation and event schemas.
+- [ ] Add an adapter registry with capability discovery and health status.
+- [ ] Define incremental observation / event subscription semantics.
+- [ ] Implement a read-only browser adapter using a supported browser automation interface.
+- [ ] Add integration tests using a local test page; do not access credentials or browser secrets.
+
+## Milestone 2 — safe action execution
+
+- [ ] Define user, agent, room, and resource identities.
+- [ ] Add deny-by-default permission evaluation and scoped grants.
+- [ ] Add action lifecycle records, idempotency keys, timeouts, and cancellation.
+- [ ] Verify outcomes through a fresh observation or authoritative adapter response.
+- [ ] Add audit events and tests for denied, failed, stale, and unverified outcomes.
+
+## Milestone 3 — rooms, tools, and sessions
+
+- [ ] Define independent AI-provider sessions and connection lifecycle contracts.
+- [ ] Define room templates and immutable permission boundaries.
+- [ ] Add plugin capability metadata and explicit approval for newly discovered tools.
+- [ ] Add human-controlled task and artifact sharing between sessions.
+- [ ] Implement one end-to-end software-development room.
+
+## Milestone 4 — collaboration and scale
+
+- [ ] Add multi-user workspaces, ownership, invitations, and per-user agent visibility.
+- [ ] Add opt-in inter-agent messaging and artifact handoff.
+- [ ] Add scheduling, back-pressure, quotas, and resource-aware agent limits.
+- [ ] Load-test increasing concurrent sessions before setting a supported agent limit.
+
+## Milestone 5 — more environments and public SDK
+
+- [ ] Add desktop accessibility adapters for supported operating systems.
+- [ ] Add game adapters through official APIs, plugins, or protocol-level interfaces where permitted.
+- [ ] Add optional visual perception as a fallback and evidence source.
+- [ ] Evaluate confidence calibration using labelled test scenarios.
+- [ ] Stabilize the public API / SDK and publish adapter-authoring guidance.
+
+## Release rule
+
+A milestone is complete only when the code, tests, documentation, security boundaries, and observed limitations agree. A planned feature must not be described as implemented merely because its interface exists.

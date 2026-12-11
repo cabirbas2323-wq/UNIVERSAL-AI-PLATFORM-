@@ -1,0 +1,27 @@
+# Open-Source Integration Review
+
+**Review date:** 2026-12-11  
+**Scope:** Initial fit review using the connected GitHub fork metadata and repository READMEs. This is not a full code, dependency, security, or legal audit. GitHub's reported SPDX license identifier is a starting point; inspect the upstream license file and notices before copying code.
+
+## Candidates found in the account's GitHub repositories
+
+| Candidate | Upstream / reported license | Relevant capability | Initial decision |
+|---|---|---|---|
+| [AgentTeams](https://github.com/agentscope-ai/AgentTeams) | `agentscope-ai/AgentTeams` · Apache-2.0 | Collaborative agent runtime organized around rooms, a Manager/Workers model, Matrix, and human visibility/intervention. | Study its room isolation, audit, and collaboration patterns. Do not make its Manager the platform's mandatory planner; users' connected AIs remain responsible for planning. |
+| [Playwright MCP](https://github.com/microsoft/playwright-mcp) | `microsoft/playwright-mcp` · Apache-2.0 | Browser automation with structured accessibility information rather than screenshot-only interaction. | Strong first candidate for an optional browser adapter. Keep it outside `environment-core`; test whether MCP or the Playwright CLI/skills interface fits each connected AI's context and token budget better. |
+| [Chrome DevTools MCP](https://github.com/ChromeDevTools/chrome-devtools-mcp) | `ChromeDevTools/chrome-devtools-mcp` · Apache-2.0 | Chrome inspection, debugging, network/console information, traces, and automation. | Useful optional diagnostics adapter, not the universal browser abstraction. Its README warns that browser content is exposed to MCP clients and documents official Chrome support; enforce strict profile, data, and permission boundaries. |
+| [Browser Use](https://github.com/browser-use/browser-use) | `browser-use/browser-use` · MIT | Python browser automation library and a separate hosted agent product. | Evaluate selected lower-level browser capabilities only. Avoid adopting its agent runtime as the platform's own planner or making a hosted service mandatory. |
+| [Codex](https://github.com/openai/codex) | `openai/codex` · Apache-2.0 | Open-source coding-agent runtime; potentially relevant to independent Codex sessions. | Keep as a provider-specific integration candidate. The available repository search did not verify the current App Server contract, so no protocol assumptions or dependency are added yet. |
+
+## Integration rules
+
+1. **Keep the core vendor-neutral.** `environment-core` must not depend on Playwright, Chrome DevTools, Matrix, Codex, a specific MCP SDK, or a provider API.
+2. **Integrate through adapters.** External projects should implement or sit behind stable platform contracts. A fork is justified only when an adapter or upstream extension point cannot meet a documented requirement.
+3. **Do not duplicate planning.** Agent frameworks may be optional runtimes, but the platform itself does not become a competing autonomous planner.
+4. **Treat tools as untrusted and permissionless until approved.** Discovering a tool or connecting an MCP server must not automatically authorize its capabilities in every room.
+5. **Protect browser and desktop data.** Browser profiles, cookies, personal tabs, credentials, and page content must remain scoped to the authorized user/session. Never forward all observed page data to every agent by default.
+6. **Recheck upstream health before adoption.** Before each integration, inspect the exact fork/source commit, maintenance activity, dependency tree, security advisories, license notices, compatibility, and tests.
+
+## What is not integrated yet
+
+No candidate above is currently a runtime dependency. This milestone intentionally adds only the shared contracts and tests. The next practical integration should be a read-only browser adapter with local fixtures, followed by permission-checked actions once the authorization layer exists.
