@@ -27,6 +27,27 @@ class CollaborationApiTests(unittest.TestCase):
         self.client.close()
         self.store.close()
 
+    def test_dashboard_and_workspace_list_require_authenticated_session(self):
+        anonymous_dashboard = self.client.get("/dashboard")
+        self.assertEqual(anonymous_dashboard.status_code, 401)
+
+        workspace = self.client.post(
+            "/v1/workspaces",
+            headers=self.owner_headers,
+            json={"name": "Dashboard workspace"},
+        ).json()
+        listed = self.client.get(
+            "/v1/workspaces",
+            headers=self.owner_headers,
+        )
+        self.assertEqual(listed.status_code, 200)
+        self.assertEqual([item["id"] for item in listed.json()], [workspace["id"]])
+
+        dashboard = self.client.get("/dashboard", headers=self.owner_headers)
+        self.assertEqual(dashboard.status_code, 200)
+        self.assertIn("Universal AI Platform", dashboard.text)
+        self.assertIn("/v1/workspaces", dashboard.text)
+
     def test_api_requires_trusted_identity_resolver_result(self):
         response = self.client.post(
             "/v1/workspaces",
