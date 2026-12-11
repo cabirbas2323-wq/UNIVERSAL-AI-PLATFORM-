@@ -24,6 +24,16 @@ class EventBusTests(unittest.TestCase):
         bus.publish(RuntimeEvent("tick", "demo"))
         self.assertEqual(bus.recent(0), ())
 
+    def test_unsubscribe_stops_future_notifications(self):
+        bus = EventBus()
+        received = []
+        handler = received.append
+        bus.subscribe("task.changed", handler)
+        self.assertTrue(bus.unsubscribe("task.changed", handler))
+        bus.publish(RuntimeEvent("task.changed", "collaboration", {"status": "done"}))
+        self.assertEqual(received, [])
+        self.assertFalse(bus.unsubscribe("task.changed", handler))
+
     def test_negative_history_query_is_rejected(self):
         bus = EventBus()
         with self.assertRaises(ValueError):
