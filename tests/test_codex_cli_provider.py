@@ -119,6 +119,10 @@ class CodexCliProviderTests(unittest.TestCase):
     def test_rejects_non_git_workspace_before_calling_cli(self):
         no_git = Path(self.temp.name) / "not-a-repository"
         no_git.mkdir()
+        no_git_provider = CodexCliProvider(
+            workspace_roots={"owner-1": [no_git]},
+            runner=self.runner,
+        )
         request = ProviderStartRequest(
             user_id="owner-1",
             initiated_by_user_id="owner-1",
@@ -129,7 +133,7 @@ class CodexCliProviderTests(unittest.TestCase):
             working_directory=str(no_git),
         )
         with self.assertRaises(ValueError):
-            self.provider.start_session(request)
+            no_git_provider.start_session(request)
         self.assertEqual(self.runner.calls, [])
 
     def test_nonzero_exit_does_not_return_a_successful_provider_result(self):
