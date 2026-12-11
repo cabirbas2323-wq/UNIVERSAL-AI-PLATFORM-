@@ -57,7 +57,7 @@ button.secondary{background:#17243a;border-color:var(--line);color:#d6e2f5}butto
 <div id="agentList"></div>
 <form id="agentForm">
 <div class="field"><label for="agentName">Agent name</label><input id="agentName" required maxlength="120" placeholder="Project assistant"></div>
-<div class="field"><label for="providerId">Provider ID</label><select id="providerId"><option value="codex-cli">Codex CLI</option><option value="claude-code">Claude Code (adapter not installed)</option><option value="gemini-cli">Gemini CLI (adapter not installed)</option></select></div>
+<div class="field"><label for="providerId">Provider ID</label><select id="providerId"><option value="">Loading registered providers…</option></select></div>
 <div class="field"><label for="agentVisibility">Agent visibility</label><select id="agentVisibility"><option value="personal">Personal</option><option value="shared">Shared</option></select></div>
 <div class="field"><label for="sharedExecution">Allow other room members to execute this shared agent</label><select id="sharedExecution"><option value="false">No</option><option value="true">Yes, explicit consent</option></select></div>
 <button type="submit">Register and attach</button>
@@ -148,6 +148,16 @@ function connectEvents() {
       if (name.startsWith("task.")) loadTasks().catch((error) => status(error.message, true));
     });
   });
+}
+async function loadProviders() {
+  const result = await api("/v1/providers");
+  const select = $("providerId");
+  select.replaceChildren();
+  if (!result.providers.length) {
+    select.add(new Option("No provider adapter registered",""));
+    return;
+  }
+  result.providers.forEach((provider) => select.add(new Option(provider, provider)));
 }
 async function loadWorkspaces() {
   const items = await api("/v1/workspaces");
@@ -274,7 +284,7 @@ $("agentForm").addEventListener("submit", async (event) => {
   if (!selectedRoom()) return status("Select a room first.",true);
   const visibility = $("agentVisibility").value;
   const provider = $("providerId").value;
-  if (provider !== "codex-cli") return status("That provider adapter is not installed yet. Codex CLI is the only concrete provider in this build.",true);
+  if (!provider) return status("No provider adapter is registered in the host application.",true);
   try {
     const agent = await api("/v1/workspaces/" + encodeURIComponent(workspaceId) + "/agents", {method:"POST",body:JSON.stringify({name:$("agentName").value,provider_id:provider,visibility:visibility,shared_execution:visibility === "shared" && $("sharedExecution").value === "true"})});
     await api("/v1/rooms/" + encodeURIComponent(roomId) + "/agents/" + encodeURIComponent(agent.id), {method:"POST"});
@@ -320,7 +330,7 @@ $("resumeSession").addEventListener("click", async () => {
     status("Session resumed.");
   } catch (error) { status(error.message,true); }
 });
-loadWorkspaces().then(() => status("Connected. Select a room to begin.")).catch((error) => status("API unavailable or not authenticated: " + error.message,true));
+loadWorkspaces().then(loadProviders).then(() => status("Connected. Select a room to begin.")).catch((error) => status("API unavailable or not authenticated: " + error.message,true));
 </script>
 </body>
 </html>
