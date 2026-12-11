@@ -36,6 +36,12 @@ class CollaborationServiceTests(unittest.TestCase):
             room_id=self.room.id,
             user_id="bob",
         )
+        self.service.add_workspace_member(
+            actor_user_id="alice",
+            workspace_id=self.workspace.id,
+            user_id="carol",
+            role=WorkspaceRole.MEMBER,
+        )
 
     def tearDown(self):
         self.service.close()
@@ -49,6 +55,24 @@ class CollaborationServiceTests(unittest.TestCase):
         self.assertEqual(
             self.service.list_rooms(actor_user_id="carol", workspace_id=other.id),
             (),
+        )
+
+    def test_workspace_room_creator_becomes_room_manager(self):
+        room = self.service.create_room(
+            actor_user_id="bob",
+            workspace_id=self.workspace.id,
+            name="Shared Research",
+            kind="research",
+            visibility=RoomVisibility.WORKSPACE,
+        )
+        self.service.add_room_member(
+            actor_user_id="bob",
+            room_id=room.id,
+            user_id="carol",
+        )
+        self.assertEqual(
+            self.service.get_room(actor_user_id="carol", room_id=room.id).name,
+            "Shared Research",
         )
 
     def test_personal_agent_cannot_be_started_by_another_room_member(self):
