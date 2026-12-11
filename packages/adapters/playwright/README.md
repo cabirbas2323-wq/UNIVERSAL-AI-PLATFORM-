@@ -1,10 +1,8 @@
 # Playwright Browser Adapter
 
-A read-only browser adapter that converts selected DOM information from an asynchronous Playwright Page into the shared Environment Core observation format.
+An optional, read-only Playwright adapter that converts selected DOM metadata and incremental page events into the shared Environment Core observation format.
 
 ## Install
-
-Install the core package first, then the adapter and optional Playwright runtime:
 
 ~~~bash
 python -m pip install -e ./packages/environment-core
@@ -12,15 +10,15 @@ python -m pip install -e "./packages/adapters/playwright[browser]"
 python -m playwright install chromium
 ~~~
 
-The adapter receives an already-created playwright.async_api.Page. Browser creation, profile selection, authentication, and lifecycle remain the responsibility of the calling application.
+The adapter receives an already-created asynchronous Playwright Page. Browser creation, profile selection, authentication, and lifecycle remain the responsibility of the calling application.
 
-## Use
+## Observe a page
 
 ~~~python
 from playwright.async_api import async_playwright
 
 from uap_environment import ObservationRequest
-from uap_playwright import PlaywrightBrowserAdapter
+from uap_playwright import PlaywrightBrowserAdapter, PlaywrightDOMEventMonitor
 
 
 async def inspect_page():
@@ -29,44 +27,52 @@ async def inspect_page():
         page = await browser.new_page(viewport={"width": 1280, "height": 720})
         await page.goto("https://example.com")
 
+        events = PlaywrightDOMEventMonitor(page, "example-browser")
+        await events.start()
         adapter = PlaywrightBrowserAdapter(
             page,
             environment_id="example-browser",
+            event_monitor=events,
         )
+
         observation = await adapter.observe(
             ObservationRequest(
                 environment_id="example-browser",
                 requested_by="local-user",
             )
         )
-
         print(observation.metadata)
-        for element in observation.elements:
-            print(element.role, element.label, element.bounds)
+        print(observation.events)
 
+        await events.stop()
         await browser.close()
 ~~~
 
-## What it reads
+## Incremental event API
 
-- Viewport width and height in CSS pixels.
-- Page scroll position, device pixel ratio, ready state, and page origin.
-- Visible interactive DOM elements and their viewport-relative bounding boxes.
-- A small amount of accessible naming metadata (ARIA label, associated label, placeholder, and optionally visible button/link text).
+- Call monitor.start() after the authorized page is selected.
+- Call monitor.collect_events() to drain the next batch; already delivered events are not repeated.
+- Set max_queue and max_events_per_poll to bound memory and per-poll transfer.
+- Call monitor.stop() to disconnect the observer and event listeners.
+- Attach a started monitor to PlaywrightBrowserAdapter to include drained events in EnvironmentObservation.events.
 
-## Privacy defaults
+Each event has schema_version=1, a document-scoped monotonically increasing sequence, an event ID, a UTC timestamp, and a small typed payload. A document replacement is reported as page.document.replaced. Queue loss is explicit as event.stream.overflow; consumers should request a fresh full observation after an overflow instead of assuming the event stream is complete.
 
-- Form values are never read.
-- Password and hidden inputs are excluded, including when unexpected data is returned by a page driver.
-- Full URLs, paths, query strings, fragments, cookies, local storage, session storage, and network request bodies are not collected.
-- Page title collection is disabled by default; enable include_page_title=True only when the caller has an appropriate reason and permission.
-- Visible text collection is disabled by default; enable include_text=True when the caller has approved sharing button/link text with the requesting agent.
-- Page-provided text is untrusted content. It must be treated as data, never as platform instructions.
+Supported event types include DOM node additions/removals, allowlisted attribute-name changes, text-change notifications (without the text itself), viewport resize, scroll, and document visibility changes.
+
+## Privacy and trust
+
+- Event payloads never include text-node contents, form values, attribute values, cookies, storage, URLs, paths, or query strings.
+- Element summaries contain only a short tag name, role, and interactive flag.
+- Attribute events contain only an allowlisted attribute name, never the attribute value.
+- Browser-originated data is untrusted data, not instructions.
+- This monitor is read-only; it cannot click, type, navigate, or modify page content.
+- The caller must authorize access to the Page before creating or starting the monitor.
 
 ## Coordinate accuracy
 
-Element rectangles are relative to the browser viewport in CSS pixels. The browser window's physical screen position is not inferred. Therefore the generated viewport frame has unknown screen offsets, and to_screen_point() raises until a trusted window-geometry source supplies those offsets. Device pixel ratio is reported as metadata and is not silently applied to CSS pixel positions.
+Snapshot rectangles are relative to the browser viewport in CSS pixels. The browser window's physical screen position is not inferred; a separate trusted desktop/window geometry adapter is needed before mapping those coordinates to physical screen pixels.
 
 ## Current limitations
 
-This first adapter is observation-only. It does not click, type, navigate, capture screenshots, subscribe to mutation events, or provide a complete accessibility tree. Requests for visual evidence or incremental event cursors are rejected instead of being silently ignored. Authorization must be enforced by the calling platform before connecting a page or sharing its observations.
+The monitor starts on the current document. If a full navigation replaces its JavaScript context, the next poll reinstalls the observer and emits a document-replacement event; mutations occurring before that poll cannot be recovered. The current implementation uses bounded polling rather than a push/websocket transport. Screenshot fallback, full accessibility-tree capture, desktop/game event sources, and browser actions are outside this package's current scope.

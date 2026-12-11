@@ -58,15 +58,29 @@ class ElementSnapshot:
 
 @dataclass(frozen=True, slots=True)
 class EnvironmentEvent:
+    """Versioned event emitted by an environment adapter.
+
+    Sequence is monotonically increasing within one source document when the
+    adapter supports it. It may be None for synthesized lifecycle and overflow
+    events that do not correspond to one DOM mutation record.
+    """
+
     event_id: str
     event_type: str
     occurred_at: datetime
     payload: Mapping[str, object] = field(default_factory=dict)
+    schema_version: int = 1
+    sequence: int | None = None
 
     def __post_init__(self) -> None:
         _non_empty("event_id", self.event_id)
         _non_empty("event_type", self.event_type)
         _aware("occurred_at", self.occurred_at)
+        if isinstance(self.schema_version, bool) or not isinstance(self.schema_version, int) or self.schema_version != 1:
+            raise ValueError("schema_version must be the supported version 1")
+        if self.sequence is not None:
+            if isinstance(self.sequence, bool) or not isinstance(self.sequence, int) or self.sequence < 0:
+                raise ValueError("sequence must be a non-negative integer or None")
 
 
 @dataclass(frozen=True, slots=True)
