@@ -250,6 +250,7 @@ class CodexCliProvider:
         allow_workspace_write: bool = False,
         timeout_seconds: int = 240,
         max_output_chars: int = 50_000,
+        codex_home_by_owner: dict[str, str | Path] | None = None,
         runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
     ) -> None:
         if not isinstance(command, str) or not command.strip():
@@ -287,10 +288,34 @@ class CodexCliProvider:
                     resolved_roots.append(resolved)
             normalized_roots[owner_id] = tuple(resolved_roots)
 
+        if codex_home_by_owner is None:
+            codex_homes: dict[str, Path] = {}
+        else:
+            if not isinstance(codex_home_by_owner, dict):
+                raise ValueError("codex_home_by_owner must be an owner-to-directory mapping.")
+            codex_homes = {}
+            for owner_id, home in codex_home_by_owner.items():
+                if owner_id not in normalized_roots:
+                    raise ValueError("A Codex home was configured for an unknown owner.")
+                try:
+                    resolved_home = Path(home).expanduser().resolve(strict=True)
+                except (OSError, TypeError) as exc:
+                    raise ValueError(f"Codex home is unavailable for {owner_id}.") from exc
+                if not resolved_home.is_dir():
+                    raise ValueError("Codex homes must be existing directories.")
+                if resolved_home in codex_homes.values():
+                    raise ValueError("Different account owners cannot share one Codex home.")
+                codex_homes[owner_id] = resolved_home
+        if len(normalized_roots) > 1 and set(codex_homes) != set(normalized_roots):
+            raise ValueError(
+                "Multiple account owners require a separate codex_home_by_owner entry each."
+            )
+
         if not isinstance(allow_workspace_write, bool):
             raise ValueError("allow_workspace_write must be a boolean.")
         self.command = command.strip()
         self.workspace_roots = normalized_roots
+        self.codex_home_by_owner = codex_homes
         self.allow_workspace_write = allow_workspace_write
         self.timeout_seconds = timeout_seconds
         self.max_output_chars = max_output_chars
@@ -334,6 +359,7 @@ class CodexCliProvider:
 
     def _execute(
         self,
+        owner_id: str,
         workspace: Path,
         prompt: str,
         session_id: str | None = None,
@@ -364,6 +390,9 @@ class CodexCliProvider:
             else:
                 args.extend(["resume", self._validate_thread_id(session_id), prompt.strip()])
 
+            env = os.environ.copy()
+            if owner_id in self.codex_home_by_owner:
+                env["CODEX_HOME"] = str(self.codex_home_by_owner[owner_id])
             try:
                 completed = self._runner(
                     args,
@@ -373,6 +402,7 @@ class CodexCliProvider:
                     timeout=self.timeout_seconds,
                     check=False,
                     shell=False,
+                    env=env,
                 )
             except subprocess.TimeoutExpired:
                 raise TimeoutError("Codex CLI request exceeded the configured timeout.") from None
@@ -416,7 +446,9 @@ class CodexCliProvider:
 
     def start_session(self, request: ProviderStartRequest) -> ProviderResult:
         workspace = self._resolve_workspace(request.user_id, request.working_directory)
-        output, thread_id = self._execute(workspace, request.instruction)
+        output, thread_id = self._execute(
+            request.user_id, workspace, request.instruction
+        )
         if thread_id is None:
             raise RuntimeError("Codex CLI did not create a resumable thread.")
         return ProviderResult(
@@ -446,6 +478,7 @@ class CodexCliProvider:
             context.get("working_directory"),
         )
         output, resumed_id = self._execute(
+            owner_user_id,
             workspace,
             message,
             session_id=self._validate_thread_id(session_id),
