@@ -6,12 +6,14 @@ has no insecure default identity header, local password store, or anonymous mode
 
 from __future__ import annotations
 
+import asyncio
+import json
 from dataclasses import fields, is_dataclass
 from enum import Enum
 from typing import Any, Callable
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from uair.collaboration import (
@@ -151,6 +153,63 @@ def create_api_app(
     @app.exception_handler(KeyError)
     async def missing_provider_handler(_: Request, exc: KeyError) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+    @app.get("/v1/rooms/{room_id}/events")
+    def stream_room_events(
+        room_id: str,
+        request: Request,
+        user_id: str = Depends(current_user),
+    ) -> StreamingResponse:
+        # Authorize before opening a long-lived response. Events are filtered
+        # again by room_id inside the subscriber callback.
+        collaboration.get_room(user_id, room_id)
+
+        async def event_stream():
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=100)
+
+            def enqueue(event: Any) -> None:
+                payload = event.payload
+                if payload.get("room_id") != room_id:
+                    return
+
+                def add_event() -> None:
+                    if queue.full():
+                        try:
+                            queue.get_nowait()
+                        except asyncio.QueueEmpty:
+                            pass
+                    queue.put_nowait(event)
+
+                loop.call_soon_threadsafe(add_event)
+
+            collaboration.events.subscribe("collaboration.changed", enqueue)
+            try:
+                yield ": connected\\n\\n"
+                while not await request.is_disconnected():
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    except asyncio.TimeoutError:
+                        yield ": keep-alive\\n\\n"
+                        continue
+                    event_type = str(event.payload.get("event_type", "message"))
+                    data = json.dumps(
+                        event.payload,
+                        ensure_ascii=False,
+                        separators=(",", ":"),
+                    )
+                    yield f"id: {event.event_id}\\nevent: {event_type}\\ndata: {data}\\n\\n"
+            finally:
+                collaboration.events.unsubscribe("collaboration.changed", enqueue)
+
+        return StreamingResponse(
+            event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.post("/v1/workspaces", status_code=201)
     def create_workspace(
