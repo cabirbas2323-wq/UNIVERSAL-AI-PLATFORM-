@@ -182,19 +182,51 @@ class CoordinateSpace:
             return point
         return self.from_root(self.to_root(point), target_frame_id)
 
+    @staticmethod
+    def _to_parent_rect(
+        frame: CoordinateFrame,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+    ) -> tuple[float, float, float, float]:
+        if frame.origin == CoordinateOrigin.CENTER:
+            x += frame.width / 2
+            y += frame.height / 2
+        return (
+            frame.offset_x_to_parent + x * frame.scale_x_to_parent,
+            frame.offset_y_to_parent + y * frame.scale_y_to_parent,
+            width * frame.scale_x_to_parent,
+            height * frame.scale_y_to_parent,
+        )
+
+    @staticmethod
+    def _from_parent_rect(
+        frame: CoordinateFrame,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+    ) -> tuple[float, float, float, float]:
+        x = (x - frame.offset_x_to_parent) / frame.scale_x_to_parent
+        y = (y - frame.offset_y_to_parent) / frame.scale_y_to_parent
+        if frame.origin == CoordinateOrigin.CENTER:
+            x -= frame.width / 2
+            y -= frame.height / 2
+        return (
+            x,
+            y,
+            width / frame.scale_x_to_parent,
+            height / frame.scale_y_to_parent,
+        )
+
     def to_root_rect(self, rect: CoordinateRect) -> CoordinateRect:
         path = self._path_to_root(rect.frame_id)
         x, y, width, height = rect.x, rect.y, rect.width, rect.height
         for frame in path[:-1]:
-            if frame.origin == CoordinateOrigin.CENTER:
-                x += frame.width / 2
-                y += frame.height / 2
-            x, y = (
-                frame.offset_x_to_parent + x * frame.scale_x_to_parent,
-                frame.offset_y_to_parent + y * frame.scale_y_to_parent,
+            x, y, width, height = self._to_parent_rect(
+                frame, x, y, width, height
             )
-            width *= frame.scale_x_to_parent
-            height *= frame.scale_y_to_parent
         return CoordinateRect(path[-1].frame_id, x, y, width, height)
 
     def convert_rect(
@@ -203,20 +235,13 @@ class CoordinateSpace:
         if rect.frame_id == target_frame_id:
             self.get_frame(rect.frame_id)
             return rect
-        path = self._path_to_root(rect.frame_id)
-        x, y, width, height = rect.x, rect.y, rect.width, rect.height
-        for frame in path[:-1]:
-            if frame.origin == CoordinateOrigin.CENTER:
-                x += frame.width / 2
-                y += frame.height / 2
-            x, y = self._to_parent_point(frame, x - (frame.width / 2 if frame.origin == CoordinateOrigin.CENTER else 0),
-                                         y - (frame.height / 2 if frame.origin == CoordinateOrigin.CENTER else 0))
-            width *= frame.scale_x_to_parent
-            height *= frame.scale_y_to_parent
-        root_rect = CoordinateRect(path[-1].frame_id, x, y, width, height)
+        root_rect = self.to_root_rect(rect)
         target_path = self._path_to_root(target_frame_id)
+        x, y, width, height = (
+            root_rect.x, root_rect.y, root_rect.width, root_rect.height
+        )
         for frame in reversed(target_path[:-1]):
-            x, y = self._from_parent_point(frame, x, y)
-            width /= frame.scale_x_to_parent
-            height /= frame.scale_y_to_parent
+            x, y, width, height = self._from_parent_rect(
+                frame, x, y, width, height
+            )
         return CoordinateRect(target_frame_id, x, y, width, height)
