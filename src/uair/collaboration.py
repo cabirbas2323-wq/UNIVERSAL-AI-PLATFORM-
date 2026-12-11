@@ -8,6 +8,7 @@ permissions around the resources that agent may use.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -238,6 +239,14 @@ class CollaborationService:
             attached_by_user_id TEXT NOT NULL,
             created_at TEXT NOT NULL,
             PRIMARY KEY(room_id, agent_id)
+        );
+        CREATE TABLE IF NOT EXISTS room_plugins (
+            room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+            plugin_id TEXT NOT NULL,
+            manifest_json TEXT NOT NULL,
+            attached_by_user_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(room_id, plugin_id)
         );
         CREATE TABLE IF NOT EXISTS agent_sessions (
             id TEXT PRIMARY KEY,
@@ -516,6 +525,48 @@ class CollaborationService:
                 """INSERT OR IGNORE INTO room_agents
                    (room_id,agent_id,attached_by_user_id,created_at) VALUES(?,?,?,?)""",
                 (room_id, agent_id, actor_user_id, _now()),
+            )
+
+    def attach_plugin_to_room(
+        self, actor_user_id: str, room_id: str, manifest: object
+    ) -> None:
+        """Enable a validated plugin manifest in a room after manager approval."""
+        from uair.plugins import PluginManifest
+
+        if not isinstance(manifest, PluginManifest):
+            raise TypeError("Only validated PluginManifest instances can be attached.")
+        with self._transaction() as db:
+            room = self._room_row(room_id)
+            if self._room_role(actor_user_id, room) != RoomRole.MANAGER:
+                raise AccessDenied("Only room managers can enable plugin tools.")
+            payload = {
+                "id": manifest.id,
+                "name": manifest.name,
+                "category": manifest.category,
+                "version": manifest.version,
+                "tools": list(manifest.tools),
+                "required_permissions": list(manifest.required_permissions),
+            }
+            db.execute(
+                """INSERT INTO room_plugins
+                   (room_id,plugin_id,manifest_json,attached_by_user_id,created_at)
+                   VALUES(?,?,?,?,?)""",
+                (room_id, manifest.id, json.dumps(payload, sort_keys=True), actor_user_id, _now()),
+            )
+
+    def list_room_plugins(self, actor_user_id: str, room_id: str) -> tuple[object, ...]:
+        """Return metadata for enabled room plugins; never load plugin code."""
+        from uair.plugins import PluginManifest
+
+        with self._lock:
+            room = self._room_row(room_id)
+            self._room_role(actor_user_id, room)
+            rows = self._db.execute(
+                "SELECT manifest_json FROM room_plugins WHERE room_id=? ORDER BY plugin_id",
+                (room_id,),
+            ).fetchall()
+            return tuple(
+                PluginManifest.from_dict(json.loads(row["manifest_json"])) for row in rows
             )
 
     def create_session(
