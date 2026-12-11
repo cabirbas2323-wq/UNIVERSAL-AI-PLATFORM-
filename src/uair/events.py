@@ -39,6 +39,17 @@ class EventBus:
         with self._lock:
             self._handlers.setdefault(topic, []).append(handler)
 
+    def unsubscribe(self, topic: str, handler: EventHandler) -> bool:
+        """Remove one registered callback; return whether it was present."""
+        with self._lock:
+            handlers = self._handlers.get(topic)
+            if not handlers or handler not in handlers:
+                return False
+            handlers.remove(handler)
+            if not handlers:
+                self._handlers.pop(topic, None)
+            return True
+
     def publish(self, event: RuntimeEvent) -> None:
         with self._lock:
             self._history.append(event)
