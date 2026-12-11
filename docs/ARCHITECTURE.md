@@ -6,7 +6,7 @@ Universal AI Platform is an integration and execution platform around existing A
 
 The high-level request path is:
 
-```text
+~~~text
 Human / Connected AI
         |
         v
@@ -28,7 +28,7 @@ Observation / action contracts
         +---- Evidence and event store
         +---- Context filtering for the requesting AI
         +---- Post-action verification
-```
+~~~
 
 The platform reports available capabilities and observed facts. Task planning and cross-agent coordination decisions belong to the user's selected AI unless the user explicitly invokes a platform workflow that they control.
 
@@ -57,8 +57,10 @@ The current coordinate contract supports:
 - explicit top-left or center origins;
 - explicit positive axis directions;
 - pixel and device-independent units through a declared scale factor;
-- an offset locating a frame's top-left corner in physical screen pixels;
-- deterministic point and rectangle conversion.
+- a known physical screen offset, or an explicit unknown-offset state;
+- deterministic point and rectangle conversion only when a valid mapping exists.
+
+The read-only browser adapter emits viewport-relative CSS-pixel bounds. Since page-level Playwright data does not reveal the physical browser-window position, that frame has unknown screen offsets. Screen conversion fails until a separate trusted desktop/window geometry source supplies the missing mapping.
 
 A game-world coordinate frame is deliberately not converted to screen pixels without an explicit camera/projection implementation. Guessing that world units are pixels would create false locations.
 
@@ -74,7 +76,7 @@ Observation updates should be incremental where the adapter supports it. The Con
 
 ## 5. Adapter contract
 
-An adapter declares its identity, version, supported coordinate spaces, and capabilities. It exposes observation and action methods using the shared models. Adapters are environment-specific; the core package must not depend on Playwright, OS automation libraries, a game engine, or a particular AI provider.
+An adapter declares its identity, version, supported coordinate spaces, and capabilities. A read-only adapter implements observation only; a full adapter may additionally expose actions. Adapters are environment-specific; the core package must not depend on Playwright, OS automation libraries, a game engine, or a particular AI provider.
 
 The adapter registry is not an authorization system. A capability being present does not mean a user, room, or agent is allowed to invoke it.
 
@@ -86,12 +88,14 @@ Every action follows this conceptual sequence:
 2. Check policy and resource scope; deny by default when authorization is missing.
 3. Execute only within granted permissions and record the request.
 4. Observe the environment again or obtain authoritative result evidence.
-5. Return `succeeded`, `failed`, `unverified`, or `denied` with supporting evidence where available.
+5. Return succeeded, failed, unverified, or denied with supporting evidence where available.
 
-The Environment Core enforces one important data invariant: an action cannot be labelled `succeeded` without verification evidence. It does not itself grant permissions or execute actions.
+The Environment Core enforces one important data invariant: an action cannot be labelled succeeded without verification evidence. It does not itself grant permissions or execute actions.
 
 ## 7. Provider and open-source integration strategy
 
 Prefer small, replaceable adapters over tightly coupling the platform to a large orchestration framework. Before adopting a third-party project, review its license, maintenance activity, security posture, dependencies, extension points, and whether the integration needs a fork or only an adapter. Keep upstream attribution and license notices when code is reused.
 
-Initial candidates to evaluate include agent collaboration frameworks, Codex session interfaces, Playwright for browser automation, desktop accessibility / computer-use projects, and Minecraft protocol or server adapters. They are candidates, not confirmed dependencies in this milestone.
+The Playwright adapter is a separate, optional package. It uses an already-created asynchronous Playwright Page and does not force the core to depend on Playwright. It is read-only and can be replaced by a different browser driver that emits the same EnvironmentObservation model.
+
+Other initial candidates include AgentTeams for room/collaboration patterns, Chrome DevTools MCP for diagnostics, desktop accessibility / computer-use projects, and Minecraft protocol or server adapters. They remain candidates, not confirmed runtime dependencies.

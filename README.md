@@ -4,7 +4,7 @@
 
 Universal AI Platform connects existing AI systems and agents to shared workspaces, reusable rooms, tools, and structured information about digital environments. It does not create or host a new foundation model, and the platform itself does not contain an autonomous task-planning AI. Planning and coordination remain with the AI system selected by the user; the platform provides the execution infrastructure, context, integrations, and permission boundaries.
 
-> **Project status: early development.** The first implementation milestone is the framework-independent `environment-core` package. Browser, desktop, game, multi-agent, room, and dashboard implementations are not complete yet.
+> **Project status: early development.** Implemented packages: environment-core 0.1.0 and a read-only Playwright browser adapter 0.1.0. Desktop/game adapters, event subscriptions, multi-agent sessions, room management, authorization services, and dashboard are not complete yet.
 
 ## Product principles
 
@@ -12,7 +12,7 @@ Universal AI Platform connects existing AI systems and agents to shared workspac
 - **Independent sessions:** run multiple sessions of the same or different AI systems without silently sharing their private context.
 - **Human and agent collaboration:** let people and explicitly authorized agents work in shared project spaces.
 - **Reusable rooms:** package tools, resources, instructions, agents, and permissions into task-specific workspaces.
-- **Environment awareness:** prefer structured and event-driven signals; use visual perception when structured data is missing or insufficient.
+- **Environment awareness:** prefer structural and event-driven signals; use visual perception when structured data is missing or insufficient.
 - **Evidence-based outcomes:** a submitted command is not proof that an action succeeded.
 - **Least privilege:** rooms, users, agents, integrations, and environments have explicit access boundaries.
 - **Modular and open:** adapters and core capabilities should remain independently usable through documented APIs and SDKs.
@@ -26,7 +26,7 @@ Universal AI Platform connects existing AI systems and agents to shared workspac
 | Rooms | Reusable workspaces, isolation, resources and permissions | Planned |
 | Plugins | Tool discovery, capability descriptions and room preparation | Planned |
 | Environment | Shared environment contracts and adapter interfaces | **Started: 0.1.0** |
-| Perception | Structural, visual and event-based sensing | Planned |
+| Perception | Structural, visual and event-based sensing | **Read-only browser DOM adapter started** |
 | Inference | Evidence-backed state hypotheses and calibrated confidence | Planned |
 | Context Engine | Selective context packaging for connected AI agents | Planned |
 | Actions | Permission checks, execution and post-action verification | Planned |
@@ -38,51 +38,35 @@ The platform is infrastructure, not an additional planner. It exposes capabiliti
 
 ## Repository layout
 
-```text
+~~~text
 .
 ├── .github/workflows/tests.yml
 ├── docs/
-│   ├── ARCHITECTURE.md
-│   ├── INTEGRATIONS.md
-│   ├── ROADMAP.md
-│   └── SECURITY.md
 └── packages/
-    └── environment-core/
-        ├── pyproject.toml
-        ├── README.md
-        ├── src/uap_environment/
-        └── tests/
-```
+    ├── environment-core/
+    │   ├── pyproject.toml
+    │   ├── src/uap_environment/
+    │   └── tests/
+    └── adapters/
+        └── playwright/
+            ├── pyproject.toml
+            ├── src/uap_playwright/
+            └── tests/
+~~~
 
-## Environment Core quick start
+## Install and test
 
-Requires Python 3.11 or newer. The core package has no runtime dependencies.
+Requires Python 3.11 or newer. The shared core has no runtime dependencies.
 
-```bash
+~~~bash
 python -m pip install -e ./packages/environment-core
-```
+python -m pip install -e "./packages/adapters/playwright[browser]"
+python -m playwright install chromium
+make test
+~~~
 
-Run the tests from the repository root:
+The Playwright adapter receives an already-authorized asynchronous Playwright Page. It reads visible interactive DOM metadata and viewport-relative geometry; it does not read form values, cookies, storage, or full URLs. Page title and visible button/link text are opt-in.
 
-```bash
-PYTHONPATH=packages/environment-core/src python -m unittest discover -s packages/environment-core/tests -v
-```
+Viewport coordinates are CSS pixels. The physical screen offset remains unknown until a separate trusted desktop/window adapter provides it; the core intentionally refuses an invented conversion.
 
-Example coordinate conversion:
-
-```python
-from uap_environment import CoordinateFrame, CoordinateOrigin, CoordinateSpace, Point2D
-
-screen = CoordinateFrame(
-    frame_id="main-screen",
-    space=CoordinateSpace.SCREEN,
-    width=1920,
-    height=1080,
-    origin=CoordinateOrigin.CENTER,
-)
-
-physical_position = screen.to_screen_point(Point2D(-200, 120))
-print(physical_position)  # Point2D(x=760.0, y=660.0)
-```
-
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md), [`docs/INTEGRATIONS.md`](docs/INTEGRATIONS.md), [`docs/ROADMAP.md`](docs/ROADMAP.md), and [`docs/SECURITY.md`](docs/SECURITY.md) for the initial technical direction, candidate integrations, and boundaries.
+See docs/ARCHITECTURE.md, docs/INTEGRATIONS.md, docs/ROADMAP.md, and docs/SECURITY.md for system boundaries, integration decisions, and remaining implementation work.

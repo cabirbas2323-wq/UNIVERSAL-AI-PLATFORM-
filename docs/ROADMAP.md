@@ -7,16 +7,19 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 - [x] Create a documented modular repository layout.
 - [x] Define framework-independent environment coordinate, observation, adapter, and action-result contracts.
 - [x] Add deterministic unit tests for coordinate conversion and contract invariants.
-- [x] Add a CI workflow that runs the Environment Core tests on Python 3.11 and 3.12.
+- [x] Add a CI workflow that runs core tests on Python 3.11 and 3.12.
 - [ ] Add package publishing checks.
 
-## Milestone 1 — environment event and adapter runtime
+## Milestone 1 — environment observation and adapter runtime
 
+- [x] Define read-only adapter contracts separate from action-capable adapters.
+- [x] Add an optional Playwright browser adapter for visible interactive DOM elements and viewport geometry.
+- [x] Reject screen-coordinate conversion when physical window offsets are unknown.
+- [x] Add privacy tests for password fields, form values, titles, and URL data.
 - [ ] Define versioned observation and event schemas.
 - [ ] Add an adapter registry with capability discovery and health status.
 - [ ] Define incremental observation / event subscription semantics.
-- [ ] Implement a read-only browser adapter using a supported browser automation interface.
-- [ ] Add integration tests using a local test page; do not access credentials or browser secrets.
+- [ ] Implement local-browser integration tests against a real Chromium page.
 
 ## Milestone 2 — safe action execution
 

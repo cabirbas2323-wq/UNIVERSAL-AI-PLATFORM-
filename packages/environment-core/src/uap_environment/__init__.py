@@ -1,6 +1,11 @@
 """Public exports for the Universal AI Platform environment core."""
 
-from .adapter import AdapterDescriptor, EnvironmentAdapter, ObservationRequest
+from .adapter import (
+    AdapterDescriptor,
+    EnvironmentAdapter,
+    ObservationRequest,
+    ReadOnlyEnvironmentAdapter,
+)
 from .coordinates import (
     AxisDirection,
     CoordinateFrame,
@@ -39,5 +44,6 @@ __all__ = [
     "EvidenceSource",
     "ObservationRequest",
     "Point2D",
+    "ReadOnlyEnvironmentAdapter",
     "Rect",
 ]

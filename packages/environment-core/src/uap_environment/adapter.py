@@ -1,4 +1,4 @@
-"""Adapter protocol: concrete browser, desktop, and game drivers live elsewhere."""
+"""Adapter protocols: concrete browser, desktop, and game drivers live elsewhere."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ class AdapterDescriptor:
 
     def __post_init__(self) -> None:
         for field_name, value in (("adapter_id", self.adapter_id), ("display_name", self.display_name), ("version", self.version)):
-            if not value.strip():
+            if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{field_name} must not be empty")
         if len(self.capabilities) != len(set(self.capabilities)):
             raise ValueError("Adapter capabilities must be unique")
@@ -39,17 +39,22 @@ class ObservationRequest:
 
 
 @runtime_checkable
-class EnvironmentAdapter(Protocol):
-    """Contract implemented by each environment-specific adapter.
-
-    Permission checks belong to the platform's authorization layer and must run
-    before the `execute` method is called. Adapters must return observed outcomes;
-    they must not report success merely because a command was submitted.
-    """
+class ReadOnlyEnvironmentAdapter(Protocol):
+    """Minimal interface for an adapter that can only observe an environment."""
 
     @property
     def descriptor(self) -> AdapterDescriptor: ...
 
     async def observe(self, request: ObservationRequest) -> EnvironmentObservation: ...
+
+
+@runtime_checkable
+class EnvironmentAdapter(ReadOnlyEnvironmentAdapter, Protocol):
+    """Full adapter interface for observing and executing approved actions.
+
+    Permission checks belong to the platform's authorization layer and must run
+    before the execute method is called. Adapters must report observed outcomes;
+    they must not report success merely because a command was submitted.
+    """
 
     async def execute(self, request: ActionRequest) -> ActionExecutionResult: ...

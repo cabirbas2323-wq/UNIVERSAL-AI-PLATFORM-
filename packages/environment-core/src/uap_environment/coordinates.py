@@ -63,13 +63,14 @@ class Rect:
 
 @dataclass(frozen=True, slots=True)
 class CoordinateFrame:
-    """A named coordinate frame mapped to physical screen pixels.
+    """A named coordinate frame with an optional mapping to physical screen pixels.
 
-    width and height are expressed in the frame's own units. scale_factor
-    converts those units to physical pixels (for example, CSS pixels to device
-    pixels). screen_offset_x/y locate the frame's top-left corner in physical
-    screen pixels. A game-world frame has no implicit camera projection and
-    therefore cannot be converted to screen pixels by this class.
+    Width and height are expressed in the frame's own units. Scale factor
+    converts those units to physical pixels. Screen offsets locate the frame's
+    top-left corner in physical screen pixels. Set both offsets to None when
+    that relationship is unknown (for example, a browser viewport without
+    desktop-window geometry). A game-world frame requires an explicit camera or
+    projection transform and is never treated as pixels by this class.
     """
 
     frame_id: str
@@ -81,8 +82,8 @@ class CoordinateFrame:
     x_axis: AxisDirection = AxisDirection.POSITIVE_RIGHT
     y_axis: AxisDirection = AxisDirection.POSITIVE_DOWN
     scale_factor: float = 1.0
-    screen_offset_x: float = 0.0
-    screen_offset_y: float = 0.0
+    screen_offset_x: float | None = 0.0
+    screen_offset_y: float | None = 0.0
 
     def __post_init__(self) -> None:
         if not self.frame_id.strip():
@@ -91,10 +92,13 @@ class CoordinateFrame:
             ("width", self.width),
             ("height", self.height),
             ("scale_factor", self.scale_factor),
-            ("screen_offset_x", self.screen_offset_x),
-            ("screen_offset_y", self.screen_offset_y),
         ):
             _finite(name, value)
+        if (self.screen_offset_x is None) != (self.screen_offset_y is None):
+            raise ValueError("screen_offset_x and screen_offset_y must both be known or both be None")
+        if self.screen_offset_x is not None:
+            _finite("screen_offset_x", self.screen_offset_x)
+            _finite("screen_offset_y", self.screen_offset_y)
         if self.width <= 0 or self.height <= 0:
             raise ValueError("Coordinate frame width and height must be positive")
         if self.scale_factor <= 0:
@@ -146,6 +150,10 @@ class CoordinateFrame:
             raise ValueError(
                 "World coordinates need an explicit camera/projection transform; "
                 "they cannot be treated as screen pixels"
+            )
+        if self.screen_offset_x is None or self.screen_offset_y is None:
+            raise ValueError(
+                "Physical screen mapping is unavailable because the screen offset is unknown"
             )
 
 
