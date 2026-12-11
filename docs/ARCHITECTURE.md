@@ -72,7 +72,7 @@ Use the strongest available signal with the lowest unnecessary cost:
 2. Event signals: navigation, resize, visibility, focus, state changes, and adapter-reported events.
 3. Visual signals: screenshots and image processing when structured signals are missing, incomplete, or insufficient.
 
-Observation updates should be incremental where the adapter supports it. The Context Engine should send only the relevant changes and evidence to an AI session, not repeatedly forward whole-screen or whole-application dumps.
+Observation updates should be incremental where the adapter supports it. The first Playwright event monitor uses a bounded MutationObserver queue and reports node additions/removals, allowlisted attribute-name changes, text-change notifications, viewport resize, scroll, and document visibility. Payloads never carry text contents, attribute values, form values, full URLs, cookies, or storage. Queue overflow and document replacement are explicit events.\n\nThe Context Engine should send only the relevant changes and evidence to an AI session, not repeatedly forward whole-screen or whole-application dumps.
 
 ## 5. Adapter contract
 
@@ -90,7 +90,7 @@ Every action follows this conceptual sequence:
 4. Observe the environment again or obtain authoritative result evidence.
 5. Return succeeded, failed, unverified, or denied with supporting evidence where available.
 
-The Environment Core enforces one important data invariant: an action cannot be labelled succeeded without verification evidence. It does not itself grant permissions or execute actions.
+The Environment Core event model includes schema version 1 and an optional per-document monotonic sequence number. The Playwright event monitor drains events in bounded batches and emits explicit overflow notifications so consumers know when a full refresh is needed.\n\nThe Environment Core enforces one important data invariant: an action cannot be labelled succeeded without verification evidence. It does not itself grant permissions or execute actions.
 
 ## 7. Provider and open-source integration strategy
 

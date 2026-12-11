@@ -19,6 +19,7 @@ from uap_environment import (
     ObservationRequest,
     Rect,
 )
+from .events import PlaywrightDOMEventMonitor
 
 
 class AsyncPageLike(Protocol):
@@ -32,23 +33,14 @@ _SNAPSHOT_SCRIPT = r"""
   const viewportWidth = Math.max(1, window.innerWidth || document.documentElement.clientWidth);
   const viewportHeight = Math.max(1, window.innerHeight || document.documentElement.clientHeight);
   const selectors = [
-    "button",
-    "input",
-    "textarea",
-    "select",
-    "a[href]",
-    '[role="button"]',
-    '[role="link"]',
-    '[role="checkbox"]',
-    '[role="radio"]',
-    '[role="tab"]',
-    '[contenteditable="true"]'
+    "button", "input", "textarea", "select", "a[href]",
+    '[role="button"]', '[role="link"]', '[role="checkbox"]',
+    '[role="radio"]', '[role="tab"]', '[contenteditable="true"]'
   ].join(",");
 
   const getRole = (element, tag, inputType) => {
     const explicitRole = element.getAttribute("role");
     if (explicitRole) return explicitRole;
-
     if (tag === "button" || (tag === "input" && ["button", "submit", "reset", "image"].includes(inputType))) return "button";
     if (tag === "a") return "link";
     if (tag === "textarea" || element.isContentEditable) return "textbox";
@@ -66,51 +58,27 @@ _SNAPSHOT_SCRIPT = r"""
   const elements = candidates.map((element, index) => {
     const tag = element.tagName.toLowerCase();
     const inputType = tag === "input" ? (element.type || "text").toLowerCase() : null;
-
-    // Secret-bearing and non-user-facing fields are never collected.
     if (inputType === "password" || inputType === "hidden") return null;
-
     const style = window.getComputedStyle(element);
     const rect = element.getBoundingClientRect();
     const visible =
-      style.display !== "none" &&
-      style.visibility !== "hidden" &&
-      Number(style.opacity) > 0 &&
-      element.getAttribute("aria-hidden") !== "true" &&
-      rect.width > 0 &&
-      rect.height > 0 &&
-      rect.right > 0 &&
-      rect.bottom > 0 &&
-      rect.left < viewportWidth &&
-      rect.top < viewportHeight;
-
+      style.display !== "none" && style.visibility !== "hidden" &&
+      Number(style.opacity) > 0 && element.getAttribute("aria-hidden") !== "true" &&
+      rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+      rect.left < viewportWidth && rect.top < viewportHeight;
     if (!visible) return null;
 
     const role = getRole(element, tag, inputType);
     const labelElement = element.labels && element.labels.length ? element.labels[0] : null;
     const associatedLabel = labelElement ? labelElement.innerText : "";
     const visibleText = options.includeText && ["button", "link", "tab"].includes(role)
-      ? (element.innerText || element.textContent || "")
-      : "";
-    const rawLabel =
-      element.getAttribute("aria-label") ||
-      associatedLabel ||
-      element.getAttribute("placeholder") ||
-      visibleText ||
-      "";
+      ? (element.innerText || element.textContent || "") : "";
+    const rawLabel = element.getAttribute("aria-label") || associatedLabel ||
+      element.getAttribute("placeholder") || visibleText || "";
     const label = rawLabel.replace(/\s+/g, " ").trim().slice(0, 160) || null;
-
     return {
-      tag,
-      index,
-      role,
-      label,
-      bounds: {
-        x: rect.left,
-        y: rect.top,
-        width: rect.width,
-        height: rect.height
-      },
+      tag, index, role, label,
+      bounds: {x: rect.left, y: rect.top, width: rect.width, height: rect.height},
       enabled: !element.matches(":disabled") && element.getAttribute("aria-disabled") !== "true",
       inputType
     };
@@ -123,31 +91,20 @@ _SNAPSHOT_SCRIPT = r"""
   } catch (_) {
     origin = null;
   }
-
   return {
     viewport: {
-      width: viewportWidth,
-      height: viewportHeight,
-      scrollX: window.scrollX || 0,
-      scrollY: window.scrollY || 0
+      width: viewportWidth, height: viewportHeight,
+      scrollX: window.scrollX || 0, scrollY: window.scrollY || 0
     },
     devicePixelRatio: window.devicePixelRatio || 1,
-    origin,
-    title: document.title || "",
-    readyState: document.readyState,
-    elements
+    origin, title: document.title || "", readyState: document.readyState, elements
   };
 }
 """
 
 
 class PlaywrightBrowserAdapter:
-    """Expose limited DOM observations from one Playwright async Page.
-
-    The page must already be selected and authorized by the host application.
-    This adapter intentionally has no action method and implements the
-    read-only adapter contract only.
-    """
+    """Expose limited DOM observations from one Playwright async Page."""
 
     def __init__(
         self,
@@ -157,35 +114,43 @@ class PlaywrightBrowserAdapter:
         max_elements: int = 100,
         include_text: bool = False,
         include_page_title: bool = False,
+        event_monitor: PlaywrightDOMEventMonitor | None = None,
     ) -> None:
         if not isinstance(environment_id, str) or not environment_id.strip():
             raise ValueError("environment_id must not be empty")
         if not isinstance(max_elements, int) or isinstance(max_elements, bool) or not 1 <= max_elements <= 500:
             raise ValueError("max_elements must be an integer between 1 and 500")
+        if event_monitor is not None and not event_monitor.is_running:
+            raise ValueError("event_monitor must be started before it is attached")
         self._page = page
         self._environment_id = environment_id
         self._max_elements = max_elements
         self._include_text = include_text
         self._include_page_title = include_page_title
+        self._event_monitor = event_monitor
 
     @property
     def descriptor(self) -> AdapterDescriptor:
+        capabilities = [
+            "observe.dom.interactive-elements",
+            "observe.viewport-geometry",
+            "observe.page-origin",
+        ]
+        if self._event_monitor is not None:
+            capabilities.append("observe.dom.events.incremental")
         return AdapterDescriptor(
             adapter_id="playwright-browser",
             display_name="Playwright Browser Observer",
-            version="0.1.0",
+            version="0.2.0",
             supported_spaces=(CoordinateSpace.VIEWPORT,),
-            capabilities=(
-                "observe.dom.interactive-elements",
-                "observe.viewport-geometry",
-                "observe.page-origin",
-            ),
+            capabilities=tuple(capabilities),
             metadata={
                 "access_mode": "read_only",
                 "driver": "playwright-async-page",
                 "form_values": "never_collected",
                 "page_title": "opt_in",
                 "visible_text": "opt_in",
+                "incremental_events": "opt_in",
             },
         )
 
@@ -194,15 +159,12 @@ class PlaywrightBrowserAdapter:
             raise ValueError("Observation request environment_id does not match this adapter")
         if request.include_visual_evidence:
             raise NotImplementedError("This adapter does not capture visual evidence")
-        if request.since_event_id is not None:
-            raise NotImplementedError("Incremental event subscriptions are not implemented yet")
+        if request.since_event_id is not None and self._event_monitor is None:
+            raise NotImplementedError("Incremental event subscriptions require an attached event monitor")
 
         payload = await self._page.evaluate(
             _SNAPSHOT_SCRIPT,
-            {
-                "maxElements": self._max_elements,
-                "includeText": self._include_text,
-            },
+            {"maxElements": self._max_elements, "includeText": self._include_text},
         )
         if not isinstance(payload, Mapping):
             raise ValueError("Playwright returned an invalid observation payload")
@@ -216,15 +178,10 @@ class PlaywrightBrowserAdapter:
 
         frame_id = f"{self._environment_id}:viewport"
         frame = CoordinateFrame(
-            frame_id=frame_id,
-            space=CoordinateSpace.VIEWPORT,
-            width=width,
-            height=height,
-            unit=CoordinateUnit.PIXEL,
-            origin=CoordinateOrigin.TOP_LEFT,
-            scale_factor=1.0,
-            screen_offset_x=None,
-            screen_offset_y=None,
+            frame_id=frame_id, space=CoordinateSpace.VIEWPORT,
+            width=width, height=height, unit=CoordinateUnit.PIXEL,
+            origin=CoordinateOrigin.TOP_LEFT, scale_factor=1.0,
+            screen_offset_x=None, screen_offset_y=None,
         )
 
         raw_elements = payload.get("elements", [])
@@ -238,7 +195,6 @@ class PlaywrightBrowserAdapter:
             input_type = item.get("inputType")
             if isinstance(input_type, str) and input_type.lower() in {"password", "hidden"}:
                 continue
-
             tag = item.get("tag")
             role = item.get("role")
             index = item.get("index")
@@ -246,7 +202,6 @@ class PlaywrightBrowserAdapter:
                 continue
             if not isinstance(index, int) or isinstance(index, bool) or index < 0:
                 continue
-
             bounds_data = _require_mapping(item.get("bounds"), "element.bounds")
             bounds = Rect(
                 x=_finite_number(bounds_data.get("x"), "element.bounds.x"),
@@ -254,26 +209,17 @@ class PlaywrightBrowserAdapter:
                 width=_positive_number(bounds_data.get("width"), "element.bounds.width"),
                 height=_positive_number(bounds_data.get("height"), "element.bounds.height"),
             )
-
             label = item.get("label")
             if not isinstance(label, str):
                 label = None
             attributes = {"tag": tag}
             if isinstance(input_type, str):
                 attributes["input_type"] = input_type.lower()
-
-            elements.append(
-                ElementSnapshot(
-                    element_id=f"dom:{index}:{tag}",
-                    role=role,
-                    label=label,
-                    bounds=bounds,
-                    frame_id=frame_id,
-                    visible=True,
-                    enabled=bool(item.get("enabled", True)),
-                    attributes=attributes,
-                )
-            )
+            elements.append(ElementSnapshot(
+                element_id=f"dom:{index}:{tag}", role=role, label=label,
+                bounds=bounds, frame_id=frame_id, visible=True,
+                enabled=bool(item.get("enabled", True)), attributes=attributes,
+            ))
 
         now = datetime.now(timezone.utc)
         metadata: dict[str, object] = {
@@ -303,6 +249,9 @@ class PlaywrightBrowserAdapter:
             ),
             captured_at=now,
         )
+        events = ()
+        if self._event_monitor is not None:
+            events = await self._event_monitor.collect_events()
 
         return EnvironmentObservation(
             observation_id=f"playwright:{now.timestamp()}",
@@ -311,6 +260,7 @@ class PlaywrightBrowserAdapter:
             captured_at=now,
             frames=(frame,),
             elements=tuple(elements),
+            events=events,
             evidence=(evidence,),
             metadata=metadata,
         )
