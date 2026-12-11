@@ -506,6 +506,28 @@ class CollaborationService:
             visibility, shared_execution, created_at,
         )
 
+    def get_agent(self, actor_user_id: str, agent_id: str) -> RegisteredAgent:
+        with self._lock:
+            row = self._db.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone()
+            if row is None:
+                raise ResourceNotFound(f"Agent not found: {agent_id}")
+            self._workspace_role(actor_user_id, row["workspace_id"])
+            if (
+                row["visibility"] == AgentVisibility.PERSONAL.value
+                and actor_user_id != row["owner_user_id"]
+            ):
+                raise AccessDenied("Personal agent metadata is visible only to its owner.")
+            return RegisteredAgent(
+                id=row["id"],
+                workspace_id=row["workspace_id"],
+                owner_user_id=row["owner_user_id"],
+                name=row["name"],
+                provider_id=row["provider_id"],
+                visibility=AgentVisibility(row["visibility"]),
+                shared_execution=bool(row["shared_execution"]),
+                created_at=row["created_at"],
+            )
+
     def attach_agent_to_room(
         self, actor_user_id: str, room_id: str, agent_id: str
     ) -> None:
@@ -607,6 +629,23 @@ class CollaborationService:
                 "SELECT * FROM agent_sessions WHERE id=?", (session_id,)
             ).fetchone()
         return self._session_from_row(row)
+
+    def get_session(self, actor_user_id: str, session_id: str) -> AgentSession:
+        with self._lock:
+            row = self._db.execute(
+                """SELECT s.*, a.owner_user_id, a.visibility, a.shared_execution
+                   FROM agent_sessions s JOIN agents a ON a.id=s.agent_id
+                   WHERE s.id=?""",
+                (session_id,),
+            ).fetchone()
+            if row is None:
+                raise ResourceNotFound(f"Session not found: {session_id}")
+            room = self._room_row(row["room_id"])
+            self._room_role(actor_user_id, room)
+            if actor_user_id != row["owner_user_id"]:
+                if row["visibility"] != AgentVisibility.SHARED.value or not row["shared_execution"]:
+                    raise AccessDenied("This agent session is not shared with you.")
+            return self._session_from_row(row)
 
     def update_session_status(
         self,
