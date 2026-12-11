@@ -120,17 +120,10 @@ class CollaborationApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             lines = response.iter_lines()
             self.assertEqual(next(lines), ": connected")
-            self.store.events.publish(
-                __import__("uair.events", fromlist=["RuntimeEvent"]).RuntimeEvent(
-                    "collaboration.changed",
-                    "collaboration",
-                    {
-                        "room_id": room["id"],
-                        "event_type": "task.updated",
-                        "task_id": "task-1",
-                        "status": "in_progress",
-                    },
-                )
+            task = self.store.create_task(
+                actor_user_id="owner",
+                room_id=room["id"],
+                title="Live task",
             )
             event_lines = []
             for line in lines:
@@ -138,8 +131,8 @@ class CollaborationApiTests(unittest.TestCase):
                     event_lines.append(line)
                 if len(event_lines) >= 3:
                     break
-            self.assertIn("event: task.updated", event_lines)
-            self.assertIn('"task_id":"task-1"', event_lines)
+            self.assertIn("event: task.created", event_lines)
+            self.assertIn(f'"task_id":"{task.id}"', event_lines)
 
     def test_invalid_identity_resolver_configuration_fails_closed(self):
         with self.assertRaises(ValueError):
