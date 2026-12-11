@@ -91,7 +91,15 @@ class PluginCatalog:
 
     def register(self, manifest: PluginManifest) -> None:
         if not isinstance(manifest, PluginManifest):
-            raise TypeError("Only validated PluginManifest instances can be registered.")
+            raise TypeError("Only PluginManifest instances can be registered.")
+        manifest = PluginManifest.from_dict({
+            "id": manifest.id,
+            "name": manifest.name,
+            "category": manifest.category,
+            "version": manifest.version,
+            "tools": list(manifest.tools),
+            "required_permissions": list(manifest.required_permissions),
+        })
         if manifest.id in self._manifests:
             raise ValueError(f"Plugin already registered: {manifest.id}")
         self._manifests[manifest.id] = manifest
