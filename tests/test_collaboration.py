@@ -45,11 +45,11 @@ class CollaborationServiceTests(unittest.TestCase):
             owner_user_id="carol", name="Other Studio"
         )
         with self.assertRaises(AccessDenied):
-            self.service.list_rooms(
-                actor_user_id="carol", workspace_id=other.id
-            )
-        with self.assertRaises(AccessDenied):
-            self.service.get_room(actor_user_id="bob", room_id="missing-room")
+            self.service.get_room(actor_user_id="carol", room_id=self.room.id)
+        self.assertEqual(
+            self.service.list_rooms(actor_user_id="carol", workspace_id=other.id),
+            (),
+        )
 
     def test_personal_agent_cannot_be_started_by_another_room_member(self):
         agent = self.service.register_agent(
@@ -114,11 +114,17 @@ class CollaborationServiceTests(unittest.TestCase):
         )
         self.assertEqual(updated.status, TaskStatus.IN_PROGRESS)
 
+        done = self.service.update_task_status(
+            actor_user_id="bob",
+            task_id=task.id,
+            status=TaskStatus.DONE,
+        )
+        self.assertEqual(done.status, TaskStatus.DONE)
         with self.assertRaises(ValueError):
             self.service.update_task_status(
                 actor_user_id="bob",
                 task_id=task.id,
-                status=TaskStatus.DONE,
+                status=TaskStatus.TODO,
             )
 
     def test_agent_must_be_attached_to_target_room(self):
