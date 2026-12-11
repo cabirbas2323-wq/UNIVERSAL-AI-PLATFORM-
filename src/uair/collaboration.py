@@ -362,6 +362,18 @@ class CollaborationService:
             )
         return Workspace(workspace_id, name, owner_user_id, created_at)
 
+    def list_workspaces(self, actor_user_id: str) -> tuple[Workspace, ...]:
+        actor_user_id = _required_text(actor_user_id, "actor_user_id")
+        with self._lock:
+            rows = self._db.execute(
+                """SELECT w.* FROM workspaces w
+                   JOIN workspace_memberships m ON m.workspace_id=w.id
+                   WHERE m.user_id=?
+                   ORDER BY w.created_at,w.id""",
+                (actor_user_id,),
+            ).fetchall()
+            return tuple(Workspace(**dict(row)) for row in rows)
+
     def get_workspace(self, actor_user_id: str, workspace_id: str) -> Workspace:
         with self._lock:
             self._workspace_role(actor_user_id, workspace_id)
