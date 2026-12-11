@@ -408,13 +408,14 @@ class CollaborationService:
                    VALUES(?,?,?,?,?,?,?)""",
                 (room_id, workspace_id, name, kind, visibility.value, actor_user_id, created_at),
             )
-            if visibility == RoomVisibility.PRIVATE:
-                db.execute(
-                    """INSERT INTO room_memberships
-                       (room_id,user_id,role,granted_by_user_id,created_at)
-                       VALUES(?,?,?,?,?)""",
-                    (room_id, actor_user_id, RoomRole.MANAGER.value, actor_user_id, created_at),
-                )
+            # The creator remains the room manager for both workspace-visible
+            # and private rooms. Workspace admins/owners retain their inherited authority.
+            db.execute(
+                """INSERT INTO room_memberships
+                   (room_id,user_id,role,granted_by_user_id,created_at)
+                   VALUES(?,?,?,?,?)""",
+                (room_id, actor_user_id, RoomRole.MANAGER.value, actor_user_id, created_at),
+            )
         return Room(
             room_id, workspace_id, name, kind, visibility, actor_user_id, created_at
         )
