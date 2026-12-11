@@ -228,6 +228,12 @@ def create_api_app(
             },
         )
 
+    @app.get("/v1/providers")
+    def list_providers(_: str = Depends(current_user)) -> dict[str, list[str]]:
+        if provider_coordinator is None:
+            return {"providers": []}
+        return {"providers": list(provider_coordinator.providers.list_providers())}
+
     @app.get("/dashboard", response_class=HTMLResponse)
     def dashboard(_: str = Depends(current_user)) -> HTMLResponse:
         dashboard_file = Path(__file__).with_name("dashboard.html")
