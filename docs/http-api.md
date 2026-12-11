@@ -37,10 +37,17 @@ app = create_api_app(store, identity_resolver=resolve_identity)
 
 Run an ASGI app with a server such as Uvicorn. Do not deploy the example resolver until it is connected to your real authentication middleware. The API intentionally rejects construction without an identity resolver and does not trust a caller-supplied `X-User-ID` header.
 
+## Dashboard
+
+After the host has authenticated the user, open `/dashboard` for the initial room control panel. It uses the existing browser session and the REST API to create/select workspaces and rooms, register/attach agent records, create tasks, start provider sessions, and view room events.
+
+The dashboard is intentionally not an authentication system. It does not create accounts, store passwords, or provide a public sign-in page. The host must establish the user's authenticated session first. Only the Codex CLI provider is implemented in this build; the UI marks Claude/Gemini choices as unavailable and does not pretend to start them. The dashboard is a lightweight first control surface, not yet a complete responsive admin console or plugin marketplace.
+
 ## Endpoint groups
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | `/v1/workspaces` | List only workspaces the authenticated user belongs to |
 | POST | `/v1/workspaces` | Create a workspace for the authenticated user |
 | GET | `/v1/workspaces/{workspace_id}` | Read workspace metadata |
 | POST | `/v1/workspaces/{workspace_id}/members` | Add/update a workspace member |
@@ -58,6 +65,7 @@ Run an ASGI app with a server such as Uvicorn. Do not deploy the example resolve
 | POST | `/v1/sessions/{session_id}/stop` | Stop a running session |
 | POST | `/v1/sessions/{session_id}/resume` | Resume a stopped session |
 | GET | `/v1/rooms/{room_id}/events` | Stream room-scoped collaboration events using Server-Sent Events (SSE) |
+| GET | `/dashboard` | Serve the authenticated browser control panel |
 
 Provider session endpoints return 503 until the host registers a concrete provider and supplies a `ProviderSessionCoordinator` to `create_api_app`.
 
