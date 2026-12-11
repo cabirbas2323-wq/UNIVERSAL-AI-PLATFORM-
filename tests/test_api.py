@@ -48,6 +48,11 @@ class CollaborationApiTests(unittest.TestCase):
         self.assertIn("Universal AI Platform", dashboard.text)
         self.assertIn("/v1/workspaces", dashboard.text)
 
+    def test_provider_catalog_reports_only_registered_adapters(self):
+        response = self.client.get("/v1/providers", headers=self.owner_headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"providers": []})
+
     def test_api_requires_trusted_identity_resolver_result(self):
         response = self.client.post(
             "/v1/workspaces",
