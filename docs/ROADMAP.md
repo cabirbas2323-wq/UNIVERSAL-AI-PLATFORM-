@@ -19,7 +19,7 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 - [ ] Define versioned observation and event schemas.
 - [ ] Add an adapter registry with capability discovery and health status.
 - [ ] Define incremental observation / event subscription semantics.
-- [ ] Implement local-browser integration tests against a real Chromium page.
+- [x] Implement local-browser integration tests against a real Chromium page.
 
 ## Milestone 2 — safe action execution
 
