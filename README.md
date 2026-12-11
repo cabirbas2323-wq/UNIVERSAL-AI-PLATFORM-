@@ -30,6 +30,9 @@ The runtime normalizes structured state, event streams, visual observations, and
 - **Desktop adapters:** Windows UIA, Linux AT-SPI, and macOS AXUIElement read-only providers with bounded trees and omission of text/value contents.
 - **Minecraft adapter:** read-only MCP Fabric bridge client for native game status, player state, nearby entities, a bounded block region, time/weather, and untrusted game events.
 - **Adapter SDK:** manifests and a conformance validator for third-party integrations.
+- **Collaboration core:** persistent SQLite workspaces, workspace memberships, public/private rooms, room roles, personal/shared agent records, session metadata, and task lifecycle management.
+- **Plugin catalog:** strict manifest validation, room-type recommendations, and manager-approved plugin metadata attached to rooms. Plugin code is never auto-imported or executed.
+- **Provider contract:** a provider-neutral session lifecycle interface and explicit registry for Codex, Claude, Gemini, and other adapters. No vendor credentials are stored by the collaboration core.
 
 ## Quick start
 
@@ -52,6 +55,40 @@ Run the in-memory reference example:
     python examples/quickstart.py
 
 The in-memory example makes no network calls and requires no model credentials.
+
+The collaboration service uses SQLite from the Python standard library:
+```python
+from uair import CollaborationService, RoomVisibility, AgentVisibility
+
+store = CollaborationService("uair.sqlite3")
+workspace = store.create_workspace(owner_user_id="user-1", name="My Team")
+room = store.create_room(
+    actor_user_id="user-1",
+    workspace_id=workspace.id,
+    name="Software",
+    kind="software",
+    visibility=RoomVisibility.PRIVATE,
+)
+agent = store.register_agent(
+    actor_user_id="user-1",
+    workspace_id=workspace.id,
+    name="Local Codex",
+    provider_id="codex-cli",
+    visibility=AgentVisibility.PERSONAL,
+)
+store.attach_agent_to_room(
+    actor_user_id="user-1", room_id=room.id, agent_id=agent.id
+)
+task = store.create_task(
+    actor_user_id="user-1",
+    room_id=room.id,
+    title="Implement API",
+    assigned_agent_id=agent.id,
+)
+store.close()
+```
+
+This creates collaboration records; it does not launch Codex. A concrete provider adapter must be registered by the host application to start or resume a real AI process. See docs/collaboration-core.md.
 
 ## Browser adapter
 
@@ -117,9 +154,13 @@ The server uses stdio for local hosts. It does not expose action execution yet; 
 
 ## Architecture
 
-    AI agents / orchestration layer
+    User-provided AI / agent host (decision-maker)
                 |
-         Environment Runtime
+        Provider lifecycle API
+                |
+     Workspace / Rooms / Tasks / Plugin catalog
+                |
+          Environment Runtime
        +--------+---------+
        |        |         |
     Observe   Policy    Verify
@@ -130,7 +171,9 @@ The server uses stdio for local hosts. It does not expose action execution yet; 
                 |
       Native state + events + visual fallback
 
-See docs/architecture.md and docs/adapter-contract.md.
+The platform does not include its own autonomous planner. The connected AI decides what work should be done and which available rooms, agents, and tools it needs. The platform stores collaboration state and enforces membership, capability, and room boundaries.
+
+See docs/architecture.md, docs/adapter-contract.md, and docs/collaboration-core.md.
 
 ## Planned adapters
 
@@ -141,6 +184,12 @@ See docs/architecture.md and docs/adapter-contract.md.
 - Developer tools: syntax trees, symbols, diagnostics, terminal/task results, and editor APIs.
 
 An adapter must report only data it is authorized and technically able to access. Multiplayer game restrictions, application policies, anti-cheat boundaries, and user permissions remain in force.
+
+## Collaboration core
+
+The collaboration service is a persistent metadata layer. It supports workspaces, membership roles, workspace-wide/private rooms, room access grants, personal/shared agent records, provider session records, task assignment, and explicit task-state transitions. It does not call an AI model or make planning decisions.
+
+See [docs/collaboration-core.md](docs/collaboration-core.md) for setup, usage, and current security boundaries.
 
 ## Roadmap
 
@@ -157,8 +206,13 @@ An adapter must report only data it is authorized and technically able to access
 - [x] Minecraft MCP Fabric read-only integration
 - [x] Read-only MCP bridge for environment discovery, observation, and events
 - [ ] Human approval channel and audited action tools
-- [ ] Agent-provider bridge and multi-agent workspace layer
-- [ ] Plugin discovery, lifecycle, isolation, and signing
+- [x] Persistent workspace, room, agent-record, session-metadata, and task lifecycle core
+- [x] Provider-neutral lifecycle contract and explicit provider registry
+- [x] Validated plugin manifest catalog and room-type recommendations
+- [x] Manager-approved plugin metadata attachment to rooms
+- [ ] Live Codex / Claude / Gemini provider adapters and authenticated account consent flow
+- [ ] REST/WebSocket API and human-facing company/room dashboard
+- [ ] Plugin discovery from connected tool servers, process isolation, signing, and revocation
 - [ ] Observability, tracing, and conformance test suite
 
 ## Related repositories
