@@ -32,7 +32,7 @@ The runtime normalizes structured state, event streams, visual observations, and
 - **Adapter SDK:** manifests and a conformance validator for third-party integrations.
 - **Collaboration core:** persistent SQLite workspaces, workspace memberships, public/private rooms, room roles, personal/shared agent records, session metadata, and task lifecycle management.
 - **Plugin catalog:** strict manifest validation, room-type recommendations, and manager-approved plugin metadata attached to rooms. Plugin code is never auto-imported or executed.
-- **Provider contract:** a provider-neutral session lifecycle interface, explicit registry, and session coordinator for Codex, Claude, Gemini, and other adapters. No vendor credentials are stored by the collaboration core; concrete vendor adapters are not shipped yet.
+- **Provider integration:** a provider-neutral session lifecycle interface, explicit registry, session coordinator, and a local Codex CLI adapter. Codex runs with a read-only sandbox by default, owner-scoped workspace allowlists, resumable thread IDs, bounded timeouts, and isolated Codex profiles for multi-account hosting. Claude and Gemini adapters are not implemented yet.
 - **HTTP API:** optional FastAPI endpoints for authenticated workspace, room, agent-record, task, plugin-manifest, and registered-provider session operations. The host must inject a real authentication resolver.
 - **Coordinate SDK:** shared screen/window/viewport/element coordinate frames with explicit origins, offsets, unit labels, scale transforms, and reversible point/rectangle conversion. Adapters must provide measured transforms; the SDK does not guess them.
 
@@ -96,7 +96,7 @@ task = store.create_task(
 store.close()
 ```
 
-This creates collaboration records; it does not launch Codex. A concrete provider adapter must be registered by the host application to start or resume a real AI process. See docs/collaboration-core.md.
+This creates collaboration records; it does not launch Codex. A concrete provider adapter must be registered by the host application to start or resume a real AI process. The local Codex CLI adapter is included; see [docs/codex-provider.md](docs/codex-provider.md) for setup and its security limits.
 
 ## Browser adapter
 
@@ -219,7 +219,8 @@ See [docs/collaboration-core.md](docs/collaboration-core.md) for setup, usage, a
 - [x] Provider-neutral lifecycle contract and explicit provider registry
 - [x] Validated plugin manifest catalog and room-type recommendations
 - [x] Manager-approved plugin metadata attachment to rooms
-- [ ] Live Codex / Claude / Gemini provider adapters and authenticated account consent flow
+- [x] Local Codex CLI provider adapter (read-only default, resumable sessions, isolated account profiles)
+- [ ] Claude / Gemini provider adapters and authenticated account consent flow
 - [x] Authenticated REST API foundation (host-provided identity resolver required)
 - [ ] WebSocket/SSE event stream and human-facing company/room dashboard
 - [ ] Plugin discovery from connected tool servers, process isolation, signing, and revocation
