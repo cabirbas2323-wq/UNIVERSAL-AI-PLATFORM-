@@ -551,6 +551,40 @@ class CollaborationService:
                 created_at=row["created_at"],
             )
 
+    def list_agents(
+        self, actor_user_id: str, room_id: str
+    ) -> tuple[RegisteredAgent, ...]:
+        """List agents attached to a room without exposing other owners' personal agents."""
+        with self._lock:
+            room = self._room_row(room_id)
+            self._room_role(actor_user_id, room)
+            rows = self._db.execute(
+                """SELECT a.* FROM agents a
+                   JOIN room_agents ra ON ra.agent_id=a.id
+                   WHERE ra.room_id=? ORDER BY a.rowid""",
+                (room_id,),
+            ).fetchall()
+            visible = []
+            for row in rows:
+                if (
+                    row["visibility"] == AgentVisibility.PERSONAL.value
+                    and row["owner_user_id"] != actor_user_id
+                ):
+                    continue
+                visible.append(
+                    RegisteredAgent(
+                        id=row["id"],
+                        workspace_id=row["workspace_id"],
+                        owner_user_id=row["owner_user_id"],
+                        name=row["name"],
+                        provider_id=row["provider_id"],
+                        visibility=AgentVisibility(row["visibility"]),
+                        shared_execution=bool(row["shared_execution"]),
+                        created_at=row["created_at"],
+                    )
+                )
+            return tuple(visible)
+
     def attach_agent_to_room(
         self, actor_user_id: str, room_id: str, agent_id: str
     ) -> None:
@@ -755,11 +789,11 @@ class CollaborationService:
                 ).fetchone()
                 if attached is None:
                     raise ValueError("Assigned agent must be attached to the target room.")
-                if (
-                    agent["visibility"] == AgentVisibility.PERSONAL.value
-                    and actor_user_id != agent["owner_user_id"]
-                ):
-                    raise AccessDenied("Personal agents can only receive tasks from their owner.")
+                if actor_user_id != agent["owner_user_id"]:
+                    if agent["visibility"] == AgentVisibility.PERSONAL.value:
+                        raise AccessDenied("Personal agents can only receive tasks from their owner.")
+                    if not agent["shared_execution"]:
+                        raise AccessDenied("The agent owner has not enabled shared execution.")
             db.execute(
                 """INSERT INTO tasks
                    (id,workspace_id,room_id,title,description,assigned_agent_id,status,
