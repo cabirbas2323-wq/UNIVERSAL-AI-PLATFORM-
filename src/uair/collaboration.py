@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
+from uair.events import EventBus, RuntimeEvent
 from uair.security import AccessDenied, ResourceNotFound
 
 
@@ -172,6 +173,7 @@ class CollaborationService:
             raise ValueError("max_agents_per_workspace must be a positive integer.")
         self.database = str(database)
         self.max_agents_per_workspace = max_agents_per_workspace
+        self.events = EventBus(history_limit=1_000)
         self._lock = threading.RLock()
         self._db = sqlite3.connect(
             self.database,
@@ -430,9 +432,22 @@ class CollaborationService:
                    VALUES(?,?,?,?,?)""",
                 (room_id, actor_user_id, RoomRole.MANAGER.value, actor_user_id, created_at),
             )
-        return Room(
+        room = Room(
             room_id, workspace_id, name, kind, visibility, actor_user_id, created_at
         )
+        self.events.publish(
+            RuntimeEvent(
+                topic="collaboration.changed",
+                environment_id="collaboration",
+                payload={
+                    "room_id": room_id,
+                    "event_type": "room.created",
+                    "room_name": name,
+                    "actor_user_id": actor_user_id,
+                },
+            )
+        )
+        return room
 
     def add_room_member(
         self,
@@ -778,7 +793,22 @@ class CollaborationService:
             updated = db.execute(
                 "SELECT * FROM agent_sessions WHERE id=?", (session_id,)
             ).fetchone()
-        return self._session_from_row(updated)
+        session = self._session_from_row(updated)
+        self.events.publish(
+            RuntimeEvent(
+                topic="collaboration.changed",
+                environment_id="collaboration",
+                payload={
+                    "room_id": session.room_id,
+                    "event_type": "agent.session.updated",
+                    "session_id": session.id,
+                    "agent_id": session.agent_id,
+                    "status": session.status.value,
+                    "actor_user_id": actor_user_id,
+                },
+            )
+        )
+        return session
 
     @staticmethod
     def _session_from_row(row: sqlite3.Row) -> AgentSession:
@@ -841,7 +871,21 @@ class CollaborationService:
                 ),
             )
             row = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return self._task_from_row(row)
+        task = self._task_from_row(row)
+        self.events.publish(
+            RuntimeEvent(
+                topic="collaboration.changed",
+                environment_id="collaboration",
+                payload={
+                    "room_id": task.room_id,
+                    "event_type": "task.created",
+                    "task_id": task.id,
+                    "status": task.status.value,
+                    "actor_user_id": actor_user_id,
+                },
+            )
+        )
+        return task
 
     def list_tasks(self, actor_user_id: str, room_id: str) -> tuple[Task, ...]:
         with self._lock:
@@ -877,7 +921,21 @@ class CollaborationService:
                 (status.value, result, _now(), task_id),
             )
             updated = db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
-        return self._task_from_row(updated)
+        task = self._task_from_row(updated)
+        self.events.publish(
+            RuntimeEvent(
+                topic="collaboration.changed",
+                environment_id="collaboration",
+                payload={
+                    "room_id": task.room_id,
+                    "event_type": "task.updated",
+                    "task_id": task.id,
+                    "status": task.status.value,
+                    "actor_user_id": actor_user_id,
+                },
+            )
+        )
+        return task
 
     @staticmethod
     def _task_from_row(row: sqlite3.Row) -> Task:
