@@ -165,6 +165,28 @@ class CollaborationServiceTests(unittest.TestCase):
         )
         self.assertEqual(session.account_owner_user_id, "alice")
 
+    def test_task_lifecycle_publishes_room_scoped_events(self):
+        task = self.service.create_task(
+            actor_user_id="alice",
+            room_id=self.room.id,
+            title="Event task",
+        )
+        self.service.update_task_status(
+            actor_user_id="bob",
+            task_id=task.id,
+            status=TaskStatus.IN_PROGRESS,
+        )
+        events = [
+            event for event in self.service.events.recent()
+            if event.payload.get("task_id") == task.id
+        ]
+        self.assertEqual(
+            [event.payload["event_type"] for event in events],
+            ["task.created", "task.updated"],
+        )
+        self.assertTrue(all(event.payload["room_id"] == self.room.id for event in events))
+        self.assertEqual(events[-1].payload["status"], "in_progress")
+
     def test_room_agent_assignment_and_task_lifecycle(self):
         agent = self.service.register_agent(
             actor_user_id="alice",
