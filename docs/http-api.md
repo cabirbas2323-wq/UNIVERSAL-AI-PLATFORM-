@@ -57,10 +57,35 @@ Run an ASGI app with a server such as Uvicorn. Do not deploy the example resolve
 | POST | `/v1/sessions/{session_id}/messages` | Send a message to a running session |
 | POST | `/v1/sessions/{session_id}/stop` | Stop a running session |
 | POST | `/v1/sessions/{session_id}/resume` | Resume a stopped session |
+| GET | `/v1/rooms/{room_id}/events` | Stream room-scoped collaboration events using Server-Sent Events (SSE) |
 
 Provider session endpoints return 503 until the host registers a concrete provider and supplies a `ProviderSessionCoordinator` to `create_api_app`.
 
 FastAPI exposes an OpenAPI document and interactive development schema at `/docs` when the host enables it.
+
+
+
+## Room event stream
+
+The authenticated SSE endpoint streams newly published room events:
+
+```javascript
+const source = new EventSource("/v1/rooms/ROOM_ID/events", {
+  withCredentials: true
+});
+source.addEventListener("task.created", (event) => {
+  const task = JSON.parse(event.data);
+  console.log("Task created:", task.task_id);
+});
+source.addEventListener("task.updated", (event) => {
+  const task = JSON.parse(event.data);
+  console.log("Task status:", task.status);
+});
+```
+
+The example assumes cookie-based authentication; adapt it to the host application's authentication model. Native browser `EventSource` does not support arbitrary Authorization headers. For bearer-token clients, use an SSE client that supports authorization headers or a short-lived, narrowly scoped stream token issued by the host.
+
+The stream checks room membership before opening and filters every event by the same room ID. It currently streams task creation/status changes, room creation, and provider-session status changes published by the collaboration service. The in-process event bus has bounded memory; events are not durable, replay is not yet implemented, and reconnecting clients receive only new events. A slow client may miss older queued events when its bounded queue fills. Treat the REST resource endpoints as the source of truth and refetch current state after reconnecting.
 
 ## Trust and deployment boundaries
 
