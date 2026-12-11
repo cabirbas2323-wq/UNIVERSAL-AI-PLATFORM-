@@ -578,7 +578,15 @@ class CollaborationService:
         from uair.plugins import PluginManifest
 
         if not isinstance(manifest, PluginManifest):
-            raise TypeError("Only validated PluginManifest instances can be attached.")
+            raise TypeError("Only PluginManifest instances can be attached.")
+        manifest = PluginManifest.from_dict({
+            "id": manifest.id,
+            "name": manifest.name,
+            "category": manifest.category,
+            "version": manifest.version,
+            "tools": list(manifest.tools),
+            "required_permissions": list(manifest.required_permissions),
+        })
         with self._transaction() as db:
             room = self._room_row(room_id)
             if self._room_role(actor_user_id, room) != RoomRole.MANAGER:
