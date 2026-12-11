@@ -33,7 +33,7 @@ The runtime normalizes structured state, event streams, visual observations, and
 - **Collaboration core:** persistent SQLite workspaces, workspace memberships, public/private rooms, room roles, personal/shared agent records, session metadata, and task lifecycle management.
 - **Plugin catalog:** strict manifest validation, room-type recommendations, and manager-approved plugin metadata attached to rooms. Plugin code is never auto-imported or executed.
 - **Provider integration:** a provider-neutral session lifecycle interface, explicit registry, session coordinator, and a local Codex CLI adapter. Codex runs with a read-only sandbox by default, owner-scoped workspace allowlists, resumable thread IDs, bounded timeouts, and isolated Codex profiles for multi-account hosting. Claude and Gemini adapters are not implemented yet.
-- **HTTP API:** optional FastAPI endpoints for authenticated workspace, room, agent-record, task, plugin-manifest, and registered-provider session operations, plus room-scoped Server-Sent Events for collaboration lifecycle updates. The host must inject a real authentication resolver.
+- **HTTP API and dashboard:** optional FastAPI endpoints for authenticated workspace, room, agent-record, task, plugin-manifest, and registered-provider session operations, plus room-scoped Server-Sent Events for collaboration lifecycle updates. An initial browser dashboard provides workspace/room selection, agent registration, task creation, provider-session controls, and live room events. The host must inject a real authentication resolver; the dashboard does not implement login.
 - **Coordinate SDK:** shared screen/window/viewport/element coordinate frames with explicit origins, offsets, unit labels, scale transforms, and reversible point/rectangle conversion. Adapters must provide measured transforms; the SDK does not guess them.
 
 ## Quick start
@@ -62,7 +62,7 @@ Install the optional HTTP API and ASGI server with:
 
     python -m pip install -e ".[api]"
 
-The API requires a trusted identity resolver from your host application's authentication system. See [docs/http-api.md](docs/http-api.md) before exposing it to a network. It intentionally has no insecure default login or user-ID header authentication.
+The API requires a trusted identity resolver from your host application's authentication system. After the host authenticates a user, open `/dashboard` for the initial workspace/room control panel. See [docs/http-api.md](docs/http-api.md) before exposing it to a network. It intentionally has no insecure default login or user-ID header authentication.
 
 The collaboration service uses SQLite from the Python standard library:
 ```python
@@ -223,7 +223,8 @@ See [docs/collaboration-core.md](docs/collaboration-core.md) for setup, usage, a
 - [ ] Claude / Gemini provider adapters and authenticated account consent flow
 - [x] Authenticated REST API foundation (host-provided identity resolver required)
 - [x] Initial authenticated room-scoped SSE event stream for task, room, and provider-session lifecycle updates (in-memory, no replay yet)
-- [ ] Durable event log, reconnect/replay cursors, and human-facing company/room dashboard
+- [x] Initial authenticated workspace/room dashboard (no built-in sign-in)
+- [ ] Durable event log, reconnect/replay cursors, and a full-featured company/room administration UI
 - [ ] Plugin discovery from connected tool servers, process isolation, signing, and revocation
 - [x] Common coordinate frame/point/rectangle transform utility
 - [ ] Observability, tracing, and conformance test suite
