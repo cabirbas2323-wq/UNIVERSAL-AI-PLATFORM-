@@ -46,6 +46,15 @@ class CollaborationServiceTests(unittest.TestCase):
     def tearDown(self):
         self.service.close()
 
+    def test_list_workspaces_returns_only_current_users_memberships(self):
+        other = self.service.create_workspace(
+            owner_user_id="carol",
+            name="Carol's private workspace",
+        )
+        visible = self.service.list_workspaces(actor_user_id="bob")
+        self.assertEqual(tuple(item.id for item in visible), (self.workspace.id,))
+        self.assertNotIn(other.id, tuple(item.id for item in visible))
+
     def test_private_room_requires_explicit_membership(self):
         other = self.service.create_workspace(
             owner_user_id="carol", name="Other Studio"
