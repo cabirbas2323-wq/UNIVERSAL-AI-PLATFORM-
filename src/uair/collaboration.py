@@ -163,7 +163,11 @@ class CollaborationService:
         database: str | Path = ":memory:",
         max_agents_per_workspace: int = 50,
     ) -> None:
-        if isinstance(max_agents_per_workspace, bool) or max_agents_per_workspace < 1:
+        if (
+            isinstance(max_agents_per_workspace, bool)
+            or not isinstance(max_agents_per_workspace, int)
+            or max_agents_per_workspace < 1
+        ):
             raise ValueError("max_agents_per_workspace must be a positive integer.")
         self.database = str(database)
         self.max_agents_per_workspace = max_agents_per_workspace
