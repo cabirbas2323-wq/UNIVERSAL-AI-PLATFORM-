@@ -441,8 +441,8 @@ def _sanitize_payload(event_type: str, value: object) -> dict[str, object]:
 
     if event_type == "page.scrolled":
         return {
-            "x": _non_negative_number(value.get("x"), "x"),
-            "y": _non_negative_number(value.get("y"), "y"),
+            "x": _finite_coordinate(value.get("x"), "x"),
+            "y": _finite_coordinate(value.get("y"), "y"),
         }
 
     if event_type == "page.visibility.changed":
@@ -453,7 +453,9 @@ def _sanitize_payload(event_type: str, value: object) -> dict[str, object]:
 
     return {}
 
-def _non_negative_number(value: object, name: str) -> int | float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
-        raise ValueError(f"{name} must be a finite non-negative number")
+def _finite_coordinate(value: object, name: str) -> int | float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite coordinate number")
+    if abs(value) > 1000000000:
+        raise ValueError(f"{name} is outside the supported coordinate range")
     return value

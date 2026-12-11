@@ -152,9 +152,9 @@ class PlaywrightDOMEventMonitorTests(unittest.IsolatedAsyncioTestCase):
         page = EventCapablePage()
         monitor = PlaywrightDOMEventMonitor(page, environment_id="browser-1")
         await monitor.start()
-        page.queue = [raw_event(1, "page.scrolled", {"x": 0.5, "y": 12.25})]
+        page.queue = [raw_event(1, "page.scrolled", {"x": -0.5, "y": 12.25})]
         events = await monitor.collect_events()
-        self.assertEqual(events[0].payload["x"], 0.5)
+        self.assertEqual(events[0].payload["x"], -0.5)
         self.assertEqual(events[0].payload["y"], 12.25)
 
     async def test_invalid_visibility_payload_raises_value_error(self):
