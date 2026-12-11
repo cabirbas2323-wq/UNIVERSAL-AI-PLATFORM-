@@ -1,4 +1,4 @@
-"""Universal AI Environment Runtime."""
+"""Universal AI Platform core and environment runtime."""
 
 from uair.adapter_sdk import (
     AdapterManifest,
@@ -9,6 +9,20 @@ from uair.adapter_sdk import (
     validate_adapter,
 )
 from uair.adapters import MemoryAdapter
+from uair.collaboration import (
+    AgentSession,
+    AgentVisibility,
+    CollaborationService,
+    RegisteredAgent,
+    Room,
+    RoomRole,
+    RoomVisibility,
+    SessionStatus,
+    Task,
+    TaskStatus,
+    Workspace,
+    WorkspaceRole,
+)
 from uair.mcp_server import create_mcp_server
 from uair.models import (
     ActionExecution,
@@ -22,11 +36,20 @@ from uair.models import (
     ObservationKind,
     VerificationResult,
 )
+from uair.plugins import PluginCatalog, PluginManifest
 from uair.policy import PermissionDecision, PermissionPolicy
+from uair.providers import (
+    AgentProvider,
+    ProviderRegistry,
+    ProviderResult,
+    ProviderStartRequest,
+)
 from uair.registry import AdapterRegistry
 from uair.runtime import EnvironmentRuntime
+from uair.security import AccessDenied, ResourceNotFound
 
 __all__ = [
+    "AccessDenied",
     "ActionExecution",
     "ActionRequest",
     "ActionResult",
@@ -35,8 +58,12 @@ __all__ = [
     "AdapterRegistrationError",
     "AdapterRegistry",
     "AdapterValidationReport",
+    "AgentProvider",
+    "AgentSession",
+    "AgentVisibility",
     "Capability",
     "CapabilityRisk",
+    "CollaborationService",
     "EnvironmentDescriptor",
     "EnvironmentRuntime",
     "MemoryAdapter",
@@ -44,7 +71,22 @@ __all__ = [
     "ObservationKind",
     "PermissionDecision",
     "PermissionPolicy",
+    "PluginCatalog",
+    "PluginManifest",
+    "ProviderRegistry",
+    "ProviderResult",
+    "ProviderStartRequest",
+    "RegisteredAgent",
+    "ResourceNotFound",
+    "Room",
+    "RoomRole",
+    "RoomVisibility",
+    "SessionStatus",
+    "Task",
+    "TaskStatus",
     "VerificationResult",
+    "Workspace",
+    "WorkspaceRole",
     "create_mcp_server",
     "load_manifest",
     "register_adapter",
