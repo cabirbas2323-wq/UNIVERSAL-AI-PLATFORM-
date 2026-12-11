@@ -83,6 +83,25 @@ class CoordinateSpaceTests(unittest.TestCase):
             CoordinatePoint("window.b", -380, -70),
         )
 
+    def test_converts_rect_between_sibling_frames(self):
+        space = CoordinateSpace()
+        space.add_frame(CoordinateFrame("screen", None, "px", 2000, 1000))
+        space.add_frame(CoordinateFrame(
+            "window.a", "screen", "px", 800, 600,
+            offset_x_to_parent=100, offset_y_to_parent=100,
+        ))
+        space.add_frame(CoordinateFrame(
+            "window.b", "screen", "px", 800, 600,
+            offset_x_to_parent=500, offset_y_to_parent=200,
+        ))
+        self.assertEqual(
+            space.convert_rect(
+                CoordinateRect("window.a", 20, 30, 100, 50),
+                "window.b",
+            ),
+            CoordinateRect("window.b", -380, -70, 100, 50),
+        )
+
     def test_rejects_unknown_parent_and_second_root(self):
         space = CoordinateSpace()
         with self.assertRaises(ValueError):
