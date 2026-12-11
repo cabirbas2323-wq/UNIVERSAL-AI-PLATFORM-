@@ -94,6 +94,53 @@ class CollaborationApiTests(unittest.TestCase):
         self.assertEqual(update.status_code, 200)
         self.assertEqual(update.json()["status"], "in_progress")
 
+    def test_room_event_stream_requires_access_and_delivers_live_task_updates(self):
+        workspace = self.client.post(
+            "/v1/workspaces",
+            headers=self.owner_headers,
+            json={"name": "Events"},
+        ).json()
+        room = self.client.post(
+            f"/v1/workspaces/{workspace['id']}/rooms",
+            headers=self.owner_headers,
+            json={"name": "Events room", "kind": "general", "visibility": "private"},
+        ).json()
+
+        denied = self.client.get(
+            f"/v1/rooms/{room['id']}/events",
+            headers=self.member_headers,
+        )
+        self.assertEqual(denied.status_code, 403)
+
+        with self.client.stream(
+            "GET",
+            f"/v1/rooms/{room['id']}/events",
+            headers=self.owner_headers,
+        ) as response:
+            self.assertEqual(response.status_code, 200)
+            lines = response.iter_lines()
+            self.assertEqual(next(lines), ": connected")
+            self.store.events.publish(
+                __import__("uair.events", fromlist=["RuntimeEvent"]).RuntimeEvent(
+                    "collaboration.changed",
+                    "collaboration",
+                    {
+                        "room_id": room["id"],
+                        "event_type": "task.updated",
+                        "task_id": "task-1",
+                        "status": "in_progress",
+                    },
+                )
+            )
+            event_lines = []
+            for line in lines:
+                if line:
+                    event_lines.append(line)
+                if len(event_lines) >= 3:
+                    break
+            self.assertIn("event: task.updated", event_lines)
+            self.assertIn('"task_id":"task-1"', event_lines)
+
     def test_invalid_identity_resolver_configuration_fails_closed(self):
         with self.assertRaises(ValueError):
             create_api_app(self.store, None)
