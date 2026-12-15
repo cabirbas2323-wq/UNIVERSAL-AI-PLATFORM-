@@ -15,14 +15,32 @@ from .models import (
     WorkspaceRole,
 )
 from .store import SQLitePlatformStore
+from .security import (
+    ActionDecision,
+    ActionPermissionGrant,
+    ActionPolicy,
+    ActionRecord,
+    ActionStatus,
+    AuditEvent,
+    PermissionEffect,
+    PrincipalType,
+)
 
 __all__ = [
     "AccessDeniedError",
+    "ActionDecision",
+    "ActionPermissionGrant",
+    "ActionPolicy",
+    "ActionRecord",
+    "ActionStatus",
+    "AuditEvent",
     "AgentMessage",
     "AgentSession",
     "ConflictError",
     "InvalidTransitionError",
     "NotFoundError",
+    "PermissionEffect",
+    "PrincipalType",
     "PlatformError",
     "Room",
     "RoomRole",

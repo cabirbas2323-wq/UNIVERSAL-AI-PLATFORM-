@@ -25,11 +25,12 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 
 ## Milestone 2 — safe action execution
 
-- [ ] Define user, agent, room, and resource identities.
-- [ ] Add deny-by-default permission evaluation and scoped grants.
-- [ ] Add action lifecycle records, idempotency keys, timeouts, and cancellation.
-- [ ] Verify outcomes through a fresh observation or authoritative adapter response.
-- [ ] Add audit events and tests for denied, failed, stale, and unverified outcomes.
+- [x] Define user, agent-session, room, and resource identities for scoped actions.
+- [x] Add deny-by-default permission evaluation with room-scoped grants and explicit-deny precedence.
+- [x] Add action lifecycle records with idempotency keys and terminal outcome states.
+- [x] Require verification evidence before an action can be marked succeeded.
+- [x] Add room-owner audit events for grants, revocations, authorization decisions, and action outcomes.
+- [ ] Connect action records to a permission-checked environment adapter runner with deadlines and cancellation.
 
 ## Milestone 3 — rooms, tools, and sessions
 
