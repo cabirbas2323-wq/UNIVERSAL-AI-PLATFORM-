@@ -93,6 +93,8 @@ class SQLitePlatformStoreTests(unittest.TestCase):
         bob_session = self.store.create_agent_session(self.room.room_id, "bob", "gemini", "Bob worker")
         with self.assertRaises(AccessDeniedError):
             self.store.update_agent_session_status(alice_session.session_id, "bob", SessionStatus.STOPPED)
+        with self.assertRaises(AccessDeniedError):
+            self.store.update_agent_session_status(bob_session.session_id, "alice", SessionStatus.CONNECTING)
         self.store.update_agent_session_status(bob_session.session_id, "bob", SessionStatus.CONNECTING)
         self.store.update_agent_session_status(bob_session.session_id, "bob", SessionStatus.READY)
         stopped = self.store.update_agent_session_status(bob_session.session_id, "alice", SessionStatus.STOPPED)

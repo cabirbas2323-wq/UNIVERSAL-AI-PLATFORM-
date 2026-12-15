@@ -358,6 +358,10 @@ class SQLitePlatformStore:
                 raise NotFoundError(f"agent session {session_id!r} was not found")
             if row["owner_user_id"] != actor_user_id:
                 self._require_room_role(connection, row["room_id"], actor_user_id, {RoomRole.OWNER})
+                if status is not SessionStatus.STOPPED:
+                    raise AccessDeniedError(
+                        "room owners may stop another user's session but cannot impersonate its lifecycle"
+                    )
             current = SessionStatus(row["status"])
             if status not in _ALLOWED_TRANSITIONS[current]:
                 raise InvalidTransitionError(
