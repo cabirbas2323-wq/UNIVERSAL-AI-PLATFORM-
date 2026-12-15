@@ -20,7 +20,7 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 - [x] Add bounded incremental DOM and page event monitoring to the Playwright adapter.
 - [x] Report queue overflow and document replacement explicitly.
 - [x] Add fake-page, privacy, and real Chromium event-stream tests.
-- [ ] Add a reusable adapter registry with capability discovery and health status.
+- [x] Add a reusable thread-safe adapter registry with exact capability discovery and externally reported health status.
 - [ ] Add desktop and game event adapters.
 
 ## Milestone 2 — safe action execution
