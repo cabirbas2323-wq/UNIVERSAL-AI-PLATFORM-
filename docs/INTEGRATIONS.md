@@ -50,3 +50,23 @@ This integration reuses maintained upstream bridges rather than forking their in
 ## What is not integrated yet
 
 The first-party Playwright adapter is optional and accepts a caller-owned Page object. The ACP Python SDK is used only by the optional ACP process adapter; provider bridges remain separate executables. The next environment milestone is desktop/game event adapters. Permission-checked browser actions remain blocked on the authorization layer.
+
+
+## Windows desktop observation adapter (0.1.0)
+
+A first-party packages/adapters/windows-uia package now implements the Environment Core
+read-only adapter contract on top of pywinauto's backend="uia". The dependency is optional
+and is installed only on Windows with the package's [windows] extra. The adapter:
+- discovers top-level windows and a bounded number of descendant UIA controls;
+- reports structural roles, visibility/enabled state, and virtual-screen-relative bounds;
+- excludes text labels by default (they require explicit include_labels=True);
+- does not click, type, launch programs, collect screenshots, or read clipboard contents;
+- runs the blocking UIA query in a worker thread so it does not block the host event loop.
+
+The integration is a new platform-owned adapter; no pywinauto implementation source is copied.
+The upstream dependency is BSD-3-Clause. A fake UIA surface is covered by unit tests on every
+CI platform. A real UIA smoke test still needs to be run on an authorized Windows desktop;
+the CI contract tests do not prove compatibility with every Windows application.
+
+See FORK_LICENSE_AUDIT.md for the wider fork/license review and the reasons several other
+candidate projects are not included as runtime dependencies.
