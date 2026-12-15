@@ -33,9 +33,12 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 
 ## Milestone 3 — rooms, tools, and sessions
 
-- [ ] Define independent AI-provider sessions and connection lifecycle contracts.
-- [ ] Define room templates and immutable permission boundaries.
-- [ ] Add plugin capability metadata and explicit approval for newly discovered tools.
+- [x] Add SQLite workspace and room metadata with owner/editor/viewer membership checks.
+- [x] Add independent provider-neutral agent-session records and lifecycle transitions.
+- [x] Add private-by-default session details and message history.
+- [x] Add opt-in inter-agent messaging requiring consent from both sessions in the same room.
+- [ ] Add immutable room templates, resource bindings, and explicit tool approval.
+- [ ] Connect real Codex, Claude, Gemini, and other provider runtimes.
 - [ ] Add human-controlled task and artifact sharing between sessions.
 - [ ] Implement one end-to-end software-development room.
 
