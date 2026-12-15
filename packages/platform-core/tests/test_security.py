@@ -123,11 +123,11 @@ class ActionPolicyTests(unittest.TestCase):
                 "repository", "*", "file.read",
             )
         other_room = self.store.create_room(self.workspace_id, "alice", "Another room")
-        with self.assertRaises(AccessDeniedError):
-            self.policy.authorize_action(
-                other_room.room_id, "alice", PrincipalType.USER, "alice",
-                "repository", "repo-1", "file.read",
-            )
+        other_room_decision = self.policy.authorize_action(
+            other_room.room_id, "alice", PrincipalType.USER, "alice",
+            "repository", "repo-1", "file.read",
+        )
+        self.assertFalse(other_room_decision.allowed)
 
     def test_grant_expiry_must_be_aware_and_future(self):
         with self.assertRaises(ValueError):
@@ -226,9 +226,6 @@ class ActionPolicyTests(unittest.TestCase):
         )
         with self.assertRaises(AccessDeniedError):
             self.policy.finish_action(
-                action.action_id, "alice", ActionStatus.SUCCEEDED,
-                evidence_ref="evidence:1",
-            ) if False else self.policy.finish_action(
                 action.action_id, "mallory", ActionStatus.SUCCEEDED,
                 evidence_ref="evidence:1",
             )
