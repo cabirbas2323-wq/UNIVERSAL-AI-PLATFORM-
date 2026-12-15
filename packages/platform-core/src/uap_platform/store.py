@@ -552,7 +552,7 @@ def _now() -> datetime:
 
 
 def _to_db(value: datetime) -> str:
-    return value.isoformat(timespec="milliseconds")
+    return value.isoformat(timespec="microseconds")
 
 
 def _from_db(value: str) -> datetime:
