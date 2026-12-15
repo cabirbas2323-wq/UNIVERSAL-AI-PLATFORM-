@@ -29,6 +29,7 @@ class ACPAdapterTests(unittest.IsolatedAsyncioTestCase):
             command=sys.executable,
             args=("-u", str(FAKE_AGENT)),
             working_directory=self.cwd,
+            environment={"UAP_FAKE_AGENT_LOG": str(self.cwd / "fake-agent.log")},
             startup_timeout=10,
             request_timeout=10,
             shutdown_timeout=3,
@@ -48,7 +49,12 @@ class ACPAdapterTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.initialize_response.agent_info.name, "uap-test-agent")
             session_id = await runtime.new_session()
             self.assertEqual(session_id, "uap-fake-session")
-            response = await runtime.prompt("Build a small test")
+            try:
+                response = await runtime.prompt("Build a small test")
+            except Exception as exc:
+                log_path = self.cwd / "fake-agent.log"
+                details = log_path.read_text(encoding="utf-8") if log_path.exists() else "<no fake-agent log>"
+                self.fail(f"ACP prompt failed: {exc!r}; fake-agent trace: {details}")
             self.assertEqual(response.stop_reason, "end_turn")
             self.assertEqual(len(updates), 1)
             self.assertEqual(updates[0][0], session_id)
