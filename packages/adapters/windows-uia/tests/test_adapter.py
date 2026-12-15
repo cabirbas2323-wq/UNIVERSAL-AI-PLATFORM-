@@ -35,7 +35,7 @@ class FakeWrapper:
         self.element_info = info
         self._children = list(children)
 
-    def descendants(self):
+    def children(self):
         return list(self._children)
 
 
