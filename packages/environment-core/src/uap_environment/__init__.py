@@ -15,6 +15,14 @@ from .coordinates import (
     Point2D,
     Rect,
 )
+from .registry import (
+    AdapterHealth,
+    AdapterNotFoundError,
+    AdapterRegistration,
+    AdapterRegistry,
+    AdapterRegistryError,
+    DuplicateAdapterError,
+)
 from .models import (
     ActionExecutionResult,
     ActionRequest,
@@ -31,6 +39,12 @@ __all__ = [
     "ActionRequest",
     "ActionStatus",
     "AdapterDescriptor",
+    "AdapterHealth",
+    "AdapterNotFoundError",
+    "AdapterRegistration",
+    "AdapterRegistry",
+    "AdapterRegistryError",
+    "DuplicateAdapterError",
     "AxisDirection",
     "CoordinateFrame",
     "CoordinateOrigin",

@@ -9,7 +9,7 @@ description = "Read-only Playwright browser adapter for Universal AI Platform."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-dependencies = ["uap-environment-core>=0.1.0,<0.2.0"]
+dependencies = ["uap-environment-core>=0.1.0,<0.3.0"]
 
 [project.optional-dependencies]
 browser = ["playwright>=1.45,<2"]

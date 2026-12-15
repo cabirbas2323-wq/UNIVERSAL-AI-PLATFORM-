@@ -4,7 +4,7 @@
 
 Universal AI Platform connects existing AI systems and agents to shared workspaces, reusable rooms, tools, and structured information about digital environments. It does not create or host a new foundation model, and the platform itself does not contain an autonomous task-planning AI. Planning and coordination remain with the AI system selected by the user; the platform provides the execution infrastructure, context, integrations, and permission boundaries.
 
-> **Project status: early development.** Implemented packages: environment-core 0.1.0 and the optional Playwright adapter 0.2.0 with read-only DOM snapshots and incremental DOM/page events. Desktop/game adapters, multi-agent sessions, room management, authorization services, and dashboard are not complete yet.
+> **Project status: early development.** Implemented packages: environment-core 0.2.0 and the optional Playwright adapter 0.2.0 with read-only DOM snapshots and incremental DOM/page events. Desktop/game adapters, multi-agent sessions, room management, authorization services, and dashboard are not complete yet.
 
 ## Product principles
 
@@ -25,7 +25,7 @@ Universal AI Platform connects existing AI systems and agents to shared workspac
 | Company | Users, teams, shared projects and membership | Planned |
 | Rooms | Reusable workspaces, isolation, resources and permissions | Planned |
 | Plugins | Tool discovery, capability descriptions and room preparation | Planned |
-| Environment | Shared environment contracts and adapter interfaces | **Started: 0.1.0** |
+| Environment | Shared environment contracts and adapter interfaces | **Started: 0.2.0 (adapter registry)** |
 | Perception | Structural, visual and event-based sensing | **Read-only browser DOM and incremental event adapter started** |
 | Inference | Evidence-backed state hypotheses and calibrated confidence | Planned |
 | Context Engine | Selective context packaging for connected AI agents | Planned |
