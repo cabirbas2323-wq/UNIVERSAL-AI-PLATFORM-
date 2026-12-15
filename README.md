@@ -21,9 +21,9 @@ Universal AI Platform connects existing AI systems and agents to shared workspac
 
 | Module | Responsibility | Status |
 |---|---|---|
-| Core | Sessions, agent identities, task and event foundations | Planned |
-| Company | Users, teams, shared projects and membership | Planned |
-| Rooms | Reusable workspaces, isolation, resources and permissions | Planned |
+| Core | Sessions, agent identities, task and event foundations | **Initial SQLite workspace/room/session core started** |
+| Company | Users, teams, shared projects and membership | Workspace membership primitives started; full company service planned |
+| Rooms | Reusable workspaces, isolation, resources and permissions | **SQLite rooms, roles, and membership started** |
 | Plugins | Tool discovery, capability descriptions and room preparation | Planned |
 | Environment | Shared environment contracts and adapter interfaces | **Started: 0.2.0 (adapter registry)** |
 | Perception | Structural, visual and event-based sensing | **Read-only browser DOM and incremental event adapter started** |
@@ -60,6 +60,7 @@ Requires Python 3.11 or newer. The shared core has no runtime dependencies.
 
 ~~~bash
 python -m pip install -e ./packages/environment-core
+python -m pip install -e ./packages/platform-core
 python -m pip install -e "./packages/adapters/playwright[browser]"
 python -m playwright install chromium
 make test
