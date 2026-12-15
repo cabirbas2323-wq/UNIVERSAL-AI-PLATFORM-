@@ -7,6 +7,7 @@ usable on non-Windows hosts without installing Windows-only dependencies.
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import os
 import uuid
 from datetime import datetime, timezone
@@ -172,18 +173,18 @@ class WindowsUIAAdapter:
         skipped = 0
         truncated = False
 
-        for window in windows:
-            candidates: Iterable[object] = (window,)
-            try:
-                descendants = window.descendants()
-                candidates = (window, *descendants)
-            except Exception:
-                skipped += 1
+        nodes_visited = 0
+        max_nodes_to_visit = self._max_elements * 4
 
-            for wrapper in candidates:
-                if len(elements) >= self._max_elements:
+        for window in windows:
+            pending = deque((window,))
+            while pending:
+                if len(elements) >= self._max_elements or nodes_visited >= max_nodes_to_visit:
                     truncated = True
                     break
+
+                wrapper = pending.popleft()
+                nodes_visited += 1
                 try:
                     info = getattr(wrapper, "element_info", wrapper)
                     control_type = _member_value(info, "control_type")
@@ -207,6 +208,12 @@ class WindowsUIAAdapter:
                     )
                 except Exception:
                     skipped += 1
+
+                try:
+                    pending.extend(wrapper.children())
+                except Exception:
+                    skipped += 1
+
             if truncated:
                 break
 
@@ -232,6 +239,7 @@ class WindowsUIAAdapter:
                 "windows_seen": len(windows),
                 "elements_returned": len(elements),
                 "elements_skipped": skipped,
+                "nodes_visited": nodes_visited,
                 "truncated": truncated,
                 "labels_included": self._include_labels,
                 "screen_origin_x": screen_left,
