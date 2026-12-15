@@ -10,7 +10,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "Universal AI Platform contributors" }]
-dependencies = ["agent-client-protocol>=0.12.1,<0.13.0"]
+dependencies = [
+    "agent-client-protocol>=0.12.1,<0.13.0",
+    "uap-platform-core>=0.1.0,<0.2.0",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
