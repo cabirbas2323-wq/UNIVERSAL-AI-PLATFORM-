@@ -28,8 +28,25 @@ A first-party, read-only adapter now lives at packages/adapters/playwright. It a
 
 The adapter's defaults avoid page-title and arbitrary visible-text capture. It does not collect form values, passwords, cookies, storage, or full URLs. Viewport rectangles are expressed in CSS pixels and are not converted to physical screen coordinates without window geometry.
 
-This is a narrow first implementation, not a full replacement for Playwright MCP. It does not yet subscribe to incremental DOM events, capture screenshots, expose a full accessibility tree, or execute browser actions. A real Chromium integration test now runs in CI on Python 3.11 and 3.12 against a local HTML fixture; separate fake-page unit tests cover adapter edge cases.
+This is a narrow first implementation, not a full replacement for Playwright MCP. It does not capture screenshots, expose a full accessibility tree, or execute browser actions. A real Chromium integration test now runs in CI on Python 3.11 and 3.12 against a local HTML fixture; separate fake-page unit tests cover adapter edge cases.
 
-## Incremental browser event stream\n\nThe optional Playwright package now includes PlaywrightDOMEventMonitor. It watches the current document with MutationObserver, records structural node and state changes, and adds selected page lifecycle events such as viewport resize, scroll, and visibility. Consumers drain bounded batches with collect_events(); overflow and document replacement are explicit event types. The monitor can be attached to PlaywrightBrowserAdapter so drained events appear on EnvironmentObservation.\n\nThe event contract is versioned and sequence-numbered. The implementation intentionally omits DOM text contents, attribute values, form values, and navigation URLs. When a full navigation destroys the page JavaScript context, the next poll reattaches the monitor and reports the document boundary; mutations before that poll cannot be recovered.\n\n## What is not integrated yet
+## Incremental browser event stream\n\nThe optional Playwright package now includes PlaywrightDOMEventMonitor. It watches the current document with MutationObserver, records structural node and state changes, and adds selected page lifecycle events such as viewport resize, scroll, and visibility. Consumers drain bounded batches with collect_events(); overflow and document replacement are explicit event types. The monitor can be attached to PlaywrightBrowserAdapter so drained events appear on EnvironmentObservation.\n\nThe event contract is versioned and sequence-numbered. The implementation intentionally omits DOM text contents, attribute values, form values, and navigation URLs. When a full navigation destroys the page JavaScript context, the next poll reattaches the monitor and reports the document boundary; mutations before that poll cannot be recovered.\n\n## Common agent protocol integration
 
-No candidate above is currently a runtime dependency; the first-party Playwright adapter is optional and accepts a caller-owned Page object. The next environment milestone is incremental DOM/event observation and adapter registration. Permission-checked browser actions remain blocked on the authorization layer.
+A local ACP process adapter lives at packages/adapters/acp and uses the maintained Agent Client Protocol Python SDK. This avoids three unrelated client implementations and keeps the platform from becoming a planner.
+
+| Provider | Current connection path | Notes |
+|---|---|---|
+| Gemini CLI | gemini --acp | Native ACP mode; the CLI and account authentication must be configured by the host user. |
+| Codex CLI | codex-acp | Upstream ACP bridge around Codex App Server. |
+| Claude Code | claude-agent-acp | Upstream ACP bridge using the official Claude Agent SDK. |
+
+The adapter launches the configured command without a shell, performs ACP initialization, creates one ACP session per process, streams ACP updates, sends prompts, and supports cancellation. It advertises no client file-system or terminal capabilities and supplies no MCP servers by default. Permission requests are cancelled by default; a host callback can approve a single allow_once action, but cannot persist an allow_always grant.
+
+The adapter is tested with a local fake ACP subprocess in CI. CI does not contain provider CLIs or user credentials, so real account authentication and provider smoke tests have not been claimed. Provider executables are never installed automatically.
+
+Security boundary: an ACP subprocess is not an OS sandbox. Its configured working directory is not a filesystem boundary. Until container/OS isolation, authentication, audit persistence, quotas, and an approval UI are implemented, this runtime must remain a trusted local development feature and must not be exposed to untrusted remote users.
+
+This integration reuses maintained upstream bridges rather than forking their internals. The AgentTeams fork remains an optional source of collaboration patterns, not a mandatory orchestration runtime: its Manager must not replace the user's chosen AI as planner.
+## What is not integrated yet
+
+The first-party Playwright adapter is optional and accepts a caller-owned Page object. The ACP Python SDK is used only by the optional ACP process adapter; provider bridges remain separate executables. The next environment milestone is desktop/game event adapters. Permission-checked browser actions remain blocked on the authorization layer.
