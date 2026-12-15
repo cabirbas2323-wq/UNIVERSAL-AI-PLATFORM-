@@ -11,7 +11,7 @@ from collections import deque
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Callable, Iterable
+from typing import Callable
 
 from uap_environment import (
     AdapterDescriptor,
