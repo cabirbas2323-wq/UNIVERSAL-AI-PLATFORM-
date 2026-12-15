@@ -4,7 +4,7 @@
 
 Universal AI Platform connects existing AI systems and agents to shared workspaces, reusable rooms, tools, and structured information about digital environments. It does not create or host a new foundation model, and the platform itself does not contain an autonomous task-planning AI. Planning and coordination remain with the AI system selected by the user; the platform provides the execution infrastructure, context, integrations, and permission boundaries.
 
-> **Project status: early development.** Implemented: Environment Core 0.2.0 (environment contracts and adapter registry), Playwright adapter 0.2.0 (read-only DOM and incremental events), Platform Core 0.1.0 (SQLite workspaces/rooms, independent session metadata, opt-in messaging), and a local ACP runtime adapter for provider processes. Production authentication/API, OS sandboxing, real provider smoke tests, dashboard, and desktop/game adapters remain incomplete.
+> **Project status: early development.** Implemented: Environment Core 0.2.0 (environment contracts and adapter registry), Playwright adapter 0.2.0 (read-only DOM and incremental events), Platform Core 0.1.0 (SQLite workspaces/rooms, independent session metadata, opt-in messaging), and an ACP session manager that connects local provider processes to stored room/session lifecycle. Production authentication/API, OS sandboxing, real provider smoke tests, dashboard, and desktop/game adapters remain incomplete.
 
 ## Product principles
 
@@ -21,7 +21,7 @@ Universal AI Platform connects existing AI systems and agents to shared workspac
 
 | Module | Responsibility | Status |
 |---|---|---|
-| Core | Sessions, agent identities, task and event foundations | **SQLite room/session core + ACP process runtime started** |
+| Core | Sessions, agent identities, task and event foundations | **SQLite room/session core + ACP process-to-session manager** |
 | Company | Users, teams, shared projects and membership | Workspace membership primitives started; full company service planned |
 | Rooms | Reusable workspaces, isolation, resources and permissions | **SQLite rooms, roles, and membership started** |
 | Plugins | Tool discovery, capability descriptions and room preparation | Planned |

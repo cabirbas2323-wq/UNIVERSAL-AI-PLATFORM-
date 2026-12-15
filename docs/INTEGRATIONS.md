@@ -42,7 +42,7 @@ A local ACP process adapter lives at packages/adapters/acp and uses the maintain
 
 The adapter launches the configured command without a shell, performs ACP initialization, creates one ACP session per process, streams ACP updates, sends prompts, and supports cancellation. It advertises no client file-system or terminal capabilities and supplies no MCP servers by default. Permission requests are cancelled by default; a host callback can approve a single allow_once action, but cannot persist an allow_always grant.
 
-The adapter is tested with a local fake ACP subprocess in CI. CI does not contain provider CLIs or user credentials, so real account authentication and provider smoke tests have not been claimed. Provider executables are never installed automatically.
+The adapter is tested with a local fake ACP subprocess in CI. ACPPlatformSessionManager also coordinates its process start/prompt/stop with persistent SQLite session status, and marks launch failures as FAILED. CI does not contain provider CLIs or user credentials, so real account authentication and provider smoke tests have not been claimed. Provider executables are never installed automatically.
 
 Security boundary: an ACP subprocess is not an OS sandbox. Its configured working directory is not a filesystem boundary. Until container/OS isolation, authentication, audit persistence, quotas, and an approval UI are implemented, this runtime must remain a trusted local development feature and must not be exposed to untrusted remote users.
 

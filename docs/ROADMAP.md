@@ -39,6 +39,7 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 - [x] Add opt-in inter-agent messaging requiring consent from both sessions in the same room.
 - [ ] Add immutable room templates, resource bindings, and explicit tool approval.
 - [x] Add an ACP process adapter for native/bridged Codex, Claude, and Gemini sessions.
+- [x] Connect ACP process start/prompt/stop to persistent READY/BUSY/FAILED/STOPPED session state.
 - [ ] Run authenticated smoke tests against user-installed provider CLIs on supported operating systems.
 - [ ] Add human-controlled task and artifact sharing between sessions.
 - [ ] Implement one end-to-end software-development room.

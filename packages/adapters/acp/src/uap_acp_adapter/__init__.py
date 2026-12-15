@@ -1,5 +1,6 @@
 """Agent Client Protocol process adapter for Universal AI Platform."""
 
+from .platform_runtime import ACPPlatformSessionManager
 from .process import (
     ACPAdapterError,
     ACPAgentProcess,
@@ -13,6 +14,7 @@ __all__ = [
     "ACPAdapterError",
     "ACPAgentProcess",
     "ACPLaunchConfig",
+    "ACPPlatformSessionManager",
     "ACPUpdateHandler",
     "PermissionHandler",
     "ProviderCommand",
