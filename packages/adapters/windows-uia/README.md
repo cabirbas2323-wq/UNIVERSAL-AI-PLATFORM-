@@ -55,3 +55,16 @@ PYTHONPATH=packages/environment-core/src:packages/adapters/windows-uia/src pytho
 
 A real desktop integration smoke test must be run on the target Windows machine, with
 the applications and windows the user has authorized available in that session.
+
+
+## Real Windows desktop smoke check
+
+After installing the optional Windows dependency, run the following from the repository
+root to verify that this Windows session can be queried through UI Automation:
+
+```powershell
+python tools/windows_uia_smoke.py
+```
+
+The smoke check prints control roles and counts only; it does not print window titles,
+element labels, screenshots, or perform input actions.
