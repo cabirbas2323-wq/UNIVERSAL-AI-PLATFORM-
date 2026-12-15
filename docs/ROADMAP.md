@@ -16,10 +16,12 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 - [x] Add an optional Playwright browser adapter for visible interactive DOM elements and viewport geometry.
 - [x] Reject screen-coordinate conversion when physical window offsets are unknown.
 - [x] Add privacy tests for password fields, form values, titles, and URL data.
-- [ ] Define versioned observation and event schemas.
-- [ ] Add an adapter registry with capability discovery and health status.
-- [ ] Define incremental observation / event subscription semantics.
-- [x] Implement local-browser integration tests against a real Chromium page.
+- [x] Define versioned environment-event schema and sequence metadata.
+- [x] Add bounded incremental DOM and page event monitoring to the Playwright adapter.
+- [x] Report queue overflow and document replacement explicitly.
+- [x] Add fake-page, privacy, and real Chromium event-stream tests.
+- [ ] Add a reusable adapter registry with capability discovery and health status.
+- [ ] Add desktop and game event adapters.
 
 ## Milestone 2 — safe action execution
 

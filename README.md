@@ -4,7 +4,7 @@
 
 Universal AI Platform connects existing AI systems and agents to shared workspaces, reusable rooms, tools, and structured information about digital environments. It does not create or host a new foundation model, and the platform itself does not contain an autonomous task-planning AI. Planning and coordination remain with the AI system selected by the user; the platform provides the execution infrastructure, context, integrations, and permission boundaries.
 
-> **Project status: early development.** Implemented packages: environment-core 0.1.0 and a read-only Playwright browser adapter 0.1.0. Desktop/game adapters, event subscriptions, multi-agent sessions, room management, authorization services, and dashboard are not complete yet.
+> **Project status: early development.** Implemented packages: environment-core 0.1.0 and the optional Playwright adapter 0.2.0 with read-only DOM snapshots and incremental DOM/page events. Desktop/game adapters, multi-agent sessions, room management, authorization services, and dashboard are not complete yet.
 
 ## Product principles
 
@@ -26,7 +26,7 @@ Universal AI Platform connects existing AI systems and agents to shared workspac
 | Rooms | Reusable workspaces, isolation, resources and permissions | Planned |
 | Plugins | Tool discovery, capability descriptions and room preparation | Planned |
 | Environment | Shared environment contracts and adapter interfaces | **Started: 0.1.0** |
-| Perception | Structural, visual and event-based sensing | **Read-only browser DOM adapter started** |
+| Perception | Structural, visual and event-based sensing | **Read-only browser DOM and incremental event adapter started** |
 | Inference | Evidence-backed state hypotheses and calibrated confidence | Planned |
 | Context Engine | Selective context packaging for connected AI agents | Planned |
 | Actions | Permission checks, execution and post-action verification | Planned |
@@ -65,7 +65,7 @@ python -m playwright install chromium
 make test
 ~~~
 
-The Playwright adapter receives an already-authorized asynchronous Playwright Page. It reads visible interactive DOM metadata and viewport-relative geometry; it does not read form values, cookies, storage, or full URLs. Page title and visible button/link text are opt-in.
+The Playwright adapter receives an already-authorized asynchronous Playwright Page. It reads visible interactive DOM metadata and viewport-relative geometry; it can also stream bounded, incremental DOM and page events through MutationObserver. Event payloads omit text contents, attribute values, form values, cookies, storage, and full URLs. Page title and visible button/link text are opt-in.
 
 Viewport coordinates are CSS pixels. The physical screen offset remains unknown until a separate trusted desktop/window adapter provides it; the core intentionally refuses an invented conversion.
 
