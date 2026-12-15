@@ -10,7 +10,7 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Callable, Iterable, object as _object  # type: ignore[attr-defined]
+from typing import Callable, Iterable
 
 from uap_environment import (
     AdapterDescriptor,
