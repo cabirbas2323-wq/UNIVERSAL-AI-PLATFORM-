@@ -47,7 +47,8 @@ The platform is infrastructure, not an additional planner. It exposes capabiliti
     ├── platform-core/
     └── adapters/
         ├── acp/
-        └── playwright/
+        ├── playwright/
+        └── windows-uia/
             ├── pyproject.toml
             ├── src/uap_playwright/
             └── tests/
@@ -62,11 +63,14 @@ python -m pip install -e ./packages/environment-core
 python -m pip install -e ./packages/platform-core
 python -m pip install -e ./packages/adapters/acp
 python -m pip install -e "./packages/adapters/playwright[browser]"
+python -m pip install -e ./packages/adapters/windows-uia
+# On Windows, install the optional UIA dependency as well:
+python -m pip install -e "./packages/adapters/windows-uia[windows]"
 python -m playwright install chromium
 make test
 ~~~
 
-The Playwright adapter receives an already-authorized asynchronous Playwright Page. It reads visible interactive DOM metadata and viewport-relative geometry; it can also stream bounded, incremental DOM and page events through MutationObserver. Event payloads omit text contents, attribute values, form values, cookies, storage, and full URLs. Page title and visible button/link text are opt-in.
+The Playwright adapter receives an already-authorized asynchronous Playwright Page. The optional Windows UIA adapter reads a bounded desktop control tree on Windows; labels are excluded by default and it performs no input actions. It reads visible interactive DOM metadata and viewport-relative geometry; it can also stream bounded, incremental DOM and page events through MutationObserver. Event payloads omit text contents, attribute values, form values, cookies, storage, and full URLs. Page title and visible button/link text are opt-in.
 
 Viewport coordinates are CSS pixels. The physical screen offset remains unknown until a separate trusted desktop/window adapter provides it; the core intentionally refuses an invented conversion.
 

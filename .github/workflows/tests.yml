@@ -28,6 +28,7 @@ jobs:
           python -m pip install -e ./packages/platform-core
           python -m pip install -e ./packages/adapters/acp
           python -m pip install -e "./packages/adapters/playwright[browser]"
+          python -m pip install -e ./packages/adapters/windows-uia
           python -m playwright install chromium
       - name: Run Environment Core tests
         env:
@@ -41,6 +42,10 @@ jobs:
         env:
           PYTHONPATH: packages/adapters/acp/src
         run: python -m unittest discover -s packages/adapters/acp/tests -v
+      - name: Run Windows UIA adapter contract tests
+        env:
+          PYTHONPATH: packages/environment-core/src:packages/adapters/windows-uia/src
+        run: python -m unittest discover -s packages/adapters/windows-uia/tests -v
       - name: Run browser adapter tests
         env:
           PYTHONPATH: packages/environment-core/src:packages/adapters/playwright/src
