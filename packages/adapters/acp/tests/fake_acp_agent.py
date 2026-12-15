@@ -47,9 +47,10 @@ class FakeAgent:
         text = "".join(block.text for block in prompt if isinstance(block, TextContentBlock))
         _log('before_session_update')
         try:
-            chunk = AgentMessageChunk(
-                content=TextContentBlock(type="text", text=f"echo:{text}")
-            )
+            chunk = AgentMessageChunk.model_validate({
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": f"echo:{text}"},
+            })
             _log("chunk:" + repr(chunk.model_dump(mode="json", by_alias=True)))
             await self.connection.session_update(session_id, chunk)
         except BaseException as exc:
