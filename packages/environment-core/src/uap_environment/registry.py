@@ -10,7 +10,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from enum import Enum
 from threading import RLock
-from typing import Protocol
 
 from .adapter import AdapterDescriptor, ReadOnlyEnvironmentAdapter
 
@@ -44,11 +43,6 @@ class AdapterRegistration:
     health: AdapterHealth = AdapterHealth.UNKNOWN
     last_health_check_at: datetime | None = None
     health_message: str | None = None
-
-
-class _Entry(Protocol):
-    adapter: ReadOnlyEnvironmentAdapter
-    registration: AdapterRegistration
 
 
 class AdapterRegistry:

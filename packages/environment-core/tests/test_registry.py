@@ -19,7 +19,7 @@ class FakeAdapter:
             adapter_id=adapter_id,
             display_name=adapter_id.title(),
             version="1.0.0",
-            supported_spaces=(CoordinateSpace.BROWSER_VIEWPORT,),
+            supported_spaces=(CoordinateSpace.VIEWPORT,),
             capabilities=capabilities,
         )
 
@@ -92,7 +92,7 @@ class AdapterRegistryTests(unittest.TestCase):
         registry.register(FakeAdapter("browser.main"))
 
         self.assertEqual(
-            registry.list_registrations(health=AdapterHealth.UNKNOWN).__len__(),
+            len(registry.list_registrations(health=AdapterHealth.UNKNOWN)),
             1,
         )
         self.assertEqual(
