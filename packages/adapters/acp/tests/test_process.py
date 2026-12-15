@@ -40,6 +40,8 @@ class ACPAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         async def on_update(session_id, update):
             updates.append((session_id, update))
+            with open(self.cwd / "fake-agent.log", "a", encoding="utf-8") as stream:
+                stream.write("client_update:" + repr(update) + "\\n")
 
         async with await ACPAgentProcess.launch(
             self.config(), update_handler=on_update
