@@ -35,7 +35,7 @@ class FakeAgent:
         text = "".join(block.text for block in prompt if isinstance(block, TextContentBlock))
         await self.connection.session_update(
             session_id,
-            AgentMessageChunk(content=TextContentBlock(text=f"echo:{text}")),
+            AgentMessageChunk(content=TextContentBlock(type="text", text=f"echo:{text}")),
         )
         return PromptResponse(stop_reason="end_turn")
 

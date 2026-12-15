@@ -325,7 +325,7 @@ class ACPAgentProcess:
             return await asyncio.wait_for(
                 self.connection.prompt(
                     session_id=self.session_id,
-                    prompt=[TextContentBlock(text=text)],
+                    prompt=[TextContentBlock(type="text", text=text)],
                 ),
                 timeout=self.config.request_timeout,
             )
