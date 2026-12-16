@@ -1,0 +1,509 @@
+/** Room-scoped action authorization, action records, and audit events. */
+
+import {
+  AccessDeniedError,
+  ConflictError,
+  NotFoundError,
+  RoomRole,
+  SessionStatus,
+  ValidationError,
+} from "./models.js";
+import { InMemoryPlatformStore, newId, nowIso, requiredText } from "./store.js";
+
+const TOKEN_RE = /^[a-z][a-z0-9_.:-]{0,127}$/;
+
+export enum PrincipalType {
+  USER = "user",
+  SESSION = "session",
+}
+
+export enum PermissionEffect {
+  ALLOW = "allow",
+  DENY = "deny",
+}
+
+export enum ActionStatus {
+  RUNNING = "running",
+  SUCCEEDED = "succeeded",
+  FAILED = "failed",
+  UNVERIFIED = "unverified",
+  CANCELLED = "cancelled",
+  DENIED = "denied",
+}
+
+export interface ActionPermissionGrant {
+  readonly grantId: string;
+  readonly roomId: string;
+  readonly principalType: PrincipalType;
+  readonly principalId: string;
+  readonly resourceType: string;
+  readonly resourceId: string;
+  readonly operation: string;
+  readonly effect: PermissionEffect;
+  readonly grantedByUserId: string;
+  readonly createdAt: string;
+  readonly expiresAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface ActionDecision {
+  readonly allowed: boolean;
+  readonly reason: string;
+  readonly auditEventId: string;
+}
+
+export interface ActionRecord {
+  readonly actionId: string;
+  readonly roomId: string;
+  readonly requestedByUserId: string;
+  readonly principalType: PrincipalType;
+  readonly principalId: string;
+  readonly resourceType: string;
+  readonly resourceId: string;
+  readonly operation: string;
+  readonly idempotencyKey: string;
+  status: ActionStatus;
+  readonly createdAt: string;
+  updatedAt: string;
+  evidenceRef: string | null;
+  errorCode: string | null;
+}
+
+export interface AuditEvent {
+  readonly eventId: string;
+  readonly roomId: string;
+  readonly actorUserId: string;
+  readonly eventType: string;
+  readonly details: Record<string, unknown>;
+  readonly createdAt: string;
+}
+
+function token(name: string, value: unknown): string {
+  const result = requiredText(name, value, 128);
+  if (!TOKEN_RE.test(result)) {
+    throw new ValidationError(`${name} must be a lowercase identifier`);
+  }
+  return result;
+}
+
+function validatePrincipalType(value: unknown): PrincipalType {
+  if (value !== PrincipalType.USER && value !== PrincipalType.SESSION) {
+    throw new ValidationError("principal_type must be 'user' or 'session'");
+  }
+  return value;
+}
+
+function validateEffect(value: unknown): PermissionEffect {
+  if (value !== PermissionEffect.ALLOW && value !== PermissionEffect.DENY) {
+    throw new ValidationError("effect must be 'allow' or 'deny'");
+  }
+  return value;
+}
+
+export class ActionPolicy {
+  private readonly grants = new Map<string, ActionPermissionGrant>();
+  private readonly actions = new Map<string, ActionRecord>();
+  private readonly auditEvents: AuditEvent[] = [];
+
+  constructor(private readonly store: InMemoryPlatformStore) {}
+
+  grantActionPermission(params: {
+    roomId: string;
+    actorUserId: string;
+    principalType: PrincipalType;
+    principalId: string;
+    resourceType: string;
+    resourceId: string;
+    operation: string;
+    effect?: PermissionEffect;
+    expiresAt?: string | null;
+  }): ActionPermissionGrant {
+    const roomId = requiredText("room_id", params.roomId, 128);
+    const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+    const principalType = validatePrincipalType(params.principalType);
+    const effect = validateEffect(params.effect ?? PermissionEffect.ALLOW);
+    const principalId = requiredText("principal_id", params.principalId, 128);
+    const resourceType = token("resource_type", params.resourceType);
+    const resourceId = requiredText("resource_id", params.resourceId, 256);
+    const operation = token("operation", params.operation);
+
+    let expiresAtIso: string | null = null;
+    if (params.expiresAt !== undefined && params.expiresAt !== null) {
+      const parsed = Date.parse(params.expiresAt);
+      if (Number.isNaN(parsed)) {
+        throw new ValidationError("expires_at must be a valid ISO timestamp");
+      }
+      if (parsed <= Date.now()) {
+        throw new ValidationError("expires_at must be in the future");
+      }
+      expiresAtIso = new Date(parsed).toISOString();
+    }
+
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
+    this.validateGrantPrincipal(roomId, principalType, principalId);
+
+    const now = nowIso();
+    for (const existing of this.grants.values()) {
+      if (
+        existing.roomId === roomId &&
+        existing.principalType === principalType &&
+        existing.principalId === principalId &&
+        existing.resourceType === resourceType &&
+        existing.resourceId === resourceId &&
+        existing.operation === operation &&
+        existing.effect === effect &&
+        existing.revokedAt === null &&
+        (existing.expiresAt === null || existing.expiresAt > now)
+      ) {
+        return { ...existing };
+      }
+    }
+
+    const grant: ActionPermissionGrant = {
+      grantId: newId("grant"),
+      roomId,
+      principalType,
+      principalId,
+      resourceType,
+      resourceId,
+      operation,
+      effect,
+      grantedByUserId: actorUserId,
+      createdAt: now,
+      expiresAt: expiresAtIso,
+      revokedAt: null,
+    };
+    this.grants.set(grant.grantId, grant);
+    this.audit(roomId, actorUserId, "permission.granted", {
+      grant_id: grant.grantId,
+      principal_type: principalType,
+      principal_id: principalId,
+      resource_type: resourceType,
+      resource_id: resourceId,
+      operation,
+      effect,
+      expires_at: expiresAtIso,
+    });
+    return { ...grant };
+  }
+
+  revokeActionPermission(grantId: string, actorUserId: string): boolean {
+    const cleanGrantId = requiredText("grant_id", grantId, 128);
+    const cleanActor = requiredText("actor_user_id", actorUserId, 128);
+    const grant = this.grants.get(cleanGrantId);
+    if (!grant) {
+      throw new NotFoundError(`permission grant '${cleanGrantId}' was not found`);
+    }
+    this.store.requireRoomRole(grant.roomId, cleanActor, new Set([RoomRole.OWNER]));
+    if (grant.revokedAt !== null) {
+      return false;
+    }
+    grant.revokedAt = nowIso();
+    this.audit(grant.roomId, cleanActor, "permission.revoked", {
+      grant_id: cleanGrantId,
+    });
+    return true;
+  }
+
+  listActionPermissionGrants(roomId: string, requestedBy: string): ActionPermissionGrant[] {
+    const cleanRoom = requiredText("room_id", roomId, 128);
+    const cleanUser = requiredText("requested_by", requestedBy, 128);
+    this.store.requireRoomRole(cleanRoom, cleanUser, new Set([RoomRole.OWNER]));
+    return Array.from(this.grants.values())
+      .filter((g) => g.roomId === cleanRoom)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.grantId.localeCompare(b.grantId))
+      .map((g) => ({ ...g }));
+  }
+
+  authorizeAction(params: {
+    roomId: string;
+    actorUserId: string;
+    principalType: PrincipalType;
+    principalId: string;
+    resourceType: string;
+    resourceId: string;
+    operation: string;
+  }): ActionDecision {
+    const roomId = requiredText("room_id", params.roomId, 128);
+    const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+    const principalType = validatePrincipalType(params.principalType);
+    const principalId = requiredText("principal_id", params.principalId, 128);
+    const resourceType = token("resource_type", params.resourceType);
+    const resourceId = requiredText("resource_id", params.resourceId, 256);
+    const operation = token("operation", params.operation);
+
+    this.validateActionActor(roomId, actorUserId, principalType, principalId);
+    const { allowed, reason } = this.evaluate(
+      roomId,
+      principalType,
+      principalId,
+      resourceType,
+      resourceId,
+      operation
+    );
+    const auditEventId = this.audit(
+      roomId,
+      actorUserId,
+      allowed ? "action.authorized" : "action.denied",
+      {
+        principal_type: principalType,
+        principal_id: principalId,
+        resource_type: resourceType,
+        resource_id: resourceId,
+        operation,
+        allowed,
+        reason,
+      }
+    );
+    return { allowed, reason, auditEventId };
+  }
+
+  beginAction(params: {
+    roomId: string;
+    actorUserId: string;
+    principalType: PrincipalType;
+    principalId: string;
+    resourceType: string;
+    resourceId: string;
+    operation: string;
+    idempotencyKey: string;
+  }): ActionRecord {
+    const roomId = requiredText("room_id", params.roomId, 128);
+    const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+    const principalType = validatePrincipalType(params.principalType);
+    const principalId = requiredText("principal_id", params.principalId, 128);
+    const resourceType = token("resource_type", params.resourceType);
+    const resourceId = requiredText("resource_id", params.resourceId, 256);
+    const operation = token("operation", params.operation);
+    const idempotencyKey = requiredText("idempotency_key", params.idempotencyKey, 128);
+
+    this.validateActionActor(roomId, actorUserId, principalType, principalId);
+
+    for (const existing of this.actions.values()) {
+      if (existing.roomId === roomId && existing.idempotencyKey === idempotencyKey) {
+        const sameRequest =
+          existing.requestedByUserId === actorUserId &&
+          existing.principalType === principalType &&
+          existing.principalId === principalId &&
+          existing.resourceType === resourceType &&
+          existing.resourceId === resourceId &&
+          existing.operation === operation;
+        if (!sameRequest) {
+          throw new ConflictError("idempotency key was already used for a different request");
+        }
+        return { ...existing };
+      }
+    }
+
+    const { allowed, reason } = this.evaluate(
+      roomId,
+      principalType,
+      principalId,
+      resourceType,
+      resourceId,
+      operation
+    );
+    const now = nowIso();
+    const record: ActionRecord = {
+      actionId: newId("action"),
+      roomId,
+      requestedByUserId: actorUserId,
+      principalType,
+      principalId,
+      resourceType,
+      resourceId,
+      operation,
+      idempotencyKey,
+      status: allowed ? ActionStatus.RUNNING : ActionStatus.DENIED,
+      createdAt: now,
+      updatedAt: now,
+      evidenceRef: null,
+      errorCode: null,
+    };
+    this.actions.set(record.actionId, record);
+    this.audit(roomId, actorUserId, allowed ? "action.started" : "action.denied", {
+      action_id: record.actionId,
+      principal_type: principalType,
+      principal_id: principalId,
+      resource_type: resourceType,
+      resource_id: resourceId,
+      operation,
+      status: record.status,
+      reason,
+      idempotency_key: idempotencyKey,
+    });
+    return { ...record };
+  }
+
+  finishAction(params: {
+    actionId: string;
+    actorUserId: string;
+    status: ActionStatus;
+    evidenceRef?: string | null;
+    errorCode?: string | null;
+  }): ActionRecord {
+    const actionId = requiredText("action_id", params.actionId, 128);
+    const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+    const terminalStatuses = new Set([
+      ActionStatus.SUCCEEDED,
+      ActionStatus.FAILED,
+      ActionStatus.UNVERIFIED,
+      ActionStatus.CANCELLED,
+    ]);
+    if (!terminalStatuses.has(params.status)) {
+      throw new ValidationError("status must be a terminal action status");
+    }
+    let evidenceRef: string | null = null;
+    if (params.status === ActionStatus.SUCCEEDED) {
+      evidenceRef = requiredText("evidence_ref", params.evidenceRef, 256);
+    } else if (params.evidenceRef !== undefined && params.evidenceRef !== null) {
+      evidenceRef = requiredText("evidence_ref", params.evidenceRef, 256);
+    }
+    const errorCode =
+      params.errorCode !== undefined && params.errorCode !== null
+        ? token("error_code", params.errorCode)
+        : null;
+
+    const record = this.actions.get(actionId);
+    if (!record) {
+      throw new NotFoundError(`action '${actionId}' was not found`);
+    }
+    if (record.requestedByUserId !== actorUserId) {
+      this.store.requireRoomRole(record.roomId, actorUserId, new Set([RoomRole.OWNER]));
+    }
+    if (record.status !== ActionStatus.RUNNING) {
+      if (
+        record.status === params.status &&
+        record.evidenceRef === evidenceRef &&
+        record.errorCode === errorCode
+      ) {
+        return { ...record };
+      }
+      throw new ConflictError(`action is already terminal: ${record.status}`);
+    }
+    record.status = params.status;
+    record.updatedAt = nowIso();
+    record.evidenceRef = evidenceRef;
+    record.errorCode = errorCode;
+    this.audit(record.roomId, actorUserId, `action.${params.status}`, {
+      action_id: actionId,
+      status: params.status,
+      evidence_ref: evidenceRef,
+      error_code: errorCode,
+    });
+    return { ...record };
+  }
+
+  listAuditEvents(roomId: string, requestedBy: string, limit = 100): AuditEvent[] {
+    const cleanRoom = requiredText("room_id", roomId, 128);
+    const cleanUser = requiredText("requested_by", requestedBy, 128);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      throw new ValidationError("limit must be an integer from 1 to 1000");
+    }
+    this.store.requireRoomRole(cleanRoom, cleanUser, new Set([RoomRole.OWNER]));
+    return this.auditEvents
+      .filter((e) => e.roomId === cleanRoom)
+      .slice(0, limit);
+  }
+
+  private validateGrantPrincipal(
+    roomId: string,
+    principalType: PrincipalType,
+    principalId: string
+  ): void {
+    if (principalType === PrincipalType.USER) {
+      if (!this.store.isRoomMember(roomId, principalId)) {
+        throw new AccessDeniedError("permission principal must be a member of the room");
+      }
+      return;
+    }
+    const session = this.store.getSessionInternal(principalId);
+    if (!session) {
+      throw new NotFoundError(`agent session '${principalId}' was not found`);
+    }
+    if (session.roomId !== roomId) {
+      throw new AccessDeniedError("agent session does not belong to this room");
+    }
+  }
+
+  private validateActionActor(
+    roomId: string,
+    actorUserId: string,
+    principalType: PrincipalType,
+    principalId: string
+  ): void {
+    this.store.requireRoomRole(
+      roomId,
+      actorUserId,
+      new Set([RoomRole.OWNER, RoomRole.EDITOR])
+    );
+    if (principalType === PrincipalType.USER) {
+      if (principalId !== actorUserId) {
+        throw new AccessDeniedError("user principal must match the authenticated user");
+      }
+      return;
+    }
+    const session = this.store.getSessionInternal(principalId);
+    if (!session) {
+      throw new NotFoundError(`agent session '${principalId}' was not found`);
+    }
+    if (session.roomId !== roomId || session.ownerUserId !== actorUserId) {
+      throw new AccessDeniedError(
+        "agent session must be owned by the authenticated user in this room"
+      );
+    }
+    if (
+      session.status !== SessionStatus.READY &&
+      session.status !== SessionStatus.BUSY
+    ) {
+      throw new ConflictError("agent session must be ready or busy to request an action");
+    }
+  }
+
+  private evaluate(
+    roomId: string,
+    principalType: PrincipalType,
+    principalId: string,
+    resourceType: string,
+    resourceId: string,
+    operation: string
+  ): { allowed: boolean; reason: string } {
+    const now = nowIso();
+    const matching = Array.from(this.grants.values()).filter(
+      (g) =>
+        g.roomId === roomId &&
+        g.principalType === principalType &&
+        g.principalId === principalId &&
+        (g.resourceType === resourceType || g.resourceType === "*") &&
+        (g.resourceId === resourceId || g.resourceId === "*") &&
+        g.operation === operation &&
+        g.revokedAt === null &&
+        (g.expiresAt === null || g.expiresAt > now)
+    );
+    if (matching.some((g) => g.effect === PermissionEffect.DENY)) {
+      return { allowed: false, reason: "explicit_deny" };
+    }
+    if (matching.some((g) => g.effect === PermissionEffect.ALLOW)) {
+      return { allowed: true, reason: "matching_allow_grant" };
+    }
+    return { allowed: false, reason: "no_matching_grant" };
+  }
+
+  private audit(
+    roomId: string,
+    actorUserId: string,
+    eventType: string,
+    details: Record<string, unknown>
+  ): string {
+    const event: AuditEvent = {
+      eventId: newId("audit"),
+      roomId,
+      actorUserId,
+      eventType,
+      details,
+      createdAt: nowIso(),
+    };
+    this.auditEvents.push(event);
+    return event.eventId;
+  }
+}

@@ -1,19 +1,8 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.eggs/
-.venv/
-venv/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# Build artifacts
-build/
+# Node.js
+node_modules/
 dist/
-.coverage
-htmlcov/
+.env
+.env.local
 
 # Editor / OS
 .DS_Store

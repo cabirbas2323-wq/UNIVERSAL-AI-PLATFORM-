@@ -1,0 +1,5 @@
+{
+  "name": "Universal AI Platform",
+  "description": "Modular platform for AI-agent collaboration, workspace and room management, deny-by-default action policy, and universal digital-environment awareness.",
+  "requestFramePermissions": []
+}

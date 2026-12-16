@@ -1,0 +1,513 @@
+import express, { NextFunction, Request, Response } from "express";
+import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
+import { PlaywrightBrowserAdapter } from "./adapters/playwright.js";
+import {
+  AxisDirection,
+  CoordinateFrame,
+  CoordinateOrigin,
+  CoordinateSpace,
+  CoordinateUnit,
+} from "./environment/coordinates.js";
+import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
+import {
+  PlatformError,
+  RoomRole,
+  SessionStatus,
+  WorkspaceRole,
+} from "./platform/models.js";
+import {
+  ActionPolicy,
+  ActionStatus,
+  PermissionEffect,
+  PrincipalType,
+} from "./platform/security.js";
+import { InMemoryPlatformStore } from "./platform/store.js";
+
+const app = express();
+app.use(express.json());
+
+// Core platform instances (in-memory store replacing SQLite for ephemeral container)
+export const store = new InMemoryPlatformStore();
+export const policy = new ActionPolicy(store);
+export const registry = new AdapterRegistry();
+export const acpManager = new ACPPlatformSessionManager(store);
+
+const playwrightAdapter = new PlaywrightBrowserAdapter();
+registry.register(playwrightAdapter);
+
+// Seed default workspace and room for immediate inspection
+const DEFAULT_USER = "user_owner";
+const defaultWorkspace = store.createWorkspace("Default Workspace", DEFAULT_USER, {
+  workspaceId: "ws_default",
+});
+const defaultRoom = store.createRoom(
+  defaultWorkspace.workspaceId,
+  DEFAULT_USER,
+  "General Collaboration Room",
+  { roomId: "room_default" }
+);
+
+function actorFrom(req: Request): string {
+  const headerUser = req.header("x-actor-user-id");
+  if (headerUser && headerUser.trim()) {
+    return headerUser.trim();
+  }
+  const bodyUser =
+    req.body && typeof req.body === "object" && typeof req.body.actorUserId === "string"
+      ? req.body.actorUserId
+      : undefined;
+  if (bodyUser && bodyUser.trim()) {
+    return bodyUser.trim();
+  }
+  const queryUser =
+    typeof req.query.requestedBy === "string" ? req.query.requestedBy : undefined;
+  if (queryUser && queryUser.trim()) {
+    return queryUser.trim();
+  }
+  return DEFAULT_USER;
+}
+
+function param(req: Request, name: string): string {
+  const value = req.params[name];
+  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+}
+
+const OVERVIEW_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Universal AI Platform</title>
+  <style>
+    body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; color: #111827; line-height: 1.5; }
+    h1, h2 { margin-bottom: 0.5rem; }
+    .muted { color: #4b5563; font-size: 0.95rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
+    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; background: #f9fafb; }
+    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
+    pre { background: #111827; color: #f3f4f6; padding: 0.85rem; border-radius: 6px; overflow-x: auto; max-height: 320px; }
+    button { cursor: pointer; padding: 0.45rem 0.85rem; border: 1px solid #d1d5db; border-radius: 6px; background: #ffffff; font-weight: 500; margin: 0.25rem 0.25rem 0.25rem 0; }
+    button:hover { background: #f3f4f6; }
+    ul { padding-left: 1.2rem; margin: 0.5rem 0; }
+  </style>
+</head>
+<body>
+  <h1>Universal AI Platform</h1>
+  <p class="muted">An open-source, modular platform for AI-agent collaboration, workspace and room management, and universal digital-environment awareness.</p>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Platform Core</h2>
+      <ul>
+        <li>In-memory workspaces, rooms &amp; RBAC</li>
+        <li>Independent agent session lifecycle</li>
+        <li>Opt-in inter-agent messaging</li>
+        <li>Deny-by-default ActionPolicy &amp; audit log</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2>Environment &amp; Adapters</h2>
+      <ul>
+        <li>CoordinateFrame screen conversion</li>
+        <li>AdapterRegistry capability discovery</li>
+        <li>ACP provider profiles (gemini, codex, claude)</li>
+        <li>Playwright read-only contract (stubbed)</li>
+      </ul>
+    </div>
+  </div>
+
+  <h2>Quick API Inspector</h2>
+  <p class="muted">Inspect live platform state from the migrated Node.js endpoints (default actor: <code>user_owner</code>, room: <code>room_default</code>).</p>
+  <div>
+    <button onclick="callApi('GET', '/api/health')">GET /api/health</button>
+    <button onclick="callApi('GET', '/api/workspaces')">GET /api/workspaces</button>
+    <button onclick="callApi('GET', '/api/workspaces/ws_default/rooms')">GET /api/workspaces/ws_default/rooms</button>
+    <button onclick="callApi('GET', '/api/adapters')">GET /api/adapters</button>
+    <button onclick="callApi('GET', '/api/acp/providers')">GET /api/acp/providers</button>
+    <button onclick="callApi('GET', '/api/rooms/room_default/audit')">GET /api/rooms/room_default/audit</button>
+    <button onclick="callApi('POST', '/api/acp/sessions', { roomId: 'room_default', provider: 'gemini', label: 'Gemini Session' })">POST /api/acp/sessions</button>
+    <button onclick="callApi('POST', '/api/coordinates/convert', { frame: { frameId: 'win1', space: 'window', width: 800, height: 600, scaleFactor: 2, screenOffsetX: 100, screenOffsetY: 50 }, point: { x: 10, y: 20 } })">POST /api/coordinates/convert</button>
+  </div>
+  <pre id="output">Click an endpoint above to inspect the response...</pre>
+
+  <script>
+    async function callApi(method, path, body) {
+      const out = document.getElementById('output');
+      out.textContent = method + ' ' + path + ' ...';
+      try {
+        const res = await fetch(path, {
+          method,
+          headers: { 'Content-Type': 'application/json', 'x-actor-user-id': 'user_owner' },
+          body: body ? JSON.stringify(body) : undefined
+        });
+        const data = await res.json();
+        out.textContent = res.status + ' ' + res.statusText + '\\n' + JSON.stringify(data, null, 2);
+      } catch (err) {
+        out.textContent = 'Request failed: ' + err.message;
+      }
+    }
+  </script>
+</body>
+</html>`;
+
+app.get("/", (req: Request, res: Response) => {
+  if (req.accepts("html") && !req.is("application/json")) {
+    res.type("html").send(OVERVIEW_HTML);
+    return;
+  }
+  res.json({
+    name: "Universal AI Platform",
+    version: "0.2.0",
+    runtime: "node",
+    defaultWorkspaceId: defaultWorkspace.workspaceId,
+    defaultRoomId: defaultRoom.roomId,
+    endpoints: [
+      "GET /api/health",
+      "GET /api/workspaces",
+      "POST /api/workspaces",
+      "GET /api/workspaces/:workspaceId/rooms",
+      "POST /api/workspaces/:workspaceId/rooms",
+      "POST /api/rooms/:roomId/members",
+      "GET /api/rooms/:roomId/sessions",
+      "POST /api/rooms/:roomId/sessions",
+      "PATCH /api/sessions/:sessionId/status",
+      "PATCH /api/sessions/:sessionId/messaging",
+      "POST /api/messages",
+      "GET /api/sessions/:sessionId/messages",
+      "POST /api/rooms/:roomId/grants",
+      "GET /api/rooms/:roomId/grants",
+      "DELETE /api/grants/:grantId",
+      "POST /api/rooms/:roomId/actions/authorize",
+      "POST /api/rooms/:roomId/actions/begin",
+      "POST /api/actions/:actionId/finish",
+      "GET /api/rooms/:roomId/audit",
+      "GET /api/adapters",
+      "POST /api/adapters/:adapterId/health",
+      "POST /api/coordinates/convert",
+      "GET /api/acp/providers",
+      "POST /api/acp/sessions",
+      "POST /api/acp/sessions/:sessionId/prompt",
+      "POST /api/acp/sessions/:sessionId/stop",
+      "POST /api/playwright/observe",
+    ],
+  });
+});
+
+app.get("/api/health", (_req: Request, res: Response) => {
+  res.json({
+    status: "ok",
+    platform: "universal-ai-platform",
+    version: "0.2.0",
+    storage: "in_memory",
+  });
+});
+
+// --- Workspaces & Rooms ---
+
+app.get("/api/workspaces", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ workspaces: store.listWorkspacesForUser(actor) });
+});
+
+app.post("/api/workspaces", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { name, workspaceId } = req.body ?? {};
+  const workspace = store.createWorkspace(name, actor, { workspaceId });
+  res.status(201).json({ workspace });
+});
+
+app.post("/api/workspaces/:workspaceId/members", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { memberUserId, role } = req.body ?? {};
+  store.addWorkspaceMember(
+    param(req, "workspaceId"),
+    actor,
+    memberUserId,
+    role as WorkspaceRole
+  );
+  res.status(204).send();
+});
+
+app.get("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ rooms: store.listRooms(param(req, "workspaceId"), actor) });
+});
+
+app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { name, templateId, roomId } = req.body ?? {};
+  const room = store.createRoom(param(req, "workspaceId"), actor, name, {
+    templateId,
+    roomId,
+  });
+  res.status(201).json({ room });
+});
+
+app.post("/api/rooms/:roomId/members", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { memberUserId, role } = req.body ?? {};
+  store.addRoomMember(param(req, "roomId"), actor, memberUserId, role as RoomRole);
+  res.status(204).send();
+});
+
+// --- Agent Sessions & Opt-In Messaging ---
+
+app.get("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ sessions: store.listRoomSessions(param(req, "roomId"), actor) });
+});
+
+app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { provider, label, sessionId } = req.body ?? {};
+  const session = store.createAgentSession(
+    param(req, "roomId"),
+    actor,
+    provider,
+    label,
+    { sessionId }
+  );
+  res.status(201).json({ session });
+});
+
+app.patch("/api/sessions/:sessionId/status", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { status } = req.body ?? {};
+  const session = store.updateAgentSessionStatus(
+    param(req, "sessionId"),
+    actor,
+    status as SessionStatus
+  );
+  res.json({ session });
+});
+
+app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { enabled } = req.body ?? {};
+  const session = store.setAgentMessaging(param(req, "sessionId"), actor, enabled);
+  res.json({ session });
+});
+
+app.post("/api/messages", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { senderSessionId, recipientSessionId, body } = req.body ?? {};
+  const message = store.sendAgentMessage(
+    senderSessionId,
+    recipientSessionId,
+    actor,
+    body
+  );
+  res.status(201).json({ message });
+});
+
+app.get("/api/sessions/:sessionId/messages", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ messages: store.listAgentMessages(param(req, "sessionId"), actor) });
+});
+
+// --- Action Policy, Grants & Audit ---
+
+app.get("/api/rooms/:roomId/grants", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ grants: policy.listActionPermissionGrants(param(req, "roomId"), actor) });
+});
+
+app.post("/api/rooms/:roomId/grants", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const {
+    principalType,
+    principalId,
+    resourceType,
+    resourceId,
+    operation,
+    effect,
+    expiresAt,
+  } = req.body ?? {};
+  const grant = policy.grantActionPermission({
+    roomId: param(req, "roomId"),
+    actorUserId: actor,
+    principalType: principalType as PrincipalType,
+    principalId,
+    resourceType,
+    resourceId,
+    operation,
+    effect: (effect as PermissionEffect) ?? PermissionEffect.ALLOW,
+    expiresAt,
+  });
+  res.status(201).json({ grant });
+});
+
+app.delete("/api/grants/:grantId", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const revoked = policy.revokeActionPermission(param(req, "grantId"), actor);
+  res.json({ revoked });
+});
+
+app.post("/api/rooms/:roomId/actions/authorize", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { principalType, principalId, resourceType, resourceId, operation } =
+    req.body ?? {};
+  const decision = policy.authorizeAction({
+    roomId: param(req, "roomId"),
+    actorUserId: actor,
+    principalType: principalType as PrincipalType,
+    principalId,
+    resourceType,
+    resourceId,
+    operation,
+  });
+  res.json({ decision });
+});
+
+app.post("/api/rooms/:roomId/actions/begin", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const {
+    principalType,
+    principalId,
+    resourceType,
+    resourceId,
+    operation,
+    idempotencyKey,
+  } = req.body ?? {};
+  const action = policy.beginAction({
+    roomId: param(req, "roomId"),
+    actorUserId: actor,
+    principalType: principalType as PrincipalType,
+    principalId,
+    resourceType,
+    resourceId,
+    operation,
+    idempotencyKey,
+  });
+  res.status(201).json({ action });
+});
+
+app.post("/api/actions/:actionId/finish", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { status, evidenceRef, errorCode } = req.body ?? {};
+  const action = policy.finishAction({
+    actionId: param(req, "actionId"),
+    actorUserId: actor,
+    status: status as ActionStatus,
+    evidenceRef,
+    errorCode,
+  });
+  res.json({ action });
+});
+
+app.get("/api/rooms/:roomId/audit", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const limit = req.query.limit ? Number(req.query.limit) : 100;
+  res.json({ events: policy.listAuditEvents(param(req, "roomId"), actor, limit) });
+});
+
+// --- Environment Registry & Coordinates ---
+
+app.get("/api/adapters", (req: Request, res: Response) => {
+  const capability =
+    typeof req.query.capability === "string" ? req.query.capability : undefined;
+  const health =
+    typeof req.query.health === "string"
+      ? (req.query.health as AdapterHealth)
+      : undefined;
+  res.json({ adapters: registry.listRegistrations({ capability, health }) });
+});
+
+app.post("/api/adapters/:adapterId/health", (req: Request, res: Response) => {
+  const { status, message, checkedAt } = req.body ?? {};
+  const registration = registry.reportHealth(
+    param(req, "adapterId"),
+    status as AdapterHealth,
+    { message, checkedAt }
+  );
+  res.json({ registration });
+});
+
+app.post("/api/coordinates/convert", (req: Request, res: Response) => {
+  const { frame: rawFrame, point, rect } = req.body ?? {};
+  if (!rawFrame || typeof rawFrame !== "object") {
+    res.status(400).json({ error: "frame configuration object is required" });
+    return;
+  }
+  const frame = new CoordinateFrame({
+    frameId: rawFrame.frameId,
+    space: rawFrame.space as CoordinateSpace,
+    width: rawFrame.width,
+    height: rawFrame.height,
+    unit: rawFrame.unit as CoordinateUnit | undefined,
+    origin: rawFrame.origin as CoordinateOrigin | undefined,
+    xAxis: rawFrame.xAxis as AxisDirection | undefined,
+    yAxis: rawFrame.yAxis as AxisDirection | undefined,
+    scaleFactor: rawFrame.scaleFactor,
+    screenOffsetX: rawFrame.screenOffsetX,
+    screenOffsetY: rawFrame.screenOffsetY,
+  });
+
+  const result: Record<string, unknown> = { frameId: frame.frameId };
+  if (point) {
+    result.screenPoint = frame.toScreenPoint(point);
+  }
+  if (rect) {
+    result.screenRect = frame.toScreenRect(rect);
+  }
+  res.json(result);
+});
+
+// --- ACP Adapter Routes ---
+
+app.get("/api/acp/providers", (_req: Request, res: Response) => {
+  res.json({ providers: listProviderCommands() });
+});
+
+app.post("/api/acp/sessions", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { roomId, provider, label } = req.body ?? {};
+  const session = acpManager.startSession({
+    roomId: roomId ?? defaultRoom.roomId,
+    actorUserId: actor,
+    provider: provider ?? "gemini",
+    label: label ?? "ACP Agent Session",
+  });
+  res.status(201).json({ session });
+});
+
+app.post("/api/acp/sessions/:sessionId/prompt", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { text } = req.body ?? {};
+  const outcome = acpManager.prompt(param(req, "sessionId"), actor, text);
+  res.json(outcome);
+});
+
+app.post("/api/acp/sessions/:sessionId/stop", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const session = acpManager.stopSession(param(req, "sessionId"), actor);
+  res.json({ session });
+});
+
+// --- Playwright Live Browser Stub ---
+
+app.post("/api/playwright/observe", (_req: Request, res: Response) => {
+  res.status(501).json({
+    error: "Not yet migrated",
+    detail:
+      "Live Chromium Playwright observation is unavailable in this Node.js web container.",
+    descriptor: playwrightAdapter.descriptor,
+  });
+});
+
+// Error handler
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  if (err instanceof PlatformError) {
+    res.status(err.statusCode).json({ error: err.message, type: err.name });
+    return;
+  }
+  console.error(err);
+  res.status(500).json({ error: "Internal server error" });
+});
+
+const port = Number(process.env.PORT) || 3000;
+const host = process.env.HOST || "0.0.0.0";
+
+app.listen(port, host, () => {
+  console.log(`Universal AI Platform listening on http://${host}:${port}`);
+});
