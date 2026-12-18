@@ -350,7 +350,9 @@ class AcpStdioClient {
   async stop(sessionId?: string): Promise<void> {
     if (this.processClosed) return;
     if (this.stopping) {
-      await this.waitForProcessClose(5_000);
+      if (!await this.waitForProcessClose(5_000)) {
+        throw new PlatformError("ACP child process is still shutting down.", 504);
+      }
       return;
     }
     this.stopping = true;
@@ -365,7 +367,7 @@ class AcpStdioClient {
         execFile(
           "taskkill.exe",
           ["/PID", String(this.child.pid), "/T", "/F"],
-          { windowsHide: true },
+          { windowsHide: true, timeout: 3_000 },
           (error) => resolveResult(!error)
         );
       });
