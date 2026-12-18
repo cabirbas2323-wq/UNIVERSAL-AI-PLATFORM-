@@ -78,6 +78,12 @@ export interface AuditEvent {
   readonly createdAt: string;
 }
 
+export interface ActionPolicySnapshot {
+  grants: ActionPermissionGrant[];
+  actions: ActionRecord[];
+  auditEvents: AuditEvent[];
+}
+
 function token(name: string, value: unknown): string {
   const result = requiredText(name, value, 128);
   if (!TOKEN_RE.test(result)) {
@@ -106,6 +112,35 @@ export class ActionPolicy {
   private readonly auditEvents: AuditEvent[] = [];
 
   constructor(private readonly store: InMemoryPlatformStore) {}
+
+  exportSnapshot(): ActionPolicySnapshot {
+    return {
+      grants: Array.from(this.grants.values()).map((item) => ({ ...item })),
+      actions: Array.from(this.actions.values()).map((item) => ({ ...item })),
+      auditEvents: this.auditEvents.map((item) => ({
+        ...item,
+        details: { ...item.details },
+      })),
+    };
+  }
+
+  restoreSnapshot(snapshot: ActionPolicySnapshot): void {
+    this.grants.clear();
+    this.actions.clear();
+    this.auditEvents.splice(0, this.auditEvents.length);
+    for (const item of snapshot.grants) {
+      this.grants.set(item.grantId, { ...item });
+    }
+    for (const item of snapshot.actions) {
+      this.actions.set(item.actionId, { ...item });
+    }
+    this.auditEvents.push(
+      ...snapshot.auditEvents.map((item) => ({
+        ...item,
+        details: { ...item.details },
+      }))
+    );
+  }
 
   grantActionPermission(params: {
     roomId: string;
