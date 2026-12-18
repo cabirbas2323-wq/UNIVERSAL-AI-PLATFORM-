@@ -403,44 +403,48 @@ class McpStdioClient {
   }
 
   private handleLine(line: string): void {
-    let message: RpcMessage;
+    let parsed: unknown;
     try {
-      message = JSON.parse(line) as RpcMessage;
+      parsed = JSON.parse(line) as unknown;
     } catch {
       this.failPending(new Error("MCP server emitted malformed JSON-RPC."));
       void this.stop().catch(() => undefined);
       return;
     }
-    if (!isRecord(message) || message.jsonrpc !== "2.0") {
+    if (!isRecord(parsed) || parsed.jsonrpc !== "2.0") {
       this.failPending(new Error("MCP server emitted an invalid JSON-RPC message."));
       void this.stop().catch(() => undefined);
       return;
     }
 
+    const hasId = typeof parsed.id === "number" || typeof parsed.id === "string";
+    const id = hasId ? parsed.id as RpcId : undefined;
+    const method = typeof parsed.method === "string" ? parsed.method : undefined;
+
     // Server-initiated requests are not implemented yet (sampling/elicitation/
     // roots). Reply with Method Not Found instead of leaving the request hanging.
-    if (message.method && message.id !== undefined) {
-      this.writeResponseError(message.id, -32601, "Client-initiated feature is not supported.");
+    if (method && id !== undefined) {
+      this.writeResponseError(id, -32601, "Client-initiated feature is not supported.");
       return;
     }
-    if (message.method && message.id === undefined) {
-      if (message.method === "notifications/tools/list_changed") this.onToolsChanged();
+    if (method) {
+      if (method === "notifications/tools/list_changed") this.onToolsChanged();
       return;
     }
-    if (message.id === undefined) return;
+    if (id === undefined) return;
 
-    const pending = this.pending.get(message.id);
+    const pending = this.pending.get(id);
     if (!pending) return;
     clearTimeout(pending.timer);
-    this.pending.delete(message.id);
-    if (message.error) {
+    this.pending.delete(id);
+    if (isRecord(parsed.error)) {
       pending.reject(new PlatformError(
-        "MCP protocol error " + String(message.error.code ?? "unknown") + ": " +
-        String(message.error.message ?? "request failed").slice(0, 500),
+        "MCP protocol error " + String(parsed.error.code ?? "unknown") + ": " +
+        String(parsed.error.message ?? "request failed").slice(0, 500),
         502
       ));
-    } else if (message.result !== undefined) {
-      pending.resolve(message.result);
+    } else if (parsed.result !== undefined) {
+      pending.resolve(parsed.result);
     } else {
       pending.reject(new PlatformError("MCP response contained neither result nor error.", 502));
     }
@@ -603,7 +607,9 @@ export class McpPlatformManager {
     try {
       return await managed.client.callTool(toolName, args);
     } catch (error) {
-      if (managed.state !== "stopped" && managed.client.isClosed) managed.state = "failed";
+      if (managed.client.isClosed && this.servers.get(serverId) === managed) {
+        managed.state = "failed";
+      }
       throw error;
     }
   }
