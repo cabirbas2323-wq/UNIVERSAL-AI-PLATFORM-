@@ -4,7 +4,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early development / not production-ready.** This repository currently contains a TypeScript/Node.js foundation. Workspace, room, session, messaging, permission, and audit state is held in memory. Provider command profiles exist, but the ACP session manager returns simulated responses and does not launch provider processes. The Playwright adapter is currently a descriptor/stub; live browser observation is not available. Production authentication, durable storage, process isolation, and a real action runner are not implemented.
+> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence for workspaces, rooms, sessions, messages, permission grants, action records, and audit events. Authentication is still a local development identity gate, not a real identity provider. ACP provider replies are simulated and the Playwright adapter is still a descriptor/stub. There is no production action runner, OS process sandbox, desktop/game adapter, or public dashboard yet.
 
 ## Current source layout
 
@@ -12,23 +12,14 @@ The platform is not another foundation model and does not contain a mandatory ce
 .
 ├── .github/workflows/ci.yml
 ├── docs/
-│   ├── ARCHITECTURE.md
-│   ├── IMPLEMENTATION_PLAN.md
-│   ├── INTEGRATIONS.md
-│   ├── ROADMAP.md
-│   └── SECURITY.md
 ├── src/
 │   ├── adapters/
-│   │   ├── acp.ts
-│   │   └── playwright.ts
 │   ├── environment/
-│   │   ├── coordinates.ts
-│   │   ├── models.ts
-│   │   └── registry.ts
 │   ├── platform/
 │   │   ├── models.ts
 │   │   ├── security.ts
-│   │   └── store.ts
+│   │   ├── store.ts
+│   │   └── sqlite.ts
 │   ├── tests/
 │   └── server.ts
 ├── package.json
@@ -38,26 +29,30 @@ The platform is not another foundation model and does not contain a mandatory ce
 
 ## What works today
 
-- In-memory workspace and room records with owner/editor/viewer membership checks.
-- Independent session metadata, guarded lifecycle transitions, and owner-private session history.
+- Workspace and room records with owner/editor/viewer membership checks.
+- Independent agent-session metadata, guarded lifecycle transitions, and owner-private session history.
 - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
-- Room-scoped action permission evaluation and audit records (also in memory).
+- Room-scoped permission grants, action lifecycle records, and audit events.
+- File-backed SQLite persistence for the records above, including restore after server restart.
+- Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
+- Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
-- An Express API and a small read-only status/inspection page.
+- Baseline platform, environment, SQLite restart, and HTTP security tests.
 
 ## Known limitations
 
-- Restarting the server loses all workspaces, rooms, sessions, messages, permissions, and audit records.
-- The x-actor-user-id header, body identity, and query identity are insecure development identity inputs. They are accepted only when UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set outside production. The server binds to loopback by default and rejects this mode on non-loopback hosts.
-- Production startup is deliberately blocked until real authentication and durable storage are implemented.
+- Production authentication and secure session/token validation are not implemented. Production startup is deliberately blocked.
+- The current development identity accepts caller-provided identity only when UAP_ENABLE_INSECURE_DEV_AUTH=true and only binds to loopback. It is not authentication.
+- SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets.
+- The implementation uses Node's built-in node:sqlite module. It is still experimental in Node.js 22 and a release candidate in current Node.js 24 documentation; review this stability status before production use.
 - ACP responses are simulated; Codex, Claude, and Gemini subprocesses are not started.
 - Live Playwright observation is not implemented; the browser endpoint returns HTTP 501.
-- No desktop/game adapter, plugin approval flow, shared context engine, or production dashboard exists.
+- There is no OS/container isolation, secret manager, plugin approval workflow, Context Engine, desktop/game adapter, production action executor, or dashboard.
 
 ## Requirements
 
-- Node.js 22 or 24
+- Node.js 22.13 or newer (Node.js 24 recommended for evaluation)
 - Bun (used to install from the committed bun.lock)
 
 ## Install and validate
@@ -69,11 +64,11 @@ npm test
 npm run build
 ~~~
 
-The CI workflow runs the same checks on Node.js 22 and 24.
+GitHub Actions runs the same checks on Node.js 22 and 24.
 
 ## Run a local development demo
 
-Only use the insecure demo identity on a private local machine. Do not expose it to a LAN, public IP, reverse proxy, or untrusted user.
+Only use the insecure development identity on a private local machine. Never expose it to a LAN, public IP, reverse proxy, or untrusted user.
 
 ~~~bash
 UAP_ENABLE_INSECURE_DEV_AUTH=true bun run dev
@@ -86,7 +81,9 @@ $env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
 bun run dev
 ~~~
 
-The server defaults to 127.0.0.1:3000. Production mode refuses to start until an authentication provider and durable storage are implemented.
+The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. The data/ directory is git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
+
+Production mode refuses to start until real authentication and secure identity handling are implemented.
 
 ## Product principles
 
