@@ -501,6 +501,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       await Promise.all([
         connection.send("Page.enable"),
         connection.send("Accessibility.enable"),
+        connection.send("DOM.enable"),
       ]);
       const [layout, accessibility] = await Promise.all([
         connection.send("Page.getLayoutMetrics"),
@@ -575,7 +576,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         space: CoordinateSpace.VIEWPORT,
         width,
         height,
-        unit: CoordinateUnit.PIXEL,
+        unit: CoordinateUnit.DIP,
         origin: CoordinateOrigin.TOP_LEFT,
         xAxis: AxisDirection.POSITIVE_RIGHT,
         yAxis: AxisDirection.POSITIVE_DOWN,
