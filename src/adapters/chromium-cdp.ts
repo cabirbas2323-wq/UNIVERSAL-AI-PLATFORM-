@@ -147,7 +147,7 @@ function parseEndpoint(value: string): URL {
     (endpoint.pathname !== "/" && endpoint.pathname !== "")
   ) {
     throw new PlatformError(
-      "Chrome DevTools endpoint must be a plain HTTP URL bound to 127.0.0.1 or [::1].",
+      "Chrome DevTools endpoint must be a plain HTTP URL bound to a loopback address (127.0.0.1 or [::1]).",
       503
     );
   }
