@@ -40,6 +40,38 @@ This is a technical triage, not legal advice or a complete legal audit. GitHub r
 - [generative_agents](https://github.com/cabirbas2323-wq/generative_agents), [genagents](https://github.com/cabirbas2323-wq/genagents), and [trainable-agents](https://github.com/cabirbas2323-wq/trainable-agents) are older research/codebases based on upstream push timestamps, so they are not good platform-core dependencies without a compatibility and maintenance review.
 - User-owned repositories such as codex-multi-agent, Multi-agent-AI, codex2, gpt-Minecraft-, and Chatgpt-Minecraft- are not upstream forks; their contents should be reviewed separately as first-party project material.
 
+## Additional fork review — 2026-12-18
+
+The following account-visible repositories were checked in this follow-up. Root license files were inspected where present; a missing root LICENSE is treated as **no reuse permission established**, not as an open-source license.
+
+| Repository | Observed root license | Useful capability | Decision |
+|---|---|---|---|
+| [Playwright MCP](https://github.com/cabirbas2323-wq/playwright-mcp) | Apache-2.0 | Structured accessibility snapshots and browser automation over MCP | Keep as an optional external browser-tool provider candidate. Do not duplicate it in the core: the current CDP observer already supplies read-only accessibility/geometry with no extra runtime dependency. |
+| [Chrome DevTools MCP](https://github.com/cabirbas2323-wq/chrome-devtools-mcp) | Apache-2.0 | Chrome diagnostics, network/console inspection, performance traces and automation | Reference only for now. Its broad browser access is more powerful than the current privacy-minimizing observer; expose it only behind explicit per-tool permissions if adopted. |
+| [AgentTeams](https://github.com/cabirbas2323-wq/AgentTeams) | Apache-2.0 | Auditable human/agent rooms, multi-runtime workers, shared file exchange | Reference for room collaboration and handoff UX. Its Manager-Workers orchestration must not become a mandatory central planner in this platform. |
+| [cli-agent-orchestrator](https://github.com/cabirbas2323-wq/cli-agent-orchestrator) | Apache-2.0 | Independent coding CLI processes and supervisor/worker session operations | Reference only. Its own package metadata documents POSIX/tmux assumptions and lack of Windows support; not suitable as the Windows-first runtime dependency. |
+| [codex-multi-agent](https://github.com/cabirbas2323-wq/codex-multi-agent) | No root LICENSE found | Sequential agent pipeline, Codex CLI adapter, simulated tests and read-only-by-default execution | Useful as first-party project material to compare, but do not copy/distribute from this repository until an explicit license and source ownership are established. It overlaps with the ACP session layer. |
+| [Multi-agent-AI](https://github.com/cabirbas2323-wq/Multi-agent-AI) | No root LICENSE found | README currently points to codex-multi-agent | No separate implementation to integrate; no license established. |
+| [awesome-codex-subagents](https://github.com/cabirbas2323-wq/awesome-codex-subagents) | MIT | Curated role/skill prompt definitions for coding agents | Candidate optional skill catalog for room templates. Review each imported skill's provenance and prompt-injection risks; root MIT license does not prove every linked external artifact is reusable. |
+| [GitHub MCP Server](https://github.com/cabirbas2323-wq/github-mcp-server) | MIT | Repository, issue, PR and Actions tools exposed through MCP | Strong optional integration candidate through a generic MCP connector; do not vendor the Go server into the TypeScript platform. |
+| [Godot MCP](https://github.com/cabirbas2323-wq/godot-mcp) | MIT | Godot editor/project tools via MCP | Optional game-development room adapter; connect as an external server with per-tool grants. |
+| [Godot MCP Native](https://github.com/cabirbas2323-wq/Godot-MCP-Native) | MIT | Native Godot MCP implementation with broad scene/script/editor/debug tools | Optional adapter only. Its broad write and execution capabilities require granular permissions and audit before use. |
+| [Colab MCP](https://github.com/cabirbas2323-wq/colab-mcp) | Apache-2.0 | Local agent ↔ Colab browser session bridge | Optional remote-compute adapter. Its README requires support for `notifications/tools/list_changed`; verify client compatibility before enabling. |
+| [Agent-Reach](https://github.com/cabirbas2323-wq/Agent-Reach) | MIT | Search/read public internet and community platforms | Optional research connector only; review platform terms, rate limits, authentication and privacy before enabling. |
+| [OpenAI Agents SDK](https://github.com/cabirbas2323-wq/openai-agents-python) | MIT | Python agent framework, handoffs, tools and guardrails | Do not make this the platform's built-in planner. A separately selected user agent may integrate through a future adapter. |
+
+### Follow-up integration decision
+
+The strongest reusable pattern is **not** to merge another full orchestrator. The next architectural step should be a generic MCP client/registry with:
+- local stdio and remote transport support kept separate;
+- tool discovery separated from permission to execute;
+- per-server and per-tool allow/deny grants, expiry and revocation;
+- owner-visible audit records and bounded request/response payloads;
+- explicit room resource bindings;
+- no automatic cross-agent communication or central planner.
+
+That would let users attach GitHub MCP, Godot MCP, Colab MCP, or their own MCP servers without embedding each server's code in the platform. It also fits the existing ACP and bring-your-own-agent boundary. No new MCP runtime dependency is added by this review.
+
 ## Code actually reused in this implementation
 
 No source code from the listed forks was copied into the platform in this change. The new src/adapters/chromium-cdp.ts is an independently written, narrow CDP read-only adapter informed by public protocol documentation and the Chrome DevTools MCP / Playwright MCP integration patterns. The code uses no new third-party npm dependency.
