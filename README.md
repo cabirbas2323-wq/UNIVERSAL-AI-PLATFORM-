@@ -43,7 +43,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
-- Read-only local Chromium observation via CDP: accessible interactive roles/states and viewport geometry, with labels/title disabled unless explicitly opted in. Cookies, storage, form values, page text, full URLs, and screenshots are not collected.
+- Read-only local Chromium observation via CDP: accessible interactive roles/states and viewport geometry, with labels/title disabled unless explicitly opted in. Cookies, storage, form values, page text, and screenshots are not collected; only the page origin is retained, while URL paths and query strings are discarded.
 - Baseline platform, environment, SQLite restart, and HTTP security tests.
 
 ## Known limitations
