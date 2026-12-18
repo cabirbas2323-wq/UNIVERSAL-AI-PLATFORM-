@@ -1,73 +1,104 @@
 # UNIVERSAL AI PLATFORM
 
-**An open-source, modular platform for AI-agent collaboration, workspace and room management, and universal digital-environment awareness.**
+**Open-source, modular infrastructure for connecting existing AI agents to shared workspaces, reusable rooms, tools, and structured environment information.**
 
-Universal AI Platform connects existing AI systems and agents to shared workspaces, reusable rooms, tools, and structured information about digital environments. It does not create or host a new foundation model, and the platform itself does not contain an autonomous task-planning AI. Planning and coordination remain with the AI system selected by the user; the platform provides the execution infrastructure, context, integrations, and permission boundaries.
+The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Project status: early development.** Implemented: Environment Core 0.2.0 (environment contracts and adapter registry), Playwright adapter 0.2.0 (read-only DOM and incremental events), Platform Core 0.1.0 (SQLite workspaces/rooms, independent session metadata, opt-in messaging), and an ACP session manager that connects local provider processes to stored room/session lifecycle. Production authentication/API, OS sandboxing, real provider smoke tests, dashboard, and desktop/game adapters remain incomplete.
+> **Status: early development / not production-ready.** This repository currently contains a TypeScript/Node.js foundation. Workspace, room, session, messaging, permission, and audit state is held in memory. Provider command profiles exist, but the ACP session manager returns simulated responses and does not launch provider processes. The Playwright adapter is currently a descriptor/stub; live browser observation is not available. Production authentication, durable storage, process isolation, and a real action runner are not implemented.
 
-## Product principles
-
-- **Bring your own AI:** connect supported external models and agent runtimes instead of building another model.
-- **Independent sessions:** run multiple sessions of the same or different AI systems without silently sharing their private context.
-- **Human and agent collaboration:** let people and explicitly authorized agents work in shared project spaces.
-- **Reusable rooms:** package tools, resources, instructions, agents, and permissions into task-specific workspaces.
-- **Environment awareness:** prefer structural and event-driven signals; use visual perception when structured data is missing or insufficient.
-- **Evidence-based outcomes:** a submitted command is not proof that an action succeeded.
-- **Least privilege:** rooms, users, agents, integrations, and environments have explicit access boundaries.
-- **Modular and open:** adapters and core capabilities should remain independently usable through documented APIs and SDKs.
-
-## Architecture map
-
-| Module | Responsibility | Status |
-|---|---|---|
-| Core | Sessions, agent identities, task and event foundations | **SQLite room/session core + ACP process-to-session manager** |
-| Company | Users, teams, shared projects and membership | Workspace membership primitives started; full company service planned |
-| Rooms | Reusable workspaces, isolation, resources and permissions | **SQLite rooms, roles, and membership started** |
-| Plugins | Tool discovery, capability descriptions and room preparation | Planned |
-| Environment | Shared environment contracts and adapter interfaces | **Started: 0.2.0 (adapter registry)** |
-| Perception | Structural, visual and event-based sensing | **Read-only browser DOM and incremental event adapter started** |
-| Inference | Evidence-backed state hypotheses and calibrated confidence | Planned |
-| Context Engine | Selective context packaging for connected AI agents | Planned |
-| Actions | Permission checks, execution and post-action verification | Planned |
-| API / SDK | Stable interfaces for external clients and adapters | Planned |
-| Dashboard | Human management interface | Planned |
-| Tests / Docs | Contract tests, integration tests and developer guidance | In progress |
-
-The platform is infrastructure, not an additional planner. It exposes capabilities and state to the user's connected AI; it does not independently decide what project should be built or how a task should be decomposed.
-
-## Repository layout
+## Current source layout
 
 ~~~text
 .
-├── .github/workflows/tests.yml
+├── .github/workflows/ci.yml
 ├── docs/
-└── packages/
-    ├── environment-core/
-    ├── platform-core/
-    └── adapters/
-        ├── acp/
-        └── playwright/
-            ├── pyproject.toml
-            ├── src/uap_playwright/
-            └── tests/
+│   ├── ARCHITECTURE.md
+│   ├── IMPLEMENTATION_PLAN.md
+│   ├── INTEGRATIONS.md
+│   ├── ROADMAP.md
+│   └── SECURITY.md
+├── src/
+│   ├── adapters/
+│   │   ├── acp.ts
+│   │   └── playwright.ts
+│   ├── environment/
+│   │   ├── coordinates.ts
+│   │   ├── models.ts
+│   │   └── registry.ts
+│   ├── platform/
+│   │   ├── models.ts
+│   │   ├── security.ts
+│   │   └── store.ts
+│   ├── tests/
+│   └── server.ts
+├── package.json
+├── bun.lock
+└── tsconfig.json
 ~~~
 
-## Install and test
+## What works today
 
-Requires Python 3.11 or newer. The shared core has no runtime dependencies.
+- In-memory workspace and room records with owner/editor/viewer membership checks.
+- Independent session metadata, guarded lifecycle transitions, and owner-private session history.
+- Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
+- Room-scoped action permission evaluation and audit records (also in memory).
+- Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
+- Adapter registration and capability discovery; discovery does not grant permission.
+- An Express API and a small read-only status/inspection page.
+
+## Known limitations
+
+- Restarting the server loses all workspaces, rooms, sessions, messages, permissions, and audit records.
+- The x-actor-user-id header, body identity, and query identity are insecure development identity inputs. They are accepted only when UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set outside production. The server binds to loopback by default and rejects this mode on non-loopback hosts.
+- Production startup is deliberately blocked until real authentication and durable storage are implemented.
+- ACP responses are simulated; Codex, Claude, and Gemini subprocesses are not started.
+- Live Playwright observation is not implemented; the browser endpoint returns HTTP 501.
+- No desktop/game adapter, plugin approval flow, shared context engine, or production dashboard exists.
+
+## Requirements
+
+- Node.js 22 or 24
+- Bun (used to install from the committed bun.lock)
+
+## Install and validate
 
 ~~~bash
-python -m pip install -e ./packages/environment-core
-python -m pip install -e ./packages/platform-core
-python -m pip install -e ./packages/adapters/acp
-python -m pip install -e "./packages/adapters/playwright[browser]"
-python -m playwright install chromium
-make test
+bun install --frozen-lockfile
+npm run check
+npm test
+npm run build
 ~~~
 
-The Playwright adapter receives an already-authorized asynchronous Playwright Page. It reads visible interactive DOM metadata and viewport-relative geometry; it can also stream bounded, incremental DOM and page events through MutationObserver. Event payloads omit text contents, attribute values, form values, cookies, storage, and full URLs. Page title and visible button/link text are opt-in.
+The CI workflow runs the same checks on Node.js 22 and 24.
 
-Viewport coordinates are CSS pixels. The physical screen offset remains unknown until a separate trusted desktop/window adapter provides it; the core intentionally refuses an invented conversion.
+## Run a local development demo
 
-See docs/ARCHITECTURE.md, docs/INTEGRATIONS.md, docs/ROADMAP.md, and docs/SECURITY.md for system boundaries, integration decisions, and remaining implementation work.
+Only use the insecure demo identity on a private local machine. Do not expose it to a LAN, public IP, reverse proxy, or untrusted user.
+
+~~~bash
+UAP_ENABLE_INSECURE_DEV_AUTH=true bun run dev
+~~~
+
+PowerShell:
+
+~~~powershell
+$env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
+bun run dev
+~~~
+
+The server defaults to 127.0.0.1:3000. Production mode refuses to start until an authentication provider and durable storage are implemented.
+
+## Product principles
+
+1. Bring your own AI; do not add a platform-owned planner.
+2. Keep sessions private and independent by default.
+3. Give rooms explicit resources, tools, and least-privilege permissions.
+4. Prefer structured APIs and accessibility/DOM data, then events, then visual perception as a fallback.
+5. Keep coordinate frames explicit; never infer window/screen offsets from viewport coordinates.
+6. Treat tool discovery as metadata, not permission.
+7. Verify state-changing actions with fresh evidence before reporting success.
+8. Do not claim capabilities until code, tests, and runtime behavior demonstrate them.
+
+## Development roadmap
+
+See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the implementation sequence and [docs/ROADMAP.md](docs/ROADMAP.md) for milestone status. Security boundaries and known gaps are described in [docs/SECURITY.md](docs/SECURITY.md).
