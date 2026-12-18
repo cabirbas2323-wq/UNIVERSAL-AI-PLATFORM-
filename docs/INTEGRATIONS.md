@@ -17,11 +17,21 @@ The current Node.js application uses Express for HTTP routing. TypeScript and ts
 | Gemini | Uses the installed `gemini --acp` command | Automatic install or credential provisioning |
 | Playwright | Read-only adapter descriptor and capability metadata | Live Playwright Page observation, browser lifecycle management, real Chromium integration tests, browser actions |
 
-The presence of a provider command profile or adapter descriptor must not be interpreted as a working external connection.
+The ACP transport and process lifecycle are implemented and tested against a fake ACP v1 server. An actual provider connection is only available when the corresponding CLI/bridge is installed and authenticated on the host; provider-specific smoke tests have not yet been performed. A Playwright descriptor is not a live browser connection.
 
 ## Persistence implementation
 
 SQLitePlatformStore and SQLiteActionPolicy persist domain state in normalized SQLite tables using transactional snapshot upserts. The current tables include workspaces, memberships, rooms, sessions, messages, permission grants, action records, and audit events. Versioned migration infrastructure starts at schema version 1. This bridge preserves existing domain validation but is not yet a high-write repository architecture.
+
+## ACP dependency and licensing notes
+
+The platform invokes installed provider commands; it does not copy their source code into this repository:
+
+- **Codex:** `@agentclientprotocol/codex-acp`, the official ACP bridge package published under Apache-2.0.
+- **Claude:** `@agentclientprotocol/claude-agent-acp`, the official ACP bridge package published under Apache-2.0.
+- **Gemini:** Google's Gemini CLI with its native `--acp` mode. Install and authenticate the CLI separately.
+
+The platform's stdio transport is protocol code written in this repository. It does not vendor or modify the provider bridge packages. Re-check package licenses and upstream versions whenever installation instructions are changed; no provider CLI is included in this repository or CI.
 
 ## Candidate upstream projects
 
