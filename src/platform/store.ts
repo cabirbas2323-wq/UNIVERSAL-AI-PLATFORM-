@@ -19,6 +19,13 @@ import {
   WorkspaceRole,
 } from "./models.js";
 
+export interface RoomCreationInput {
+  workspaceId: string;
+  actorUserId: string;
+  name: string;
+  options?: { templateId?: string | null; roomId?: string };
+}
+
 export interface PlatformStoreSnapshot {
   workspaces: Workspace[];
   workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
@@ -235,6 +242,21 @@ export class InMemoryPlatformStore {
     this.rooms.set(roomId, room);
     this.roomMembers.set(roomId, new Map([[cleanActor, RoomRole.OWNER]]));
     return room;
+  }
+
+  createRooms(inputs: RoomCreationInput[]): Room[] {
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 20) {
+      throw new ValidationError("room batch must contain between 1 and 20 rooms");
+    }
+    const before = this.exportSnapshot();
+    try {
+      return inputs.map((input) =>
+        this.createRoom(input.workspaceId, input.actorUserId, input.name, input.options)
+      );
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
   }
 
   addRoomMember(
