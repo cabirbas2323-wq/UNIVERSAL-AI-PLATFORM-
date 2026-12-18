@@ -27,7 +27,8 @@ Long-term coordination of many agents is a scale target, not a current performan
 - [x] Replace simulated ACP responses with supervised stdio subprocesses using ACP v1 JSON-RPC.
 - [x] Implement start, initialize/session setup, streaming updates, prompts, cancellation, stop, timeouts, and unexpected-exit recovery.
 - [x] Enforce a configured working-directory root, provider-specific environment allowlists, and owner-controlled one-time permission requests.
-- [x] Test against a fake ACP subprocess in CI, including independent processes, streamed responses, permissions, path traversal rejection, and crash recovery.
+- [x] Test against a fake ACP subprocess in CI, including independent processes, streamed responses, permission approvals/rejections, invalid provider identifiers, path traversal rejection, crash recovery, and oversized protocol output.
+- [x] Make ACP shutdown idempotent and prevent writes to closed child-process stdin streams.
 - [ ] Run opt-in smoke tests with user-installed Codex, Claude, and Gemini CLIs on the target operating systems.
 - [ ] Add OS/container process isolation, CPU/memory quotas, and platform-specific sandbox enforcement.
 - [x] Preserve session independence and private context by default.
