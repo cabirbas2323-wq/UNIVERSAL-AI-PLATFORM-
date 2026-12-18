@@ -17,8 +17,9 @@ The current Node.js application uses Express for HTTP routing. TypeScript and ts
 | Gemini | Uses the installed `gemini --acp` command | Automatic install or credential provisioning |
 | Chromium CDP | Read-only local Chromium observer over loopback WebSocket; accessibility tree roles/states, bounded geometry, origin metadata; labels and title are opt-in | Live Chrome host smoke test, Firefox/WebKit, page actions, arbitrary JS, incremental events |
 | Touchpoint native desktop | Optional read-only Python sidecar using Touchpoint 0.3.0; visible window discovery, native accessibility roles/states, window-relative geometry; labels/title opt-in; disabled by default | Live Windows UIA smoke test, app-specific accessibility validation, events, native actions, screenshots; sidecar requires Python 3.10+ and separate package install |
+| Local MCP stdio | Room-scoped local subprocess client; legacy protocol initialize, tools/list pagination, tools/call, tools/list_changed; bounded messages/catalog/results; owner-only registration and exact per-session/per-tool ActionPolicy grants; action records remain unverified | Remote Streamable HTTP/OAuth, 2026-07-28 stateless discovery/subscriptions, resources/prompts/sampling/elicitation, persistent server registrations, OS sandbox and resource quotas |
 
-The ACP transport and process lifecycle are implemented and tested against a fake ACP v1 server. An actual provider connection is only available when the corresponding CLI/bridge is installed and authenticated on the host; provider-specific smoke tests have not yet been performed. The Chromium CDP observer is covered by fake transport tests, but a real Chrome connection on the user's host has not yet been smoke-tested. It is not a Playwright Page driver. The Touchpoint adapter is covered by fake sidecar tests; a real Windows UI Automation smoke test has not yet been performed.
+The ACP transport and process lifecycle are implemented and tested against a fake ACP v1 server. An actual provider connection is only available when the corresponding CLI/bridge is installed and authenticated on the host; provider-specific smoke tests have not yet been performed. The Chromium CDP observer is covered by fake transport tests, but a real Chrome connection on the user's host has not yet been smoke-tested. It is not a Playwright Page driver. The Touchpoint adapter is covered by fake sidecar tests; a real Windows UI Automation smoke test has not yet been performed. The MCP stdio adapter is tested against a fake local subprocess on Windows and Linux; third-party MCP servers and their real credentials still require local smoke tests.
 
 ## Persistence implementation
 
@@ -33,6 +34,12 @@ The platform invokes installed provider commands; it does not copy their source 
 - **Gemini:** Google's Gemini CLI with its native `--acp` mode. Install and authenticate the CLI separately.
 
 The platform's stdio transport is protocol code written in this repository. It does not vendor or modify the provider bridge packages. Re-check package licenses and upstream versions whenever installation instructions are changed; no provider CLI is included in this repository or CI.
+
+## Local MCP stdio client
+
+The client and room registry are implemented in src/adapters/mcp-stdio.ts with no new npm dependency. It launches owner-registered commands with shell disabled, constrains the process working directory under UAP_WORKSPACE_ROOT, inherits only common runtime variables plus explicitly selected variable names, and drains stderr without exposing it through the API. Tool discovery is available to room members; execution requires a matching per-session/per-tool grant through the existing ActionPolicy. Tool results are recorded as unverified unless the server returns an MCP error (then failed). Registrations are currently memory-only.
+
+The first transport supports the legacy MCP 2025-11-25 lifecycle and earlier supported revisions: initialize, notifications/initialized, tools/list, tools/call, and notifications/tools/list_changed. It does not yet support remote Streamable HTTP, OAuth, or the opt-in 2026-07-28 stateless discovery/subscription flow. See [MCP_SETUP.md](MCP_SETUP.md). No source from the GitHub MCP, Godot MCP, Colab MCP, Playwright MCP, or Chrome DevTools MCP forks was copied into the client; those servers can be considered as separately installed stdio executables once their specific runtime prerequisites are met.
 
 ## Local Chromium observer
 
