@@ -54,7 +54,7 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 - [ ] Replace snapshot upserts with focused repository operations before high-write production use.
 - [ ] Review the Node built-in SQLite stability status and select a production-grade DB driver before deployment.
 
-**Partial status:** SQLite state survives process restart and the v1 schema is created automatically. A test confirms permission/action/audit restore and interrupted sessions are marked failed. Real authentication, comprehensive route-level membership enforcement, secret handling, backup/restore, and schema-upgrade coverage remain incomplete.
+**Partial status:** SQLite state survives process restart and the v1 schema is created automatically. A test confirms permission/action/audit restore and interrupted sessions are marked failed. The first versioned software-development room template can be instantiated atomically and checks workspace membership. Real authentication, comprehensive route-level membership enforcement, secret handling, backup/restore, and schema-upgrade coverage remain incomplete.
 
 ### Phase 2 — Real provider sessions (P1)
 
@@ -81,13 +81,13 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 
 ### Phase 4 — Reusable rooms, tools, and collaboration (P2)
 
-- [ ] Add versioned, immutable room-template definitions and safe template instantiation.
+- [x] Add a versioned room-template catalog and atomic template instantiation for the first software-development template.
 - [ ] Add room resource bindings for repositories, files, environment targets, and tools.
 - [ ] Add plugin/adapter manifests with declared capabilities, provenance, version, and requested permissions.
 - [ ] Require explicit owner approval before enabling a tool in a room; support revocation.
 - [ ] Implement human-controlled task/artifact handoff and opt-in agent-to-agent messaging.
 - [ ] Add cross-user workspace invitations and explicit consent before another user's agent can execute or share artifacts.
-- [ ] Build one end-to-end software-development template (development, test/review, and bug-fix rooms).
+- [x] Build the first software-development room template (development, test/review, and bug-fix rooms).
 
 **Exit criteria:** a user-selected AI can inspect available templates and invoke authorized room-management APIs; private session history remains private.
 
