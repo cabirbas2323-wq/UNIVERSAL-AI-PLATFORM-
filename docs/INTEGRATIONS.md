@@ -15,9 +15,10 @@ The current Node.js application uses Express for HTTP routing. TypeScript and ts
 | Codex | Uses the installed `codex-acp` executable from `@agentclientprotocol/codex-acp` | Automatic install or credential provisioning |
 | Claude | Uses the installed `claude-agent-acp` executable from `@agentclientprotocol/claude-agent-acp` | Automatic install or credential provisioning |
 | Gemini | Uses the installed `gemini --acp` command | Automatic install or credential provisioning |
-| Chromium CDP | Read-only local Chromium observer over loopback WebSocket; accessibility tree roles/states, bounded geometry, origin metadata; labels and title are opt-in | Live Chrome host smoke test, Firefox/WebKit, page actions, arbitrary JS, incremental events, native desktop observation |
+| Chromium CDP | Read-only local Chromium observer over loopback WebSocket; accessibility tree roles/states, bounded geometry, origin metadata; labels and title are opt-in | Live Chrome host smoke test, Firefox/WebKit, page actions, arbitrary JS, incremental events |
+| Touchpoint native desktop | Optional read-only Python sidecar using Touchpoint 0.3.0; visible window discovery, native accessibility roles/states, window-relative geometry; labels/title opt-in; disabled by default | Live Windows UIA smoke test, app-specific accessibility validation, events, native actions, screenshots; sidecar requires Python 3.10+ and separate package install |
 
-The ACP transport and process lifecycle are implemented and tested against a fake ACP v1 server. An actual provider connection is only available when the corresponding CLI/bridge is installed and authenticated on the host; provider-specific smoke tests have not yet been performed. The Chromium CDP observer is covered by fake transport tests, but a real Chrome connection on the user's host has not yet been smoke-tested. It is not a Playwright Page driver.
+The ACP transport and process lifecycle are implemented and tested against a fake ACP v1 server. An actual provider connection is only available when the corresponding CLI/bridge is installed and authenticated on the host; provider-specific smoke tests have not yet been performed. The Chromium CDP observer is covered by fake transport tests, but a real Chrome connection on the user's host has not yet been smoke-tested. It is not a Playwright Page driver. The Touchpoint adapter is covered by fake sidecar tests; a real Windows UI Automation smoke test has not yet been performed.
 
 ## Persistence implementation
 
@@ -37,6 +38,10 @@ The platform's stdio transport is protocol code written in this repository. It d
 
 The CDP adapter is implemented in src/adapters/chromium-cdp.ts and has no new npm dependency. It uses the Node runtime's WebSocket API and a fixed read-only command set. The endpoint must be loopback-only; the target WebSocket must also resolve to loopback and the same port. Setup and privacy boundaries are documented in [BROWSER_OBSERVATION_SETUP.md](BROWSER_OBSERVATION_SETUP.md). The platform did not copy source from Chrome DevTools MCP or Playwright MCP.
 
+## Touchpoint native desktop sidecar
+
+The optional adapter is implemented in src/adapters/touchpoint-desktop.ts and invokes the project-owned scripts/touchpoint_observer.py helper. It is disabled unless UAP_TOUCHPOINT_ENABLED=true. Install the pinned external package touchpoint-py==0.3.0 separately. The sidecar calls only Touchpoint's read-only window and element discovery functions, disables CDP auto-discovery and input fallback, and returns a strict allowlist. The platform does not vendor Touchpoint source and does not expose its action/screenshot APIs. Setup and privacy details: [DESKTOP_TOUCHPOINT_SETUP.md](DESKTOP_TOUCHPOINT_SETUP.md).
+
 ## Candidate upstream projects
 
 The following remain evaluation candidates unless a row above says otherwise. They are not required runtime dependencies:
@@ -45,7 +50,7 @@ The following remain evaluation candidates unless a row above says otherwise. Th
 - Chrome DevTools MCP: possible optional Chrome diagnostics adapter.
 - AgentTeams: possible reference for collaboration and room patterns. Its Manager must not become the platform's mandatory planner.
 - Open-source Codex / ACP bridge projects: possible provider-specific connection paths.
-- [Touchpoint](https://github.com/cabirbas2323-wq/Touchpoint) is the preferred future desktop accessibility sidecar candidate (MIT root license inspected); evaluate its Windows UI Automation path first.
+- [Touchpoint](https://github.com/Touchpoint-Labs/Touchpoint) (MIT root license inspected) is now used as an optional, separately installed read-only desktop sidecar; its upstream status is Alpha and live Windows UIA validation remains pending.
 - [OpenAdapt](https://github.com/cabirbas2323-wq/OpenAdapt) is a design reference for verified writes and audit receipts (MIT root license inspected), not yet a runtime dependency.
 - [Bernstein](https://github.com/cabirbas2323-wq/bernstein) is a policy-as-code reference (Apache-2.0 root license inspected); review its beta maturity before adoption.
 - [Colab MCP](https://github.com/cabirbas2323-wq/colab-mcp) and [Google Colab CLI](https://github.com/cabirbas2323-wq/google-colab-cli) are optional remote notebook/compute adapters (Apache-2.0 root licenses inspected); the CLI currently documents Linux/macOS support only.
