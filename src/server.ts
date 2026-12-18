@@ -1,6 +1,7 @@
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
+import { TouchpointDesktopAdapter } from "./adapters/touchpoint-desktop.js";
 import {
   AxisDirection,
   CoordinateFrame,
@@ -45,6 +46,9 @@ export const acpManager = new ACPPlatformSessionManager(store);
 
 const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
 registry.register(chromiumBrowserAdapter);
+const touchpointDesktopAdapter = new TouchpointDesktopAdapter();
+const touchpointDesktopEnabled = process.env.UAP_TOUCHPOINT_ENABLED === "true";
+if (touchpointDesktopEnabled) registry.register(touchpointDesktopAdapter);
 
 // Seed default workspace and room for immediate inspection
 const DEFAULT_USER = "user_owner";
@@ -141,6 +145,7 @@ const OVERVIEW_HTML = `<!doctype html>
         <li>AdapterRegistry capability discovery</li>
         <li>ACP provider profiles (gemini, codex, claude)</li>
         <li>Chromium accessibility observer (read-only; labels opt-in)</li>
+        <li>Optional Touchpoint native desktop observer (read-only; explicit opt-in)</li>
       </ul>
     </div>
   </div>
@@ -223,6 +228,8 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/browser/targets",
       "POST /api/browser/observe",
       "POST /api/playwright/observe (legacy alias)",
+      "GET /api/desktop/targets (requires UAP_TOUCHPOINT_ENABLED=true)",
+      "POST /api/desktop/observe (requires UAP_TOUCHPOINT_ENABLED=true)",
     ],
   });
 });
@@ -635,6 +642,46 @@ async function observeChromiumBrowser(req: Request, res: Response): Promise<void
 app.post("/api/browser/observe", observeChromiumBrowser);
 // Keep the previous endpoint as a compatibility alias for early clients.
 app.post("/api/playwright/observe", observeChromiumBrowser);
+
+
+// --- Optional read-only native desktop observation via Touchpoint ---
+
+function requireTouchpointDesktop(): void {
+  if (!touchpointDesktopEnabled) {
+    throw new PlatformError(
+      "Native desktop observation is disabled. Set UAP_TOUCHPOINT_ENABLED=true after installing the Touchpoint sidecar.",
+      503
+    );
+  }
+}
+
+app.get("/api/desktop/targets", async (req: Request, res: Response) => {
+  actorFrom(req);
+  requireTouchpointDesktop();
+  const targets = await touchpointDesktopAdapter.listTargets();
+  res.json({ targets });
+});
+
+app.post("/api/desktop/observe", async (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  requireTouchpointDesktop();
+  const body = req.body ?? {};
+  for (const key of ["includeVisualEvidence", "includeLabels"]) {
+    if (body[key] !== undefined && typeof body[key] !== "boolean") {
+      throw new ValidationError(key + " must be a boolean");
+    }
+  }
+  if (typeof body.environmentId !== "string" || !body.environmentId.trim()) {
+    throw new ValidationError("environmentId must be a non-empty string");
+  }
+  const observation = await touchpointDesktopAdapter.observe({
+    environmentId: body.environmentId.trim(),
+    requestedBy: actor,
+    includeVisualEvidence: body.includeVisualEvidence === true,
+    includeLabels: body.includeLabels === true,
+  });
+  res.json({ observation });
+});
 
 // Error handler
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
