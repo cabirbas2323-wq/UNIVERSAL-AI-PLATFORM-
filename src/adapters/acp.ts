@@ -248,6 +248,7 @@ class AcpStdioClient {
   private closed = false;
   private processClosed = false;
   private stopping = false;
+  private terminationPromise: Promise<void> | null = null;
   private stdoutBuffer = "";
 
   constructor(
@@ -266,7 +267,7 @@ class AcpStdioClient {
       }
       if (this.stdoutBuffer.length > 1_000_000) {
         this.failPending(new Error("ACP agent exceeded the 1MB newline-free output limit."));
-        void this.stop();
+        this.terminationPromise ??= this.stop().catch(() => undefined);
       }
     });
     // Drain stderr without retaining it; provider output can contain secrets.
@@ -329,14 +330,22 @@ class AcpStdioClient {
     promptText: string,
     timeoutMs: number
   ): Promise<{ stopReason: string }> {
-    const result = await this.request(
-      "session/prompt",
-      {
-        sessionId,
-        prompt: [{ type: "text", text: promptText }],
-      },
-      timeoutMs
-    );
+    let result: unknown;
+    try {
+      result = await this.request(
+        "session/prompt",
+        {
+          sessionId,
+          prompt: [{ type: "text", text: promptText }],
+        },
+        timeoutMs
+      );
+    } catch (error) {
+      // Oversized protocol output triggers asynchronous process-tree shutdown.
+      // Do not report the failed prompt until the child has released its cwd.
+      if (this.terminationPromise) await this.terminationPromise;
+      throw error;
+    }
     if (!isRecord(result) || typeof result.stopReason !== "string") {
       throw new Error("ACP agent returned an invalid session/prompt response.");
     }
