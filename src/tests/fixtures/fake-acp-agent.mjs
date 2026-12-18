@@ -40,6 +40,10 @@ async function handle(message) {
     if (prompt === "crash-now") {
       process.exit(42);
     }
+    if (prompt === "stdout-flood") {
+      process.stdout.write("x".repeat(1_000_001));
+      return;
+    }
 
     let reply = `fake reply: ${prompt}`;
     if (prompt.includes("ask-permission")) {
