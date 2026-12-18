@@ -44,7 +44,7 @@ interface CdpTarget {
   readonly id: string;
   readonly type: string;
   readonly title?: string;
-  readonly url: string;
+  readonly origin: string;
   readonly webSocketDebuggerUrl: string;
 }
 
@@ -189,19 +189,10 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
   return {
     id: value.id,
     type: "page",
-    url: value.url,
+    origin: pageUrl.origin,
     webSocketDebuggerUrl: socketUrl.toString(),
     ...(typeof value.title === "string" ? { title: value.title } : {}),
   };
-}
-
-function pageOrigin(rawUrl: string): string {
-  try {
-    const url = new URL(rawUrl);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : "unknown";
-  } catch {
-    return "unknown";
-  }
 }
 
 function propertyMap(node: AccessibilityNode): Map<string, unknown> {
@@ -460,7 +451,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
     const targets = await this.fetchTargets();
     return targets.map((target) => ({
       environmentId: target.id,
-      pageOrigin: pageOrigin(target.url),
+      pageOrigin: target.origin,
     }));
   }
 
@@ -604,7 +595,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         metadata: {
           source: "chrome-devtools-protocol",
           viewportUnits: "css_pixels",
-          pageOrigin: pageOrigin(selected.url),
+          pageOrigin: selected.origin,
           pageTitleIncluded: request.includePageTitle === true,
           ...(request.includePageTitle === true && selected.title
             ? { pageTitle: selected.title.slice(0, 128) }
