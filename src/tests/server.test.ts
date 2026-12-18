@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 
 process.env.NODE_ENV = "test";
+delete process.env.UAP_TOUCHPOINT_ENABLED;
 
 const { app, assertRuntimeConfiguration } = await import("../server.js");
 const server = app.listen(0, "127.0.0.1");
@@ -150,4 +151,12 @@ test("oversized JSON returns 413", async () => {
     body: JSON.stringify({ payload: "x".repeat(300 * 1024) }),
   });
   assert.equal(response.status, 413);
+});
+
+
+test("native desktop observation stays disabled until explicitly enabled", async () => {
+  const response = await fetch(`${baseUrl}/api/desktop/targets`);
+  assert.equal(response.status, 503);
+  const payload = (await response.json()) as { error: string };
+  assert.match(payload.error, /UAP_TOUCHPOINT_ENABLED=true/);
 });
