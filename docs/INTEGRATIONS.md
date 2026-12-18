@@ -48,6 +48,8 @@ The following remain evaluation candidates unless a row above says otherwise. Th
 - [Touchpoint](https://github.com/cabirbas2323-wq/Touchpoint) is the preferred future desktop accessibility sidecar candidate (MIT root license inspected); evaluate its Windows UI Automation path first.
 - [OpenAdapt](https://github.com/cabirbas2323-wq/OpenAdapt) is a design reference for verified writes and audit receipts (MIT root license inspected), not yet a runtime dependency.
 - [Bernstein](https://github.com/cabirbas2323-wq/bernstein) is a policy-as-code reference (Apache-2.0 root license inspected); review its beta maturity before adoption.
+- [Colab MCP](https://github.com/cabirbas2323-wq/colab-mcp) and [Google Colab CLI](https://github.com/cabirbas2323-wq/google-colab-cli) are optional remote notebook/compute adapters (Apache-2.0 root licenses inspected); the CLI currently documents Linux/macOS support only.
+- [Awesome GameDev Agent Skills](https://github.com/cabirbas2323-wq/awesome-gamedev-agent-skills) is a possible opt-in skills pack for game-specific room templates (Apache-2.0 root license inspected).
 - The upstream fork/license triage and exclusions are recorded in [THIRD_PARTY_REUSE_REVIEW.md](THIRD_PARTY_REUSE_REVIEW.md).
 
 Before adopting any candidate, review its exact upstream commit, license and notices, dependency tree, maintenance, security advisories, extension points, and test coverage. Prefer a thin adapter over copying or forking an entire application. Preserve attribution and license obligations.
