@@ -92,6 +92,10 @@ The server defaults to 127.0.0.1:3000 and writes its database to ./data/universa
 
 Production mode refuses to start until real authentication and secure identity handling are implemented.
 
+## ACP provider setup
+
+See [docs/ACP_SETUP.md](docs/ACP_SETUP.md) for installing Gemini CLI / Codex ACP / Claude ACP and starting a real local provider session from PowerShell. CI runs a fake ACP process; provider account smoke tests must be performed on the host where the real CLI is installed.
+
 ## Product principles
 
 1. Bring your own AI; do not add a platform-owned planner.
