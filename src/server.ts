@@ -10,6 +10,7 @@ import {
 } from "./environment/coordinates.js";
 import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
 import {
+  NotFoundError,
   PlatformError,
   RoomRole,
   SessionStatus,
@@ -23,6 +24,7 @@ import {
 } from "./platform/security.js";
 import { InMemoryPlatformStore } from "./platform/store.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
+import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 
 export const app = express();
 app.use(express.json({ limit: "256kb" }));
@@ -229,6 +231,52 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 // --- Workspaces & Rooms ---
+
+app.get("/api/room-templates", (_req: Request, res: Response) => {
+  res.json({ templates: listRoomTemplates() });
+});
+
+app.post(
+  "/api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
+  (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const workspaceId = param(req, "workspaceId");
+    const template = getRoomTemplate(param(req, "templateId"));
+    if (!template) {
+      throw new NotFoundError("room template was not found");
+    }
+
+    store.requireWorkspaceRole(
+      workspaceId,
+      actor,
+      new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR])
+    );
+
+    const templateVersionId = `${template.templateId}@${template.version}`;
+    const rooms = store.createRooms(
+      template.rooms.map((room) => ({
+        workspaceId,
+        actorUserId: actor,
+        name: room.name,
+        options: { templateId: templateVersionId },
+      }))
+    );
+
+    res.status(201).json({
+      templateId: templateVersionId,
+      requiredResources: [...template.requiredResources],
+      rooms,
+      capabilityHints: template.rooms.map((room) => ({
+        roomKey: room.key,
+        recommendedAgentRole: room.recommendedAgentRole,
+        capabilities: [...room.capabilityHints],
+      })),
+      resourcesBound: false,
+      agentSessionsCreated: false,
+      permissionsGranted: false,
+    });
+  }
+);
 
 app.get("/api/workspaces", (req: Request, res: Response) => {
   const actor = actorFrom(req);
