@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import sys
-import traceback
 
 MAX_ELEMENTS = 120
 MAX_DEPTH = 4
