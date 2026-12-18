@@ -54,10 +54,14 @@ Long-term coordination of many agents is a scale target, not a current performan
 - [x] Add a versioned room template catalog and atomic template instantiation API.
 - [ ] Add room resource bindings for repositories, files, environments, and tools.
 - [ ] Add plugin manifests, provenance, capability declarations, explicit owner approval, and revocation.
-- [ ] Add a generic MCP client/registry for local stdio and remote Streamable HTTP servers; keep transport and credential handling isolated.
-- [ ] Implement MCP initialize, tools/list, tools/call, and tools/list_changed handling with bounded protocol messages and timeouts.
-- [ ] Separate tool discovery from execution: deny by default, per-server/per-tool grants, owner approval, expiry, revocation, and audit.
-- [ ] Add fake MCP server integration tests and compatibility checks before enabling optional GitHub, Godot, Colab, or user-provided MCP servers.
+- [x] Add a room-scoped local stdio MCP client/registry. Room owners register and remove local processes; remote Streamable HTTP remains open.
+- [x] Implement the legacy MCP 2025-11-25 lifecycle and earlier supported revisions: initialize, tools/list pagination, tools/call, notifications/tools/list_changed, message bounds, and timeouts.
+- [x] Separate discovery from execution: tool listing is not permission; execution requires an exact per-session/per-tool room grant, with owner-controlled allow/deny, expiry, revocation, and audit.
+- [x] Add fake MCP stdio subprocess tests and Windows/Linux CI coverage for initialization, tool listing/calling, list-changed refresh, permission denial/allow, owner-only registration, environment passthrough boundaries, and process shutdown.
+- [ ] Add remote Streamable HTTP transport, OAuth, and credential lifecycle.
+- [ ] Add opt-in support for the 2026-07-28 stateless server/discover and subscriptions/listen protocol era.
+- [ ] Add resources/prompts and server-initiated sampling/elicitation support if required by selected room workflows.
+- [ ] Run smoke tests with selected third-party MCP servers (GitHub, Godot, Colab) and their real credentials on the target host.
 - [ ] Add human-controlled task/artifact handoff and opt-in agent messaging.
 - [ ] Add multi-user invitations and explicit consent before cross-user agent execution or artifact sharing.
 - [x] Provide a software-development template with development, test/review, and bug-fix rooms.
