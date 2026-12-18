@@ -251,8 +251,7 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
 
 function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot): void {
   withTransaction(database, () => {
-    database.exec(`
-    `);
+
 
     const workspace = database.prepare(
       "INSERT INTO workspaces(workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET name=excluded.name, owner_user_id=excluded.owner_user_id, created_at=excluded.created_at"
@@ -262,7 +261,7 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
     }
 
     const workspaceMember = database.prepare(
-      "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(workspace_id, user_id) DO UPDATE SET role=excluded.role
+      "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(workspace_id, user_id) DO UPDATE SET role=excluded.role"
     );
     for (const item of snapshot.workspaceMembers) {
       workspaceMember.run(item.workspaceId, item.userId, item.role);
@@ -276,7 +275,7 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
     }
 
     const roomMember = database.prepare(
-      "INSERT INTO room_members(room_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET role=excluded.role
+      "INSERT INTO room_members(room_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET role=excluded.role"
     );
     for (const item of snapshot.roomMembers) {
       roomMember.run(item.roomId, item.userId, item.role);
@@ -371,7 +370,7 @@ function persistActionPolicySnapshot(database: DatabaseSync, snapshot: ActionPol
     // existing records while applying revocations and terminal action states.
 
     const grant = database.prepare(
-      "INSERT INTO permission_grants(grant_id, room_id, principal_type, principal_id, resource_type, resource_id, operation, effect, granted_by_user_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(grant_id) DO UPDATE SET revoked_at=excluded.revoked_at, expires_at=excluded.expires_at
+      "INSERT INTO permission_grants(grant_id, room_id, principal_type, principal_id, resource_type, resource_id, operation, effect, granted_by_user_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(grant_id) DO UPDATE SET revoked_at=excluded.revoked_at, expires_at=excluded.expires_at"
     );
     for (const item of snapshot.grants) {
       grant.run(
@@ -382,7 +381,7 @@ function persistActionPolicySnapshot(database: DatabaseSync, snapshot: ActionPol
     }
 
     const action = database.prepare(
-      "INSERT INTO action_records(action_id, room_id, requested_by_user_id, principal_type, principal_id, resource_type, resource_id, operation, idempotency_key, status, created_at, updated_at, evidence_ref, error_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(action_id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, evidence_ref=excluded.evidence_ref, error_code=excluded.error_code
+      "INSERT INTO action_records(action_id, room_id, requested_by_user_id, principal_type, principal_id, resource_type, resource_id, operation, idempotency_key, status, created_at, updated_at, evidence_ref, error_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(action_id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, evidence_ref=excluded.evidence_ref, error_code=excluded.error_code"
     );
     for (const item of snapshot.actions) {
       action.run(
