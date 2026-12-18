@@ -22,13 +22,21 @@ import {
   PrincipalType,
 } from "./platform/security.js";
 import { InMemoryPlatformStore } from "./platform/store.js";
+import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 
 export const app = express();
 app.use(express.json({ limit: "256kb" }));
 
-// Core platform instances (in-memory store replacing SQLite for ephemeral container)
-export const store = new InMemoryPlatformStore();
-export const policy = new ActionPolicy(store);
+// Tests use an isolated in-memory store. Normal local development persists to SQLite.
+const useMemoryStore =
+  process.env.NODE_ENV === "test" || process.env.UAP_STORAGE === "memory";
+export const store = useMemoryStore
+  ? new InMemoryPlatformStore()
+  : new SQLitePlatformStore(process.env.UAP_DB_PATH ?? "./data/universal-ai-platform.sqlite");
+export const policy =
+  store instanceof SQLitePlatformStore
+    ? new SQLiteActionPolicy(store, store.database)
+    : new ActionPolicy(store);
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
 
@@ -37,15 +45,17 @@ registry.register(playwrightAdapter);
 
 // Seed default workspace and room for immediate inspection
 const DEFAULT_USER = "user_owner";
-const defaultWorkspace = store.createWorkspace("Default Workspace", DEFAULT_USER, {
-  workspaceId: "ws_default",
-});
-const defaultRoom = store.createRoom(
-  defaultWorkspace.workspaceId,
-  DEFAULT_USER,
-  "General Collaboration Room",
-  { roomId: "room_default" }
-);
+const defaultWorkspace =
+  store.listWorkspacesForUser(DEFAULT_USER).find((item) => item.workspaceId === "ws_default") ??
+  store.createWorkspace("Default Workspace", DEFAULT_USER, { workspaceId: "ws_default" });
+const defaultRoom =
+  store.listRooms(defaultWorkspace.workspaceId, DEFAULT_USER).find((item) => item.roomId === "room_default") ??
+  store.createRoom(
+    defaultWorkspace.workspaceId,
+    DEFAULT_USER,
+    "General Collaboration Room",
+    { roomId: "room_default" }
+  );
 
 function actorFrom(req: Request): string {
   if (process.env.NODE_ENV === "production") {
@@ -214,7 +224,7 @@ app.get("/api/health", (_req: Request, res: Response) => {
     status: "ok",
     platform: "universal-ai-platform",
     version: "0.2.0",
-    storage: "in_memory",
+    storage: store instanceof SQLitePlatformStore ? "sqlite" : "in_memory",
   });
 });
 
@@ -539,7 +549,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env): void {
   if (env.NODE_ENV === "production") {
     throw new Error(
-      "Production startup is blocked until a real authentication provider and durable storage are configured."
+      "Production startup is blocked until real authentication and secure identity handling are configured."
     );
   }
 
