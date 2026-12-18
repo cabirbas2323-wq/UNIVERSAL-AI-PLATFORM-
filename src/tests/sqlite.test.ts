@@ -34,7 +34,7 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
       "Development",
       { roomId: "room_persistent" }
     );
-    firstStore.addRoomMember(room.roomId, "alice", "bob", WorkspaceRole.EDITOR);
+    firstStore.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
 
     const aliceSession = firstStore.createAgentSession(
       room.roomId,
