@@ -180,6 +180,7 @@ test("observes accessibility roles and viewport geometry without collecting page
   assert.equal(JSON.stringify(observation).includes("token=must-not-leak"), false);
   assert.equal(JSON.stringify(observation).includes("Private dashboard title"), false);
   assert.ok(socket.calls.some((call) => call.method === "Accessibility.getFullAXTree"));
+  assert.ok(socket.calls.some((call) => call.method === "Accessibility.disable"));
   assert.ok(socket.calls.every((call) => call.method !== "Runtime.evaluate"));
   assert.ok(socket.calls.every((call) => call.method !== "Page.captureScreenshot"));
 });
@@ -268,4 +269,22 @@ test("does not accept requests for visual evidence", async () => {
     /structural-only/
   );
   assert.equal(fetchCount(), 0);
+});
+
+
+test("does not follow HTTP redirects from the local DevTools endpoint", async () => {
+  let redirectMode: RequestRedirect | undefined;
+  const adapter = new ChromiumCdpBrowserAdapter({
+    endpoint: "http://127.0.0.1:9222",
+    fetcher: async (_input, init) => {
+      redirectMode = init?.redirect;
+      return new Response(null, {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data/" },
+      });
+    },
+    socketFactory: () => new FakeCdpSocket(),
+  });
+  await assert.rejects(() => adapter.listTargets(), /HTTP 302/);
+  assert.equal(redirectMode, "manual");
 });
