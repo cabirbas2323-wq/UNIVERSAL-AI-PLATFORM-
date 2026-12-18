@@ -40,12 +40,12 @@ Long-term coordination of many agents is a scale target, not a current performan
 
 ## Milestone 4 — rooms, plugins, and collaboration
 
-- [ ] Add versioned room templates and safe template instantiation.
+- [x] Add a versioned room template catalog and atomic template instantiation API.
 - [ ] Add room resource bindings for repositories, files, environments, and tools.
 - [ ] Add plugin manifests, provenance, capability declarations, explicit owner approval, and revocation.
 - [ ] Add human-controlled task/artifact handoff and opt-in agent messaging.
 - [ ] Add multi-user invitations and explicit consent before cross-user agent execution or artifact sharing.
-- [ ] Provide a software-development template with development, test/review, and bug-fix rooms.
+- [x] Provide a software-development template with development, test/review, and bug-fix rooms.
 
 ## Milestone 5 — context, inference, and wider environments
 
