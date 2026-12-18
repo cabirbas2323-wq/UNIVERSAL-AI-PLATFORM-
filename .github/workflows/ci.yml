@@ -14,15 +14,29 @@ permissions:
 
 jobs:
   validate:
-    name: Validate (Node ${{ matrix.node-version }})
-    runs-on: ubuntu-latest
+    name: Validate (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        node-version: [22, 24]
+        include:
+          - os: ubuntu-latest
+            node-version: 22
+          - os: ubuntu-latest
+            node-version: 24
+          - os: windows-latest
+            node-version: 22
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python sidecar syntax
+        run: python -m py_compile scripts/touchpoint_observer.py
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
