@@ -39,6 +39,8 @@ const MAX_TOOL_CATALOG_BYTES = 512_000;
 const MAX_TOOL_ARGUMENT_BYTES = 64_000;
 const MAX_TOOL_RESULT_BYTES = 128_000;
 const MAX_PENDING_REQUESTS = 64;
+const MAX_SERVERS_PER_ROOM = 12;
+const MAX_SERVERS_TOTAL = 64;
 const MAX_TOOL_PAGES = 20;
 const REQUEST_TIMEOUT_MS = 15_000;
 const STARTUP_TIMEOUT_MS = 15_000;
@@ -310,11 +312,37 @@ class McpStdioClient {
         try { this.child.kill("SIGKILL"); } catch { /* process may have exited */ }
       }
     } else if (!this.processClosed) {
-      try { this.child.kill("SIGTERM"); } catch { /* process may have exited */ }
+      const pid = this.child.pid;
+      let signaled = false;
+      if (process.platform !== "win32" && typeof pid === "number") {
+        try {
+          // POSIX servers are started in a dedicated process group so helper
+          // processes they spawn are also stopped with the MCP server.
+          process.kill(-pid, "SIGTERM");
+          signaled = true;
+        } catch {
+          // The group may already be gone; fall back to the direct child.
+        }
+      }
+      if (!signaled) {
+        try { this.child.kill("SIGTERM"); } catch { /* process may have exited */ }
+      }
     }
 
     if (!await this.waitForClose(1_500)) {
-      try { this.child.kill("SIGKILL"); } catch { /* process may have exited */ }
+      const pid = this.child.pid;
+      let signaled = false;
+      if (process.platform !== "win32" && typeof pid === "number") {
+        try {
+          process.kill(-pid, "SIGKILL");
+          signaled = true;
+        } catch {
+          // The group may already be gone; fall back to the direct child.
+        }
+      }
+      if (!signaled) {
+        try { this.child.kill("SIGKILL"); } catch { /* process may have exited */ }
+      }
       if (!await this.waitForClose(5_000)) {
         throw new PlatformError("MCP server process did not close after termination.", 504);
       }
@@ -512,6 +540,13 @@ export class McpPlatformManager {
     input: McpServerInput
   ): Promise<McpServerSummary> {
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
+    if (this.servers.size >= MAX_SERVERS_TOTAL) {
+      throw new PlatformError("The platform-wide local MCP server limit has been reached.", 429);
+    }
+    const roomServerCount = Array.from(this.servers.values()).filter((item) => item.roomId === roomId).length;
+    if (roomServerCount >= MAX_SERVERS_PER_ROOM) {
+      throw new PlatformError("This room has reached its 12 local MCP server limit.", 429);
+    }
     const validated = this.validateInput(input);
     const serverId = "mcp_" + randomUUID().replaceAll("-", "");
     const workingDirectory = await this.resolveWorkingDirectory(
@@ -523,6 +558,7 @@ export class McpPlatformManager {
       cwd: workingDirectory,
       env: commonEnvironment(validated.envKeys),
       shell: false,
+      detached: process.platform !== "win32",
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
     });
