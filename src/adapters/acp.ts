@@ -245,6 +245,7 @@ class AcpStdioClient {
   private readonly exitPromise: Promise<void>;
   private nextRequestId = 1;
   private closed = false;
+  private stopping = false;
   private stdoutBuffer = "";
 
   constructor(
@@ -268,6 +269,7 @@ class AcpStdioClient {
     });
     // Drain stderr without retaining it; provider output can contain secrets.
     child.stderr.on("data", () => undefined);
+    child.stdin.on("error", (error) => this.failPending(error));
     child.on("error", (error) => this.failPending(error));
     this.exitPromise = new Promise((resolveExit) => {
       child.once("exit", (code, signal) => {
@@ -338,7 +340,8 @@ class AcpStdioClient {
   }
 
   async stop(sessionId?: string): Promise<void> {
-    if (this.closed) return;
+    if (this.closed || this.stopping) return;
+    this.stopping = true;
     if (sessionId) this.cancel(sessionId);
     this.child.stdin.end();
     try {
@@ -372,7 +375,13 @@ class AcpStdioClient {
     params: Record<string, unknown>,
     timeoutMs: number
   ): Promise<unknown> {
-    if (this.closed) {
+    if (
+      this.closed ||
+      this.stopping ||
+      this.child.stdin.destroyed ||
+      this.child.stdin.writableEnded ||
+      !this.child.stdin.writable
+    ) {
       return Promise.reject(new Error("ACP process is not running."));
     }
     const id = this.nextRequestId++;
@@ -411,7 +420,13 @@ class AcpStdioClient {
   }
 
   private notify(method: string, params: Record<string, unknown>): void {
-    if (this.closed || this.child.stdin.destroyed) return;
+    if (
+      this.closed ||
+      this.stopping ||
+      this.child.stdin.destroyed ||
+      this.child.stdin.writableEnded ||
+      !this.child.stdin.writable
+    ) return;
     try {
       this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
     } catch {
@@ -420,7 +435,7 @@ class AcpStdioClient {
   }
 
   private respond(id: RpcId, result: unknown): void {
-    if (this.closed || this.child.stdin.destroyed) return;
+    if (this.closed || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
     try {
       this.child.stdin.write(
         `${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`
@@ -431,7 +446,7 @@ class AcpStdioClient {
   }
 
   private respondWithError(id: RpcId, code: number, message: string): void {
-    if (this.closed || this.child.stdin.destroyed) return;
+    if (this.closed || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
     try {
       this.child.stdin.write(
         `${JSON.stringify({
