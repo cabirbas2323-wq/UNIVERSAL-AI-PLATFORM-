@@ -4,7 +4,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is still a local development identity gate, not a real identity provider. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. There is no OS-level process sandbox, production action runner, native desktop/game adapter, or public dashboard yet.
+> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is still a local development identity gate, not a real identity provider. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. There is no OS-level process sandbox, production action runner, game adapter, or public dashboard yet. An optional Touchpoint-based native desktop observer is now present but disabled by default; its live UI Automation smoke test remains outstanding.
 
 ## Current source layout
 
@@ -43,6 +43,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
+- Optional read-only native desktop observation via the MIT-licensed Touchpoint 0.3.0 Python sidecar (Windows UIA, macOS Accessibility, Linux AT-SPI2); disabled by default, labels opt-in, no values/actions/screenshots.
 - Read-only local Chromium observation via CDP: accessible interactive roles/states and viewport geometry, with labels/title disabled unless explicitly opted in. Cookies, storage, form values, page text, and screenshots are not collected; only the page origin is retained, while URL paths and query strings are discarded.
 - Baseline platform, environment, SQLite restart, and HTTP security tests.
 
@@ -53,10 +54,11 @@ The platform is not another foundation model and does not contain a mandatory ce
 - SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets.
 - The implementation uses Node's built-in node:sqlite module. It is still experimental in Node.js 22 and a release candidate in current Node.js 24 documentation; review this stability status before production use.
 - The ACP runtime is implemented, but provider smoke tests require the corresponding CLI to be installed and authenticated on the host. GitHub CI exercises the protocol with a fake ACP subprocess, not paid provider accounts.
-- Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions, run arbitrary JavaScript, support Firefox/WebKit, or observe native desktop applications. CI exercises a fake CDP transport; run the documented local Chrome smoke test before relying on a real browser connection.
+- Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions or run arbitrary JavaScript, and does not support Firefox/WebKit. CI exercises a fake CDP transport; run the documented local Chrome smoke test before relying on a real browser connection.
+- Native desktop observation is an optional, read-only Touchpoint sidecar. It is disabled by default and has not been smoke-tested on the user's Windows host. It exposes only window discovery and bounded accessibility roles/states/geometry; no text values, screenshots, or actions are returned. Touchpoint is Alpha, so app-specific UIA behavior may vary.
 - Child processes still run under the platform server's operating-system account. A working-directory boundary and provider-specific environment allowlist are not an OS sandbox; do not expose this local-development runtime to untrusted users.
 - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
-- There is no secret manager, plugin approval workflow, Context Engine, desktop/game adapter, production action executor, or dashboard.
+- There is no secret manager, plugin approval workflow, Context Engine, game adapter, production action executor, or dashboard.
 
 ## Requirements
 
@@ -96,6 +98,10 @@ Production mode refuses to start until real authentication and secure identity h
 ## Browser observation setup
 
 See [docs/BROWSER_OBSERVATION_SETUP.md](docs/BROWSER_OBSERVATION_SETUP.md) for an isolated local Chrome profile, loopback-only debugging endpoint, and the read-only observation API. Keep the debugging port private: Chrome DevTools access is privileged even though this adapter sends only read commands.
+
+## Native desktop observation setup
+
+See [docs/DESKTOP_TOUCHPOINT_SETUP.md](docs/DESKTOP_TOUCHPOINT_SETUP.md) for the optional read-only Touchpoint sidecar. It requires Python 3.10+ and Touchpoint 0.3.0, and is disabled unless UAP_TOUCHPOINT_ENABLED=true.
 
 ## ACP provider setup
 
