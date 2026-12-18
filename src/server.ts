@@ -23,8 +23,8 @@ import {
 } from "./platform/security.js";
 import { InMemoryPlatformStore } from "./platform/store.js";
 
-const app = express();
-app.use(express.json());
+export const app = express();
+app.use(express.json({ limit: "256kb" }));
 
 // Core platform instances (in-memory store replacing SQLite for ephemeral container)
 export const store = new InMemoryPlatformStore();
@@ -48,6 +48,22 @@ const defaultRoom = store.createRoom(
 );
 
 function actorFrom(req: Request): string {
+  if (process.env.NODE_ENV === "production") {
+    throw new PlatformError(
+      "Production authentication is not configured; caller-supplied identity is rejected.",
+      401
+    );
+  }
+  if (
+    process.env.NODE_ENV !== "test" &&
+    process.env.UAP_ENABLE_INSECURE_DEV_AUTH !== "true"
+  ) {
+    throw new PlatformError(
+      "Development identity mode is disabled. Enable it only for isolated localhost development.",
+      401
+    );
+  }
+
   const headerUser = req.header("x-actor-user-id");
   if (headerUser && headerUser.trim()) {
     return headerUser.trim();
@@ -414,6 +430,7 @@ app.get("/api/adapters", (req: Request, res: Response) => {
 });
 
 app.post("/api/adapters/:adapterId/health", (req: Request, res: Response) => {
+  actorFrom(req);
   const { status, message, checkedAt } = req.body ?? {};
   const registration = registry.reportHealth(
     param(req, "adapterId"),
@@ -501,13 +518,53 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(err.statusCode).json({ error: err.message, type: err.name });
     return;
   }
+
+  const errorType =
+    typeof err === "object" && err !== null && "type" in err && typeof err.type === "string"
+      ? err.type
+      : undefined;
+  if (errorType === "entity.parse.failed" || err instanceof SyntaxError) {
+    res.status(400).json({ error: "Malformed JSON request body" });
+    return;
+  }
+  if (errorType === "entity.too.large") {
+    res.status(413).json({ error: "Request body exceeds the 256kb limit" });
+    return;
+  }
+
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
 });
 
-const port = Number(process.env.PORT) || 3000;
-const host = process.env.HOST || "0.0.0.0";
+export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV === "production") {
+    throw new Error(
+      "Production startup is blocked until a real authentication provider and durable storage are configured."
+    );
+  }
 
-app.listen(port, host, () => {
-  console.log(`Universal AI Platform listening on http://${host}:${port}`);
-});
+  if (env.UAP_ENABLE_INSECURE_DEV_AUTH === "true") {
+    const host = env.HOST ?? "127.0.0.1";
+    if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+      throw new Error(
+        "Insecure development identity mode may only bind to localhost/loopback."
+      );
+    }
+  }
+}
+
+export function startServer() {
+  assertRuntimeConfiguration();
+  const port = Number(process.env.PORT ?? "3000");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error("PORT must be an integer between 0 and 65535.");
+  }
+  const host = process.env.HOST || "127.0.0.1";
+  return app.listen(port, host, () => {
+    console.log(`Universal AI Platform listening on http://${host}:${port}`);
+  });
+}
+
+if (process.env.NODE_ENV !== "test") {
+  startServer();
+}
