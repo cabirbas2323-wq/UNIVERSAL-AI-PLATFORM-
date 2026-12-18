@@ -139,7 +139,7 @@ Invoke-RestMethod -Method Delete `
   -Headers $headers
 ~~~
 
-The platform also attempts to stop all registered MCP child processes when its HTTP server closes.
+The platform also attempts to stop all registered MCP child processes when its HTTP server closes. POSIX servers are launched in a dedicated process group so shutdown can terminate helper processes in that group; Windows uses taskkill /T for the child process tree.
 
 ## Current limits
 
@@ -148,6 +148,6 @@ The platform also attempts to stop all registered MCP child processes when its H
 - The client implements the legacy initialize, notifications/initialized, tools/list, tools/call, and notifications/tools/list_changed flow. The opt-in 2026-07-28 stateless server/discover and subscriptions/listen flow is not implemented yet.
 - Sampling, elicitation, roots, prompts, and resources are not exposed yet. Unsupported server-initiated requests receive JSON-RPC Method Not Found.
 - Tool catalogs are limited to 200 tools / 512 KB; tool schemas to 32 KB each; arguments to 64 KB; results to 128 KB; protocol messages to 1 MB.
-- Requests time out after 15 seconds. There is no independent CPU/memory quota or OS/container sandbox.
+- A room can register at most 12 local MCP servers; the platform-wide limit is 64. Requests time out after 15 seconds. There is no independent CPU/memory quota or OS/container sandbox.
 - Windows .cmd / .bat launchers are not executed. Use native .exe commands with explicit arguments.
 - A fake MCP subprocess is used in CI. A third-party MCP server and its real credentials must be smoke-tested locally before relying on it.
