@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { ACPPlatformSessionManager, type ProviderCommand } from "../adapters/acp.js";
-import { AccessDeniedError, SessionStatus } from "../platform/models.js";
+import { AccessDeniedError, SessionStatus, ValidationError } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
 
 const fakeAgentPath = fileURLToPath(
@@ -45,6 +45,24 @@ async function waitUntil(
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
 }
+
+test("ACP rejects invalid provider identifiers before creating a session", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    await assert.rejects(
+      manager.startSession({
+        roomId: room.roomId,
+        actorUserId: "alice",
+        provider: 42 as unknown as string,
+        label: "Invalid provider",
+      }),
+      ValidationError
+    );
+    assert.deepEqual(store.listRoomSessions(room.roomId, "alice"), []);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("ACP starts independent child processes, performs a prompt, streams events, and stops", async () => {
   const { directory, store, room, manager } = createManager();
@@ -203,6 +221,33 @@ test("ACP sessions become failed when the provider process exits unexpectedly", 
       /ACP prompt failed/
     );
 
+    assert.equal(
+      store.getAgentSession(started.session.sessionId, "alice").status,
+      SessionStatus.FAILED
+    );
+    assert.deepEqual(manager.managedSessionIds("alice"), []);
+  } finally {
+    for (const sessionId of manager.managedSessionIds("alice")) {
+      await manager.stopSession(sessionId, "alice");
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("ACP rejects oversized newline-free stdout and marks the session failed", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    const started = await manager.startSession({
+      roomId: room.roomId,
+      actorUserId: "alice",
+      provider: "gemini",
+      label: "Oversized protocol response",
+    });
+
+    await assert.rejects(
+      manager.prompt(started.session.sessionId, "alice", "stdout-flood"),
+      /ACP prompt failed/
+    );
     assert.equal(
       store.getAgentSession(started.session.sessionId, "alice").status,
       SessionStatus.FAILED
