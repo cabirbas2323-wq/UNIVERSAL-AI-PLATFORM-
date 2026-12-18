@@ -71,14 +71,14 @@ GitHub Actions runs the same checks on Node.js 22 and 24.
 Only use the insecure development identity on a private local machine. Never expose it to a LAN, public IP, reverse proxy, or untrusted user.
 
 ~~~bash
-UAP_ENABLE_INSECURE_DEV_AUTH=true bun run dev
+UAP_ENABLE_INSECURE_DEV_AUTH=true npm run dev
 ~~~
 
 PowerShell:
 
 ~~~powershell
 $env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
-bun run dev
+npm run dev
 ~~~
 
 The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. The data/ directory is git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
