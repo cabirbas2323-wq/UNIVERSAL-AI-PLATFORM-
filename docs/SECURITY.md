@@ -23,6 +23,8 @@ This document separates implemented guardrails from requirements that are not ye
 - Insecure demo identity is disabled unless UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set. It may only bind to loopback.
 - ACP providers run as separate child processes with a provider-specific environment allowlist and a working directory confined to UAP_WORKSPACE_ROOT.
 - ACP permission requests are shown to the owning user and only one-time options can be selected. Requests expire to cancelled; "always allow" options are not accepted by the platform.
+- ACP stdout is parsed as newline-delimited JSON with a 1 MB line/buffer limit; stderr is drained but not retained or exposed in API errors.
+- Repeated stop/cancel paths are idempotent and avoid writing to a closed child-process stdin stream.
 - Provider credentials may still be read by their own CLI from the operating-system user's configured credential files.
 - Production startup is blocked because real authentication and secure identity/session validation are not implemented.
 
