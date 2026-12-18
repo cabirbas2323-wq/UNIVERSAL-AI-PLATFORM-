@@ -24,7 +24,9 @@ This document separates implemented guardrails from requirements that are not ye
 - ACP providers run as separate child processes with a provider-specific environment allowlist and a working directory confined to UAP_WORKSPACE_ROOT.
 - ACP permission requests are shown to the owning user and only one-time options can be selected. Requests expire to cancelled; "always allow" options are not accepted by the platform.
 - ACP stdout is parsed as newline-delimited JSON with a 1 MB line/buffer limit; stderr is drained but not retained or exposed in API errors.
-- Repeated stop/cancel paths are idempotent and avoid writing to a closed child-process stdin stream.
+- Repeated stop/cancel paths are idempotent, wait for the child-process close event, and avoid releasing an ACP working directory while its process stdio remains open.
+- The optional Touchpoint native desktop observer is disabled by default and exposes only a bounded read-only accessibility allowlist. It does not expose clicks, typing, keyboard/mouse input, screenshots, text-field values, descriptions, or arbitrary backend metadata.
+- The Touchpoint sidecar runs under the same OS account and can read accessibility information from applications in that desktop session. Enabling it is a deliberate local trust decision, not a sandbox; keep it disabled on shared/untrusted hosts.
 - Provider credentials may still be read by their own CLI from the operating-system user's configured credential files.
 - Production startup is blocked because real authentication and secure identity/session validation are not implemented.
 
