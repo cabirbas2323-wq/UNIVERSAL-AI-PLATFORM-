@@ -75,7 +75,7 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 - [ ] Migrate the existing Environment contracts and coordinate-frame implementation into the TypeScript runtime with tests.
 - [x] Implement a read-only local Chromium CDP observer for accessibility roles/states and viewport geometry, using only fixed read commands and a loopback endpoint.
 - [ ] Add live Chromium smoke tests on the target Windows host and extend integration coverage beyond the fake CDP transport.
-- [x] Keep page text, form values, cookies, storage, screenshots, and full URL paths excluded; labels and page titles require explicit opt-in.
+- [x] Keep page text, form values, cookies, storage, screenshots, and URL paths and query strings discarded after origin extraction; labels and page titles require explicit opt-in.
 - [ ] Add adapter health checks and capability discovery without treating discovery as authorization.
 - [ ] Implement an action runner that re-checks scoped policy at execution time, enforces deadlines/cancellation/idempotency, and records audit events.
 - [ ] Verify actions with a fresh observation or authoritative result evidence; return succeeded, failed, unverified, or denied.
