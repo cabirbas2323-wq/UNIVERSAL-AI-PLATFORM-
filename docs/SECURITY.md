@@ -21,6 +21,9 @@ This document separates implemented guardrails from requirements that are not ye
 - JSON request bodies are limited to 256 KiB. Malformed JSON returns 400; oversized JSON returns 413.
 - Adapter health mutation requires the same identity gate as other state-changing platform routes.
 - Insecure demo identity is disabled unless UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set. It may only bind to loopback.
+- ACP providers run as separate child processes with a provider-specific environment allowlist and a working directory confined to UAP_WORKSPACE_ROOT.
+- ACP permission requests are shown to the owning user and only one-time options can be selected. Requests expire to cancelled; "always allow" options are not accepted by the platform.
+- Provider credentials may still be read by their own CLI from the operating-system user's configured credential files.
 - Production startup is blocked because real authentication and secure identity/session validation are not implemented.
 
 ## Development identity warning
@@ -28,6 +31,12 @@ This document separates implemented guardrails from requirements that are not ye
 When the explicit development flag is enabled, the server accepts caller-supplied x-actor-user-id, body, or query identity. This is deliberately insecure and intended only for a local demo on the developer's own machine. It is not authentication, must not be used on a LAN or public host, and must not be placed behind a network-facing reverse proxy.
 
 The default bind address is 127.0.0.1. If the development flag is enabled with a non-loopback HOST, startup fails. The HTTP API returns 401 for identity-dependent routes when the flag is not enabled.
+
+## ACP process limitation
+
+ACP child processes run with the same operating-system account as the platform server. The workspace-root check constrains the working directory; it does not prevent a provider from accessing other files or OS resources with the server account's privileges. The process environment is filtered to common runtime variables and credentials for the selected provider, but credentials stored in that provider's normal home-directory files remain available to the provider CLI.
+
+The client cancels permission requests by default and allows only explicit one-time decisions from the owning user. ACP agents are allowed to request permission, but the protocol does not guarantee that every provider tool operation will make such a request. Provider-specific sandbox and approval settings must also be configured and tested. Do not interpret ACP approval handling as a complete security sandbox.
 
 ## SQLite implementation caution
 
