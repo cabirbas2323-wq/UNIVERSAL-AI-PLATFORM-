@@ -254,12 +254,12 @@ class AcpStdioClient {
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       this.stdoutBuffer += chunk;
-      let newlineIndex = this.stdoutBuffer.indexOf("\\n");
+      let newlineIndex = this.stdoutBuffer.indexOf("\n");
       while (newlineIndex >= 0) {
         const line = this.stdoutBuffer.slice(0, newlineIndex);
         this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
         this.handleLine(line);
-        newlineIndex = this.stdoutBuffer.indexOf("\\n");
+        newlineIndex = this.stdoutBuffer.indexOf("\n");
       }
       if (this.stdoutBuffer.length > 1_000_000) {
         this.failPending(new Error("ACP agent exceeded the 1MB newline-free output limit."));
