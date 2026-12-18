@@ -855,7 +855,14 @@ export function startServer() {
   const server = app.listen(port, host, () => {
     console.log(`Universal AI Platform listening on http://${host}:${port}`);
   });
+  const shutdown = () => {
+    server.close();
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
   server.once("close", () => {
+    process.removeListener("SIGINT", shutdown);
+    process.removeListener("SIGTERM", shutdown);
     void mcpManager.stopAll();
   });
   return server;
