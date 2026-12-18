@@ -24,6 +24,11 @@ This document separates implemented guardrails from requirements that are not ye
 - ACP providers run as separate child processes with a provider-specific environment allowlist and a working directory confined to UAP_WORKSPACE_ROOT.
 - ACP permission requests are shown to the owning user and only one-time options can be selected. Requests expire to cancelled; "always allow" options are not accepted by the platform.
 - ACP stdout is parsed as newline-delimited JSON with a 1 MB line/buffer limit; stderr is drained but not retained or exposed in API errors.
+- MCP local servers may be registered or removed only by the room owner. They are launched with shell disabled, under a working directory constrained to UAP_WORKSPACE_ROOT, and inherit only common runtime variables plus explicitly selected environment-variable names; values are never returned through the API.
+- MCP tool discovery is separate from invocation. Tool calls require a matching per-session/per-tool ActionPolicy grant; permission expiry, deny rules, revocation, action records, and audit events use the existing room-scoped security layer.
+- MCP stdout is parsed as bounded newline-delimited JSON-RPC (1 MB per line); tool catalogs are bounded to 200 tools / 512 KB, schemas to 32 KB, arguments to 64 KB, and results to 128 KB. Stderr is drained without being exposed.
+- MCP tool results are not marked verified. A non-error protocol result is recorded as unverified until a future evidence-backed verifier confirms the resulting environment state.
+- MCP server registrations are currently memory-only and must be recreated after platform restart. The first client supports local stdio and the legacy 2025-era lifecycle only; remote Streamable HTTP, OAuth, and the modern 2026-07-28 stateless protocol are not implemented.
 - Repeated stop/cancel paths are idempotent, wait for the child-process close event, and avoid releasing an ACP working directory while its process stdio remains open.
 - The optional Touchpoint native desktop observer is disabled by default and exposes only a bounded read-only accessibility allowlist. It does not expose clicks, typing, keyboard/mouse input, screenshots, text-field values, descriptions, or arbitrary backend metadata.
 - The Touchpoint sidecar runs under the same OS account and can read accessibility information from applications in that desktop session. Enabling it is a deliberate local trust decision, not a sandbox; keep it disabled on shared/untrusted hosts.
@@ -42,6 +47,12 @@ ACP child processes run with the same operating-system account as the platform s
 
 The client cancels permission requests by default and allows only explicit one-time decisions from the owning user. ACP agents are allowed to request permission, but the protocol does not guarantee that every provider tool operation will make such a request. Provider-specific sandbox and approval settings must also be configured and tested. Do not interpret ACP approval handling as a complete security sandbox.
 
+## Local MCP process limitation
+
+A registered MCP server is executable code selected by the room owner. It runs with the same OS account and file/network permissions as the platform process. The working-directory check and explicit environment-variable passthrough reduce accidental exposure but do not sandbox the server, restrict its network access, or impose CPU/memory quotas. Do not register untrusted server executables. On Windows the no-shell launcher rejects .cmd/.bat wrappers; use a native executable with explicit arguments.
+
+The platform denies tool execution unless the agent session has a matching room-scoped grant for the exact MCP server and tool. The generic permission layer supports allow/deny, expiry, revocation, and audit. A tool result is unverified by default because a server's response is not independent evidence that a side effect occurred.
+
 ## SQLite implementation caution
 
 The first SQLite adapter performs transaction-backed snapshot upserts to preserve the current domain validation logic. It is a migration bridge, not optimized for high-volume writes or multi-process access patterns. Replace it with focused repository operations before scale testing.
@@ -53,7 +64,7 @@ The database contains project messages and audit detail. Protect the local data 
 ## Not implemented
 
 - Production authentication, identity federation, and secure session/token validation.
-- OS/container sandboxing for provider processes and filesystem/network isolation.
+- OS/container sandboxing for provider and MCP processes, filesystem/network isolation, and CPU/memory quotas.
 - A secret manager or secure provider credential store.
 - Production rate limiting, quotas, audit retention, and abuse monitoring.
 - A production action runner with execution-time policy checks, deadlines, cancellation, and fresh-state verification.
