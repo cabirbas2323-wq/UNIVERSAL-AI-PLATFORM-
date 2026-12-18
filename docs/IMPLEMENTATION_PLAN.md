@@ -1,6 +1,6 @@
 # Universal AI Platform — Initial Implementation Plan
 
-**Plan status:** proposed implementation sequence  
+**Plan status:** active; P0 foundation and SQLite persistence implemented on the target branch  
 **Baseline reviewed:** 2026-12-18  
 **Target branch:** `plan/initial-implementation-roadmap`
 
@@ -36,23 +36,25 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 
 ### Phase 0 — Repository consistency and test foundation (P0)
 
-- [ ] Align README, architecture, integration guide, and roadmap with the actual TypeScript repository.
-- [ ] Add a reproducible Node/TypeScript test setup and baseline unit tests for current domain modules.
-- [ ] Add GitHub Actions CI for supported Node LTS versions: install, type-check, tests, and build.
-- [ ] Add input validation and consistent error handling at every HTTP boundary.
-- [ ] Document the current demo identity mechanism as development-only and block unsafe production deployment by default.
+- [x] Align README, architecture, integration guide, and roadmap with the actual TypeScript repository.
+- [x] Add a reproducible Node/TypeScript test setup and baseline unit tests for current domain modules.
+- [x] Add GitHub Actions CI for Node.js 22 and 24: install, type-check, tests, and build.
+- [x] Add bounded JSON request validation and consistent 400 / 413 error handling.
+- [x] Make demo identity opt-in, loopback-only, and unavailable in production.
 
 **Exit criteria:** clean install, type-check, build, and automated tests pass in CI; documentation describes the real source tree and runtime.
 
 ### Phase 1 — Durable Core and real identity (P0)
 
-- [ ] Replace in-memory workspace, room, session, message, permission, action, and audit storage with a migration-backed SQLite implementation.
-- [ ] Define authenticated user identity; remove trust in caller-controlled identity headers/body/query for non-test deployments.
-- [ ] Enforce workspace and room membership on every read and write route.
-- [ ] Add schema migrations, transaction boundaries, uniqueness constraints, and restart/recovery tests.
+- [x] Add migration-backed SQLite persistence for workspace, room, session, message, permission, action, and audit state.
+- [ ] Define real authenticated user identity; the current caller-supplied identity is permitted only in explicit local development mode.
+- [ ] Audit all HTTP reads and writes for workspace/room membership and principal authorization.
+- [x] Add schema version 1, transaction boundaries, uniqueness constraints, and restart/recovery tests.
 - [ ] Add secret-provider interfaces; never store provider credentials in room metadata or logs.
+- [ ] Replace snapshot upserts with focused repository operations before high-write production use.
+- [ ] Review the Node built-in SQLite stability status and select a production-grade DB driver before deployment.
 
-**Exit criteria:** data survives restart; unauthenticated and cross-tenant access tests are denied; migrations work from an empty database and the previous supported schema.
+**Partial status:** SQLite state survives process restart and the v1 schema is created automatically. A test confirms permission/action/audit restore and interrupted sessions are marked failed. Real authentication, comprehensive route-level membership enforcement, secret handling, backup/restore, and schema-upgrade coverage remain incomplete.
 
 ### Phase 2 — Real provider sessions (P1)
 
@@ -130,4 +132,6 @@ The current repository license is MIT. Before copying code or adding a dependenc
 
 ## 6. Current release gate
 
-Do not call this project production-ready. The current main branch is an early TypeScript demo foundation: persistence, real authentication, live provider processes, live browser observation, production isolation, and end-to-end tests remain necessary before exposing it to untrusted users or networks.
+Do not call this project production-ready. The target branch now has baseline CI/tests and SQLite persistence, but production authentication, comprehensive authorization review, a stable production database choice, secret management, real provider processes, live browser observation, process isolation, a verified action runner, and end-to-end tests remain necessary before exposing it to untrusted users or networks.
+
+The current SQLite adapter uses Node's built-in node:sqlite module. Official Node documentation describes it as experimental on Node.js 22 and a release candidate in the Node.js 24 line. That is acceptable for validating the persistence architecture in this development branch, but it is a deployment risk that must be resolved before a production release.
