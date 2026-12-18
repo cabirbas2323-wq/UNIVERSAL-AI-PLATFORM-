@@ -113,6 +113,18 @@ export interface McpServerSummary {
   readonly createdAt: string;
 }
 
+export class McpToolExecutionError extends PlatformError {
+  readonly outcomeUnknown = true;
+
+  constructor(error: unknown) {
+    const status = error instanceof PlatformError ? error.statusCode : 502;
+    super(
+      "MCP tool call ended without a confirmed result. The server may have processed the request; verify its external state before retrying.",
+      status
+    );
+  }
+}
+
 function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -373,6 +385,10 @@ class McpStdioClient {
     return new Promise((resolveResult, rejectResult) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this.notify("notifications/cancelled", {
+          requestId: id,
+          reason: "MCP request timed out.",
+        });
         rejectResult(new PlatformError("MCP request timed out: " + method, 504));
       }, timeoutMs);
       this.pending.set(id, { resolve: resolveResult, reject: rejectResult, timer });
@@ -646,7 +662,7 @@ export class McpPlatformManager {
       if (managed.client.isClosed && this.servers.get(serverId) === managed) {
         managed.state = "failed";
       }
-      throw error;
+      throw new McpToolExecutionError(error);
     }
   }
 
