@@ -12,6 +12,8 @@ The platform is not another foundation model and does not contain a mandatory ce
 .
 ├── .github/workflows/ci.yml
 ├── docs/
+├── scripts/
+│   └── touchpoint_observer.py
 ├── src/
 │   ├── adapters/
 │   ├── environment/
