@@ -1,65 +1,65 @@
 # Roadmap
 
-The roadmap is intentionally incremental. The stated long-term capability of coordinating up to 50 agents is a scale target, not a claim about the current implementation.
+Long-term coordination of many agents is a scale target, not a current performance claim. The platform must be load-tested before publishing any concurrency guarantee.
 
-## Milestone 0 — foundation
+## Milestone 0 — repository foundation
 
-- [x] Create a documented modular repository layout.
-- [x] Define framework-independent environment coordinate, observation, adapter, and action-result contracts.
-- [x] Add deterministic unit tests for coordinate conversion and contract invariants.
-- [x] Add a CI workflow that runs core tests on Python 3.11 and 3.12.
-- [ ] Add package publishing checks.
+- [x] Align the README and architecture description with the current TypeScript source tree.
+- [x] Add a Node.js test runner and baseline unit / HTTP tests.
+- [x] Add CI for Node.js 22 and 24, including type-check, tests, and build.
+- [x] Bound JSON request bodies and return explicit 400 / 413 errors for malformed or oversized payloads.
+- [x] Make insecure demo identity opt-in, loopback-only, and unavailable in production.
+- [ ] Confirm the CI workflow passes on the active branch.
 
-## Milestone 1 — environment observation and adapter runtime
+## Milestone 1 — durable core and real identity
 
-- [x] Define read-only adapter contracts separate from action-capable adapters.
-- [x] Add an optional Playwright browser adapter for visible interactive DOM elements and viewport geometry.
-- [x] Reject screen-coordinate conversion when physical window offsets are unknown.
-- [x] Add privacy tests for password fields, form values, titles, and URL data.
-- [x] Define versioned environment-event schema and sequence metadata.
-- [x] Add bounded incremental DOM and page event monitoring to the Playwright adapter.
-- [x] Report queue overflow and document replacement explicitly.
-- [x] Add fake-page, privacy, and real Chromium event-stream tests.
-- [x] Add a reusable thread-safe adapter registry with exact capability discovery and externally reported health status.
-- [ ] Add desktop and game event adapters.
+- [ ] Replace in-memory workspace, room, session, message, permission, action, and audit storage with migration-backed SQLite.
+- [ ] Define real authenticated user identity; do not trust caller-controlled headers/body/query in non-test deployments.
+- [ ] Enforce workspace and room membership on every read and write route.
+- [ ] Add restart/recovery, migration, and cross-tenant tests.
+- [ ] Add a secret-provider interface; keep provider credentials out of room metadata and logs.
 
-## Milestone 2 — safe action execution
+## Milestone 2 — real provider sessions
 
-- [x] Define user, agent-session, room, and resource identities for scoped actions.
-- [x] Add deny-by-default permission evaluation with room-scoped grants and explicit-deny precedence.
-- [x] Add action lifecycle records with idempotency keys and terminal outcome states.
-- [x] Require verification evidence before an action can be marked succeeded.
-- [x] Add room-owner audit events for grants, revocations, authorization decisions, and action outcomes.
-- [ ] Connect action records to a permission-checked environment adapter runner with deadlines and cancellation.
+- [ ] Replace simulated ACP responses with supervised subprocesses and protocol-level ACP communication.
+- [ ] Implement start, readiness, streaming updates, prompts, cancellation, stop, timeout, and unexpected-exit handling.
+- [ ] Add process/resource limits, working-directory policy, and explicit permission-request handling.
+- [ ] Test against fake ACP processes, then run opt-in smoke tests with user-installed Codex, Claude, and Gemini CLIs.
+- [ ] Preserve session independence and private context by default.
 
-## Milestone 3 — rooms, tools, and sessions
+## Milestone 3 — environment observation and safe actions
 
-- [x] Add SQLite workspace and room metadata with owner/editor/viewer membership checks.
-- [x] Add independent provider-neutral agent-session records and lifecycle transitions.
-- [x] Add private-by-default session details and message history.
-- [x] Add opt-in inter-agent messaging requiring consent from both sessions in the same room.
-- [ ] Add immutable room templates, resource bindings, and explicit tool approval.
-- [x] Add an ACP process adapter for native/bridged Codex, Claude, and Gemini sessions.
-- [x] Connect ACP process start/prompt/stop to persistent READY/BUSY/FAILED/STOPPED session state.
-- [ ] Run authenticated smoke tests against user-installed provider CLIs on supported operating systems.
-- [ ] Add human-controlled task and artifact sharing between sessions.
-- [ ] Implement one end-to-end software-development room.
+- [ ] Restore real read-only Playwright observation and test it against local Chromium.
+- [ ] Add environment adapter health checks and capability discovery without conflating discovery with permission.
+- [ ] Implement a permission-checked action runner with deadlines, cancellation, idempotency, and audit records.
+- [ ] Verify actions with fresh environment evidence; never equate command submission with success.
+- [ ] Expand coordinate tests for scale, origin, axis direction, unknown offsets, and invalid game-world conversion.
 
-## Milestone 4 — collaboration and scale
+## Milestone 4 — rooms, plugins, and collaboration
 
-- [ ] Add multi-user workspaces, ownership, invitations, and per-user agent visibility.
-- [ ] Add opt-in inter-agent messaging and artifact handoff.
-- [ ] Add scheduling, back-pressure, quotas, and resource-aware agent limits.
-- [ ] Load-test increasing concurrent sessions before setting a supported agent limit.
+- [ ] Add versioned room templates and safe template instantiation.
+- [ ] Add room resource bindings for repositories, files, environments, and tools.
+- [ ] Add plugin manifests, provenance, capability declarations, explicit owner approval, and revocation.
+- [ ] Add human-controlled task/artifact handoff and opt-in agent messaging.
+- [ ] Add multi-user invitations and explicit consent before cross-user agent execution or artifact sharing.
+- [ ] Provide a software-development template with development, test/review, and bug-fix rooms.
 
-## Milestone 5 — more environments and public SDK
+## Milestone 5 — context, inference, and wider environments
 
-- [ ] Add desktop accessibility adapters for supported operating systems.
-- [ ] Add game adapters through official APIs, plugins, or protocol-level interfaces where permitted.
-- [ ] Add optional visual perception as a fallback and evidence source.
-- [ ] Evaluate confidence calibration using labelled test scenarios.
-- [ ] Stabilize the public API / SDK and publish adapter-authoring guidance.
+- [ ] Build a Context Engine that supplies only relevant observations and evidence to the requesting session.
+- [ ] Add evidence-backed state hypotheses; do not expose confidence percentages until calibrated on labelled scenarios.
+- [ ] Add desktop accessibility adapters (Windows UI Automation first).
+- [ ] Add game adapters through supported APIs, plugins, or protocol-level state access.
+- [ ] Use visual perception only as a fallback when structured/event signals are insufficient.
+
+## Milestone 6 — dashboard, SDK, and scale
+
+- [ ] Build a dashboard for workspaces, rooms, sessions, events, permissions, and audit.
+- [ ] Publish a versioned REST API and SDK.
+- [ ] Add durable event replay, back-pressure, quotas, scheduling, and resource-aware concurrency.
+- [ ] Load-test increasing agent concurrency before publishing a supported limit.
+- [ ] Add deployment, backup, upgrade, threat-model, and incident-response guidance.
 
 ## Release rule
 
-A milestone is complete only when the code, tests, documentation, security boundaries, and observed limitations agree. A planned feature must not be described as implemented merely because its interface exists.
+A milestone is complete only when code, tests, documentation, security boundaries, and observed runtime behavior agree.
