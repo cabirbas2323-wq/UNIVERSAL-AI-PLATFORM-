@@ -9,7 +9,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
@@ -344,28 +344,53 @@ class AcpStdioClient {
     this.stopping = true;
     if (sessionId) this.cancel(sessionId);
     this.child.stdin.end();
-    try {
-      this.child.kill("SIGTERM");
-    } catch {
-      // Process may already be exiting.
-    }
-    const graceful = new Promise<void>((resolveExit) => {
-      const timer = setTimeout(resolveExit, 1500);
-      this.exitPromise.finally(() => {
-        clearTimeout(timer);
-        resolveExit();
+
+    if (process.platform === "win32" && typeof this.child.pid === "number") {
+      // Windows provider profiles may run through cmd.exe to support npm .cmd
+      // shims. Killing that wrapper alone can leave the actual Node agent alive
+      // with its working directory locked. taskkill /T terminates the full tree.
+      const taskkillSucceeded = await new Promise<boolean>((resolveResult) => {
+        execFile(
+          "taskkill.exe",
+          ["/PID", String(this.child.pid), "/T", "/F"],
+          { windowsHide: true },
+          (error) => resolveResult(!error)
+        );
       });
-    });
-    await graceful;
-    if (!this.closed) {
+      if (!taskkillSucceeded && !this.closed) {
+        try {
+          this.child.kill("SIGKILL");
+        } catch {
+          // Process may already be exiting.
+        }
+      }
+    } else {
       try {
-        this.child.kill("SIGKILL");
+        this.child.kill("SIGTERM");
       } catch {
         // Process may already be exiting.
       }
+      const graceful = new Promise<void>((resolveExit) => {
+        const timer = setTimeout(resolveExit, 1500);
+        this.exitPromise.finally(() => {
+          clearTimeout(timer);
+          resolveExit();
+        });
+      });
+      await graceful;
+      if (!this.closed) {
+        try {
+          this.child.kill("SIGKILL");
+        } catch {
+          // Process may already be exiting.
+        }
+      }
+    }
+
+    if (!this.closed) {
       await Promise.race([
         this.exitPromise,
-        new Promise<void>((resolveExit) => setTimeout(resolveExit, 500)),
+        new Promise<void>((resolveExit) => setTimeout(resolveExit, 2000)),
       ]);
     }
   }
