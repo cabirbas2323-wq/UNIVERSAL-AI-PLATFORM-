@@ -537,8 +537,12 @@ export class ACPPlatformSessionManager {
     processId: number | null;
     simulated: false;
   }> {
-    const profile = this.options.providerCommands?.[params.provider.trim().toLowerCase()] ??
-      getProviderCommand(params.provider);
+    if (typeof params.provider !== "string" || !params.provider.trim()) {
+      throw new ValidationError("provider must be a non-empty provider identifier");
+    }
+    const providerId = params.provider.trim().toLowerCase();
+    const profile =
+      this.options.providerCommands?.[providerId] ?? getProviderCommand(providerId);
     const session = this.store.createAgentSession(
       params.roomId,
       params.actorUserId,
