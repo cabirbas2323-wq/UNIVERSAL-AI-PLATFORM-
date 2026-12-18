@@ -188,6 +188,34 @@ test("ACP permission requests are owner-controlled and fail closed by default", 
   }
 });
 
+test("ACP sessions become failed when the provider process exits unexpectedly", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    const started = await manager.startSession({
+      roomId: room.roomId,
+      actorUserId: "alice",
+      provider: "gemini",
+      label: "Crash recovery",
+    });
+
+    await assert.rejects(
+      manager.prompt(started.session.sessionId, "alice", "crash-now"),
+      /ACP prompt failed/
+    );
+
+    assert.equal(
+      store.getAgentSession(started.session.sessionId, "alice").status,
+      SessionStatus.FAILED
+    );
+    assert.deepEqual(manager.managedSessionIds("alice"), []);
+  } finally {
+    for (const sessionId of manager.managedSessionIds("alice")) {
+      await manager.stopSession(sessionId, "alice");
+    }
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("ACP sessions cannot select a working directory outside the configured root", async () => {
   const { directory, store, room, manager } = createManager();
   try {
