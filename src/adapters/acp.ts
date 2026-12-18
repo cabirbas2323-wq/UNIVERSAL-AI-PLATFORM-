@@ -147,6 +147,7 @@ export interface ACPPlatformSessionManagerOptions {
 interface AcpStdioClientHandlers {
   onUpdate(update: Record<string, unknown>): void;
   onPermissionRequest(params: Record<string, unknown>): Promise<{ outcome: PermissionOutcome }>;
+  onExit(): void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -256,6 +257,7 @@ class AcpStdioClient {
             `ACP process exited (code=${String(code)}, signal=${String(signal)}).`
           )
         );
+        this.handlers.onExit();
         resolveExit();
       });
     });
@@ -566,6 +568,7 @@ export class ACPPlatformSessionManager {
         onUpdate: (update) => this.recordUpdate(session.sessionId, update),
         onPermissionRequest: (request) =>
           this.handlePermissionRequest(session.sessionId, request),
+        onExit: () => this.handleProcessExit(session.sessionId, params.actorUserId),
       });
       Object.assign(managed, { client });
       this.managed.set(session.sessionId, managed);
@@ -811,6 +814,25 @@ export class ACPPlatformSessionManager {
       throw new ValidationError("working_directory resolves outside the configured workspace root");
     }
     return actual;
+  }
+
+  private handleProcessExit(sessionId: string, ownerUserId: string): void {
+    if (!this.managed.has(sessionId)) return;
+    this.managed.delete(sessionId);
+    this.cancelPermissionsForSession(sessionId);
+    const current = this.store.getSessionInternal(sessionId);
+    if (
+      current &&
+      (current.status === SessionStatus.CONNECTING ||
+        current.status === SessionStatus.READY ||
+        current.status === SessionStatus.BUSY)
+    ) {
+      this.store.updateAgentSessionStatus(
+        sessionId,
+        ownerUserId,
+        SessionStatus.FAILED
+      );
+    }
   }
 
   private recordUpdate(sessionId: string, update: Record<string, unknown>): void {
