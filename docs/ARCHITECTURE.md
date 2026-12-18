@@ -26,6 +26,12 @@ When the platform restarts, sessions previously in connecting, ready, or busy st
 
 The current adapter uses Node's built-in node:sqlite API. Its stability level differs by Node release: it remains experimental in Node.js 22, while current Node.js 24 documentation labels it a release candidate. This is a development foundation, not a production stability guarantee.
 
+## Room templates
+
+The room-template catalog is versioned and returns defensive copies. The first software-development template creates Development, Test and Review, and Bug Fix rooms in one batch. It includes required-resource and capability hints only. Template instantiation does not bind repositories, start agents, or grant permissions; the user-selected AI and workspace owner decide the next steps.
+
+Room batches are validated in memory and persisted in one SQLite transaction, so a failed batch does not leave a partial set of template rooms.
+
 ## Intended request path
 
 ~~~text
