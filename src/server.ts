@@ -216,6 +216,9 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/acp/sessions",
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
+      "GET /api/acp/sessions/:sessionId/events",
+      "GET /api/acp/sessions/:sessionId/permissions",
+      "POST /api/acp/sessions/:sessionId/permissions/:permissionId",
       "POST /api/playwright/observe",
     ],
   });
@@ -534,30 +537,67 @@ app.get("/api/acp/providers", (_req: Request, res: Response) => {
   res.json({ providers: listProviderCommands() });
 });
 
-app.post("/api/acp/sessions", (req: Request, res: Response) => {
+app.post("/api/acp/sessions", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  const { roomId, provider, label } = req.body ?? {};
-  const session = acpManager.startSession({
+  const { roomId, provider, label, workingDirectory } = req.body ?? {};
+  const outcome = await acpManager.startSession({
     roomId: roomId ?? defaultRoom.roomId,
     actorUserId: actor,
     provider: provider ?? "gemini",
     label: label ?? "ACP Agent Session",
+    workingDirectory,
   });
-  res.status(201).json({ session });
+  res.status(201).json(outcome);
 });
 
-app.post("/api/acp/sessions/:sessionId/prompt", (req: Request, res: Response) => {
+app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { text } = req.body ?? {};
-  const outcome = acpManager.prompt(param(req, "sessionId"), actor, text);
+  const outcome = await acpManager.prompt(param(req, "sessionId"), actor, text);
   res.json(outcome);
 });
 
-app.post("/api/acp/sessions/:sessionId/stop", (req: Request, res: Response) => {
+app.post("/api/acp/sessions/:sessionId/stop", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  const session = acpManager.stopSession(param(req, "sessionId"), actor);
+  const session = await acpManager.stopSession(param(req, "sessionId"), actor);
   res.json({ session });
 });
+
+app.get("/api/acp/sessions/:sessionId/events", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const sinceSequence =
+    typeof req.query.sinceSequence === "string" ? Number(req.query.sinceSequence) : 0;
+  res.json({
+    events: acpManager.listSessionEvents(
+      param(req, "sessionId"),
+      actor,
+      sinceSequence
+    ),
+  });
+});
+
+app.get("/api/acp/sessions/:sessionId/permissions", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({
+    requests: acpManager.listPendingPermissions(param(req, "sessionId"), actor),
+  });
+});
+
+app.post(
+  "/api/acp/sessions/:sessionId/permissions/:permissionId",
+  (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const optionId =
+      typeof req.body?.optionId === "string" ? req.body.optionId : null;
+    const result = acpManager.resolvePermissionRequest(
+      param(req, "sessionId"),
+      actor,
+      param(req, "permissionId"),
+      optionId
+    );
+    res.json(result);
+  }
+);
 
 // --- Playwright Live Browser Stub ---
 
