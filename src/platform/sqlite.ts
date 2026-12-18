@@ -18,7 +18,7 @@ import type {
   Workspace,
 } from "./models.js";
 import { InMemoryPlatformStore } from "./store.js";
-import type { PlatformStoreSnapshot } from "./store.js";
+import type { PlatformStoreSnapshot, RoomCreationInput } from "./store.js";
 import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
 import type {
   ActionPermissionGrant,
@@ -477,6 +477,14 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     options?: { templateId?: string | null; roomId?: string }
   ): Room {
     return this.commitMutation(() => super.createRoom(workspaceId, actorUserId, name, options));
+  }
+
+  override createRooms(inputs: RoomCreationInput[]): Room[] {
+    return this.commitMutation(() =>
+      inputs.map((input) =>
+        super.createRoom(input.workspaceId, input.actorUserId, input.name, input.options)
+      )
+    );
   }
 
   override addRoomMember(
