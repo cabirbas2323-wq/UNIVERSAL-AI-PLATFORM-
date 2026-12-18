@@ -4,7 +4,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence for workspaces, rooms, sessions, messages, permission grants, action records, and audit events. Authentication is still a local development identity gate, not a real identity provider. ACP provider replies are simulated and the Playwright adapter is still a descriptor/stub. There is no production action runner, OS process sandbox, desktop/game adapter, or public dashboard yet.
+> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is still a local development identity gate, not a real identity provider. The Playwright adapter is still a descriptor/stub. There is no OS-level process sandbox, production action runner, desktop/game adapter, or public dashboard yet.
 
 ## Current source layout
 
@@ -35,6 +35,10 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including restore after server restart.
 - A versioned Software Development room template that atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
+- Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
+- Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
+- Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
+- Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
 - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
@@ -47,9 +51,11 @@ The platform is not another foundation model and does not contain a mandatory ce
 - The current development identity accepts caller-provided identity only when UAP_ENABLE_INSECURE_DEV_AUTH=true and only binds to loopback. It is not authentication.
 - SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets.
 - The implementation uses Node's built-in node:sqlite module. It is still experimental in Node.js 22 and a release candidate in current Node.js 24 documentation; review this stability status before production use.
-- ACP responses are simulated; Codex, Claude, and Gemini subprocesses are not started.
+- The ACP runtime is implemented, but provider smoke tests require the corresponding CLI to be installed and authenticated on the host. GitHub CI exercises the protocol with a fake ACP subprocess, not paid provider accounts.
 - Live Playwright observation is not implemented; the browser endpoint returns HTTP 501.
-- There is no OS/container isolation, secret manager, plugin approval workflow, Context Engine, desktop/game adapter, production action executor, or dashboard.
+- Child processes still run under the platform server's operating-system account. A working-directory boundary and provider-specific environment allowlist are not an OS sandbox; do not expose this local-development runtime to untrusted users.
+- Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
+- There is no secret manager, plugin approval workflow, Context Engine, desktop/game adapter, production action executor, or dashboard.
 
 ## Requirements
 
@@ -82,7 +88,7 @@ $env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
 npm run dev
 ~~~
 
-The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. The data/ directory is git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
+The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
 
 Production mode refuses to start until real authentication and secure identity handling are implemented.
 
