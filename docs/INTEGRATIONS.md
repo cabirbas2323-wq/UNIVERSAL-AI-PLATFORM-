@@ -15,9 +15,9 @@ The current Node.js application uses Express for HTTP routing. TypeScript and ts
 | Codex | Uses the installed `codex-acp` executable from `@agentclientprotocol/codex-acp` | Automatic install or credential provisioning |
 | Claude | Uses the installed `claude-agent-acp` executable from `@agentclientprotocol/claude-agent-acp` | Automatic install or credential provisioning |
 | Gemini | Uses the installed `gemini --acp` command | Automatic install or credential provisioning |
-| Playwright | Read-only adapter descriptor and capability metadata | Live Playwright Page observation, browser lifecycle management, real Chromium integration tests, browser actions |
+| Chromium CDP | Read-only local Chromium observer over loopback WebSocket; accessibility tree roles/states, bounded geometry, origin metadata; labels and title are opt-in | Live Chrome host smoke test, Firefox/WebKit, page actions, arbitrary JS, incremental events, native desktop observation |
 
-The ACP transport and process lifecycle are implemented and tested against a fake ACP v1 server. An actual provider connection is only available when the corresponding CLI/bridge is installed and authenticated on the host; provider-specific smoke tests have not yet been performed. A Playwright descriptor is not a live browser connection.
+The ACP transport and process lifecycle are implemented and tested against a fake ACP v1 server. An actual provider connection is only available when the corresponding CLI/bridge is installed and authenticated on the host; provider-specific smoke tests have not yet been performed. The Chromium CDP observer is covered by fake transport tests, but a real Chrome connection on the user's host has not yet been smoke-tested. It is not a Playwright Page driver.
 
 ## Persistence implementation
 
@@ -33,15 +33,22 @@ The platform invokes installed provider commands; it does not copy their source 
 
 The platform's stdio transport is protocol code written in this repository. It does not vendor or modify the provider bridge packages. Re-check package licenses and upstream versions whenever installation instructions are changed; no provider CLI is included in this repository or CI.
 
+## Local Chromium observer
+
+The CDP adapter is implemented in src/adapters/chromium-cdp.ts and has no new npm dependency. It uses the Node runtime's WebSocket API and a fixed read-only command set. The endpoint must be loopback-only; the target WebSocket must also resolve to loopback and the same port. Setup and privacy boundaries are documented in [BROWSER_OBSERVATION_SETUP.md](BROWSER_OBSERVATION_SETUP.md). The platform did not copy source from Chrome DevTools MCP or Playwright MCP.
+
 ## Candidate upstream projects
 
-The following are evaluation candidates only. They are not copied into this repository, not required at runtime, and not yet approved dependencies:
+The following remain evaluation candidates unless a row above says otherwise. They are not required runtime dependencies:
 
 - Microsoft Playwright MCP: possible source of browser observation/automation patterns.
 - Chrome DevTools MCP: possible optional Chrome diagnostics adapter.
 - AgentTeams: possible reference for collaboration and room patterns. Its Manager must not become the platform's mandatory planner.
 - Open-source Codex / ACP bridge projects: possible provider-specific connection paths.
-- Desktop accessibility and computer-use projects: possible sources for Windows UI Automation and later OS adapters.
+- [Touchpoint](https://github.com/cabirbas2323-wq/Touchpoint) is the preferred future desktop accessibility sidecar candidate (MIT root license inspected); evaluate its Windows UI Automation path first.
+- [OpenAdapt](https://github.com/cabirbas2323-wq/OpenAdapt) is a design reference for verified writes and audit receipts (MIT root license inspected), not yet a runtime dependency.
+- [Bernstein](https://github.com/cabirbas2323-wq/bernstein) is a policy-as-code reference (Apache-2.0 root license inspected); review its beta maturity before adoption.
+- The upstream fork/license triage and exclusions are recorded in [THIRD_PARTY_REUSE_REVIEW.md](THIRD_PARTY_REUSE_REVIEW.md).
 
 Before adopting any candidate, review its exact upstream commit, license and notices, dependency tree, maintenance, security advisories, extension points, and test coverage. Prefer a thin adapter over copying or forking an entire application. Preserve attribution and license obligations.
 
