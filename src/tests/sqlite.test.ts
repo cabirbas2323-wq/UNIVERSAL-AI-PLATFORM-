@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { SessionStatus } from "../platform/models.js";
+import { RoomRole, SessionStatus, WorkspaceRole } from "../platform/models.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "../platform/sqlite.js";
 import {
   ActionStatus,
@@ -26,7 +26,7 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
       workspace.workspaceId,
       "alice",
       "bob",
-      "editor" as never
+      WorkspaceRole.EDITOR
     );
     const room = firstStore.createRoom(
       workspace.workspaceId,
@@ -34,7 +34,7 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
       "Development",
       { roomId: "room_persistent" }
     );
-    firstStore.addRoomMember(room.roomId, "alice", "bob", "editor" as never);
+    firstStore.addRoomMember(room.roomId, "alice", "bob", WorkspaceRole.EDITOR);
 
     const aliceSession = firstStore.createAgentSession(
       room.roomId,
