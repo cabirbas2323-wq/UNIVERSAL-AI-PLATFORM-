@@ -852,9 +852,13 @@ export function startServer() {
     throw new Error("PORT must be an integer between 0 and 65535.");
   }
   const host = process.env.HOST || "127.0.0.1";
-  return app.listen(port, host, () => {
+  const server = app.listen(port, host, () => {
     console.log(`Universal AI Platform listening on http://${host}:${port}`);
   });
+  server.once("close", () => {
+    void mcpManager.stopAll();
+  });
+  return server;
 }
 
 if (process.env.NODE_ENV !== "test") {
