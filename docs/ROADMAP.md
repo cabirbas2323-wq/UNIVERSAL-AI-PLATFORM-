@@ -40,7 +40,7 @@ Long-term coordination of many agents is a scale target, not a current performan
 **Milestone 3 status:** a local Chromium structural observer is implemented and fake-transport tested. It is read-only and does not read page text, form values, cookies/storage, or screenshots. Live Chrome smoke tests, native desktop accessibility, incremental browser events, safe actions, and action verification remain open.
 
 - [x] Implement a read-only local Chromium CDP observer for accessibility roles/states and viewport geometry; CI tests the protocol with a fake target/WebSocket.
-- [x] Exclude form values, page text, cookies/storage, screenshots, and full URL paths by default; labels and page titles require explicit opt-in.
+- [x] Exclude form values, page text, cookies/storage, screenshots, and URL paths and query strings are discarded after origin extraction; labels and page titles require explicit opt-in.
 - [ ] Run a live Chrome smoke test on the target Windows host; the fake-CDP test is not proof of a real browser connection.
 - [ ] Add environment adapter health checks and capability discovery without conflating discovery with permission.
 - [ ] Implement a permission-checked action runner with deadlines, cancellation, idempotency, and audit records.
