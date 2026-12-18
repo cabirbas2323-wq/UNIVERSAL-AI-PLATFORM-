@@ -35,6 +35,7 @@ const SUPPORTED_PROTOCOLS = new Set([
 const MAX_LINE_BYTES = 1_000_000;
 const MAX_TOOLS = 200;
 const MAX_TOOL_SCHEMA_BYTES = 32_000;
+const MAX_TOOL_CATALOG_BYTES = 512_000;
 const MAX_TOOL_ARGUMENT_BYTES = 64_000;
 const MAX_TOOL_RESULT_BYTES = 128_000;
 const MAX_PENDING_REQUESTS = 64;
@@ -251,6 +252,9 @@ class McpStdioClient {
           throw new PlatformError("MCP server advertised more than the 200-tool limit.", 502);
         }
         tools.push(cleanTool(item));
+        if (jsonSize(tools) > MAX_TOOL_CATALOG_BYTES) {
+          throw new PlatformError("MCP tool catalog exceeded the 512KB limit.", 502);
+        }
       }
       if (result.nextCursor === undefined || result.nextCursor === null) return tools;
       if (typeof result.nextCursor !== "string" || !result.nextCursor || seenCursors.has(result.nextCursor)) {
