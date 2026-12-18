@@ -162,6 +162,17 @@ function safeString(value: unknown, maxLength = 500): string {
   return typeof value === "string" ? value.slice(0, maxLength) : "";
 }
 
+function boundedJsonValue(value: unknown, maxLength = 8_000): unknown {
+  try {
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) return null;
+    if (serialized.length <= maxLength) return JSON.parse(serialized) as unknown;
+    return `${serialized.slice(0, maxLength)}… [truncated]`;
+  } catch {
+    return "[unavailable]";
+  }
+}
+
 function isPathInside(root: string, candidate: string): boolean {
   const pathFromRoot = relative(root, candidate);
   return pathFromRoot === "" ||
@@ -496,9 +507,6 @@ class AcpStdioClient {
     }
   }
 
-  getDiagnostic(): string {
-    return this.stderr.trim().slice(-4000);
-  }
 }
 
 export class ACPPlatformSessionManager {
@@ -604,11 +612,10 @@ export class ACPPlatformSessionManager {
         );
       }
       const details = errorMessage(error);
-      const diagnostic = client?.getDiagnostic();
+      // Provider stderr may contain secrets or private project details. Never
+      // return raw process diagnostics through the HTTP API.
       throw new PlatformError(
-        `Could not start ${profile.providerId} ACP process. ${details}. ${profile.installHint}${
-          diagnostic ? ` Process output: ${diagnostic}` : ""
-        }`,
+        `Could not start ${profile.providerId} ACP process. ${details}. ${profile.installHint} Check restricted server logs for additional diagnostics.`,
         503
       );
     }
@@ -896,7 +903,7 @@ export class ACPPlatformSessionManager {
         name: safeString(rawToolCall.name, 128),
         kind: safeString(rawToolCall.kind, 64),
         status: safeString(rawToolCall.status, 64),
-        rawInput: rawToolCall.rawInput ?? null,
+        rawInput: boundedJsonValue(rawToolCall.rawInput ?? null),
         locations: Array.isArray(rawToolCall.locations)
           ? rawToolCall.locations.slice(0, 20)
           : [],
