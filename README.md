@@ -34,6 +34,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including restore after server restart.
+- A versioned Software Development room template that atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
 - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
