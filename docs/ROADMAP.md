@@ -54,6 +54,10 @@ Long-term coordination of many agents is a scale target, not a current performan
 - [x] Add a versioned room template catalog and atomic template instantiation API.
 - [ ] Add room resource bindings for repositories, files, environments, and tools.
 - [ ] Add plugin manifests, provenance, capability declarations, explicit owner approval, and revocation.
+- [ ] Add a generic MCP client/registry for local stdio and remote Streamable HTTP servers; keep transport and credential handling isolated.
+- [ ] Implement MCP initialize, tools/list, tools/call, and tools/list_changed handling with bounded protocol messages and timeouts.
+- [ ] Separate tool discovery from execution: deny by default, per-server/per-tool grants, owner approval, expiry, revocation, and audit.
+- [ ] Add fake MCP server integration tests and compatibility checks before enabling optional GitHub, Godot, Colab, or user-provided MCP servers.
 - [ ] Add human-controlled task/artifact handoff and opt-in agent messaging.
 - [ ] Add multi-user invitations and explicit consent before cross-user agent execution or artifact sharing.
 - [x] Provide a software-development template with development, test/review, and bug-fix rooms.
