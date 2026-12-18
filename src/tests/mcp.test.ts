@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { AccessDeniedError, ValidationError } from "../platform/models.js";
+import { InMemoryPlatformStore } from "../platform/store.js";
+import { McpPlatformManager } from "../adapters/mcp-stdio.js";
+
+const fixturePath = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
+
+function createManager() {
+  const directory = mkdtempSync(join(tmpdir(), "uap-mcp-"));
+  const store = new InMemoryPlatformStore();
+  const workspace = store.createWorkspace("MCP test workspace", "alice");
+  const room = store.createRoom(workspace.workspaceId, "alice", "MCP test room");
+  const manager = new McpPlatformManager(store, {
+    workspaceRoot: join(directory, "workspaces"),
+  });
+  return { directory, store, workspace, room, manager };
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for the expected MCP state.");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+test("MCP starts a local stdio server, negotiates, lists tools, calls tools and stops", async () => {
+  const { directory, store, room, manager } = createManager();
+  let serverId = "";
+  try {
+    const server = await manager.registerServer(room.roomId, "alice", {
+      name: "Fake MCP",
+      command: process.execPath,
+      args: [fixturePath],
+    });
+    serverId = server.serverId;
+
+    assert.equal(server.state, "connected");
+    assert.equal(server.protocolVersion, "2025-11-25");
+    assert.deepEqual(server.serverInfo, { name: "fake-mcp-server", version: "1.0.0" });
+    assert.equal(server.toolCount, 3);
+
+    const tools = await manager.listTools(room.roomId, serverId, "alice");
+    assert.deepEqual(tools.map((tool) => tool.name), ["echo", "fail", "add-tool"]);
+
+    const echo = await manager.callTool(room.roomId, serverId, "echo", { text: "hello" }, "alice");
+    assert.deepEqual(echo.content, [{ type: "text", text: "echo: hello" }]);
+
+    const failed = await manager.callTool(room.roomId, serverId, "fail", {}, "alice");
+    assert.equal(failed.isError, true);
+
+    await manager.callTool(room.roomId, serverId, "add-tool", {}, "alice");
+    await waitUntil(async () => false).catch(() => undefined);
+    const updatedTools = await manager.listTools(room.roomId, serverId, "alice");
+    assert.ok(updatedTools.some((tool) => tool.name === "new-tool"));
+
+    await manager.removeServer(room.roomId, serverId, "alice");
+    assert.deepEqual(manager.listServers(room.roomId, "alice"), []);
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("MCP registration is owner-only", async () => {
+  const { directory, store, workspace, room, manager } = createManager();
+  try {
+    store.addWorkspaceMember(workspace.workspaceId, "alice", "bob", "editor" as never);
+    store.addRoomMember(room.roomId, "alice", "bob", "editor" as never);
+    await assert.rejects(
+      manager.registerServer(room.roomId, "bob", {
+        name: "Not allowed",
+        command: process.execPath,
+        args: [fixturePath],
+      }),
+      AccessDeniedError
+    );
+    assert.deepEqual(manager.listServers(room.roomId, "alice"), []);
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("MCP rejects unsafe working directories and invalid command arguments before spawning", async () => {
+  const { directory, room, manager } = createManager();
+  try {
+    await assert.rejects(
+      manager.registerServer(room.roomId, "alice", {
+        name: "Traversal",
+        command: process.execPath,
+        args: [fixturePath],
+        workingDirectory: "../outside",
+      }),
+      ValidationError
+    );
+    await assert.rejects(
+      manager.registerServer(room.roomId, "alice", {
+        name: "Shell attempt",
+        command: process.execPath,
+        args: "not-an-argument-array" as unknown as string[],
+      }),
+      ValidationError
+    );
+    assert.deepEqual(manager.listServers(room.roomId, "alice"), []);
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("MCP environment passthrough exposes names but not secret values", async () => {
+  const { directory, room, manager } = createManager();
+  const previous = process.env.UAP_MCP_TEST_SECRET;
+  process.env.UAP_MCP_TEST_SECRET = "not-for-api-output";
+  try {
+    const server = await manager.registerServer(room.roomId, "alice", {
+      name: "Environment test",
+      command: process.execPath,
+      args: [fixturePath],
+      envKeys: ["UAP_MCP_TEST_SECRET"],
+    });
+    assert.deepEqual(server.envKeys, ["UAP_MCP_TEST_SECRET"]);
+    assert.equal(JSON.stringify(server).includes("not-for-api-output"), false);
+  } finally {
+    await manager.stopAll();
+    if (previous === undefined) delete process.env.UAP_MCP_TEST_SECRET;
+    else process.env.UAP_MCP_TEST_SECRET = previous;
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
