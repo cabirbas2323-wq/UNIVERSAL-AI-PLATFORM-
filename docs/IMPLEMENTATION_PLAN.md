@@ -62,7 +62,8 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 - [x] Implement process start, readiness handshake, streaming updates, prompt, cancellation, stop, timeout, and unexpected-exit handling.
 - [x] Resolve fixed provider command profiles without passing user-controlled input through a shell; filter process environment to common runtime variables and credentials for the selected provider.
 - [x] Restrict each process working directory to the configured workspace root and require owner-controlled one-time permission decisions for ACP permission requests.
-- [x] Add fake-agent protocol tests for independent processes, prompt streaming, permission approval/rejection, path traversal rejection, and unexpected process exit.
+- [x] Add fake-agent protocol tests for independent processes, prompt streaming, permission approval/rejection, invalid provider identifiers, path traversal rejection, unexpected process exit, and oversized stdout.
+- [x] Make process shutdown idempotent and prevent writes after child stdin has ended.
 - [ ] Run opt-in smoke tests for locally installed and authenticated Codex, Claude, and Gemini CLIs on the user's target OS.
 - [ ] Add OS/container sandboxing, CPU/memory quotas, and provider-specific process resource limits; a workspace directory check is not an OS sandbox.
 - [x] Keep each session independent; expose only explicitly shared task outputs or artifacts to other agents.
