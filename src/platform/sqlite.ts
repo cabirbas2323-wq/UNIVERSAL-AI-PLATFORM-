@@ -252,47 +252,38 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
 function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot): void {
   withTransaction(database, () => {
     database.exec(`
-      DELETE FROM agent_messages;
-      DELETE FROM agent_sessions;
-      DELETE FROM room_members;
-      DELETE FROM permission_grants;
-      DELETE FROM action_records;
-      DELETE FROM audit_events;
-      DELETE FROM rooms;
-      DELETE FROM workspace_members;
-      DELETE FROM workspaces;
     `);
 
     const workspace = database.prepare(
-      "INSERT INTO workspaces(workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)"
+      "INSERT INTO workspaces(workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET name=excluded.name, owner_user_id=excluded.owner_user_id, created_at=excluded.created_at"
     );
     for (const item of snapshot.workspaces) {
       workspace.run(item.workspaceId, item.name, item.ownerUserId, item.createdAt);
     }
 
     const workspaceMember = database.prepare(
-      "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, ?)"
+      "INSERT INTO workspace_members(workspace_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(workspace_id, user_id) DO UPDATE SET role=excluded.role
     );
     for (const item of snapshot.workspaceMembers) {
       workspaceMember.run(item.workspaceId, item.userId, item.role);
     }
 
     const room = database.prepare(
-      "INSERT INTO rooms(room_id, workspace_id, name, owner_user_id, template_id, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      "INSERT INTO rooms(room_id, workspace_id, name, owner_user_id, template_id, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(room_id) DO UPDATE SET workspace_id=excluded.workspace_id, name=excluded.name, owner_user_id=excluded.owner_user_id, template_id=excluded.template_id, created_at=excluded.created_at"
     );
     for (const item of snapshot.rooms) {
       room.run(item.roomId, item.workspaceId, item.name, item.ownerUserId, item.templateId, item.createdAt);
     }
 
     const roomMember = database.prepare(
-      "INSERT INTO room_members(room_id, user_id, role) VALUES (?, ?, ?)"
+      "INSERT INTO room_members(room_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET role=excluded.role
     );
     for (const item of snapshot.roomMembers) {
       roomMember.run(item.roomId, item.userId, item.role);
     }
 
     const session = database.prepare(
-      "INSERT INTO agent_sessions(session_id, room_id, owner_user_id, provider, label, status, messaging_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO agent_sessions(session_id, room_id, owner_user_id, provider, label, status, messaging_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(session_id) DO UPDATE SET room_id=excluded.room_id, owner_user_id=excluded.owner_user_id, provider=excluded.provider, label=excluded.label, status=excluded.status, messaging_enabled=excluded.messaging_enabled, updated_at=excluded.updated_at"
     );
     for (const item of snapshot.sessions) {
       session.run(
@@ -302,7 +293,7 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
     }
 
     const message = database.prepare(
-      "INSERT INTO agent_messages(message_id, room_id, sender_session_id, recipient_session_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      "INSERT INTO agent_messages(message_id, room_id, sender_session_id, recipient_session_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(message_id) DO UPDATE SET body=excluded.body"
     );
     for (const item of snapshot.messages) {
       message.run(
@@ -376,10 +367,11 @@ function readActionPolicySnapshot(database: DatabaseSync): ActionPolicySnapshot 
 
 function persistActionPolicySnapshot(database: DatabaseSync, snapshot: ActionPolicySnapshot): void {
   withTransaction(database, () => {
-    database.exec("DELETE FROM permission_grants; DELETE FROM action_records; DELETE FROM audit_events;");
+    // These domain collections have no delete operation yet. Upserts preserve
+    // existing records while applying revocations and terminal action states.
 
     const grant = database.prepare(
-      "INSERT INTO permission_grants(grant_id, room_id, principal_type, principal_id, resource_type, resource_id, operation, effect, granted_by_user_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO permission_grants(grant_id, room_id, principal_type, principal_id, resource_type, resource_id, operation, effect, granted_by_user_id, created_at, expires_at, revoked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(grant_id) DO UPDATE SET revoked_at=excluded.revoked_at, expires_at=excluded.expires_at
     );
     for (const item of snapshot.grants) {
       grant.run(
@@ -390,7 +382,7 @@ function persistActionPolicySnapshot(database: DatabaseSync, snapshot: ActionPol
     }
 
     const action = database.prepare(
-      "INSERT INTO action_records(action_id, room_id, requested_by_user_id, principal_type, principal_id, resource_type, resource_id, operation, idempotency_key, status, created_at, updated_at, evidence_ref, error_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+      "INSERT INTO action_records(action_id, room_id, requested_by_user_id, principal_type, principal_id, resource_type, resource_id, operation, idempotency_key, status, created_at, updated_at, evidence_ref, error_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(action_id) DO UPDATE SET status=excluded.status, updated_at=excluded.updated_at, evidence_ref=excluded.evidence_ref, error_code=excluded.error_code
     );
     for (const item of snapshot.actions) {
       action.run(
@@ -402,7 +394,7 @@ function persistActionPolicySnapshot(database: DatabaseSync, snapshot: ActionPol
     }
 
     const audit = database.prepare(
-      "INSERT INTO audit_events(event_id, room_id, actor_user_id, event_type, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      "INSERT OR IGNORE INTO audit_events(event_id, room_id, actor_user_id, event_type, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
     );
     for (const item of snapshot.auditEvents) {
       audit.run(
@@ -430,19 +422,23 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
 
     // A process restart cannot prove that an old provider process is still alive.
     // Mark formerly active sessions failed instead of presenting stale READY state.
-    const recovered = this.exportSnapshot();
+    const previous = this.exportSnapshot();
     const now = new Date().toISOString();
-    for (const item of recovered.sessions) {
-      if (
+    const recovered: PlatformStoreSnapshot = {
+      ...previous,
+      sessions: previous.sessions.map((item) =>
         item.status === SessionStatus.CONNECTING ||
         item.status === SessionStatus.READY ||
         item.status === SessionStatus.BUSY
-      ) {
-        item.status = SessionStatus.FAILED;
-        item.messagingEnabled = false;
-        item.updatedAt = now;
-      }
-    }
+          ? {
+              ...item,
+              status: SessionStatus.FAILED,
+              messagingEnabled: false,
+              updatedAt: now,
+            }
+          : item
+      ),
+    };
     this.restoreSnapshot(recovered);
     persistPlatformSnapshot(this.database, recovered);
   }
