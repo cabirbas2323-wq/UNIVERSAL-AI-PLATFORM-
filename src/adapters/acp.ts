@@ -1,15 +1,24 @@
-/** ACP provider profiles and in-memory managed session runtime.
+/**
+ * Real ACP stdio subprocess manager.
  *
- * Local OS subprocess launching for native provider CLIs (gemini, codex-acp,
- * claude-agent-acp) is stubbed in this containerized web runtime while
- * preserving persistent room/session lifecycle state transitions.
+ * ACP v1 uses JSON-RPC 2.0 messages separated by newlines over stdin/stdout.
+ * Provider processes are started without exposing shell command strings on
+ * POSIX. On Windows, only the fixed built-in command profile is passed through
+ * cmd.exe so npm-installed .cmd launchers can be used; no request fields are
+ * ever interpolated into that command line.
  */
 
+import { createHash, randomUUID } from "node:crypto";
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { mkdir, realpath } from "node:fs/promises";
+import { createInterface } from "node:readline";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   AccessDeniedError,
   AgentSession,
-  InvalidTransitionError,
+  ConflictError,
   NotFoundError,
+  PlatformError,
   SessionStatus,
   ValidationError,
 } from "../platform/models.js";
@@ -28,21 +37,21 @@ const PROVIDER_COMMANDS: Record<string, ProviderCommand> = {
     executable: "gemini",
     args: ["--acp"],
     installHint:
-      "Install Google Gemini CLI and authenticate it for the current OS user.",
+      "Install Google Gemini CLI, authenticate it, and ensure 'gemini' is available on PATH.",
   },
   codex: {
     providerId: "codex",
     executable: "codex-acp",
     args: [],
     installHint:
-      "Install the Agent Client Protocol Codex bridge using npm install -g @agentclientprotocol/codex-acp.",
+      "Install the official ACP bridge with 'npm install -g @agentclientprotocol/codex-acp' and authenticate Codex.",
   },
   claude: {
     providerId: "claude",
     executable: "claude-agent-acp",
     args: [],
     installHint:
-      "Install the Agent Client Protocol Claude bridge from agentclientprotocol/claude-agent-acp or use its standalone release.",
+      "Install the official ACP bridge with 'npm install -g @agentclientprotocol/claude-agent-acp' and configure Claude credentials.",
   },
 };
 
@@ -55,7 +64,7 @@ export function getProviderCommand(providerId: string): ProviderCommand {
   if (!profile) {
     throw new ValidationError(`no built-in ACP command is defined for '${normalized}'`);
   }
-  return profile;
+  return { ...profile, args: [...profile.args] };
 }
 
 export function supportedProviderIds(): string[] {
@@ -63,58 +72,556 @@ export function supportedProviderIds(): string[] {
 }
 
 export function listProviderCommands(): ProviderCommand[] {
-  return supportedProviderIds().map((id) => PROVIDER_COMMANDS[id]);
+  return supportedProviderIds().map((id) => getProviderCommand(id));
+}
+
+type RpcId = string | number;
+
+interface JsonRpcMessage {
+  jsonrpc?: string;
+  id?: RpcId;
+  method?: string;
+  params?: unknown;
+  result?: unknown;
+  error?: { code?: number; message?: string; data?: unknown };
+}
+
+interface JsonRpcPendingRequest {
+  resolve(value: unknown): void;
+  reject(error: Error): void;
+  timer: NodeJS.Timeout;
+}
+
+interface PermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
+interface PermissionOutcome {
+  outcome: "cancelled" | "selected";
+  optionId?: string;
+}
+
+interface PermissionRequest {
+  readonly permissionId: string;
+  readonly sessionId: string;
+  readonly toolCall: Record<string, unknown>;
+  readonly options: PermissionOption[];
+  readonly createdAt: string;
+}
+
+interface PendingPermission extends PermissionRequest {
+  readonly ownerUserId: string;
+  readonly resolve: (result: { outcome: PermissionOutcome }) => void;
+  readonly timer: NodeJS.Timeout;
+}
+
+export interface SessionEvent {
+  readonly sequence: number;
+  readonly occurredAt: string;
+  readonly update: Record<string, unknown>;
 }
 
 interface ManagedSession {
   readonly ownerUserId: string;
   readonly provider: ProviderCommand;
-  readonly acpSessionId: string;
-  readonly prompts: Array<{ prompt: string; reply: string; at: string }>;
+  readonly client: AcpStdioClient;
+  readonly workingDirectory: string;
+  readonly processId: number | null;
+  acpSessionId: string;
+  busy: boolean;
+  responseText: string;
+  eventSequence: number;
+  readonly events: SessionEvent[];
+}
+
+export interface ACPPlatformSessionManagerOptions {
+  readonly workspaceRoot?: string;
+  readonly startupTimeoutMs?: number;
+  readonly promptTimeoutMs?: number;
+  readonly permissionTimeoutMs?: number;
+  readonly providerCommands?: Readonly<Record<string, ProviderCommand>>;
+}
+
+interface AcpStdioClientHandlers {
+  onUpdate(update: Record<string, unknown>): void;
+  onPermissionRequest(params: Record<string, unknown>): Promise<{ outcome: PermissionOutcome }>;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function errorMessage(value: unknown): string {
+  return value instanceof Error ? value.message : String(value);
+}
+
+function safeString(value: unknown, maxLength = 500): string {
+  return typeof value === "string" ? value.slice(0, maxLength) : "";
+}
+
+function isPathInside(root: string, candidate: string): boolean {
+  const pathFromRoot = relative(root, candidate);
+  return pathFromRoot === "" ||
+    (!pathFromRoot.startsWith(`..${sep}`) &&
+      pathFromRoot !== ".." &&
+      !isAbsolute(pathFromRoot));
+}
+
+function providerEnvironment(providerId: string): NodeJS.ProcessEnv {
+  const commonKeys = [
+    "PATH", "Path", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "WINDIR",
+    "ComSpec", "LANG", "LC_ALL", "TERM", "NO_COLOR", "SSL_CERT_FILE",
+    "NODE_EXTRA_CA_CERTS",
+  ];
+  const providerKeys: Record<string, string[]> = {
+    codex: ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_HOME", "NO_BROWSER"],
+    claude: ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"],
+    gemini: [
+      "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS",
+      "GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_GENAI_USE_VERTEXAI",
+      "CLOUDSDK_CONFIG",
+    ],
+  };
+  const allowed = new Set([...commonKeys, ...(providerKeys[providerId] ?? [])]);
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of allowed) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  return env;
+}
+
+function spawnProvider(
+  profile: ProviderCommand,
+  cwd: string
+): ChildProcessWithoutNullStreams {
+  const common = {
+    cwd,
+    env: providerEnvironment(profile.providerId),
+    stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"],
+    windowsHide: true,
+  };
+
+  if (process.platform !== "win32") {
+    return spawn(profile.executable, [...profile.args], {
+      ...common,
+      shell: false,
+    });
+  }
+
+  // Built-in profiles contain fixed executable names and fixed arguments.
+  // Windows npm global installs commonly expose .cmd shims, which CreateProcess
+  // cannot launch directly. No prompt, path, or HTTP value is interpolated.
+  const commandLine = [profile.executable, ...profile.args]
+    .map((argument) => `"${argument.replace(/"/g, '""')}"`)
+    .join(" ");
+  return spawn(
+    process.env.ComSpec || "cmd.exe",
+    ["/d", "/s", "/c", `"${commandLine}"`],
+    {
+      ...common,
+      windowsVerbatimArguments: true,
+      shell: false,
+    }
+  );
+}
+
+class AcpStdioClient {
+  private readonly pending = new Map<RpcId, JsonRpcPendingRequest>();
+  private readonly lines;
+  private readonly exitPromise: Promise<void>;
+  private nextRequestId = 1;
+  private closed = false;
+  private stderr = "";
+
+  constructor(
+    private readonly child: ChildProcessWithoutNullStreams,
+    private readonly handlers: AcpStdioClientHandlers
+  ) {
+    this.lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    this.lines.on("line", (line) => this.handleLine(line));
+    child.stderr.on("data", (chunk: Buffer | string) => {
+      this.stderr = (this.stderr + chunk.toString()).slice(-8000);
+    });
+    child.on("error", (error) => this.failPending(error));
+    this.exitPromise = new Promise((resolveExit) => {
+      child.once("exit", (code, signal) => {
+        this.closed = true;
+        this.lines.close();
+        this.failPending(
+          new Error(
+            `ACP process exited (code=${String(code)}, signal=${String(signal)}).`
+          )
+        );
+        resolveExit();
+      });
+    });
+  }
+
+  async initializeAndCreateSession(cwd: string, timeoutMs: number): Promise<string> {
+    const initialized = await this.request(
+      "initialize",
+      {
+        protocolVersion: 1,
+        clientCapabilities: {},
+        clientInfo: {
+          name: "universal-ai-platform",
+          title: "Universal AI Platform",
+          version: "0.3.0",
+        },
+      },
+      timeoutMs
+    );
+
+    if (!isRecord(initialized) || initialized.protocolVersion !== 1) {
+      throw new Error("ACP agent did not negotiate protocol version 1.");
+    }
+
+    const created = await this.request(
+      "session/new",
+      { cwd, mcpServers: [] },
+      timeoutMs
+    );
+    if (!isRecord(created) || typeof created.sessionId !== "string" || !created.sessionId) {
+      throw new Error("ACP agent returned an invalid session/new response.");
+    }
+    return created.sessionId;
+  }
+
+  async prompt(
+    sessionId: string,
+    promptText: string,
+    timeoutMs: number
+  ): Promise<{ stopReason: string }> {
+    const result = await this.request(
+      "session/prompt",
+      {
+        sessionId,
+        prompt: [{ type: "text", text: promptText }],
+      },
+      timeoutMs
+    );
+    if (!isRecord(result) || typeof result.stopReason !== "string") {
+      throw new Error("ACP agent returned an invalid session/prompt response.");
+    }
+    return { stopReason: result.stopReason };
+  }
+
+  cancel(sessionId: string): void {
+    this.notify("session/cancel", { sessionId });
+  }
+
+  async stop(sessionId?: string): Promise<void> {
+    if (this.closed) return;
+    if (sessionId) this.cancel(sessionId);
+    this.child.stdin.end();
+    try {
+      this.child.kill("SIGTERM");
+    } catch {
+      // Process may already be exiting.
+    }
+    const graceful = new Promise<void>((resolveExit) => {
+      const timer = setTimeout(resolveExit, 1500);
+      this.exitPromise.finally(() => {
+        clearTimeout(timer);
+        resolveExit();
+      });
+    });
+    await graceful;
+    if (!this.closed) {
+      try {
+        this.child.kill("SIGKILL");
+      } catch {
+        // Process may already be exiting.
+      }
+      await Promise.race([
+        this.exitPromise,
+        new Promise<void>((resolveExit) => setTimeout(resolveExit, 500)),
+      ]);
+    }
+  }
+
+  private request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number
+  ): Promise<unknown> {
+    if (this.closed) {
+      return Promise.reject(new Error("ACP process is not running."));
+    }
+    const id = this.nextRequestId++;
+    const message = { jsonrpc: "2.0", id, method, params };
+
+    return new Promise((resolveResult, rejectResult) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        rejectResult(new Error(`ACP request '${method}' timed out.`));
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: resolveResult,
+        reject: rejectResult,
+        timer,
+      });
+      try {
+        this.child.stdin.write(`${JSON.stringify(message)}\n`, "utf8", (error) => {
+          if (error) {
+            const pending = this.pending.get(id);
+            if (pending) {
+              clearTimeout(pending.timer);
+              this.pending.delete(id);
+              pending.reject(error);
+            }
+          }
+        });
+      } catch (error) {
+        const pending = this.pending.get(id);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.pending.delete(id);
+          pending.reject(error instanceof Error ? error : new Error(String(error)));
+        }
+      }
+    });
+  }
+
+  private notify(method: string, params: Record<string, unknown>): void {
+    if (this.closed || this.child.stdin.destroyed) return;
+    try {
+      this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+    } catch {
+      // A closed process will be reported by its exit handler.
+    }
+  }
+
+  private respond(id: RpcId, result: unknown): void {
+    if (this.closed || this.child.stdin.destroyed) return;
+    try {
+      this.child.stdin.write(
+        `${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`
+      );
+    } catch {
+      // A closed process will be reported by its exit handler.
+    }
+  }
+
+  private respondWithError(id: RpcId, code: number, message: string): void {
+    if (this.closed || this.child.stdin.destroyed) return;
+    try {
+      this.child.stdin.write(
+        `${JSON.stringify({
+          jsonrpc: "2.0",
+          id,
+          error: { code, message },
+        })}\n`
+      );
+    } catch {
+      // A closed process will be reported by its exit handler.
+    }
+  }
+
+  private handleLine(line: string): void {
+    if (!line.trim()) return;
+    if (line.length > 1_000_000) {
+      this.failPending(new Error("ACP message exceeded the 1MB line limit."));
+      void this.stop();
+      return;
+    }
+
+    let message: JsonRpcMessage;
+    try {
+      message = JSON.parse(line) as JsonRpcMessage;
+    } catch {
+      this.failPending(new Error("ACP agent emitted invalid JSON on stdout."));
+      void this.stop();
+      return;
+    }
+
+    if (message.jsonrpc !== "2.0") return;
+
+    if (message.id !== undefined && (message.result !== undefined || message.error !== undefined)) {
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      this.pending.delete(message.id);
+      if (message.error) {
+        pending.reject(
+          new Error(
+            `ACP error ${String(message.error.code ?? "unknown")}: ${safeString(
+              message.error.message,
+              1000
+            )}`
+          )
+        );
+      } else {
+        pending.resolve(message.result);
+      }
+      return;
+    }
+
+    if (message.method === "session/update" && isRecord(message.params)) {
+      const update = message.params.update;
+      if (isRecord(update)) this.handlers.onUpdate(update);
+      return;
+    }
+
+    if (
+      message.method === "session/request_permission" &&
+      message.id !== undefined &&
+      isRecord(message.params)
+    ) {
+      void this.handlers
+        .onPermissionRequest(message.params)
+        .then((result) => this.respond(message.id!, result))
+        .catch(() =>
+          this.respond(message.id!, { outcome: { outcome: "cancelled" } })
+        );
+      return;
+    }
+
+    if (message.id !== undefined && message.method) {
+      this.respondWithError(message.id, -32601, "Unsupported client capability.");
+    }
+  }
+
+  private failPending(error: Error): void {
+    for (const [id, pending] of this.pending) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+      this.pending.delete(id);
+    }
+  }
+
+  getDiagnostic(): string {
+    return this.stderr.trim().slice(-4000);
+  }
 }
 
 export class ACPPlatformSessionManager {
   private readonly managed = new Map<string, ManagedSession>();
+  private readonly pendingPermissions = new Map<string, PendingPermission>();
+  private readonly workspaceRoot: string;
 
-  constructor(private readonly store: InMemoryPlatformStore) {}
+  constructor(
+    private readonly store: InMemoryPlatformStore,
+    private readonly options: ACPPlatformSessionManagerOptions = {}
+  ) {
+    this.workspaceRoot = resolve(
+      options.workspaceRoot ?? process.env.UAP_WORKSPACE_ROOT ?? "./workspaces"
+    );
+  }
 
-  startSession(params: {
+  async startSession(params: {
     roomId: string;
     actorUserId: string;
     provider: string;
     label: string;
-  }): AgentSession {
-    const profile = getProviderCommand(params.provider);
+    workingDirectory?: string;
+  }): Promise<{
+    session: AgentSession;
+    acpSessionId: string;
+    provider: string;
+    workingDirectory: string;
+    processId: number | null;
+    simulated: false;
+  }> {
+    const profile = this.options.providerCommands?.[params.provider.trim().toLowerCase()] ??
+      getProviderCommand(params.provider);
     const session = this.store.createAgentSession(
       params.roomId,
       params.actorUserId,
       profile.providerId,
       params.label
     );
+
     this.store.updateAgentSessionStatus(
       session.sessionId,
       params.actorUserId,
       SessionStatus.CONNECTING
     );
-    const ready = this.store.updateAgentSessionStatus(
-      session.sessionId,
-      params.actorUserId,
-      SessionStatus.READY
-    );
-    this.managed.set(session.sessionId, {
-      ownerUserId: params.actorUserId,
-      provider: profile,
-      acpSessionId: `acp_${session.sessionId}`,
-      prompts: [],
-    });
-    return ready;
+
+    let client: AcpStdioClient | undefined;
+    try {
+      const workingDirectory = await this.resolveWorkingDirectory(
+        params.roomId,
+        params.workingDirectory
+      );
+      const child = spawnProvider(profile, workingDirectory);
+
+      const managed: ManagedSession = {
+        ownerUserId: params.actorUserId,
+        provider: profile,
+        client: null as unknown as AcpStdioClient,
+        workingDirectory,
+        processId: child.pid ?? null,
+        acpSessionId: "",
+        busy: false,
+        responseText: "",
+        eventSequence: 0,
+        events: [],
+      };
+      client = new AcpStdioClient(child, {
+        onUpdate: (update) => this.recordUpdate(session.sessionId, update),
+        onPermissionRequest: (request) =>
+          this.handlePermissionRequest(session.sessionId, request),
+      });
+      Object.assign(managed, { client });
+      this.managed.set(session.sessionId, managed);
+
+      managed.acpSessionId = await client.initializeAndCreateSession(
+        workingDirectory,
+        this.options.startupTimeoutMs ?? 30_000
+      );
+      const ready = this.store.updateAgentSessionStatus(
+        session.sessionId,
+        params.actorUserId,
+        SessionStatus.READY
+      );
+
+      return {
+        session: ready,
+        acpSessionId: managed.acpSessionId,
+        provider: profile.providerId,
+        workingDirectory,
+        processId: managed.processId,
+        simulated: false,
+      };
+    } catch (error) {
+      this.managed.delete(session.sessionId);
+      this.cancelPermissionsForSession(session.sessionId);
+      if (client) await client.stop();
+      const current = this.store.getSessionInternal(session.sessionId);
+      if (current?.status === SessionStatus.CONNECTING) {
+        this.store.updateAgentSessionStatus(
+          session.sessionId,
+          params.actorUserId,
+          SessionStatus.FAILED
+        );
+      }
+      const details = errorMessage(error);
+      const diagnostic = client?.getDiagnostic();
+      throw new PlatformError(
+        `Could not start ${profile.providerId} ACP process. ${details}. ${profile.installHint}${
+          diagnostic ? ` Process output: ${diagnostic}` : ""
+        }`,
+        503
+      );
+    }
   }
 
-  prompt(
+  async prompt(
     sessionId: string,
     actorUserId: string,
     text: string
-  ): { session: AgentSession; acpSessionId: string; response: string; simulated: true } {
+  ): Promise<{
+    session: AgentSession;
+    acpSessionId: string;
+    response: string;
+    stopReason: string;
+    simulated: false;
+  }> {
     if (typeof text !== "string" || !text.trim()) {
       throw new ValidationError("prompt must not be empty");
     }
@@ -125,45 +632,69 @@ export class ACPPlatformSessionManager {
     const managed = this.managed.get(sessionId);
     if (!managed) {
       throw new NotFoundError(
-        `session '${sessionId}' has no live ACP runtime in this manager`
+        `session '${sessionId}' has no live ACP process in this manager`
       );
     }
     if (managed.ownerUserId !== actorUserId) {
       throw new AccessDeniedError("ACP process is private to its session owner");
     }
-    if (current.status !== SessionStatus.READY) {
-      throw new InvalidTransitionError(
-        `session '${sessionId}' is not ready to receive a prompt`
-      );
+    if (current.status !== SessionStatus.READY || managed.busy) {
+      throw new ConflictError(`session '${sessionId}' is not ready to receive a prompt`);
     }
 
+    managed.busy = true;
+    managed.responseText = "";
     this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
-    const reply = `[Stubbed ${managed.provider.providerId} ACP runtime (${managed.provider.executable})] Received prompt (${text.trim().length} chars) in session ${managed.acpSessionId}.`;
-    managed.prompts.push({
-      prompt: text.trim(),
-      reply,
-      at: new Date().toISOString(),
-    });
-    const ready = this.store.updateAgentSessionStatus(
-      sessionId,
-      actorUserId,
-      SessionStatus.READY
-    );
-    return {
-      session: ready,
-      acpSessionId: managed.acpSessionId,
-      response: reply,
-      simulated: true,
-    };
+    try {
+      const result = await managed.client.prompt(
+        managed.acpSessionId,
+        text.trim(),
+        this.options.promptTimeoutMs ?? 10 * 60 * 1000
+      );
+      const ready = this.store.updateAgentSessionStatus(
+        sessionId,
+        actorUserId,
+        SessionStatus.READY
+      );
+      return {
+        session: ready,
+        acpSessionId: managed.acpSessionId,
+        response: managed.responseText,
+        stopReason: result.stopReason,
+        simulated: false,
+      };
+    } catch (error) {
+      const latest = this.store.getSessionInternal(sessionId);
+      if (latest && latest.status === SessionStatus.BUSY) {
+        this.store.updateAgentSessionStatus(
+          sessionId,
+          actorUserId,
+          SessionStatus.FAILED
+        );
+      }
+      await managed.client.stop(managed.acpSessionId);
+      this.managed.delete(sessionId);
+      this.cancelPermissionsForSession(sessionId);
+      throw new PlatformError(
+        `ACP prompt failed: ${errorMessage(error)}`,
+        502
+      );
+    } finally {
+      managed.busy = false;
+    }
   }
 
-  stopSession(sessionId: string, actorUserId: string): AgentSession {
+  async stopSession(sessionId: string, actorUserId: string): Promise<AgentSession> {
     const current = this.store.getAgentSession(sessionId, actorUserId);
     const managed = this.managed.get(sessionId);
     if (managed && managed.ownerUserId !== actorUserId) {
       throw new AccessDeniedError("ACP process is private to its session owner");
     }
-    this.managed.delete(sessionId);
+    this.cancelPermissionsForSession(sessionId);
+    if (managed) {
+      this.managed.delete(sessionId);
+      await managed.client.stop(managed.acpSessionId);
+    }
     if (current.status !== SessionStatus.STOPPED) {
       return this.store.updateAgentSessionStatus(
         sessionId,
@@ -179,5 +710,207 @@ export class ACPPlatformSessionManager {
       .filter(([, entry]) => entry.ownerUserId === actorUserId)
       .map(([id]) => id)
       .sort();
+  }
+
+  listSessionEvents(
+    sessionId: string,
+    requestedBy: string,
+    sinceSequence = 0
+  ): SessionEvent[] {
+    this.store.getAgentSession(sessionId, requestedBy);
+    if (!Number.isInteger(sinceSequence) || sinceSequence < 0) {
+      throw new ValidationError("since_sequence must be a non-negative integer");
+    }
+    const managed = this.managed.get(sessionId);
+    if (!managed) return [];
+    return managed.events
+      .filter((event) => event.sequence > sinceSequence)
+      .map((event) => ({
+        ...event,
+        update: { ...event.update },
+      }));
+  }
+
+  listPendingPermissions(sessionId: string, requestedBy: string): PermissionRequest[] {
+    this.store.getAgentSession(sessionId, requestedBy);
+    return Array.from(this.pendingPermissions.values())
+      .filter((item) => item.sessionId === sessionId && item.ownerUserId === requestedBy)
+      .map((item) => ({
+        permissionId: item.permissionId,
+        sessionId: item.sessionId,
+        toolCall: { ...item.toolCall },
+        options: item.options.map((option) => ({ ...option })),
+        createdAt: item.createdAt,
+      }));
+  }
+
+  resolvePermissionRequest(
+    sessionId: string,
+    actorUserId: string,
+    permissionId: string,
+    optionId: string | null
+  ): { resolved: boolean } {
+    this.store.getAgentSession(sessionId, actorUserId);
+    const pending = this.pendingPermissions.get(permissionId);
+    if (!pending || pending.sessionId !== sessionId) {
+      throw new NotFoundError("pending ACP permission request was not found");
+    }
+    if (pending.ownerUserId !== actorUserId) {
+      throw new AccessDeniedError("only the session owner may decide this permission request");
+    }
+    if (optionId === null) {
+      this.finishPermission(pending, { outcome: "cancelled" });
+      return { resolved: true };
+    }
+    const option = pending.options.find((item) => item.optionId === optionId);
+    if (!option) {
+      throw new ValidationError("option_id is not an available one-time permission option");
+    }
+    this.finishPermission(pending, {
+      outcome: "selected",
+      optionId: option.optionId,
+    });
+    return { resolved: true };
+  }
+
+  private async resolveWorkingDirectory(
+    roomId: string,
+    requestedPath?: string
+  ): Promise<string> {
+    await mkdir(this.workspaceRoot, { recursive: true });
+    const root = await realpath(this.workspaceRoot);
+
+    let target: string;
+    if (requestedPath === undefined || requestedPath === "") {
+      const roomKey = createHash("sha256").update(roomId).digest("hex").slice(0, 24);
+      target = join(root, `room-${roomKey}`);
+    } else {
+      if (
+        typeof requestedPath !== "string" ||
+        !requestedPath.trim() ||
+        requestedPath.length > 240 ||
+        requestedPath.includes("\0") ||
+        isAbsolute(requestedPath) ||
+        /^[a-zA-Z]:[\\/]/.test(requestedPath) ||
+        requestedPath.startsWith("\\\\") ||
+        requestedPath.split(/[\\/]/).includes("..")
+      ) {
+        throw new ValidationError(
+          "working_directory must be a relative path inside UAP_WORKSPACE_ROOT"
+        );
+      }
+      target = resolve(root, requestedPath);
+    }
+
+    if (!isPathInside(root, target)) {
+      throw new ValidationError("working_directory escapes the configured workspace root");
+    }
+    await mkdir(target, { recursive: true });
+    const actual = await realpath(target);
+    if (!isPathInside(root, actual)) {
+      throw new ValidationError("working_directory resolves outside the configured workspace root");
+    }
+    return actual;
+  }
+
+  private recordUpdate(sessionId: string, update: Record<string, unknown>): void {
+    const managed = this.managed.get(sessionId);
+    if (!managed) return;
+    if (
+      update.sessionUpdate === "agent_message_chunk" &&
+      isRecord(update.content) &&
+      update.content.type === "text"
+    ) {
+      managed.responseText = (
+        managed.responseText + safeString(update.content.text, 100_000)
+      ).slice(0, 100_000);
+    }
+    managed.eventSequence += 1;
+    managed.events.push({
+      sequence: managed.eventSequence,
+      occurredAt: new Date().toISOString(),
+      update: { ...update },
+    });
+    if (managed.events.length > 200) managed.events.shift();
+  }
+
+  private async handlePermissionRequest(
+    sessionId: string,
+    params: Record<string, unknown>
+  ): Promise<{ outcome: PermissionOutcome }> {
+    const managed = this.managed.get(sessionId);
+    if (
+      !managed ||
+      typeof params.sessionId !== "string" ||
+      params.sessionId !== managed.acpSessionId
+    ) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+
+    const rawOptions = Array.isArray(params.options) ? params.options : [];
+    const options = rawOptions
+      .filter(
+        (item): item is Record<string, unknown> =>
+          isRecord(item) &&
+          typeof item.optionId === "string" &&
+          typeof item.name === "string" &&
+          (item.kind === "allow_once" || item.kind === "reject_once")
+      )
+      .map((item) => ({
+        optionId: safeString(item.optionId, 128),
+        name: safeString(item.name, 200),
+        kind: safeString(item.kind, 32),
+      }));
+    if (options.length === 0) return { outcome: { outcome: "cancelled" } };
+
+    const rawToolCall = isRecord(params.toolCall) ? params.toolCall : {};
+    const permissionId = randomUUID();
+    const permission = {
+      permissionId,
+      sessionId,
+      toolCall: {
+        toolCallId: safeString(rawToolCall.toolCallId, 128),
+        title: safeString(rawToolCall.title, 500),
+        name: safeString(rawToolCall.name, 128),
+        kind: safeString(rawToolCall.kind, 64),
+        status: safeString(rawToolCall.status, 64),
+        rawInput: rawToolCall.rawInput ?? null,
+        locations: Array.isArray(rawToolCall.locations)
+          ? rawToolCall.locations.slice(0, 20)
+          : [],
+      },
+      options,
+      createdAt: new Date().toISOString(),
+    };
+
+    return await new Promise((resolvePermission) => {
+      const timer = setTimeout(() => {
+        this.pendingPermissions.delete(permissionId);
+        resolvePermission({ outcome: { outcome: "cancelled" } });
+      }, this.options.permissionTimeoutMs ?? 120_000);
+      this.pendingPermissions.set(permissionId, {
+        ...permission,
+        ownerUserId: managed.ownerUserId,
+        resolve: resolvePermission,
+        timer,
+      });
+    });
+  }
+
+  private finishPermission(
+    pending: PendingPermission,
+    outcome: PermissionOutcome
+  ): void {
+    clearTimeout(pending.timer);
+    this.pendingPermissions.delete(pending.permissionId);
+    pending.resolve({ outcome });
+  }
+
+  private cancelPermissionsForSession(sessionId: string): void {
+    for (const pending of this.pendingPermissions.values()) {
+      if (pending.sessionId === sessionId) {
+        this.finishPermission(pending, { outcome: "cancelled" });
+      }
+    }
   }
 }
