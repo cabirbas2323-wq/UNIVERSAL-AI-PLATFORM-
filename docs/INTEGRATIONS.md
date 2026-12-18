@@ -11,7 +11,10 @@ The current Node.js application uses Express for HTTP routing. TypeScript and ts
 
 | Adapter | Current implementation | Not implemented |
 |---|---|---|
-| ACP | Provider command profiles for Gemini, Codex, and Claude; in-memory session lifecycle wrapper | Actual subprocess launch, ACP initialization/streaming, cancellation, crash recovery, OS isolation, provider smoke tests |
+| ACP | Separate stdio child process per session; ACP v1 initialize + session/new + session/prompt; streamed session/update events; prompt cancellation, stop, timeout, unexpected-exit handling, and owner-controlled one-time permission requests | OS/container sandbox, CPU/memory quotas, persistent live-process recovery, provider smoke tests on authenticated local CLIs |
+| Codex | Uses the installed `codex-acp` executable from `@agentclientprotocol/codex-acp` | Automatic install or credential provisioning |
+| Claude | Uses the installed `claude-agent-acp` executable from `@agentclientprotocol/claude-agent-acp` | Automatic install or credential provisioning |
+| Gemini | Uses the installed `gemini --acp` command | Automatic install or credential provisioning |
 | Playwright | Read-only adapter descriptor and capability metadata | Live Playwright Page observation, browser lifecycle management, real Chromium integration tests, browser actions |
 
 The presence of a provider command profile or adapter descriptor must not be interpreted as a working external connection.
