@@ -1,7 +1,6 @@
-/** In-memory reference store for workspaces, rooms, sessions, and messages.
+/** In-memory store for tests and explicitly disposable development mode.
  *
- * Replaces SQLitePlatformStore for ephemeral Node.js runtime while preserving
- * all workspace/room role checks, session transition guards, and opt-in messaging.
+ * SQLitePlatformStore wraps these domain rules with durable persistence.
  */
 
 import { randomUUID } from "node:crypto";
