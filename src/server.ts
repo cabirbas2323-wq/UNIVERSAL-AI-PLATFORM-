@@ -3,7 +3,7 @@ import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
 import { TouchpointDesktopAdapter } from "./adapters/touchpoint-desktop.js";
-import { McpPlatformManager, type McpServerInput } from "./adapters/mcp-stdio.js";
+import { McpPlatformManager, McpToolExecutionError, type McpServerInput } from "./adapters/mcp-stdio.js";
 import {
   AxisDirection,
   CoordinateFrame,
@@ -592,11 +592,12 @@ app.post(
       });
       res.json({ action: finalAction, result, verified: false });
     } catch (error) {
+      const outcomeUnknown = error instanceof McpToolExecutionError;
       policy.finishAction({
         actionId: action.actionId,
         actorUserId: actor,
-        status: ActionStatus.FAILED,
-        errorCode: "mcp_tool_failed",
+        status: outcomeUnknown ? ActionStatus.UNVERIFIED : ActionStatus.FAILED,
+        errorCode: outcomeUnknown ? "mcp_outcome_unknown" : "mcp_tool_failed",
       });
       throw error;
     }
