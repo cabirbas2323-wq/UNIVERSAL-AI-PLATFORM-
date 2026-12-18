@@ -300,8 +300,14 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
         role: element.role,
         bounds,
         frameId,
-        visible: states.has("visible") || states.has("showing"),
-        enabled: states.has("enabled") || states.has("sensitive"),
+        ...(states.has("visible") || states.has("showing")
+          ? { visible: true }
+          : states.has("offscreen")
+            ? { visible: false }
+            : {}),
+        ...(states.has("enabled") || states.has("sensitive")
+          ? { enabled: true }
+          : {}),
         attributes,
         ...(request.includeLabels === true && element.name
           ? { label: element.name.slice(0, MAX_LABEL_LENGTH) }
