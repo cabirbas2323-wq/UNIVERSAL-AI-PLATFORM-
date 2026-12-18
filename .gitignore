@@ -1,6 +1,10 @@
 # Node.js
 node_modules/
 dist/
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
 .env
 .env.local
 

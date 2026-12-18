@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
+import {
+  ActionPolicy,
+  ActionStatus,
+  PermissionEffect,
+  PrincipalType,
+} from "./security.js";
 import { SqlitePlatformStore } from "./store.js";
 
 test("SQLite store restores workspaces, rooms, sessions, and messages", () => {
@@ -15,6 +21,7 @@ test("SQLite store restores workspaces, rooms, sessions, and messages", () => {
     const workspace = first.createWorkspace("Persistent Workspace", "user_owner", {
       workspaceId: "ws_persistent",
     });
+
     first.addWorkspaceMember(
       workspace.workspaceId,
       "user_owner",
@@ -78,6 +85,79 @@ test("SQLite store restores workspaces, rooms, sessions, and messages", () => {
       "Implement the persistent store"
     );
     second.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("SQLite store restores grants, action outcomes, and audit history", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uap-policy-"));
+  const databasePath = join(directory, "platform.sqlite");
+
+  try {
+    const firstStore = new SqlitePlatformStore(databasePath);
+    const workspace = firstStore.createWorkspace("Policy Workspace", "owner");
+    const room = firstStore.createRoom(workspace.workspaceId, "owner", "Policy Room");
+    const session = firstStore.createAgentSession(room.roomId, "owner", "codex", "Agent");
+    firstStore.updateAgentSessionStatus(
+      session.sessionId,
+      "owner",
+      SessionStatus.CONNECTING
+    );
+    firstStore.updateAgentSessionStatus(
+      session.sessionId,
+      "owner",
+      SessionStatus.READY
+    );
+    const firstPolicy = new ActionPolicy(firstStore);
+    firstPolicy.grantActionPermission({
+      roomId: room.roomId,
+      actorUserId: "owner",
+      principalType: PrincipalType.SESSION,
+      principalId: session.sessionId,
+      resourceType: "repository",
+      resourceId: "repo_1",
+      operation: "read",
+      effect: PermissionEffect.ALLOW,
+    });
+    const action = firstPolicy.beginAction({
+      roomId: room.roomId,
+      actorUserId: "owner",
+      principalType: PrincipalType.SESSION,
+      principalId: session.sessionId,
+      resourceType: "repository",
+      resourceId: "repo_1",
+      operation: "read",
+      idempotencyKey: "read-repo-1",
+    });
+    firstPolicy.finishAction({
+      actionId: action.actionId,
+      actorUserId: "owner",
+      status: ActionStatus.SUCCEEDED,
+      evidenceRef: "evidence_1",
+    });
+    firstStore.close();
+
+    const secondStore = new SqlitePlatformStore(databasePath);
+    const secondPolicy = new ActionPolicy(secondStore);
+    assert.equal(
+      secondPolicy.listActionPermissionGrants(room.roomId, "owner").length,
+      1
+    );
+    assert.equal(secondPolicy.listAuditEvents(room.roomId, "owner").length, 3);
+    const retried = secondPolicy.beginAction({
+      roomId: room.roomId,
+      actorUserId: "owner",
+      principalType: PrincipalType.SESSION,
+      principalId: session.sessionId,
+      resourceType: "repository",
+      resourceId: "repo_1",
+      operation: "read",
+      idempotencyKey: "read-repo-1",
+    });
+    assert.equal(retried.actionId, action.actionId);
+    assert.equal(retried.status, ActionStatus.SUCCEEDED);
+    secondStore.close();
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

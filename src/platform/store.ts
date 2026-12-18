@@ -69,6 +69,47 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+export interface StoredPermissionGrant {
+  grantId: string;
+  roomId: string;
+  principalType: string;
+  principalId: string;
+  resourceType: string;
+  resourceId: string;
+  operation: string;
+  effect: string;
+  grantedByUserId: string;
+  createdAt: string;
+  expiresAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface StoredActionRecord {
+  actionId: string;
+  roomId: string;
+  requestedByUserId: string;
+  principalType: string;
+  principalId: string;
+  resourceType: string;
+  resourceId: string;
+  operation: string;
+  idempotencyKey: string;
+  status: string;
+  createdAt: string;
+  updatedAt: string;
+  evidenceRef: string | null;
+  errorCode: string | null;
+}
+
+export interface StoredAuditEvent {
+  eventId: string;
+  roomId: string;
+  actorUserId: string;
+  eventType: string;
+  details: Record<string, unknown>;
+  createdAt: string;
+}
+
 export class SqlitePlatformStore {
   private readonly workspaces = new Map<string, Workspace>();
   private readonly workspaceMembers = new Map<string, Map<string, WorkspaceRole>>();
@@ -135,6 +176,50 @@ export class SqlitePlatformStore {
         created_at TEXT NOT NULL,
         FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
       );
+      CREATE TABLE IF NOT EXISTS permission_grants (
+        grant_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        principal_type TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        effect TEXT NOT NULL,
+        granted_by_user_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        expires_at TEXT,
+        revoked_at TEXT,
+        FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS action_records (
+        action_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        requested_by_user_id TEXT NOT NULL,
+        principal_type TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        resource_type TEXT NOT NULL,
+        resource_id TEXT NOT NULL,
+        operation TEXT NOT NULL,
+        idempotency_key TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        evidence_ref TEXT,
+        error_code TEXT,
+        UNIQUE (room_id, idempotency_key),
+        FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS audit_events (
+        event_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        actor_user_id TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        details_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS audit_events_room_created
+        ON audit_events (room_id, created_at, event_id);
     `);
     this.load();
   }
@@ -229,17 +314,19 @@ export class SqlitePlatformStore {
       ownerUserId: cleanOwner,
       createdAt: nowIso(),
     };
+    this.withTransaction(() => {
+      this.db?.prepare(
+        "INSERT INTO workspaces (workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)"
+      ).run(workspaceId, workspace.name, workspace.ownerUserId, workspace.createdAt);
+      this.db?.prepare(
+        "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)"
+      ).run(workspaceId, cleanOwner, WorkspaceRole.OWNER);
+    });
     this.workspaces.set(workspaceId, workspace);
     this.workspaceMembers.set(
       workspaceId,
       new Map([[cleanOwner, WorkspaceRole.OWNER]])
     );
-    this.db?.prepare(
-      "INSERT INTO workspaces (workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)"
-    ).run(workspaceId, workspace.name, workspace.ownerUserId, workspace.createdAt);
-    this.db?.prepare(
-      "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)"
-    ).run(workspaceId, cleanOwner, WorkspaceRole.OWNER);
     return workspace;
   }
 
@@ -275,10 +362,10 @@ export class SqlitePlatformStore {
     if (cleanMember === ws.ownerUserId) {
       throw new ValidationError("workspace owner role cannot be changed");
     }
-    this.workspaceMembers.get(cleanWs)!.set(cleanMember, role);
     this.db?.prepare(
       "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role"
     ).run(cleanWs, cleanMember, role);
+    this.workspaceMembers.get(cleanWs)!.set(cleanMember, role);
   }
 
   createRoom(
@@ -312,14 +399,16 @@ export class SqlitePlatformStore {
       templateId,
       createdAt: nowIso(),
     };
+    this.withTransaction(() => {
+      this.db?.prepare(
+        "INSERT INTO rooms (room_id, workspace_id, name, owner_user_id, template_id, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      ).run(roomId, room.workspaceId, room.name, room.ownerUserId, room.templateId, room.createdAt);
+      this.db?.prepare(
+        "INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, ?)"
+      ).run(roomId, cleanActor, RoomRole.OWNER);
+    });
     this.rooms.set(roomId, room);
     this.roomMembers.set(roomId, new Map([[cleanActor, RoomRole.OWNER]]));
-    this.db?.prepare(
-      "INSERT INTO rooms (room_id, workspace_id, name, owner_user_id, template_id, created_at) VALUES (?, ?, ?, ?, ?, ?)"
-    ).run(roomId, room.workspaceId, room.name, room.ownerUserId, room.templateId, room.createdAt);
-    this.db?.prepare(
-      "INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, ?)"
-    ).run(roomId, cleanActor, RoomRole.OWNER);
     return room;
   }
 
@@ -344,10 +433,10 @@ export class SqlitePlatformStore {
     if (!wsMembers?.has(cleanMember)) {
       throw new AccessDeniedError("room members must first belong to the workspace");
     }
-    this.roomMembers.get(cleanRoom)!.set(cleanMember, role);
     this.db?.prepare(
       "INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET role = excluded.role"
     ).run(cleanRoom, cleanMember, role);
+    this.roomMembers.get(cleanRoom)!.set(cleanMember, role);
   }
 
   getRoom(roomId: string, requestedBy: string): Room {
@@ -418,10 +507,10 @@ export class SqlitePlatformStore {
       createdAt: now,
       updatedAt: now,
     };
-    this.sessions.set(sessionId, session);
     this.db?.prepare(
       "INSERT INTO agent_sessions (session_id, room_id, owner_user_id, provider, label, status, messaging_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
     ).run(sessionId, cleanRoom, cleanActor, cleanProvider, cleanLabel, session.status, 0, now, now);
+    this.sessions.set(sessionId, session);
     return session;
   }
 
@@ -502,8 +591,8 @@ export class SqlitePlatformStore {
       messagingEnabled,
       updatedAt: nowIso(),
     };
-    this.sessions.set(cleanSession, updated);
     this.persistSession(updated);
+    this.sessions.set(cleanSession, updated);
     return updated;
   }
 
@@ -532,8 +621,8 @@ export class SqlitePlatformStore {
       messagingEnabled: enabled,
       updatedAt: nowIso(),
     };
-    this.sessions.set(cleanSession, updated);
     this.persistSession(updated);
+    this.sessions.set(cleanSession, updated);
     return updated;
   }
 
@@ -578,10 +667,10 @@ export class SqlitePlatformStore {
       body: cleanBody,
       createdAt: nowIso(),
     };
-    this.messages.push(message);
     this.db?.prepare(
       "INSERT INTO agent_messages (message_id, room_id, sender_session_id, recipient_session_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)"
     ).run(message.messageId, message.roomId, message.senderSessionId, message.recipientSessionId, message.body, message.createdAt);
+    this.messages.push(message);
     return message;
   }
 
@@ -600,6 +689,136 @@ export class SqlitePlatformStore {
         (m) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId));
+  }
+
+  listPermissionGrants(): StoredPermissionGrant[] {
+    if (!this.db) return [];
+    return this.db.prepare(`
+      SELECT grant_id AS grantId, room_id AS roomId,
+        principal_type AS principalType, principal_id AS principalId,
+        resource_type AS resourceType, resource_id AS resourceId,
+        operation, effect, granted_by_user_id AS grantedByUserId,
+        created_at AS createdAt, expires_at AS expiresAt, revoked_at AS revokedAt
+      FROM permission_grants ORDER BY created_at, grant_id
+    `).all() as StoredPermissionGrant[];
+  }
+
+  savePermissionGrant(grant: StoredPermissionGrant): void {
+    this.db?.prepare(`
+      INSERT INTO permission_grants (
+        grant_id, room_id, principal_type, principal_id, resource_type,
+        resource_id, operation, effect, granted_by_user_id, created_at,
+        expires_at, revoked_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      grant.grantId,
+      grant.roomId,
+      grant.principalType,
+      grant.principalId,
+      grant.resourceType,
+      grant.resourceId,
+      grant.operation,
+      grant.effect,
+      grant.grantedByUserId,
+      grant.createdAt,
+      grant.expiresAt,
+      grant.revokedAt
+    );
+  }
+
+  updatePermissionGrantRevocation(grantId: string, revokedAt: string): void {
+    this.db?.prepare(
+      "UPDATE permission_grants SET revoked_at = ? WHERE grant_id = ?"
+    ).run(revokedAt, grantId);
+  }
+
+  listActionRecords(): StoredActionRecord[] {
+    if (!this.db) return [];
+    return this.db.prepare(`
+      SELECT action_id AS actionId, room_id AS roomId,
+        requested_by_user_id AS requestedByUserId,
+        principal_type AS principalType, principal_id AS principalId,
+        resource_type AS resourceType, resource_id AS resourceId,
+        operation, idempotency_key AS idempotencyKey, status,
+        created_at AS createdAt, updated_at AS updatedAt,
+        evidence_ref AS evidenceRef, error_code AS errorCode
+      FROM action_records ORDER BY created_at, action_id
+    `).all() as StoredActionRecord[];
+  }
+
+  saveActionRecord(action: StoredActionRecord): void {
+    this.db?.prepare(`
+      INSERT INTO action_records (
+        action_id, room_id, requested_by_user_id, principal_type,
+        principal_id, resource_type, resource_id, operation,
+        idempotency_key, status, created_at, updated_at, evidence_ref, error_code
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      action.actionId,
+      action.roomId,
+      action.requestedByUserId,
+      action.principalType,
+      action.principalId,
+      action.resourceType,
+      action.resourceId,
+      action.operation,
+      action.idempotencyKey,
+      action.status,
+      action.createdAt,
+      action.updatedAt,
+      action.evidenceRef,
+      action.errorCode
+    );
+  }
+
+  updateActionRecord(action: StoredActionRecord): void {
+    this.db?.prepare(`
+      UPDATE action_records
+      SET status = ?, updated_at = ?, evidence_ref = ?, error_code = ?
+      WHERE action_id = ?
+    `).run(action.status, action.updatedAt, action.evidenceRef, action.errorCode, action.actionId);
+  }
+
+  listAuditEvents(): StoredAuditEvent[] {
+    if (!this.db) return [];
+    return (this.db.prepare(`
+      SELECT event_id AS eventId, room_id AS roomId,
+        actor_user_id AS actorUserId, event_type AS eventType,
+        details_json AS detailsJson, created_at AS createdAt
+      FROM audit_events ORDER BY created_at, event_id
+    `).all() as Array<Omit<StoredAuditEvent, "details"> & { detailsJson: string }>)
+      .map(({ detailsJson, ...event }) => ({
+        ...event,
+        details: JSON.parse(detailsJson) as Record<string, unknown>,
+      }));
+  }
+
+  saveAuditEvent(event: StoredAuditEvent): void {
+    this.db?.prepare(`
+      INSERT INTO audit_events (
+        event_id, room_id, actor_user_id, event_type, details_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+    `).run(
+      event.eventId,
+      event.roomId,
+      event.actorUserId,
+      event.eventType,
+      JSON.stringify(event.details),
+      event.createdAt
+    );
+  }
+
+  withTransaction<T>(operation: () => T): T {
+    if (!this.db) return operation();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = operation();
+      this.db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   private persistSession(session: AgentSession): void {
