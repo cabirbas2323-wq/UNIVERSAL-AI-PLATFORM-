@@ -60,7 +60,7 @@ test("ACP rejects invalid provider identifiers before creating a session", async
     );
     assert.deepEqual(store.listRoomSessions(room.roomId, "alice"), []);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -119,7 +119,7 @@ test("ACP starts independent child processes, performs a prompt, streams events,
     for (const sessionId of manager.managedSessionIds("alice")) {
       await manager.stopSession(sessionId, "alice");
     }
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -202,7 +202,7 @@ test("ACP permission requests are owner-controlled and fail closed by default", 
     for (const sessionId of manager.managedSessionIds("alice")) {
       await manager.stopSession(sessionId, "alice");
     }
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -230,7 +230,7 @@ test("ACP sessions become failed when the provider process exits unexpectedly", 
     for (const sessionId of manager.managedSessionIds("alice")) {
       await manager.stopSession(sessionId, "alice");
     }
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -257,7 +257,7 @@ test("ACP rejects oversized newline-free stdout and marks the session failed", a
     for (const sessionId of manager.managedSessionIds("alice")) {
       await manager.stopSession(sessionId, "alice");
     }
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -279,6 +279,6 @@ test("ACP sessions cannot select a working directory outside the configured root
     assert.equal(sessions[0].status, SessionStatus.FAILED);
     assert.deepEqual(manager.managedSessionIds("alice"), []);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
