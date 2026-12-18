@@ -348,13 +348,16 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       throw new PlatformError("Touchpoint returned invalid window metadata.", 502);
     }
     const elementsRaw = value.elements;
-    const elements = elementsRaw === undefined
-      ? undefined
-      : Array.isArray(elementsRaw)
-        ? elementsRaw.map(parseElement).filter((item): item is TouchpointElement => item !== null)
-        : undefined;
-    if (elementsRaw !== undefined && (!Array.isArray(elementsRaw) || elements?.length !== elementsRaw.length)) {
-      throw new PlatformError("Touchpoint returned invalid element metadata.", 502);
+    let elements: TouchpointElement[] | undefined;
+    if (elementsRaw !== undefined) {
+      if (!Array.isArray(elementsRaw)) {
+        throw new PlatformError("Touchpoint returned invalid element metadata.", 502);
+      }
+      const parsedElements = elementsRaw.map(parseElement);
+      if (parsedElements.some((item) => item === null)) {
+        throw new PlatformError("Touchpoint returned invalid element metadata.", 502);
+      }
+      elements = parsedElements as TouchpointElement[];
     }
     return {
       windows,
