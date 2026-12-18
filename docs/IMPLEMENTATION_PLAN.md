@@ -1,6 +1,6 @@
 # Universal AI Platform — Initial Implementation Plan
 
-**Plan status:** active; P0 foundation and SQLite persistence implemented on the target branch  
+**Plan status:** active; P0 foundation, SQLite persistence, first room template, and ACP subprocess foundation implemented on the target branch  
 **Baseline reviewed:** 2026-12-18  
 **Target branch:** `plan/initial-implementation-roadmap`
 
@@ -14,7 +14,7 @@ Verified implementation limits:
 
 - Platform data is held in `InMemoryPlatformStore`; it is lost when the server process restarts.
 - The HTTP server derives identity from `x-actor-user-id`, request body, or query parameters and falls back to a default user. This is not authentication and must not be treated as a production identity boundary.
-- The ACP manager currently simulates provider responses; it does not launch Codex, Claude, or Gemini processes.
+- At baseline review, the ACP manager simulated provider responses. The target branch now launches a separate ACP v1 stdio child process per session using the installed Gemini CLI, Codex ACP bridge, or Claude ACP bridge. CI exercises the protocol with a fake ACP subprocess; provider-account smoke tests on the user's host are not yet completed.
 - The Playwright adapter currently exposes a descriptor but its live observation method throws because the browser driver has not been migrated into this runtime.
 - There are no test files or CI workflow in the inspected current root tree. The current latest commit had no reported combined commit statuses.
 - The existing permission and audit modules are useful foundations, but they do not replace authentication, durable storage, process isolation, or a production action runner.
@@ -58,14 +58,16 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 
 ### Phase 2 — Real provider sessions (P1)
 
-- [ ] Replace simulated ACP responses with supervised subprocesses using the ACP protocol.
-- [ ] Implement process start, readiness handshake, streaming updates, prompt, cancellation, stop, timeout, and unexpected-exit handling.
-- [ ] Store provider configuration separately from secrets; resolve executable paths safely without a shell.
-- [ ] Add per-owner process isolation, working-directory allowlists, resource limits, and explicit permission-request handling.
-- [ ] Add fake-agent protocol tests, then opt-in smoke tests for locally installed Codex, Claude, and Gemini CLIs.
-- [ ] Keep each session independent; expose only explicitly shared task outputs or artifacts to other agents.
+- [x] Replace simulated ACP responses with supervised stdio subprocesses using ACP v1 JSON-RPC.
+- [x] Implement process start, readiness handshake, streaming updates, prompt, cancellation, stop, timeout, and unexpected-exit handling.
+- [x] Resolve fixed provider command profiles without passing user-controlled input through a shell; filter process environment to common runtime variables and credentials for the selected provider.
+- [x] Restrict each process working directory to the configured workspace root and require owner-controlled one-time permission decisions for ACP permission requests.
+- [x] Add fake-agent protocol tests for independent processes, prompt streaming, permission approval/rejection, path traversal rejection, and unexpected process exit.
+- [ ] Run opt-in smoke tests for locally installed and authenticated Codex, Claude, and Gemini CLIs on the user's target OS.
+- [ ] Add OS/container sandboxing, CPU/memory quotas, and provider-specific process resource limits; a workspace directory check is not an OS sandbox.
+- [x] Keep each session independent; expose only explicitly shared task outputs or artifacts to other agents.
 
-**Exit criteria:** two or more sessions can run independently, stream status, cancel, stop, recover from failure, and cannot read another owner's private session.
+**Partial status:** two independent processes, ACP v1 initialization/session setup, prompt streaming, explicit permission approval, path boundary checks, and unexpected-exit recovery are implemented and tested with a fake agent. Real provider CLI smoke tests, OS isolation/resource limits, and validation on Windows/macOS/Linux remain open.
 
 ### Phase 3 — Environment observation and safe actions (P1)
 
@@ -132,6 +134,6 @@ The current repository license is MIT. Before copying code or adding a dependenc
 
 ## 6. Current release gate
 
-Do not call this project production-ready. The target branch now has baseline CI/tests and SQLite persistence, but production authentication, comprehensive authorization review, a stable production database choice, secret management, real provider processes, live browser observation, process isolation, a verified action runner, and end-to-end tests remain necessary before exposing it to untrusted users or networks.
+Do not call this project production-ready. The target branch now has baseline CI/tests, SQLite persistence, a first room template, and a fake-agent-tested ACP subprocess runtime. Production authentication, comprehensive authorization review, a stable production database choice, secret management, real provider CLI smoke tests, live browser observation, OS process isolation/resource limits, a verified action runner, and end-to-end tests remain necessary before exposing it to untrusted users or networks.
 
 The current SQLite adapter uses Node's built-in node:sqlite module. Official Node documentation describes it as experimental on Node.js 22 and a release candidate in the Node.js 24 line. That is acceptable for validating the persistence architecture in this development branch, but it is a deployment risk that must be resolved before a production release.
