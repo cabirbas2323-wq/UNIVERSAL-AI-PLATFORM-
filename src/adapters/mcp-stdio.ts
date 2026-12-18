@@ -656,6 +656,9 @@ export class McpPlatformManager {
     if (!tools.some((tool) => tool.name === toolName)) {
       throw new NotFoundError("MCP tool was not found on this server.");
     }
+    if (jsonSize(args) > MAX_TOOL_ARGUMENT_BYTES) {
+      throw new ValidationError("MCP tool arguments exceed the 64KB limit.");
+    }
     try {
       return await managed.client.callTool(toolName, args);
     } catch (error) {
