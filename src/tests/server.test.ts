@@ -82,6 +82,52 @@ test("production startup and network-exposed demo auth are blocked", () => {
   );
 });
 
+test("software development room template creates three rooms without granting tools", async () => {
+  const catalogResponse = await fetch(`${baseUrl}/api/room-templates`);
+  assert.equal(catalogResponse.status, 200);
+  const catalog = (await catalogResponse.json()) as {
+    templates: Array<{ templateId: string; rooms: unknown[] }>;
+  };
+  assert.ok(catalog.templates.some((item) => item.templateId === "software-development"));
+
+  const response = await fetch(
+    `${baseUrl}/api/workspaces/ws_default/room-templates/software-development/instantiate`,
+    {
+      method: "POST",
+      headers: { "x-actor-user-id": "user_owner" },
+    }
+  );
+  assert.equal(response.status, 201);
+  const result = (await response.json()) as {
+    templateId: string;
+    rooms: Array<{ name: string; templateId: string | null }>;
+    resourcesBound: boolean;
+    agentSessionsCreated: boolean;
+    permissionsGranted: boolean;
+  };
+  assert.equal(result.templateId, "software-development@1");
+  assert.deepEqual(result.rooms.map((room) => room.name), [
+    "Development",
+    "Test and Review",
+    "Bug Fix",
+  ]);
+  assert.ok(result.rooms.every((room) => room.templateId === "software-development@1"));
+  assert.equal(result.resourcesBound, false);
+  assert.equal(result.agentSessionsCreated, false);
+  assert.equal(result.permissionsGranted, false);
+});
+
+test("room template instantiation requires workspace membership", async () => {
+  const response = await fetch(
+    `${baseUrl}/api/workspaces/ws_default/room-templates/software-development/instantiate`,
+    {
+      method: "POST",
+      headers: { "x-actor-user-id": "uninvited_user" },
+    }
+  );
+  assert.equal(response.status, 403);
+});
+
 test("malformed JSON returns 400 instead of an internal server error", async () => {
   const response = await fetch(`${baseUrl}/api/workspaces`, {
     method: "POST",
