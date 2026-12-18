@@ -9,15 +9,18 @@ Long-term coordination of many agents is a scale target, not a current performan
 - [x] Add CI for Node.js 22 and 24, including type-check, tests, and build.
 - [x] Bound JSON request bodies and return explicit 400 / 413 errors for malformed or oversized payloads.
 - [x] Make insecure demo identity opt-in, loopback-only, and unavailable in production.
-- [ ] Confirm the CI workflow passes on the active branch.
+- [x] Validate adapter health timestamps and payload types.
+- [x] Add a successful CI run on both supported Node.js lines.
 
 ## Milestone 1 — durable core and real identity
 
-- [ ] Replace in-memory workspace, room, session, message, permission, action, and audit storage with migration-backed SQLite.
+- [x] Add migration-backed SQLite storage for workspaces, memberships, rooms, sessions, and messages.
+- [x] Persist permission grants, action records, and audit events.
+- [x] Add restart/recovery tests and mark sessions from old processes failed.
+- [ ] Replace snapshot persistence bridge with focused repositories before high-write production use.
 - [ ] Define real authenticated user identity; do not trust caller-controlled headers/body/query in non-test deployments.
-- [ ] Enforce workspace and room membership on every read and write route.
-- [ ] Add restart/recovery, migration, and cross-tenant tests.
-- [ ] Add a secret-provider interface; keep provider credentials out of room metadata and logs.
+- [ ] Add production secret-provider interfaces and secure provider credential storage.
+- [ ] Add migration upgrade, backup/restore, and cross-tenant HTTP tests.
 
 ## Milestone 2 — real provider sessions
 
