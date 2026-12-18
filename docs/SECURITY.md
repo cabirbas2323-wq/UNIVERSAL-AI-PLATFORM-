@@ -11,14 +11,17 @@ This document separates implemented guardrails from requirements that are not ye
 
 ## Current runtime guardrails
 
-- Workspace and room membership checks exist in the in-memory domain store.
+- Workspace and room membership checks exist in the domain store.
 - Agent session history is private to its owner.
 - Inter-agent messages require both sessions to opt in and to share a room.
 - Action grants are room-scoped and deny by default; successful action outcomes require evidence in the domain model.
+- SQLite uses a versioned schema, foreign keys, role/status checks, a busy timeout, and transaction-wrapped persistence.
+- Workspace, room, session, message, permission, action, and audit state is stored in the SQLite database by default in normal development mode.
+- Sessions that were connecting, ready, or busy when the process stopped are marked failed on restart; messaging consent is disabled.
 - JSON request bodies are limited to 256 KiB. Malformed JSON returns 400; oversized JSON returns 413.
 - Adapter health mutation requires the same identity gate as other state-changing platform routes.
 - Insecure demo identity is disabled unless UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set. It may only bind to loopback.
-- Production startup is blocked because the repository does not yet implement real authentication or durable storage.
+- Production startup is blocked because real authentication and secure identity/session validation are not implemented.
 
 ## Development identity warning
 
@@ -26,10 +29,17 @@ When the explicit development flag is enabled, the server accepts caller-supplie
 
 The default bind address is 127.0.0.1. If the development flag is enabled with a non-loopback HOST, startup fails. The HTTP API returns 401 for identity-dependent routes when the flag is not enabled.
 
+## SQLite implementation caution
+
+The first SQLite adapter performs transaction-backed snapshot upserts to preserve the current domain validation logic. It is a migration bridge, not optimized for high-volume writes or multi-process access patterns. Replace it with focused repository operations before scale testing.
+
+It uses Node's built-in node:sqlite API. Node documents this API as experimental in Node.js 22 and a release candidate in the current Node.js 24 line. This stability status is another reason the current deployment is development-only.
+
+The database contains project messages and audit detail. Protect the local data directory with operating-system account permissions and include it in an encrypted backup policy before using real user data. No application-level encryption at rest or secret manager exists yet.
+
 ## Not implemented
 
 - Production authentication, identity federation, and secure session/token validation.
-- Durable database storage, migrations, backup, or recovery.
 - OS/container sandboxing for provider processes and filesystem/network isolation.
 - A secret manager or secure provider credential store.
 - Production rate limiting, quotas, audit retention, and abuse monitoring.
