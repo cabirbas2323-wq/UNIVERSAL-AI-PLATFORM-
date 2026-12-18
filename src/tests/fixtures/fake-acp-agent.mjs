@@ -1,0 +1,114 @@
+#!/usr/bin/env node
+import { createInterface } from "node:readline";
+
+const pendingPermissions = new Map();
+let sessionId = "";
+
+function send(message) {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+}
+
+async function handle(message) {
+  if (message.id !== undefined && message.method === "initialize") {
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: false },
+        agentInfo: { name: "fake-test-agent", version: "1.0.0" },
+      },
+    });
+    return;
+  }
+
+  if (message.id !== undefined && message.method === "session/new") {
+    sessionId = `fake-session-${process.pid}`;
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { sessionId },
+    });
+    return;
+  }
+
+  if (message.id !== undefined && message.method === "session/prompt") {
+    const prompt = Array.isArray(message.params?.prompt)
+      ? message.params.prompt.map((block) => block.text ?? "").join("")
+      : "";
+
+    let reply = `fake reply: ${prompt}`;
+    if (prompt.includes("ask-permission")) {
+      const permissionId = `permission-${Date.now()}`;
+      const decision = await new Promise((resolve) => {
+        pendingPermissions.set(permissionId, resolve);
+        send({
+          jsonrpc: "2.0",
+          id: permissionId,
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            toolCall: {
+              toolCallId: "tool-1",
+              title: "Run the requested test",
+              name: "terminal",
+              kind: "execute",
+              status: "pending",
+              rawInput: { command: "npm test" },
+            },
+            options: [
+              { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+              { optionId: "reject-once", name: "Reject once", kind: "reject_once" },
+              { optionId: "allow-always", name: "Always allow", kind: "allow_always" },
+            ],
+          },
+        });
+      });
+      reply =
+        decision?.outcome?.outcome === "selected" &&
+        decision.outcome.optionId === "allow-once"
+          ? "permission granted"
+          : "permission rejected";
+    }
+
+    send({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          messageId: `message-${Date.now()}`,
+          content: { type: "text", text: reply },
+        },
+      },
+    });
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      result: { stopReason: "end_turn" },
+    });
+    return;
+  }
+
+  if (message.id !== undefined && pendingPermissions.has(String(message.id))) {
+    const resolveDecision = pendingPermissions.get(String(message.id));
+    pendingPermissions.delete(String(message.id));
+    resolveDecision(message.result);
+    return;
+  }
+
+  if (message.method === "session/cancel") {
+    return;
+  }
+}
+
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+input.on("line", (line) => {
+  try {
+    const message = JSON.parse(line);
+    void handle(message);
+  } catch {
+    process.exitCode = 1;
+  }
+});
