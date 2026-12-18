@@ -75,13 +75,15 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 - [ ] Migrate the existing Environment contracts and coordinate-frame implementation into the TypeScript runtime with tests.
 - [x] Implement a read-only local Chromium CDP observer for accessibility roles/states and viewport geometry, using only fixed read commands and a loopback endpoint.
 - [ ] Add live Chromium smoke tests on the target Windows host and extend integration coverage beyond the fake CDP transport.
+- [x] Add an opt-in Touchpoint sidecar for read-only native desktop windows, accessibility roles/states, and window-relative geometry; no actions, screenshots, descriptions, or field values are exposed.
+- [ ] Run live Touchpoint UI Automation smoke tests on Windows; fake sidecar tests and Python syntax checks do not prove live desktop integration.
 - [x] Keep page text, form values, cookies, storage, screenshots, and URL paths and query strings discarded after origin extraction; labels and page titles require explicit opt-in.
 - [ ] Add adapter health checks and capability discovery without treating discovery as authorization.
 - [ ] Implement an action runner that re-checks scoped policy at execution time, enforces deadlines/cancellation/idempotency, and records audit events.
 - [ ] Verify actions with a fresh observation or authoritative result evidence; return succeeded, failed, unverified, or denied.
 - [ ] Add a coordinate conversion test matrix covering origins, axis directions, scale factors, unknown offsets, and invalid game-world conversions.
 
-**Partial status:** fake CDP transport tests cover semantic accessibility data, privacy defaults, explicit label/title opt-ins, viewport geometry, and loopback target checks. A real Chrome smoke test is still required. Browser actions and the verified action runner are not implemented.
+**Partial status:** fake CDP transport tests cover semantic accessibility data, privacy defaults, explicit label/title opt-ins, viewport geometry, and loopback target checks. Fake Touchpoint sidecar tests cover native window discovery, label opt-in, privacy exclusions, and window-relative geometry. Both real-host smoke tests are still required. Browser/desktop actions and the verified action runner are not implemented.
 
 **Exit criteria:** real Chromium integration tests pass; unauthorized actions never execute; success cannot be recorded without verification evidence.
 
