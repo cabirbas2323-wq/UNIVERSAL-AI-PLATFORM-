@@ -11,7 +11,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, realpath } from "node:fs/promises";
-import { createInterface } from "node:readline";
+import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   AccessDeniedError,
@@ -126,7 +126,7 @@ export interface SessionEvent {
 interface ManagedSession {
   readonly ownerUserId: string;
   readonly provider: ProviderCommand;
-  readonly client: AcpStdioClient;
+  client: AcpStdioClient;
   readonly workingDirectory: string;
   readonly processId: number | null;
   acpSessionId: string;
@@ -232,7 +232,7 @@ function spawnProvider(
 
 class AcpStdioClient {
   private readonly pending = new Map<RpcId, JsonRpcPendingRequest>();
-  private readonly lines;
+  private readonly lines: ReadlineInterface;
   private readonly exitPromise: Promise<void>;
   private nextRequestId = 1;
   private closed = false;
@@ -570,7 +570,7 @@ export class ACPPlatformSessionManager {
           this.handlePermissionRequest(session.sessionId, request),
         onExit: () => this.handleProcessExit(session.sessionId, params.actorUserId),
       });
-      Object.assign(managed, { client });
+      managed.client = client;
       this.managed.set(session.sessionId, managed);
 
       managed.acpSessionId = await client.initializeAndCreateSession(
