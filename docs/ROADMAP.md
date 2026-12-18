@@ -24,11 +24,15 @@ Long-term coordination of many agents is a scale target, not a current performan
 
 ## Milestone 2 — real provider sessions
 
-- [ ] Replace simulated ACP responses with supervised subprocesses and protocol-level ACP communication.
-- [ ] Implement start, readiness, streaming updates, prompts, cancellation, stop, timeout, and unexpected-exit handling.
-- [ ] Add process/resource limits, working-directory policy, and explicit permission-request handling.
-- [ ] Test against fake ACP processes, then run opt-in smoke tests with user-installed Codex, Claude, and Gemini CLIs.
-- [ ] Preserve session independence and private context by default.
+- [x] Replace simulated ACP responses with supervised stdio subprocesses using ACP v1 JSON-RPC.
+- [x] Implement start, initialize/session setup, streaming updates, prompts, cancellation, stop, timeouts, and unexpected-exit recovery.
+- [x] Enforce a configured working-directory root, provider-specific environment allowlists, and owner-controlled one-time permission requests.
+- [x] Test against a fake ACP subprocess in CI, including independent processes, streamed responses, permissions, path traversal rejection, and crash recovery.
+- [ ] Run opt-in smoke tests with user-installed Codex, Claude, and Gemini CLIs on the target operating systems.
+- [ ] Add OS/container process isolation, CPU/memory quotas, and platform-specific sandbox enforcement.
+- [x] Preserve session independence and private context by default.
+
+**Milestone 2 status:** ACP v1 subprocess transport is implemented and CI-tested with a fake agent. Real provider CLI smoke tests and OS-level isolation/resource limits remain open; therefore this milestone is partially complete, not production-ready.
 
 ## Milestone 3 — environment observation and safe actions
 
