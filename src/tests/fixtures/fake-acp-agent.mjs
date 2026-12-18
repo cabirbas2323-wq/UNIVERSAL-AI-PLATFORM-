@@ -37,6 +37,10 @@ async function handle(message) {
       ? message.params.prompt.map((block) => block.text ?? "").join("")
       : "";
 
+    if (prompt === "crash-now") {
+      process.exit(42);
+    }
+
     let reply = `fake reply: ${prompt}`;
     if (prompt.includes("ask-permission")) {
       const permissionId = `permission-${Date.now()}`;
