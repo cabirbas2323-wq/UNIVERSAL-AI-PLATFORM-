@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { AccessDeniedError, ValidationError } from "../platform/models.js";
+import { AccessDeniedError, RoomRole, ValidationError, WorkspaceRole } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
 import { McpPlatformManager } from "../adapters/mcp-stdio.js";
 
@@ -19,14 +19,6 @@ function createManager() {
     workspaceRoot: join(directory, "workspaces"),
   });
   return { directory, store, workspace, room, manager };
-}
-
-async function waitUntil(predicate: () => boolean, timeoutMs = 3_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!predicate()) {
-    if (Date.now() > deadline) throw new Error("Timed out waiting for the expected MCP state.");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
 }
 
 test("MCP starts a local stdio server, negotiates, lists tools, calls tools and stops", async () => {
@@ -55,7 +47,6 @@ test("MCP starts a local stdio server, negotiates, lists tools, calls tools and 
     assert.equal(failed.isError, true);
 
     await manager.callTool(room.roomId, serverId, "add-tool", {}, "alice");
-    await waitUntil(async () => false).catch(() => undefined);
     const updatedTools = await manager.listTools(room.roomId, serverId, "alice");
     assert.ok(updatedTools.some((tool) => tool.name === "new-tool"));
 
@@ -70,8 +61,8 @@ test("MCP starts a local stdio server, negotiates, lists tools, calls tools and 
 test("MCP registration is owner-only", async () => {
   const { directory, store, workspace, room, manager } = createManager();
   try {
-    store.addWorkspaceMember(workspace.workspaceId, "alice", "bob", "editor" as never);
-    store.addRoomMember(room.roomId, "alice", "bob", "editor" as never);
+    store.addWorkspaceMember(workspace.workspaceId, "alice", "bob", WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
     await assert.rejects(
       manager.registerServer(room.roomId, "bob", {
         name: "Not allowed",
