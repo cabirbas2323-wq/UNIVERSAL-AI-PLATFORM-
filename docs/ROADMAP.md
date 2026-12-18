@@ -37,11 +37,13 @@ Long-term coordination of many agents is a scale target, not a current performan
 
 ## Milestone 3 — environment observation and safe actions
 
-**Milestone 3 status:** a local Chromium structural observer is implemented and fake-transport tested. It is read-only and does not read page text, form values, cookies/storage, or screenshots. Live Chrome smoke tests, native desktop accessibility, incremental browser events, safe actions, and action verification remain open.
+**Milestone 3 status:** read-only Chromium and optional native desktop structural observers are implemented and fake-transport tested. Native desktop observation uses the MIT Touchpoint sidecar, is disabled by default, and is not yet smoke-tested on a real Windows desktop. Live browser/desktop smoke tests, incremental browser events, safe actions, and action verification remain open.
 
 - [x] Implement a read-only local Chromium CDP observer for accessibility roles/states and viewport geometry; CI tests the protocol with a fake target/WebSocket.
 - [x] Exclude form values, page text, cookies/storage, screenshots, and URL paths and query strings are discarded after origin extraction; labels and page titles require explicit opt-in.
 - [ ] Run a live Chrome smoke test on the target Windows host; the fake-CDP test is not proof of a real browser connection.
+- [x] Add an opt-in, read-only Touchpoint sidecar for native desktop window discovery and accessibility roles/states/geometry; values, screenshots, and actions are excluded.
+- [ ] Run a live Touchpoint UI Automation smoke test on the target Windows host; CI syntax-checks the helper but does not prove UIA works on a real desktop.
 - [ ] Add environment adapter health checks and capability discovery without conflating discovery with permission.
 - [ ] Implement a permission-checked action runner with deadlines, cancellation, idempotency, and audit records.
 - [ ] Verify actions with fresh environment evidence; never equate command submission with success.
@@ -60,7 +62,8 @@ Long-term coordination of many agents is a scale target, not a current performan
 
 - [ ] Build a Context Engine that supplies only relevant observations and evidence to the requesting session.
 - [ ] Add evidence-backed state hypotheses; do not expose confidence percentages until calibrated on labelled scenarios.
-- [ ] Add desktop accessibility adapters (Windows UI Automation first).
+- [x] Add an optional Touchpoint-based desktop accessibility sidecar (Windows UI Automation, macOS Accessibility, Linux AT-SPI2); it is read-only and disabled by default.
+- [ ] Run native UIA smoke tests on Windows and decide whether a direct native adapter is still needed.
 - [ ] Add game adapters through supported APIs, plugins, or protocol-level state access.
 - [ ] Use visual perception only as a fallback when structured/event signals are insufficient.
 
