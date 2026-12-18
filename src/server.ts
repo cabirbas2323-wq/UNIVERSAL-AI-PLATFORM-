@@ -1,6 +1,6 @@
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
-import { PlaywrightBrowserAdapter } from "./adapters/playwright.js";
+import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
 import {
   AxisDirection,
   CoordinateFrame,
@@ -42,8 +42,8 @@ export const policy =
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
 
-const playwrightAdapter = new PlaywrightBrowserAdapter();
-registry.register(playwrightAdapter);
+const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
+registry.register(chromiumBrowserAdapter);
 
 // Seed default workspace and room for immediate inspection
 const DEFAULT_USER = "user_owner";
@@ -139,7 +139,7 @@ const OVERVIEW_HTML = `<!doctype html>
         <li>CoordinateFrame screen conversion</li>
         <li>AdapterRegistry capability discovery</li>
         <li>ACP provider profiles (gemini, codex, claude)</li>
-        <li>Playwright read-only contract (stubbed)</li>
+        <li>Chromium accessibility observer (read-only; labels opt-in)</li>
       </ul>
     </div>
   </div>
@@ -219,7 +219,9 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/acp/sessions/:sessionId/events",
       "GET /api/acp/sessions/:sessionId/permissions",
       "POST /api/acp/sessions/:sessionId/permissions/:permissionId",
-      "POST /api/playwright/observe",
+      "GET /api/browser/targets",
+      "POST /api/browser/observe",
+      "POST /api/playwright/observe (legacy alias)",
     ],
   });
 });
@@ -599,16 +601,39 @@ app.post(
   }
 );
 
-// --- Playwright Live Browser Stub ---
+// --- Read-only Chromium Browser Observation ---
 
-app.post("/api/playwright/observe", (_req: Request, res: Response) => {
-  res.status(501).json({
-    error: "Not yet migrated",
-    detail:
-      "Live Chromium Playwright observation is unavailable in this Node.js web container.",
-    descriptor: playwrightAdapter.descriptor,
-  });
+app.get("/api/browser/targets", async (req: Request, res: Response) => {
+  actorFrom(req);
+  const targets = await chromiumBrowserAdapter.listTargets();
+  res.json({ targets });
 });
+
+async function observeChromiumBrowser(req: Request, res: Response): Promise<void> {
+  const actor = actorFrom(req);
+  const body = req.body ?? {};
+  for (const key of ["includeVisualEvidence", "includeLabels", "includePageTitle"]) {
+    if (body[key] !== undefined && typeof body[key] !== "boolean") {
+      throw new ValidationError(key + " must be a boolean");
+    }
+  }
+  if (body.environmentId !== undefined && typeof body.environmentId !== "string") {
+    throw new ValidationError("environmentId must be a string");
+  }
+
+  const observation = await chromiumBrowserAdapter.observe({
+    environmentId: typeof body.environmentId === "string" ? body.environmentId.trim() : "",
+    requestedBy: actor,
+    includeVisualEvidence: body.includeVisualEvidence === true,
+    includeLabels: body.includeLabels === true,
+    includePageTitle: body.includePageTitle === true,
+  });
+  res.json({ observation });
+}
+
+app.post("/api/browser/observe", observeChromiumBrowser);
+// Keep the previous endpoint as a compatibility alias for early clients.
+app.post("/api/playwright/observe", observeChromiumBrowser);
 
 // Error handler
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
