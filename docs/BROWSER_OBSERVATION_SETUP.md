@@ -93,7 +93,7 @@ The adapter currently collects only:
 
 By default it does not collect:
 - Accessible names/labels or the page title.
-- Text field values, form contents, page body text, cookies, local/session storage, or full URL paths and query strings.
+- Text field values, form contents, page body text, cookies, local/session storage, or URL paths and query strings (only the page origin is retained).
 - Screenshots or pixels.
 
 The adapter sends a fixed allowlist of CDP read commands. It does not expose a generic CDP command endpoint, evaluate arbitrary page scripts, click, type, or submit forms. Physical screen offsets remain unknown; viewport geometry must not be treated as physical screen coordinates.
