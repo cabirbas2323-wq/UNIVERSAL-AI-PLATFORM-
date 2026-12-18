@@ -1,0 +1,152 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { TouchpointDesktopAdapter } from "../adapters/touchpoint-desktop.js";
+
+const windowFixture = {
+  id: "uia:4242:1",
+  title: "Private Settings Window",
+  app: "Settings",
+  pid: 4242,
+  position: [100, 200],
+  size: [900, 600],
+  is_active: true,
+  is_visible: true,
+};
+
+const elementFixture = {
+  id: "uia:4242:1:0.2",
+  role: "button",
+  name: "Save private configuration",
+  bounds: [120, 240, 100, 32],
+  states: ["visible", "enabled", "focusable"],
+  value: "must never be forwarded",
+  description: "private description",
+  raw: { secret: "must never be forwarded" },
+  actions: ["click"],
+};
+
+function adapterWith(response: unknown) {
+  const calls: Array<Record<string, unknown>> = [];
+  const adapter = new TouchpointDesktopAdapter({
+    runner: async (request) => {
+      calls.push(request);
+      return response;
+    },
+  });
+  return { adapter, calls };
+}
+
+test("lists only visible desktop windows without leaking window labels", async () => {
+  const { adapter } = adapterWith({
+    ok: true,
+    windows: [
+      windowFixture,
+      { ...windowFixture, id: "uia:hidden", is_visible: false },
+    ],
+  });
+  assert.deepEqual(await adapter.listTargets(), [
+    { environmentId: "uia:4242:1" },
+  ]);
+});
+
+test("observes native accessibility roles and window-relative geometry without sensitive values", async () => {
+  const { adapter, calls } = adapterWith({
+    ok: true,
+    windows: [windowFixture],
+    elements: [elementFixture],
+  });
+  const observation = await adapter.observe({
+    environmentId: windowFixture.id,
+    requestedBy: "owner",
+  });
+
+  assert.equal(calls[0].operation, "observe");
+  assert.equal(calls[0].includeLabels, false);
+  assert.equal(observation.adapterId, "touchpoint-native-desktop");
+  assert.equal(observation.elements.length, 1);
+  assert.equal(observation.elements[0].role, "button");
+  assert.equal(observation.elements[0].label, undefined);
+  assert.deepEqual(observation.elements[0].bounds, {
+    x: 20, y: 40, width: 100, height: 32,
+  });
+  assert.equal(observation.elements[0].frameId, "window:" + windowFixture.id);
+  assert.deepEqual(observation.elements[0].attributes, {
+    visible: "true", enabled: "true", focusable: "true",
+  });
+  assert.equal(observation.frames[0].space, "window");
+  assert.equal(observation.frames[0].screenOffsetX, 100);
+  assert.equal(observation.frames[0].screenOffsetY, 200);
+  assert.equal(observation.metadata.valuesCollected, false);
+  assert.equal(observation.metadata.descriptionsCollected, false);
+  assert.equal(observation.metadata.screenshotsCollected, false);
+  assert.equal(observation.metadata.actionsSupported, false);
+  const serialized = JSON.stringify(observation);
+  assert.equal(serialized.includes("must never be forwarded"), false);
+  assert.equal(serialized.includes("private description"), false);
+  assert.equal(serialized.includes("Private Settings Window"), false);
+  assert.equal(serialized.includes("Save private configuration"), false);
+});
+
+test("includes desktop and element labels only after explicit opt-in", async () => {
+  const { adapter, calls } = adapterWith({
+    ok: true,
+    windows: [windowFixture],
+    elements: [elementFixture],
+  });
+  const observation = await adapter.observe({
+    environmentId: windowFixture.id,
+    requestedBy: "owner",
+    includeLabels: true,
+  });
+  assert.equal(calls[0].includeLabels, true);
+  assert.equal(observation.elements[0].label, "Save private configuration");
+  assert.equal(observation.metadata.application, "Settings");
+  assert.equal(observation.metadata.windowTitle, "Private Settings Window");
+});
+
+test("requires an explicit desktop window and does not choose the active window automatically", async () => {
+  const { adapter, calls } = adapterWith({ ok: true, windows: [windowFixture] });
+  await assert.rejects(
+    () => adapter.observe({ environmentId: "", requestedBy: "owner" }),
+    /environmentId is required/
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("does not provide screenshots or visual observation", async () => {
+  const { adapter, calls } = adapterWith({ ok: true, windows: [windowFixture] });
+  await assert.rejects(
+    () => adapter.observe({
+      environmentId: windowFixture.id,
+      requestedBy: "owner",
+      includeVisualEvidence: true,
+    }),
+    /structural-only/
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("rejects missing desktop windows and malformed helper payloads", async () => {
+  const { adapter: missing } = adapterWith({ ok: true, windows: [] });
+  await assert.rejects(
+    () => missing.observe({ environmentId: windowFixture.id, requestedBy: "owner" }),
+    /not found/
+  );
+  const { adapter: malformed } = adapterWith({ ok: true, windows: [{ id: "bad" }] });
+  await assert.rejects(
+    () => malformed.listTargets(),
+    /invalid window metadata/
+  );
+});
+
+test("rejects visual and malformed element records instead of guessing", async () => {
+  const { adapter } = adapterWith({
+    ok: true,
+    windows: [windowFixture],
+    elements: [{ id: "broken", role: "button", bounds: ["x", 0, 10, 10], states: [] }],
+  });
+  await assert.rejects(
+    () => adapter.observe({ environmentId: windowFixture.id, requestedBy: "owner" }),
+    /invalid element metadata/
+  );
+});
