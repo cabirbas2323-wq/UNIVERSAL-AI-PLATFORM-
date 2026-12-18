@@ -1,0 +1,663 @@
+/**
+ * Read-only Chromium browser observer over the local Chrome DevTools Protocol.
+ *
+ * This deliberately uses only read commands: page metadata, the accessibility
+ * tree, viewport metrics, and element box models. It never evaluates page
+ * JavaScript, reads form values, reads cookies/storage, or captures screenshots.
+ *
+ * CDP is an optional Chromium-specific integration, not a stable cross-browser
+ * API. The debug endpoint is restricted to loopback and must never be exposed
+ * to a LAN or the public internet.
+ */
+
+import { randomUUID } from "node:crypto";
+import {
+  CoordinateFrame,
+  CoordinateOrigin,
+  CoordinateSpace,
+  CoordinateUnit,
+  AxisDirection,
+  type Rect,
+} from "../environment/coordinates.js";
+import {
+  EvidenceSource,
+  type AdapterDescriptor,
+  type ElementSnapshot,
+  type EnvironmentObservation,
+  type ObservationRequest,
+  type ReadOnlyEnvironmentAdapter,
+} from "../environment/models.js";
+import { NotFoundError, PlatformError, ValidationError } from "../platform/models.js";
+
+interface CdpSocket {
+  readonly readyState: number;
+  send(data: string): void;
+  close(): void;
+  addEventListener(type: string, listener: (event: Event) => void): void;
+  removeEventListener(type: string, listener: (event: Event) => void): void;
+}
+
+type SocketFactory = (url: string) => CdpSocket;
+type Fetcher = (input: string | URL, init?: RequestInit) => Promise<Response>;
+
+interface CdpTarget {
+  readonly id: string;
+  readonly type: string;
+  readonly title?: string;
+  readonly url: string;
+  readonly webSocketDebuggerUrl: string;
+}
+
+export interface BrowserTargetSummary {
+  readonly environmentId: string;
+  readonly pageOrigin: string;
+}
+
+export interface ChromiumCdpBrowserAdapterOptions {
+  readonly endpoint?: string;
+  readonly fetcher?: Fetcher;
+  readonly socketFactory?: SocketFactory;
+  readonly commandTimeoutMs?: number;
+}
+
+interface PendingCommand {
+  readonly resolve: (result: Record<string, unknown>) => void;
+  readonly reject: (error: Error) => void;
+  readonly timer: NodeJS.Timeout;
+}
+
+interface CdpMessage {
+  readonly id?: number;
+  readonly result?: Record<string, unknown>;
+  readonly error?: { readonly message?: string };
+}
+
+interface AccessibilityProperty {
+  readonly name?: string;
+  readonly value?: { readonly value?: unknown };
+}
+
+interface AccessibilityNode {
+  readonly nodeId?: string;
+  readonly backendDOMNodeId?: number;
+  readonly ignored?: boolean;
+  readonly role?: { readonly value?: unknown };
+  readonly name?: { readonly value?: unknown };
+  readonly properties?: AccessibilityProperty[];
+}
+
+const MAX_TARGETS_RESPONSE_CHARS = 1_000_000;
+const MAX_AX_NODES = 5_000;
+const MAX_INTERACTIVE_ELEMENTS = 120;
+const MAX_LABEL_LENGTH = 160;
+const INTERACTIVE_ROLES = new Set([
+  "button",
+  "link",
+  "textbox",
+  "searchbox",
+  "checkbox",
+  "radio",
+  "combobox",
+  "listbox",
+  "option",
+  "menuitem",
+  "menuitemcheckbox",
+  "menuitemradio",
+  "tab",
+  "slider",
+  "spinbutton",
+  "switch",
+  "treeitem",
+]);
+const SAFE_STATE_PROPERTIES = new Set([
+  "checked",
+  "disabled",
+  "expanded",
+  "focusable",
+  "focused",
+  "invalid",
+  "pressed",
+  "required",
+  "selected",
+]);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  return host === "127.0.0.1" || host === "::1";
+}
+
+function parseEndpoint(value: string): URL {
+  let endpoint: URL;
+  try {
+    endpoint = new URL(value);
+  } catch {
+    throw new PlatformError("UAP_CHROME_CDP_URL must be a valid loopback HTTP URL.", 503);
+  }
+  if (
+    endpoint.protocol !== "http:" ||
+    !isLoopbackHost(endpoint.hostname) ||
+    endpoint.username ||
+    endpoint.password ||
+    endpoint.search ||
+    endpoint.hash ||
+    (endpoint.pathname !== "/" && endpoint.pathname !== "")
+  ) {
+    throw new PlatformError(
+      "Chrome DevTools endpoint must be a plain HTTP URL bound to 127.0.0.1 or [::1].",
+      503
+    );
+  }
+  return endpoint;
+}
+
+function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
+  if (!isRecord(value)) return null;
+  if (
+    value.type !== "page" ||
+    typeof value.id !== "string" ||
+    !value.id ||
+    typeof value.url !== "string" ||
+    typeof value.webSocketDebuggerUrl !== "string"
+  ) {
+    return null;
+  }
+
+  let pageUrl: URL;
+  let socketUrl: URL;
+  try {
+    pageUrl = new URL(value.url);
+    socketUrl = new URL(value.webSocketDebuggerUrl);
+  } catch {
+    return null;
+  }
+
+  if (pageUrl.protocol !== "http:" && pageUrl.protocol !== "https:") return null;
+  if (
+    socketUrl.protocol !== "ws:" ||
+    !isLoopbackHost(socketUrl.hostname) ||
+    socketUrl.port !== endpoint.port ||
+    socketUrl.username ||
+    socketUrl.password
+  ) {
+    return null;
+  }
+
+  return {
+    id: value.id,
+    type: "page",
+    url: value.url,
+    webSocketDebuggerUrl: socketUrl.toString(),
+    ...(typeof value.title === "string" ? { title: value.title } : {}),
+  };
+}
+
+function pageOrigin(rawUrl: string): string {
+  try {
+    const url = new URL(rawUrl);
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function propertyMap(node: AccessibilityNode): Map<string, unknown> {
+  const result = new Map<string, unknown>();
+  for (const property of node.properties ?? []) {
+    if (typeof property.name === "string") {
+      result.set(property.name, property.value?.value);
+    }
+  }
+  return result;
+}
+
+function normalizeRole(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const role = value.trim();
+  const mapped: Record<string, string> = {
+    radioButton: "radio",
+    textField: "textbox",
+    menuItem: "menuitem",
+    menuItemCheckbox: "menuitemcheckbox",
+    menuItemRadio: "menuitemradio",
+    treeItem: "treeitem",
+    spinButton: "spinbutton",
+  };
+  const normalized = mapped[role] ?? role.toLowerCase();
+  return INTERACTIVE_ROLES.has(normalized) ? normalized : null;
+}
+
+function readBounds(value: unknown, pageX: number, pageY: number): Rect | null {
+  if (!Array.isArray(value) || value.length < 8) return null;
+  const numbers = value.slice(0, 8);
+  if (!numbers.every((item) => typeof item === "number" && Number.isFinite(item))) {
+    return null;
+  }
+  const xs = [numbers[0], numbers[2], numbers[4], numbers[6]] as number[];
+  const ys = [numbers[1], numbers[3], numbers[5], numbers[7]] as number[];
+  const left = Math.min(...xs) - pageX;
+  const right = Math.max(...xs) - pageX;
+  const top = Math.min(...ys) - pageY;
+  const bottom = Math.max(...ys) - pageY;
+  if (![left, right, top, bottom].every(Number.isFinite)) return null;
+  return {
+    x: left,
+    y: top,
+    width: Math.max(0, right - left),
+    height: Math.max(0, bottom - top),
+  };
+}
+
+function safeStateAttributes(properties: Map<string, unknown>): Record<string, string> {
+  const attributes: Record<string, string> = {};
+  for (const key of SAFE_STATE_PROPERTIES) {
+    const value = properties.get(key);
+    if (typeof value === "boolean" || typeof value === "string" || typeof value === "number") {
+      attributes[key] = String(value);
+    }
+  }
+  return attributes;
+}
+
+function defaultSocketFactory(url: string): CdpSocket {
+  if (typeof globalThis.WebSocket !== "function") {
+    throw new PlatformError("This Node.js runtime does not provide a WebSocket client.", 503);
+  }
+  return new globalThis.WebSocket(url) as unknown as CdpSocket;
+}
+
+class CdpConnection {
+  private readonly pending = new Map<number, PendingCommand>();
+  private nextCommandId = 1;
+  private closed = false;
+
+  constructor(private readonly socket: CdpSocket) {
+    socket.addEventListener("message", this.handleMessage);
+    socket.addEventListener("close", this.handleClose);
+    socket.addEventListener("error", this.handleError);
+  }
+
+  static async connect(
+    url: string,
+    socketFactory: SocketFactory,
+    timeoutMs: number
+  ): Promise<CdpConnection> {
+    let socket: CdpSocket;
+    try {
+      socket = socketFactory(url);
+    } catch (error) {
+      throw new PlatformError(
+        "Could not create the local Chrome DevTools connection: " +
+          (error instanceof Error ? error.message : String(error)),
+        503
+      );
+    }
+
+    const connection = new CdpConnection(socket);
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.removeEventListener("open", onOpen);
+        socket.removeEventListener("error", onError);
+        socket.removeEventListener("close", onClose);
+        if (error) reject(error);
+        else resolve();
+      };
+      const onOpen = () => finish();
+      const onError = () => finish(new Error("Chrome DevTools WebSocket connection failed."));
+      const onClose = () => finish(new Error("Chrome DevTools closed before connecting."));
+      const timer = setTimeout(
+        () => finish(new Error("Chrome DevTools connection timed out.")),
+        timeoutMs
+      );
+      socket.addEventListener("open", onOpen);
+      socket.addEventListener("error", onError);
+      socket.addEventListener("close", onClose);
+      if (socket.readyState === 1) finish();
+    }).catch((error: unknown) => {
+      connection.close();
+      throw new PlatformError(
+        error instanceof Error ? error.message : String(error),
+        503
+      );
+    });
+    return connection;
+  }
+
+  send(method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
+    if (this.closed || this.socket.readyState !== 1) {
+      return Promise.reject(new PlatformError("Chrome DevTools connection is closed.", 503));
+    }
+
+    const id = this.nextCommandId++;
+    const message = JSON.stringify({ id, method, params });
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new PlatformError("Chrome DevTools command timed out: " + method, 504));
+      }, 5_000);
+      this.pending.set(id, { resolve, reject, timer });
+      try {
+        this.socket.send(message);
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(new PlatformError("Chrome DevTools connection closed.", 503));
+    }
+    this.pending.clear();
+    this.socket.removeEventListener("message", this.handleMessage);
+    this.socket.removeEventListener("close", this.handleClose);
+    this.socket.removeEventListener("error", this.handleError);
+    if (this.socket.readyState < 2) {
+      try {
+        this.socket.close();
+      } catch {
+        // Connection may already have closed.
+      }
+    }
+  }
+
+  private readonly handleMessage = (event: Event): void => {
+    const raw = (event as MessageEvent).data;
+    if (typeof raw !== "string" || raw.length > 2_000_000) {
+      this.failAll(new Error("Chrome DevTools returned an invalid or oversized message."));
+      this.close();
+      return;
+    }
+
+    let message: CdpMessage;
+    try {
+      message = JSON.parse(raw) as CdpMessage;
+    } catch {
+      this.failAll(new Error("Chrome DevTools returned malformed JSON."));
+      this.close();
+      return;
+    }
+
+    if (typeof message.id !== "number") return;
+    const pending = this.pending.get(message.id);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pending.delete(message.id);
+    if (message.error) {
+      pending.reject(new Error(message.error.message ?? "Chrome DevTools command failed."));
+    } else {
+      pending.resolve(message.result ?? {});
+    }
+  };
+
+  private readonly handleClose = (): void => {
+    this.failAll(new Error("Chrome DevTools connection closed."));
+  };
+
+  private readonly handleError = (): void => {
+    this.failAll(new Error("Chrome DevTools connection error."));
+  };
+
+  private failAll(error: Error): void {
+    for (const pending of this.pending.values()) {
+      clearTimeout(pending.timer);
+      pending.reject(error);
+    }
+    this.pending.clear();
+  }
+}
+
+export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
+  public readonly descriptor: AdapterDescriptor = {
+    adapterId: "chromium-cdp-browser",
+    displayName: "Chromium Accessibility Observer",
+    version: "0.3.0",
+    supportedSpaces: [CoordinateSpace.VIEWPORT],
+    capabilities: [
+      "observe.dom.interactive-elements",
+      "observe.viewport-geometry",
+      "observe.page-origin",
+      "observe.accessibility-tree",
+    ],
+    metadata: {
+      access_mode: "read_only",
+      driver: "Chrome DevTools Protocol over loopback WebSocket",
+      labels: "opt_in",
+      page_title: "opt_in",
+      form_values: "never_collected",
+      cookies_and_storage: "never_collected",
+      page_text: "never_collected",
+      screenshots: "never_collected",
+      actions: "not_supported",
+    },
+  };
+
+  private readonly endpoint: string;
+  private readonly fetcher: Fetcher;
+  private readonly socketFactory: SocketFactory;
+  private readonly commandTimeoutMs: number;
+
+  constructor(options: ChromiumCdpBrowserAdapterOptions = {}) {
+    this.endpoint = options.endpoint ?? process.env.UAP_CHROME_CDP_URL ?? "http://127.0.0.1:9222";
+    this.fetcher = options.fetcher ?? fetch;
+    this.socketFactory = options.socketFactory ?? defaultSocketFactory;
+    this.commandTimeoutMs = options.commandTimeoutMs ?? 4_000;
+  }
+
+  async listTargets(): Promise<BrowserTargetSummary[]> {
+    const targets = await this.fetchTargets();
+    return targets.map((target) => ({
+      environmentId: target.id,
+      pageOrigin: pageOrigin(target.url),
+    }));
+  }
+
+  async observe(request: ObservationRequest): Promise<EnvironmentObservation> {
+    if (request.includeVisualEvidence) {
+      throw new ValidationError("This adapter is structural-only and does not capture screenshots.");
+    }
+
+    const targets = await this.fetchTargets();
+    const selected = request.environmentId
+      ? targets.find((target) => target.id === request.environmentId)
+      : targets.length === 1
+        ? targets[0]
+        : undefined;
+
+    if (!selected) {
+      if (request.environmentId) {
+        throw new NotFoundError("The requested local Chromium page target was not found.");
+      }
+      if (targets.length === 0) {
+        throw new PlatformError(
+          "No inspectable Chrome page was found. Start Chrome with a loopback remote-debugging port.",
+          503
+        );
+      }
+      throw new ValidationError(
+        "More than one Chrome page is open; pass environmentId from GET /api/browser/targets."
+      );
+    }
+
+    const connection = await CdpConnection.connect(
+      selected.webSocketDebuggerUrl,
+      this.socketFactory,
+      this.commandTimeoutMs
+    );
+
+    try {
+      await Promise.all([
+        connection.send("Page.enable"),
+        connection.send("Accessibility.enable"),
+      ]);
+      const [layout, accessibility] = await Promise.all([
+        connection.send("Page.getLayoutMetrics"),
+        connection.send("Accessibility.getFullAXTree", { depth: 20 }),
+      ]);
+
+      const viewport = isRecord(layout.cssVisualViewport)
+        ? layout.cssVisualViewport
+        : isRecord(layout.cssLayoutViewport)
+          ? layout.cssLayoutViewport
+          : {};
+      const width = Number(viewport.clientWidth);
+      const height = Number(viewport.clientHeight);
+      const pageX = typeof viewport.pageX === "number" ? viewport.pageX : 0;
+      const pageY = typeof viewport.pageY === "number" ? viewport.pageY : 0;
+      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+        throw new PlatformError("Chrome returned invalid viewport dimensions.", 502);
+      }
+
+      const rawNodes = Array.isArray(accessibility.nodes) ? accessibility.nodes : [];
+      const axNodes = rawNodes.slice(0, MAX_AX_NODES) as AccessibilityNode[];
+      const interactive = axNodes
+        .filter((node) => node.ignored !== true)
+        .map((node) => ({ node, role: normalizeRole(node.role?.value) }))
+        .filter((item): item is { node: AccessibilityNode; role: string } => item.role !== null);
+      const selectedNodes = interactive.slice(0, MAX_INTERACTIVE_ELEMENTS);
+
+      const elements = await Promise.all(
+        selectedNodes.map(async ({ node, role }): Promise<ElementSnapshot | null> => {
+          const properties = propertyMap(node);
+          const backendId = node.backendDOMNodeId;
+          let bounds: Rect | null = null;
+          if (typeof backendId === "number" && Number.isInteger(backendId)) {
+            try {
+              const box = await connection.send("DOM.getBoxModel", {
+                backendNodeId: backendId,
+              });
+              if (isRecord(box.model)) {
+                bounds = readBounds(box.model.border, pageX, pageY);
+              }
+            } catch {
+              // Detached or non-layout nodes remain useful without geometry.
+            }
+          }
+
+          const elementId =
+            "cdp:" +
+            selected.id +
+            ":" +
+            (typeof backendId === "number" ? String(backendId) : String(node.nodeId ?? randomUUID()));
+          const snapshot: ElementSnapshot = {
+            elementId,
+            role,
+            bounds,
+            frameId: "viewport:" + selected.id,
+            visible: properties.get("hidden") !== true,
+            enabled: properties.get("disabled") !== true,
+            attributes: safeStateAttributes(properties),
+            ...(request.includeLabels === true &&
+            typeof node.name?.value === "string" &&
+            node.name.value.trim()
+              ? { label: node.name.value.trim().slice(0, MAX_LABEL_LENGTH) }
+              : {}),
+          };
+          return snapshot;
+        })
+      );
+
+      const capturedAt = new Date().toISOString();
+      const frame = new CoordinateFrame({
+        frameId: "viewport:" + selected.id,
+        space: CoordinateSpace.VIEWPORT,
+        width,
+        height,
+        unit: CoordinateUnit.PIXEL,
+        origin: CoordinateOrigin.TOP_LEFT,
+        xAxis: AxisDirection.POSITIVE_RIGHT,
+        yAxis: AxisDirection.POSITIVE_DOWN,
+        scaleFactor: 1,
+        screenOffsetX: null,
+        screenOffsetY: null,
+      });
+
+      return {
+        observationId: randomUUID(),
+        environmentId: selected.id,
+        adapterId: this.descriptor.adapterId,
+        capturedAt,
+        frames: [frame],
+        elements: elements.filter((element): element is ElementSnapshot => element !== null),
+        events: [],
+        evidence: [
+          {
+            source: EvidenceSource.STRUCTURAL,
+            description: "Chromium accessibility tree and viewport layout metrics.",
+            reference: selected.id,
+            capturedAt,
+          },
+        ],
+        metadata: {
+          source: "chrome-devtools-protocol",
+          pageOrigin: pageOrigin(selected.url),
+          pageTitleIncluded: request.includePageTitle === true,
+          ...(request.includePageTitle === true && selected.title
+            ? { pageTitle: selected.title.slice(0, 128) }
+            : {}),
+          labelsIncluded: request.includeLabels === true,
+          formValuesCollected: false,
+          cookiesAndStorageCollected: false,
+          pageTextCollected: false,
+          screenshotsCollected: false,
+          totalAccessibilityNodes: rawNodes.length,
+          totalInteractiveNodes: interactive.length,
+          elementsTruncated: interactive.length > MAX_INTERACTIVE_ELEMENTS,
+          accessibilityTreeTruncated: rawNodes.length > MAX_AX_NODES,
+        },
+      };
+    } finally {
+      connection.close();
+    }
+  }
+
+  private async fetchTargets(): Promise<CdpTarget[]> {
+    const endpoint = parseEndpoint(this.endpoint);
+    let response: Response;
+    try {
+      response = await this.fetcher(new URL("/json/list", endpoint), {
+        signal: AbortSignal.timeout(this.commandTimeoutMs),
+      });
+    } catch (error) {
+      throw new PlatformError(
+        "Could not reach local Chrome DevTools. Start Chrome with remote debugging enabled. " +
+          (error instanceof Error ? error.message : String(error)),
+        503
+      );
+    }
+    if (!response.ok) {
+      throw new PlatformError("Chrome DevTools target listing returned HTTP " + response.status + ".", 503);
+    }
+
+    const body = await response.text();
+    if (body.length > MAX_TARGETS_RESPONSE_CHARS) {
+      throw new PlatformError("Chrome DevTools target listing exceeded the response-size limit.", 502);
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body) as unknown;
+    } catch {
+      throw new PlatformError("Chrome DevTools returned malformed target-list JSON.", 502);
+    }
+    if (!Array.isArray(parsed)) {
+      throw new PlatformError("Chrome DevTools returned an invalid target list.", 502);
+    }
+
+    return parsed
+      .map((target) => parseTarget(target, endpoint))
+      .filter((target): target is CdpTarget => target !== null)
+      .slice(0, 100);
+  }
+}
