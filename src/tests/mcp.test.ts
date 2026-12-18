@@ -43,6 +43,11 @@ test("MCP starts a local stdio server, negotiates, lists tools, calls tools and 
     const echo = await manager.callTool(room.roomId, serverId, "echo", { text: "hello" }, "alice");
     assert.deepEqual(echo.content, [{ type: "text", text: "echo: hello" }]);
 
+    await assert.rejects(
+      manager.callTool(room.roomId, serverId, "echo", { text: "x".repeat(65 * 1024) }, "alice"),
+      ValidationError
+    );
+
     const failed = await manager.callTool(room.roomId, serverId, "fail", {}, "alice");
     assert.equal(failed.isError, true);
 
