@@ -14,6 +14,7 @@ import {
   PlatformError,
   RoomRole,
   SessionStatus,
+  ValidationError,
   WorkspaceRole,
 } from "./platform/models.js";
 import {
