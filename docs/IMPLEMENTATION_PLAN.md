@@ -15,7 +15,7 @@ Verified implementation limits:
 - Platform data is held in `InMemoryPlatformStore`; it is lost when the server process restarts.
 - The HTTP server derives identity from `x-actor-user-id`, request body, or query parameters and falls back to a default user. This is not authentication and must not be treated as a production identity boundary.
 - At baseline review, the ACP manager simulated provider responses. The target branch now launches a separate ACP v1 stdio child process per session using the installed Gemini CLI, Codex ACP bridge, or Claude ACP bridge. CI exercises the protocol with a fake ACP subprocess; provider-account smoke tests on the user's host are not yet completed.
-- The Playwright adapter currently exposes a descriptor but its live observation method throws because the browser driver has not been migrated into this runtime.
+- The former Playwright stub has been replaced by an optional local Chromium CDP observer. It reads a bounded accessibility tree and viewport metrics; the fake transport is covered by tests, but a real Chrome host smoke test remains outstanding. It is not a Playwright Page adapter.
 - There are no test files or CI workflow in the inspected current root tree. The current latest commit had no reported combined commit statuses.
 - The existing permission and audit modules are useful foundations, but they do not replace authentication, durable storage, process isolation, or a production action runner.
 
@@ -73,12 +73,15 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 ### Phase 3 — Environment observation and safe actions (P1)
 
 - [ ] Migrate the existing Environment contracts and coordinate-frame implementation into the TypeScript runtime with tests.
-- [ ] Restore a real read-only Playwright adapter: DOM/accessibility metadata, viewport geometry, and bounded incremental events.
-- [ ] Keep page text, form values, cookies, storage, and full URLs excluded by default.
+- [x] Implement a read-only local Chromium CDP observer for accessibility roles/states and viewport geometry, using only fixed read commands and a loopback endpoint.
+- [ ] Add live Chromium smoke tests on the target Windows host and extend integration coverage beyond the fake CDP transport.
+- [x] Keep page text, form values, cookies, storage, screenshots, and full URL paths excluded; labels and page titles require explicit opt-in.
 - [ ] Add adapter health checks and capability discovery without treating discovery as authorization.
 - [ ] Implement an action runner that re-checks scoped policy at execution time, enforces deadlines/cancellation/idempotency, and records audit events.
 - [ ] Verify actions with a fresh observation or authoritative result evidence; return succeeded, failed, unverified, or denied.
 - [ ] Add a coordinate conversion test matrix covering origins, axis directions, scale factors, unknown offsets, and invalid game-world conversions.
+
+**Partial status:** fake CDP transport tests cover semantic accessibility data, privacy defaults, explicit label/title opt-ins, viewport geometry, and loopback target checks. A real Chrome smoke test is still required. Browser actions and the verified action runner are not implemented.
 
 **Exit criteria:** real Chromium integration tests pass; unauthorized actions never execute; success cannot be recorded without verification evidence.
 
@@ -131,7 +134,7 @@ This order avoids building more product surface on top of an in-memory demo serv
 
 ## 5. Third-party reuse and licensing
 
-The current repository license is MIT. Before copying code or adding a dependency, inspect the exact upstream repository and commit, license file, notices, maintenance activity, security posture, dependency tree, and test coverage. Prefer a thin adapter over a fork. Record the upstream URL, pinned version/commit, license, changes, and attribution in `docs/INTEGRATIONS.md`. Do not assume that a repository's SPDX metadata alone is a complete legal review.
+The current repository license is MIT. An initial metadata/license screening of the 89 repositories visible to the linked GitHub account is recorded in [THIRD_PARTY_REUSE_REVIEW.md](THIRD_PARTY_REUSE_REVIEW.md). This is not a complete source/dependency/legal audit. Before copying code or adding a dependency, inspect the exact upstream repository and commit, license file, notices, maintenance activity, security posture, dependency tree, and test coverage. Prefer a thin adapter over a fork. Record the upstream URL, pinned version/commit, license, changes, and attribution in `docs/INTEGRATIONS.md`. Do not assume that a repository's SPDX metadata alone is a complete legal review.
 
 ## 6. Current release gate
 
