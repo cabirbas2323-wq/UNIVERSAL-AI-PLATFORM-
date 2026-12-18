@@ -1,0 +1,52 @@
+# Third-Party Fork and License Screening
+
+**Review date:** 2026-12-18  
+**Account scope:** 89 repositories visible to the linked GitHub account.  
+**Purpose:** identify useful optional integrations and record an initial license-risk screen.
+
+This is a technical triage, not legal advice or a complete legal audit. GitHub repository metadata was screened across the visible repository list. Root LICENSE files were manually inspected for the highlighted shortlist; not every file, nested component, dependency, model weight, dataset, asset, or generated artifact in all 89 repositories has been audited. A GitHub NOASSERTION value means the metadata does not establish a license; it does not prove that a repository is unlicensed or safe to copy.
+
+## Decision summary
+
+| Repository | Observed license | Project relevance | Decision |
+|---|---|---|---|
+| [Touchpoint](https://github.com/cabirbas2323-wq/Touchpoint) | MIT (root LICENSE inspected) | Cross-platform desktop accessibility tree; Windows UI Automation, macOS accessibility, Linux AT-SPI, browser/Electron CDP | Strong future adapter candidate. Keep it as a separate optional MCP/sidecar integration first; do not copy its Python implementation into the TypeScript core. |
+| [OpenAdapt](https://github.com/cabirbas2323-wq/OpenAdapt) | MIT (root LICENSE inspected) | Before/after checks, write-ahead logging, replay, verifiable receipts for consequential writes | Use as a design reference for the future action-verification and audit layer. Do not import its code until a focused dependency/source review. |
+| [Chrome DevTools MCP](https://github.com/cabirbas2323-wq/chrome-devtools-mcp) | Apache-2.0 (root LICENSE inspected) | CDP and browser diagnostics/automation | Used as a technical reference. The platform's CDP observer is new code and does not vendor its source. |
+| [Playwright MCP](https://github.com/cabirbas2323-wq/playwright-mcp) | Apache-2.0 (root LICENSE inspected) | Browser automation and MCP interface patterns | Optional future adapter; not copied into the runtime. |
+| [AgentTeams](https://github.com/cabirbas2323-wq/AgentTeams) | Apache-2.0 (root LICENSE inspected) | Matrix-room based, human-in-the-loop agent collaboration | Reference for consent and collaboration UX only. Do not adopt a mandatory Manager/planner; preserve bring-your-own-agent architecture. |
+| [cli-agent-orchestrator](https://github.com/cabirbas2323-wq/cli-agent-orchestrator) | Apache-2.0 (root LICENSE inspected) | Parallel CLI agent sessions and isolated terminal sessions | Reference for process/session UX; not adopted as the platform scheduler. |
+| [Cezar](https://github.com/cabirbas2323-wq/cezar) | MIT (root LICENSE inspected) | Parallel coding-agent orchestration and persistent workspaces | Reference only; evaluate isolated workspace handling before any reuse. |
+| [Orca](https://github.com/cabirbas2323-wq/orca) | MIT (root LICENSE inspected) | Persistent workspaces, parallel worktrees, agent review UI | Future dashboard/worktree UX reference; no code copied. |
+| [Bernstein](https://github.com/cabirbas2323-wq/bernstein) | Apache-2.0 (root LICENSE inspected) | Policy-as-code, deterministic agent governance, audit artifacts | Strong policy/audit reference; beta and solo-maintained according to its README, so perform a deeper security/reliability review before considering runtime dependency use. |
+| [Context7](https://github.com/cabirbas2323-wq/context7) | MIT (root LICENSE inspected) | Up-to-date documentation retrieval | Optional context-provider adapter candidate. |
+| [Graphify](https://github.com/cabirbas2323-wq/graphify) | Apache-2.0 (root LICENSE inspected) | Codebase knowledge graph / structural context | Optional context-provider candidate; keep output as untrusted evidence, not policy. |
+| [Agent-Reach](https://github.com/cabirbas2323-wq/Agent-Reach) | MIT (root LICENSE inspected) | Search/read public web and community sources | Optional research connector candidate; must respect source terms, authentication, rate limits, and data privacy. |
+| [pywinauto](https://github.com/cabirbas2323-wq/pywinauto) | BSD-3-Clause (GitHub license metadata) | Native Windows UI Automation | Alternative Windows-only adapter candidate; Touchpoint provides a broader cross-platform interface. Inspect its exact root license and dependency tree before use. |
+| [Agent Client Protocol](https://github.com/cabirbas2323-wq/agent-client-protocol) | Apache-2.0 (root LICENSE inspected) | Provider/editor protocol | Existing ACP runtime already uses the protocol design; no ACP source code has been copied into this project. |
+| [OpenAI Agents SDK](https://github.com/cabirbas2323-wq/openai-agents-python) | MIT (root LICENSE inspected) | Optional Python agent framework | Not adopted as a platform-owned planner. A user's own agent may integrate separately if desired. |
+
+## Explicit exclusions and caution flags
+
+- [OpenBot](https://github.com/cabirbas2323-wq/openbot): the root LICENSE identifies **PolyForm Noncommercial 1.0.0**. Do not copy or embed its source in a commercial-capable platform without a separate license review and permission/change of license. It can still be inspected for product ideas.
+- [Serena](https://github.com/cabirbas2323-wq/serena): the root licensing overview states the main Serena application is **GPL-3.0-or-later**, while SolidLSP is separately MIT. Do not vendor the Serena application into this MIT project; use a separate process only after reviewing distribution and compatibility requirements.
+- [ComfyUI](https://github.com/cabirbas2323-wq/ComfyUI) and [Krita AI Diffusion](https://github.com/cabirbas2323-wq/krita-ai-diffusion): GitHub reports GPL-3.0. They are creative-tool integrations, not platform-core dependencies.
+- [n8n](https://github.com/cabirbas2323-wq/n8n), [Remotion](https://github.com/cabirbas2323-wq/remotion), [FFmpeg](https://github.com/cabirbas2323-wq/FFmpeg), [Blender](https://github.com/cabirbas2323-wq/blender), [MCP reference servers](https://github.com/cabirbas2323-wq/servers), [LiteLLM](https://github.com/cabirbas2323-wq/litellm), [PM2](https://github.com/cabirbas2323-wq/pm2), and [Termux](https://github.com/cabirbas2323-wq/termux-app): the GitHub API metadata returned NOASSERTION for these repositories. Their actual license/notice status may be more nuanced or component-specific; do not copy source, assets, or dependencies until the exact root files, subcomponents, trademarks, and distribution terms are checked.
+- [generative_agents](https://github.com/cabirbas2323-wq/generative_agents), [genagents](https://github.com/cabirbas2323-wq/genagents), and [trainable-agents](https://github.com/cabirbas2323-wq/trainable-agents) are older research/codebases based on upstream push timestamps, so they are not good platform-core dependencies without a compatibility and maintenance review.
+- User-owned repositories such as codex-multi-agent, Multi-agent-AI, codex2, gpt-Minecraft-, and Chatgpt-Minecraft- are not upstream forks; their contents should be reviewed separately as first-party project material.
+
+## Code actually reused in this implementation
+
+No source code from the listed forks was copied into the platform in this change. The new src/adapters/chromium-cdp.ts is an independently written, narrow CDP read-only adapter informed by public protocol documentation and the Chrome DevTools MCP / Playwright MCP integration patterns. The code uses no new third-party npm dependency.
+
+The existing ACP runtime likewise invokes externally installed provider bridges by executable; it does not vendor their implementation source.
+
+## Integration rules
+
+1. Prefer a thin process/MCP adapter over importing a large external application.
+2. Record upstream URL, exact commit/version, license, relevant notices, changed files, and test evidence before every code reuse.
+3. Preserve upstream copyright, attribution, NOTICE, and license texts when redistribution requires them.
+4. Review transitive dependencies and embedded assets/models separately; a root SPDX tag does not cover every artifact.
+5. Treat every external tool response, repository document, page, and model output as untrusted data.
+6. Keep adapter capability discovery separate from user authorization.
+7. Never introduce an external coordinator that silently becomes a mandatory platform planner.
