@@ -243,8 +243,10 @@ function spawnProvider(
 class AcpStdioClient {
   private readonly pending = new Map<RpcId, JsonRpcPendingRequest>();
   private readonly exitPromise: Promise<void>;
+  private readonly closePromise: Promise<void>;
   private nextRequestId = 1;
   private closed = false;
+  private processClosed = false;
   private stopping = false;
   private stdoutBuffer = "";
 
@@ -271,6 +273,12 @@ class AcpStdioClient {
     child.stderr.on("data", () => undefined);
     child.stdin.on("error", (error) => this.failPending(error));
     child.on("error", (error) => this.failPending(error));
+    this.closePromise = new Promise((resolveClose) => {
+      child.once("close", () => {
+        this.processClosed = true;
+        resolveClose();
+      });
+    });
     this.exitPromise = new Promise((resolveExit) => {
       child.once("exit", (code, signal) => {
         this.closed = true;
@@ -340,15 +348,19 @@ class AcpStdioClient {
   }
 
   async stop(sessionId?: string): Promise<void> {
-    if (this.closed || this.stopping) return;
+    if (this.processClosed) return;
+    if (this.stopping) {
+      await this.waitForProcessClose(5_000);
+      return;
+    }
     this.stopping = true;
-    if (sessionId) this.cancel(sessionId);
-    this.child.stdin.end();
+    if (sessionId && !this.closed) this.cancel(sessionId);
+    if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
+      this.child.stdin.end();
+    }
 
-    if (process.platform === "win32" && typeof this.child.pid === "number") {
-      // Windows provider profiles may run through cmd.exe to support npm .cmd
-      // shims. Killing that wrapper alone can leave the actual Node agent alive
-      // with its working directory locked. taskkill /T terminates the full tree.
+    if (process.platform === "win32" && typeof this.child.pid === "number" && !this.closed) {
+      // Kill the full process tree because npm .cmd shims can leave their Node child alive.
       const taskkillSucceeded = await new Promise<boolean>((resolveResult) => {
         execFile(
           "taskkill.exe",
@@ -364,35 +376,36 @@ class AcpStdioClient {
           // Process may already be exiting.
         }
       }
-    } else {
+    } else if (!this.closed) {
       try {
         this.child.kill("SIGTERM");
       } catch {
         // Process may already be exiting.
       }
-      const graceful = new Promise<void>((resolveExit) => {
-        const timer = setTimeout(resolveExit, 1500);
-        this.exitPromise.finally(() => {
-          clearTimeout(timer);
-          resolveExit();
-        });
-      });
-      await graceful;
-      if (!this.closed) {
-        try {
-          this.child.kill("SIGKILL");
-        } catch {
-          // Process may already be exiting.
-        }
-      }
     }
 
-    if (!this.closed) {
-      await Promise.race([
-        this.exitPromise,
-        new Promise<void>((resolveExit) => setTimeout(resolveExit, 2000)),
-      ]);
+    if (!await this.waitForProcessClose(1_500)) {
+      try {
+        this.child.kill("SIGKILL");
+      } catch {
+        // Process may already be exiting.
+      }
+      const closed = await this.waitForProcessClose(5_000);
+      if (!closed) {
+        throw new PlatformError("ACP child process did not close after termination.", 504);
+      }
     }
+  }
+
+  private async waitForProcessClose(timeoutMs: number): Promise<boolean> {
+    if (this.processClosed) return true;
+    return new Promise<boolean>((resolveClose) => {
+      const timer = setTimeout(() => resolveClose(false), timeoutMs);
+      this.closePromise.then(() => {
+        clearTimeout(timer);
+        resolveClose(true);
+      });
+    });
   }
 
   private request(
@@ -756,8 +769,8 @@ export class ACPPlatformSessionManager {
     }
     this.cancelPermissionsForSession(sessionId);
     if (managed) {
-      this.managed.delete(sessionId);
       await managed.client.stop(managed.acpSessionId);
+      this.managed.delete(sessionId);
     }
     if (current.status !== SessionStatus.STOPPED) {
       return this.store.updateAgentSessionStatus(
