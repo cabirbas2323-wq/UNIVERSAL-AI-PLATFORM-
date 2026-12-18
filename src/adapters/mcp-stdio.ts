@@ -20,6 +20,7 @@ import {
   ConflictError,
   NotFoundError,
   PlatformError,
+  RoomRole,
   ValidationError,
 } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
@@ -115,7 +116,9 @@ function isRecord(value: unknown): value is JsonRecord {
 
 function jsonSize(value: unknown): number {
   try {
-    return Buffer.byteLength(JSON.stringify(value), "utf8");
+    const serialized = JSON.stringify(value);
+    if (serialized === undefined) throw new Error("not serializable");
+    return Buffer.byteLength(serialized, "utf8");
   } catch {
     throw new ValidationError("MCP payload must be JSON serializable.");
   }
@@ -197,6 +200,8 @@ class McpStdioClient {
       if (!this.stopping) this.onUnexpectedExit();
     });
   }
+
+  get isClosed(): boolean { return this.closed || this.processClosed; }
 
   async initialize(): Promise<{ protocolVersion: string; serverInfo?: { name: string; version: string } }> {
     const result = await this.request(
@@ -498,7 +503,7 @@ export class McpPlatformManager {
     actorUserId: string,
     input: McpServerInput
   ): Promise<McpServerSummary> {
-    this.store.requireRoomRole(roomId, actorUserId, new Set(["owner"] as never));
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     const validated = this.validateInput(input);
     const serverId = "mcp_" + randomUUID().replaceAll("-", "");
     const workingDirectory = await this.resolveWorkingDirectory(
@@ -562,7 +567,7 @@ export class McpPlatformManager {
   }
 
   listServers(roomId: string, actorUserId: string): McpServerSummary[] {
-    this.store.requireRoomRole(roomId, actorUserId, new Set(["owner", "editor", "viewer"] as never));
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
     return Array.from(this.servers.values())
       .filter((item) => item.roomId === roomId)
       .map((item) => this.summary(item));
@@ -594,7 +599,7 @@ export class McpPlatformManager {
     try {
       return await managed.client.callTool(toolName, args);
     } catch (error) {
-      if (managed.state !== "stopped" && managed.clientIsClosed) managed.state = "failed";
+      if (managed.state !== "stopped" && managed.client.isClosed) managed.state = "failed";
       throw error;
     }
   }
