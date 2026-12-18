@@ -28,6 +28,23 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
       "bob",
       WorkspaceRole.EDITOR
     );
+    assert.throws(() =>
+      firstStore.createRooms([
+        {
+          workspaceId: workspace.workspaceId,
+          actorUserId: "alice",
+          name: "Should roll back",
+          options: { templateId: "software-development@1" },
+        },
+        {
+          workspaceId: "missing-workspace",
+          actorUserId: "alice",
+          name: "Invalid",
+        },
+      ])
+    );
+    assert.deepEqual(firstStore.listRooms(workspace.workspaceId, "alice"), []);
+
     const room = firstStore.createRoom(
       workspace.workspaceId,
       "alice",
