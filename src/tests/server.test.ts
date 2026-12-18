@@ -4,7 +4,10 @@ import { after, test } from "node:test";
 process.env.NODE_ENV = "test";
 delete process.env.UAP_TOUCHPOINT_ENABLED;
 
-const { app, assertRuntimeConfiguration } = await import("../server.js");
+const { app, assertRuntimeConfiguration, mcpManager, store } = await import("../server.js");
+const { SessionStatus } = await import("../platform/models.js");
+const { fileURLToPath } = await import("node:url");
+const fakeMcpServerPath = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
 const server = app.listen(0, "127.0.0.1");
 await new Promise<void>((resolve, reject) => {
   server.once("listening", resolve);
@@ -17,6 +20,7 @@ if (!address || typeof address === "string") {
 const baseUrl = `http://127.0.0.1:${address.port}`;
 
 after(async () => {
+  await mcpManager.stopAll();
   await new Promise<void>((resolve, reject) => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
@@ -159,4 +163,97 @@ test("native desktop observation stays disabled until explicitly enabled", async
   assert.equal(response.status, 503);
   const payload = (await response.json()) as { error: string };
   assert.match(payload.error, /UAP_TOUCHPOINT_ENABLED=true/);
+});
+
+test("MCP tool execution is denied until the agent session has an exact room grant", async () => {
+  const headers = { "x-actor-user-id": "user_owner", "content-type": "application/json" };
+  let serverId = "";
+  try {
+    const registerResponse = await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Fake MCP server",
+        command: process.execPath,
+        args: [fakeMcpServerPath],
+      }),
+    });
+    assert.equal(registerResponse.status, 201);
+    const registered = (await registerResponse.json()) as {
+      server: { serverId: string; state: string; toolCount: number };
+    };
+    serverId = registered.server.serverId;
+    assert.equal(registered.server.state, "connected");
+    assert.equal(registered.server.toolCount, 3);
+
+    const session = store.createAgentSession(
+      "room_default",
+      "user_owner",
+      "test",
+      "MCP permission test"
+    );
+    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.READY);
+
+    const callUrl = `${baseUrl}/api/rooms/room_default/mcp/servers/${serverId}/tools/echo/call`;
+    const callBody = { sessionId: session.sessionId, arguments: { text: "permissioned" } };
+    const denied = await fetch(callUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(callBody),
+    });
+    assert.equal(denied.status, 403);
+
+    const grantResponse = await fetch(`${baseUrl}/api/rooms/room_default/grants`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        principalType: "session",
+        principalId: session.sessionId,
+        resourceType: "mcp_tool",
+        resourceId: `${serverId}:echo`,
+        operation: "call",
+        effect: "allow",
+      }),
+    });
+    assert.equal(grantResponse.status, 201);
+
+    const allowed = await fetch(callUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(callBody),
+    });
+    assert.equal(allowed.status, 200);
+    const outcome = (await allowed.json()) as {
+      action: { status: string };
+      result: { content: Array<{ text: string }> };
+      verified: boolean;
+    };
+    assert.equal(outcome.action.status, "unverified");
+    assert.equal(outcome.result.content[0]?.text, "echo: permissioned");
+    assert.equal(outcome.verified, false);
+  } finally {
+    if (serverId) {
+      await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers/${serverId}`, {
+        method: "DELETE",
+        headers,
+      });
+    }
+  }
+});
+
+test("MCP server registration is restricted to the room owner", async () => {
+  const response = await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers`, {
+    method: "POST",
+    headers: {
+      "x-actor-user-id": "not_a_room_owner",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      name: "Should be denied",
+      command: process.execPath,
+      args: [fakeMcpServerPath],
+    }),
+  });
+  assert.equal(response.status, 403);
 });
