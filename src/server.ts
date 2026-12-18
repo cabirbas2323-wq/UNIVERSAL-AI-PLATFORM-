@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
 import { TouchpointDesktopAdapter } from "./adapters/touchpoint-desktop.js";
+import { McpPlatformManager, type McpServerInput } from "./adapters/mcp-stdio.js";
 import {
   AxisDirection,
   CoordinateFrame,
@@ -43,6 +45,7 @@ export const policy =
     : new ActionPolicy(store);
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
+export const mcpManager = new McpPlatformManager(store);
 
 const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
 registry.register(chromiumBrowserAdapter);
@@ -219,6 +222,11 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/adapters/:adapterId/health",
       "POST /api/coordinates/convert",
       "GET /api/acp/providers",
+      "GET /api/rooms/:roomId/mcp/servers",
+      "POST /api/rooms/:roomId/mcp/servers",
+      "DELETE /api/rooms/:roomId/mcp/servers/:serverId",
+      "GET /api/rooms/:roomId/mcp/servers/:serverId/tools",
+      "POST /api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
       "POST /api/acp/sessions",
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
@@ -481,6 +489,119 @@ app.post("/api/actions/:actionId/finish", (req: Request, res: Response) => {
   });
   res.json({ action });
 });
+
+// --- Local MCP stdio servers ---
+app.get("/api/rooms/:roomId/mcp/servers", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ servers: mcpManager.listServers(param(req, "roomId"), actor) });
+});
+
+app.post("/api/rooms/:roomId/mcp/servers", async (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const server = await mcpManager.registerServer(
+    param(req, "roomId"),
+    actor,
+    req.body as McpServerInput
+  );
+  res.status(201).json({ server });
+});
+
+app.delete(
+  "/api/rooms/:roomId/mcp/servers/:serverId",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    await mcpManager.removeServer(
+      param(req, "roomId"),
+      param(req, "serverId"),
+      actor
+    );
+    res.json({ removed: true });
+  }
+);
+
+app.get(
+  "/api/rooms/:roomId/mcp/servers/:serverId/tools",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const tools = await mcpManager.listTools(
+      param(req, "roomId"),
+      param(req, "serverId"),
+      actor
+    );
+    res.json({ tools, executionRequiresGrant: true });
+  }
+);
+
+app.post(
+  "/api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const roomId = param(req, "roomId");
+    const serverId = param(req, "serverId");
+    const toolName = param(req, "toolName");
+    const body = req.body ?? {};
+    if (typeof body.sessionId !== "string" || !body.sessionId.trim()) {
+      throw new ValidationError("sessionId must identify the agent session requesting this tool.");
+    }
+    const args = body.arguments ?? {};
+    if (typeof args !== "object" || args === null || Array.isArray(args)) {
+      throw new ValidationError("arguments must be a JSON object.");
+    }
+    const session = store.getAgentSession(body.sessionId.trim(), actor);
+    if (session.roomId !== roomId) {
+      throw new PlatformError("Agent session does not belong to this room.", 403);
+    }
+    if (body.idempotencyKey !== undefined &&
+      (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim())) {
+      throw new ValidationError("idempotencyKey must be a non-empty string when provided.");
+    }
+
+    const resourceId = serverId + ":" + toolName;
+    const action = policy.beginAction({
+      roomId,
+      actorUserId: actor,
+      principalType: PrincipalType.SESSION,
+      principalId: session.sessionId,
+      resourceType: "mcp_tool",
+      resourceId,
+      operation: "call",
+      idempotencyKey: body.idempotencyKey ?? randomUUID(),
+    });
+    if (action.status !== ActionStatus.RUNNING) {
+      res.status(403).json({
+        error: "MCP tool execution is denied. An owner must grant this session permission for this exact tool.",
+        action,
+        resource: { resourceType: "mcp_tool", resourceId, operation: "call" },
+      });
+      return;
+    }
+
+    try {
+      const result = await mcpManager.callTool(
+        roomId,
+        serverId,
+        toolName,
+        args as Record<string, unknown>,
+        actor
+      );
+      const finalAction = policy.finishAction({
+        actionId: action.actionId,
+        actorUserId: actor,
+        status: result.isError === true ? ActionStatus.FAILED : ActionStatus.UNVERIFIED,
+        errorCode: result.isError === true ? "mcp_tool_error" : null,
+      });
+      res.json({ action: finalAction, result, verified: false });
+    } catch (error) {
+      policy.finishAction({
+        actionId: action.actionId,
+        actorUserId: actor,
+        status: ActionStatus.FAILED,
+        errorCode: "mcp_tool_failed",
+      });
+      throw error;
+    }
+  }
+);
 
 app.get("/api/rooms/:roomId/audit", (req: Request, res: Response) => {
   const actor = actorFrom(req);
