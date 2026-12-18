@@ -605,7 +605,7 @@ export class McpPlatformManager {
   }
 
   async removeServer(roomId: string, serverId: string, actorUserId: string): Promise<void> {
-    this.store.requireRoomRole(roomId, actorUserId, new Set(["owner"] as never));
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     const managed = this.servers.get(serverId);
     if (!managed || managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
     this.servers.delete(serverId);
@@ -641,7 +641,7 @@ export class McpPlatformManager {
   }
 
   private requireServer(roomId: string, serverId: string, actorUserId: string): ManagedMcpServer {
-    this.store.requireRoomRole(roomId, actorUserId, new Set(["owner", "editor", "viewer"] as never));
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
     const managed = this.servers.get(serverId);
     if (!managed || managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
     return managed;
