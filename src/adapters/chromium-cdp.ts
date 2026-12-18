@@ -127,7 +127,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isLoopbackHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return host === "127.0.0.1" || host === "::1";
+  return host === "127.0.0.1" || host === "::1" || host === "localhost";
 }
 
 function parseEndpoint(value: string): URL {
@@ -576,7 +576,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         space: CoordinateSpace.VIEWPORT,
         width,
         height,
-        unit: CoordinateUnit.DIP,
+        unit: CoordinateUnit.PIXEL,
         origin: CoordinateOrigin.TOP_LEFT,
         xAxis: AxisDirection.POSITIVE_RIGHT,
         yAxis: AxisDirection.POSITIVE_DOWN,
@@ -603,6 +603,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         ],
         metadata: {
           source: "chrome-devtools-protocol",
+          viewportUnits: "css_pixels",
           pageOrigin: pageOrigin(selected.url),
           pageTitleIncluded: request.includePageTitle === true,
           ...(request.includePageTitle === true && selected.title
