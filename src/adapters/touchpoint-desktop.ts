@@ -353,7 +353,7 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       : Array.isArray(elementsRaw)
         ? elementsRaw.map(parseElement).filter((item): item is TouchpointElement => item !== null)
         : undefined;
-    if (elementsRaw !== undefined && (!Array.isArray(elementsRaw) || elements.length !== elementsRaw.length)) {
+    if (elementsRaw !== undefined && (!Array.isArray(elementsRaw) || elements?.length !== elementsRaw.length)) {
       throw new PlatformError("Touchpoint returned invalid element metadata.", 502);
     }
     return {
