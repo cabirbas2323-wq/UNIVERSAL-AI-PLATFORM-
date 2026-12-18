@@ -1,0 +1,97 @@
+#!/usr/bin/env node
+import { createInterface } from "node:readline";
+
+let tools = [
+  {
+    name: "echo",
+    description: "Returns the supplied text.",
+    inputSchema: {
+      type: "object",
+      properties: { text: { type: "string" } },
+      required: ["text"],
+      additionalProperties: false
+    }
+  },
+  {
+    name: "fail",
+    description: "Returns an MCP tool error for tests.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  },
+  {
+    name: "add-tool",
+    description: "Adds a tool and emits notifications/tools/list_changed.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }
+  }
+];
+
+function send(message) {
+  process.stdout.write(JSON.stringify(message) + "\n");
+}
+
+function result(id, value) {
+  send({ jsonrpc: "2.0", id, result: value });
+}
+
+const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
+input.on("line", (line) => {
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    process.exitCode = 1;
+    return;
+  }
+
+  if (message.method === "initialize" && message.id !== undefined) {
+    result(message.id, {
+      protocolVersion: "2025-11-25",
+      capabilities: { tools: { listChanged: true } },
+      serverInfo: { name: "fake-mcp-server", version: "1.0.0" }
+    });
+    return;
+  }
+
+  if (message.method === "notifications/initialized") return;
+
+  if (message.method === "tools/list" && message.id !== undefined) {
+    result(message.id, { tools });
+    return;
+  }
+
+  if (message.method === "tools/call" && message.id !== undefined) {
+    const name = message.params?.name;
+    const args = message.params?.arguments ?? {};
+    if (name === "echo") {
+      result(message.id, {
+        content: [{ type: "text", text: "echo: " + String(args.text ?? "") }]
+      });
+      return;
+    }
+    if (name === "fail") {
+      result(message.id, {
+        isError: true,
+        content: [{ type: "text", text: "intentional tool failure" }]
+      });
+      return;
+    }
+    if (name === "add-tool") {
+      if (!tools.some((tool) => tool.name === "new-tool")) {
+        tools = [...tools, {
+          name: "new-tool",
+          description: "Added dynamically.",
+          inputSchema: { type: "object", properties: {} }
+        }];
+      }
+      send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+      result(message.id, {
+        content: [{ type: "text", text: "tool added" }]
+      });
+      return;
+    }
+    send({
+      jsonrpc: "2.0",
+      id: message.id,
+      error: { code: -32601, message: "Unknown test tool" }
+    });
+  }
+});
