@@ -1,65 +1,88 @@
 # Roadmap
 
-The roadmap is intentionally incremental. The stated long-term capability of coordinating up to 50 agents is a scale target, not a claim about the current implementation.
+Long-term coordination of many agents is a scale target, not a current performance claim. The platform must be load-tested before publishing any concurrency guarantee.
 
-## Milestone 0 — foundation
+## Milestone 0 — repository foundation
 
-- [x] Create a documented modular repository layout.
-- [x] Define framework-independent environment coordinate, observation, adapter, and action-result contracts.
-- [x] Add deterministic unit tests for coordinate conversion and contract invariants.
-- [x] Add a CI workflow that runs core tests on Python 3.11 and 3.12.
-- [ ] Add package publishing checks.
+- [x] Align the README and architecture description with the current TypeScript source tree.
+- [x] Add a Node.js test runner and baseline unit / HTTP tests.
+- [x] Add CI for Node.js 22 and 24, including type-check, tests, and build.
+- [x] Bound JSON request bodies and return explicit 400 / 413 errors for malformed or oversized payloads.
+- [x] Make insecure demo identity opt-in, loopback-only, and unavailable in production.
+- [x] Validate adapter health timestamps and payload types.
+- [x] Add a successful CI run on both supported Node.js lines.
 
-## Milestone 1 — environment observation and adapter runtime
+## Milestone 1 — durable core and real identity
 
-- [x] Define read-only adapter contracts separate from action-capable adapters.
-- [x] Add an optional Playwright browser adapter for visible interactive DOM elements and viewport geometry.
-- [x] Reject screen-coordinate conversion when physical window offsets are unknown.
-- [x] Add privacy tests for password fields, form values, titles, and URL data.
-- [x] Define versioned environment-event schema and sequence metadata.
-- [x] Add bounded incremental DOM and page event monitoring to the Playwright adapter.
-- [x] Report queue overflow and document replacement explicitly.
-- [x] Add fake-page, privacy, and real Chromium event-stream tests.
-- [x] Add a reusable thread-safe adapter registry with exact capability discovery and externally reported health status.
-- [ ] Add desktop and game event adapters.
+- [x] Add migration-backed SQLite storage for workspaces, memberships, rooms, sessions, and messages.
+- [x] Persist permission grants, action records, and audit events.
+- [x] Add restart/recovery tests and mark sessions from old processes failed.
+- [ ] Replace snapshot persistence bridge with focused repositories before high-write production use.
+- [ ] Define real authenticated user identity; do not trust caller-controlled headers/body/query in non-test deployments.
+- [ ] Add production secret-provider interfaces and secure provider credential storage.
+- [ ] Add migration upgrade, backup/restore, and cross-tenant HTTP tests.
 
-## Milestone 2 — safe action execution
+## Milestone 2 — real provider sessions
 
-- [x] Define user, agent-session, room, and resource identities for scoped actions.
-- [x] Add deny-by-default permission evaluation with room-scoped grants and explicit-deny precedence.
-- [x] Add action lifecycle records with idempotency keys and terminal outcome states.
-- [x] Require verification evidence before an action can be marked succeeded.
-- [x] Add room-owner audit events for grants, revocations, authorization decisions, and action outcomes.
-- [ ] Connect action records to a permission-checked environment adapter runner with deadlines and cancellation.
+- [x] Replace simulated ACP responses with supervised stdio subprocesses using ACP v1 JSON-RPC.
+- [x] Implement start, initialize/session setup, streaming updates, prompts, cancellation, stop, timeouts, and unexpected-exit recovery.
+- [x] Enforce a configured working-directory root, provider-specific environment allowlists, and owner-controlled one-time permission requests.
+- [x] Test against a fake ACP subprocess in CI, including independent processes, streamed responses, permission approvals/rejections, invalid provider identifiers, path traversal rejection, crash recovery, and oversized protocol output.
+- [x] Make ACP shutdown idempotent and prevent writes to closed child-process stdin streams.
+- [ ] Run opt-in smoke tests with user-installed Codex, Claude, and Gemini CLIs on the target operating systems.
+- [ ] Add OS/container process isolation, CPU/memory quotas, and platform-specific sandbox enforcement.
+- [x] Preserve session independence and private context by default.
 
-## Milestone 3 — rooms, tools, and sessions
+**Milestone 2 status:** ACP v1 subprocess transport is implemented and CI-tested with a fake agent. Real provider CLI smoke tests and OS-level isolation/resource limits remain open; therefore this milestone is partially complete, not production-ready.
 
-- [x] Add SQLite workspace and room metadata with owner/editor/viewer membership checks.
-- [x] Add independent provider-neutral agent-session records and lifecycle transitions.
-- [x] Add private-by-default session details and message history.
-- [x] Add opt-in inter-agent messaging requiring consent from both sessions in the same room.
-- [ ] Add immutable room templates, resource bindings, and explicit tool approval.
-- [x] Add an ACP process adapter for native/bridged Codex, Claude, and Gemini sessions.
-- [x] Connect ACP process start/prompt/stop to persistent READY/BUSY/FAILED/STOPPED session state.
-- [ ] Run authenticated smoke tests against user-installed provider CLIs on supported operating systems.
-- [ ] Add human-controlled task and artifact sharing between sessions.
-- [ ] Implement one end-to-end software-development room.
+## Milestone 3 — environment observation and safe actions
 
-## Milestone 4 — collaboration and scale
+**Milestone 3 status:** read-only Chromium and optional native desktop structural observers are implemented and fake-transport tested. Native desktop observation uses the MIT Touchpoint sidecar, is disabled by default, and is not yet smoke-tested on a real Windows desktop. Live browser/desktop smoke tests, incremental browser events, safe actions, and action verification remain open.
 
-- [ ] Add multi-user workspaces, ownership, invitations, and per-user agent visibility.
-- [ ] Add opt-in inter-agent messaging and artifact handoff.
-- [ ] Add scheduling, back-pressure, quotas, and resource-aware agent limits.
-- [ ] Load-test increasing concurrent sessions before setting a supported agent limit.
+- [x] Implement a read-only local Chromium CDP observer for accessibility roles/states and viewport geometry; CI tests the protocol with a fake target/WebSocket.
+- [x] Exclude form values, page text, cookies/storage, screenshots, and URL paths and query strings are discarded after origin extraction; labels and page titles require explicit opt-in.
+- [ ] Run a live Chrome smoke test on the target Windows host; the fake-CDP test is not proof of a real browser connection.
+- [x] Add an opt-in, read-only Touchpoint sidecar for native desktop window discovery and accessibility roles/states/geometry; values, screenshots, and actions are excluded.
+- [ ] Run a live Touchpoint UI Automation smoke test on the target Windows host; CI syntax-checks the helper but does not prove UIA works on a real desktop.
+- [ ] Add environment adapter health checks and capability discovery without conflating discovery with permission.
+- [ ] Implement a permission-checked action runner with deadlines, cancellation, idempotency, and audit records.
+- [ ] Verify actions with fresh environment evidence; never equate command submission with success.
+- [ ] Expand coordinate tests for scale, origin, axis direction, unknown offsets, and invalid game-world conversion.
 
-## Milestone 5 — more environments and public SDK
+## Milestone 4 — rooms, plugins, and collaboration
 
-- [ ] Add desktop accessibility adapters for supported operating systems.
-- [ ] Add game adapters through official APIs, plugins, or protocol-level interfaces where permitted.
-- [ ] Add optional visual perception as a fallback and evidence source.
-- [ ] Evaluate confidence calibration using labelled test scenarios.
-- [ ] Stabilize the public API / SDK and publish adapter-authoring guidance.
+- [x] Add a versioned room template catalog and atomic template instantiation API.
+- [ ] Add room resource bindings for repositories, files, environments, and tools.
+- [ ] Add plugin manifests, provenance, capability declarations, explicit owner approval, and revocation.
+- [x] Add a room-scoped local stdio MCP client/registry. Room owners register and remove local processes; remote Streamable HTTP remains open.
+- [x] Implement the legacy MCP 2025-11-25 lifecycle and earlier supported revisions: initialize, tools/list pagination, tools/call, notifications/tools/list_changed, message bounds, and timeouts.
+- [x] Separate discovery from execution: tool listing is not permission; execution requires an exact per-session/per-tool room grant, with owner-controlled allow/deny, expiry, revocation, and audit.
+- [x] Add fake MCP stdio subprocess tests and Windows/Linux CI coverage for initialization, tool listing/calling, list-changed refresh, permission denial/allow, owner-only registration, environment passthrough boundaries, and process shutdown.
+- [ ] Add remote Streamable HTTP transport, OAuth, and credential lifecycle.
+- [ ] Add opt-in support for the 2026-07-28 stateless server/discover and subscriptions/listen protocol era.
+- [ ] Add resources/prompts and server-initiated sampling/elicitation support if required by selected room workflows.
+- [ ] Run smoke tests with selected third-party MCP servers (GitHub, Godot, Colab) and their real credentials on the target host.
+- [ ] Add human-controlled task/artifact handoff and opt-in agent messaging.
+- [ ] Add multi-user invitations and explicit consent before cross-user agent execution or artifact sharing.
+- [x] Provide a software-development template with development, test/review, and bug-fix rooms.
+
+## Milestone 5 — context, inference, and wider environments
+
+- [ ] Build a Context Engine that supplies only relevant observations and evidence to the requesting session.
+- [ ] Add evidence-backed state hypotheses; do not expose confidence percentages until calibrated on labelled scenarios.
+- [x] Add an optional Touchpoint-based desktop accessibility sidecar (Windows UI Automation, macOS Accessibility, Linux AT-SPI2); it is read-only and disabled by default.
+- [ ] Run native UIA smoke tests on Windows and decide whether a direct native adapter is still needed.
+- [ ] Add game adapters through supported APIs, plugins, or protocol-level state access.
+- [ ] Use visual perception only as a fallback when structured/event signals are insufficient.
+
+## Milestone 6 — dashboard, SDK, and scale
+
+- [ ] Build a dashboard for workspaces, rooms, sessions, events, permissions, and audit.
+- [ ] Publish a versioned REST API and SDK.
+- [ ] Add durable event replay, back-pressure, quotas, scheduling, and resource-aware concurrency.
+- [ ] Load-test increasing agent concurrency before publishing a supported limit.
+- [ ] Add deployment, backup, upgrade, threat-model, and incident-response guidance.
 
 ## Release rule
 
-A milestone is complete only when the code, tests, documentation, security boundaries, and observed limitations agree. A planned feature must not be described as implemented merely because its interface exists.
+A milestone is complete only when code, tests, documentation, security boundaries, and observed runtime behavior agree.

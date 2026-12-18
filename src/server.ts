@@ -1,6 +1,9 @@
+import { randomUUID } from "node:crypto";
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
-import { PlaywrightBrowserAdapter } from "./adapters/playwright.js";
+import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
+import { TouchpointDesktopAdapter } from "./adapters/touchpoint-desktop.js";
+import { McpPlatformManager, McpToolExecutionError, type McpServerInput } from "./adapters/mcp-stdio.js";
 import {
   AxisDirection,
   CoordinateFrame,
@@ -10,9 +13,11 @@ import {
 } from "./environment/coordinates.js";
 import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
 import {
+  NotFoundError,
   PlatformError,
   RoomRole,
   SessionStatus,
+  ValidationError,
   WorkspaceRole,
 } from "./platform/models.js";
 import {
@@ -22,32 +27,63 @@ import {
   PrincipalType,
 } from "./platform/security.js";
 import { InMemoryPlatformStore } from "./platform/store.js";
+import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
+import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 
-const app = express();
-app.use(express.json());
+export const app = express();
+app.use(express.json({ limit: "256kb" }));
 
-// Core platform instances (in-memory store replacing SQLite for ephemeral container)
-export const store = new InMemoryPlatformStore();
-export const policy = new ActionPolicy(store);
+// Tests use an isolated in-memory store. Normal local development persists to SQLite.
+const useMemoryStore =
+  process.env.NODE_ENV === "test" || process.env.UAP_STORAGE === "memory";
+export const store = useMemoryStore
+  ? new InMemoryPlatformStore()
+  : new SQLitePlatformStore(process.env.UAP_DB_PATH ?? "./data/universal-ai-platform.sqlite");
+export const policy =
+  store instanceof SQLitePlatformStore
+    ? new SQLiteActionPolicy(store, store.database)
+    : new ActionPolicy(store);
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
+export const mcpManager = new McpPlatformManager(store);
 
-const playwrightAdapter = new PlaywrightBrowserAdapter();
-registry.register(playwrightAdapter);
+const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
+registry.register(chromiumBrowserAdapter);
+const touchpointDesktopAdapter = new TouchpointDesktopAdapter();
+const touchpointDesktopEnabled = process.env.UAP_TOUCHPOINT_ENABLED === "true";
+if (touchpointDesktopEnabled) registry.register(touchpointDesktopAdapter);
 
 // Seed default workspace and room for immediate inspection
 const DEFAULT_USER = "user_owner";
-const defaultWorkspace = store.createWorkspace("Default Workspace", DEFAULT_USER, {
-  workspaceId: "ws_default",
-});
-const defaultRoom = store.createRoom(
-  defaultWorkspace.workspaceId,
-  DEFAULT_USER,
-  "General Collaboration Room",
-  { roomId: "room_default" }
-);
+const defaultWorkspace =
+  store.listWorkspacesForUser(DEFAULT_USER).find((item) => item.workspaceId === "ws_default") ??
+  store.createWorkspace("Default Workspace", DEFAULT_USER, { workspaceId: "ws_default" });
+const defaultRoom =
+  store.listRooms(defaultWorkspace.workspaceId, DEFAULT_USER).find((item) => item.roomId === "room_default") ??
+  store.createRoom(
+    defaultWorkspace.workspaceId,
+    DEFAULT_USER,
+    "General Collaboration Room",
+    { roomId: "room_default" }
+  );
 
 function actorFrom(req: Request): string {
+  if (process.env.NODE_ENV === "production") {
+    throw new PlatformError(
+      "Production authentication is not configured; caller-supplied identity is rejected.",
+      401
+    );
+  }
+  if (
+    process.env.NODE_ENV !== "test" &&
+    process.env.UAP_ENABLE_INSECURE_DEV_AUTH !== "true"
+  ) {
+    throw new PlatformError(
+      "Development identity mode is disabled. Enable it only for isolated localhost development.",
+      401
+    );
+  }
+
   const headerUser = req.header("x-actor-user-id");
   if (headerUser && headerUser.trim()) {
     return headerUser.trim();
@@ -111,7 +147,8 @@ const OVERVIEW_HTML = `<!doctype html>
         <li>CoordinateFrame screen conversion</li>
         <li>AdapterRegistry capability discovery</li>
         <li>ACP provider profiles (gemini, codex, claude)</li>
-        <li>Playwright read-only contract (stubbed)</li>
+        <li>Chromium accessibility observer (read-only; labels opt-in)</li>
+        <li>Optional Touchpoint native desktop observer (read-only; explicit opt-in)</li>
       </ul>
     </div>
   </div>
@@ -185,10 +222,22 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/adapters/:adapterId/health",
       "POST /api/coordinates/convert",
       "GET /api/acp/providers",
+      "GET /api/rooms/:roomId/mcp/servers",
+      "POST /api/rooms/:roomId/mcp/servers",
+      "DELETE /api/rooms/:roomId/mcp/servers/:serverId",
+      "GET /api/rooms/:roomId/mcp/servers/:serverId/tools",
+      "POST /api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
       "POST /api/acp/sessions",
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
-      "POST /api/playwright/observe",
+      "GET /api/acp/sessions/:sessionId/events",
+      "GET /api/acp/sessions/:sessionId/permissions",
+      "POST /api/acp/sessions/:sessionId/permissions/:permissionId",
+      "GET /api/browser/targets",
+      "POST /api/browser/observe",
+      "POST /api/playwright/observe (legacy alias)",
+      "GET /api/desktop/targets (requires UAP_TOUCHPOINT_ENABLED=true)",
+      "POST /api/desktop/observe (requires UAP_TOUCHPOINT_ENABLED=true)",
     ],
   });
 });
@@ -198,11 +247,57 @@ app.get("/api/health", (_req: Request, res: Response) => {
     status: "ok",
     platform: "universal-ai-platform",
     version: "0.2.0",
-    storage: "in_memory",
+    storage: store instanceof SQLitePlatformStore ? "sqlite" : "in_memory",
   });
 });
 
 // --- Workspaces & Rooms ---
+
+app.get("/api/room-templates", (_req: Request, res: Response) => {
+  res.json({ templates: listRoomTemplates() });
+});
+
+app.post(
+  "/api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
+  (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const workspaceId = param(req, "workspaceId");
+    const template = getRoomTemplate(param(req, "templateId"));
+    if (!template) {
+      throw new NotFoundError("room template was not found");
+    }
+
+    store.requireWorkspaceRole(
+      workspaceId,
+      actor,
+      new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR])
+    );
+
+    const templateVersionId = `${template.templateId}@${template.version}`;
+    const rooms = store.createRooms(
+      template.rooms.map((room) => ({
+        workspaceId,
+        actorUserId: actor,
+        name: room.name,
+        options: { templateId: templateVersionId },
+      }))
+    );
+
+    res.status(201).json({
+      templateId: templateVersionId,
+      requiredResources: [...template.requiredResources],
+      rooms,
+      capabilityHints: template.rooms.map((room) => ({
+        roomKey: room.key,
+        recommendedAgentRole: room.recommendedAgentRole,
+        capabilities: [...room.capabilityHints],
+      })),
+      resourcesBound: false,
+      agentSessionsCreated: false,
+      permissionsGranted: false,
+    });
+  }
+);
 
 app.get("/api/workspaces", (req: Request, res: Response) => {
   const actor = actorFrom(req);
@@ -395,6 +490,120 @@ app.post("/api/actions/:actionId/finish", (req: Request, res: Response) => {
   res.json({ action });
 });
 
+// --- Local MCP stdio servers ---
+app.get("/api/rooms/:roomId/mcp/servers", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ servers: mcpManager.listServers(param(req, "roomId"), actor) });
+});
+
+app.post("/api/rooms/:roomId/mcp/servers", async (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const server = await mcpManager.registerServer(
+    param(req, "roomId"),
+    actor,
+    req.body as McpServerInput
+  );
+  res.status(201).json({ server });
+});
+
+app.delete(
+  "/api/rooms/:roomId/mcp/servers/:serverId",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    await mcpManager.removeServer(
+      param(req, "roomId"),
+      param(req, "serverId"),
+      actor
+    );
+    res.json({ removed: true });
+  }
+);
+
+app.get(
+  "/api/rooms/:roomId/mcp/servers/:serverId/tools",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const tools = await mcpManager.listTools(
+      param(req, "roomId"),
+      param(req, "serverId"),
+      actor
+    );
+    res.json({ tools, executionRequiresGrant: true });
+  }
+);
+
+app.post(
+  "/api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const roomId = param(req, "roomId");
+    const serverId = param(req, "serverId");
+    const toolName = param(req, "toolName");
+    const body = req.body ?? {};
+    if (typeof body.sessionId !== "string" || !body.sessionId.trim()) {
+      throw new ValidationError("sessionId must identify the agent session requesting this tool.");
+    }
+    const args = body.arguments ?? {};
+    if (typeof args !== "object" || args === null || Array.isArray(args)) {
+      throw new ValidationError("arguments must be a JSON object.");
+    }
+    const session = store.getAgentSession(body.sessionId.trim(), actor);
+    if (session.roomId !== roomId) {
+      throw new PlatformError("Agent session does not belong to this room.", 403);
+    }
+    if (body.idempotencyKey !== undefined &&
+      (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim())) {
+      throw new ValidationError("idempotencyKey must be a non-empty string when provided.");
+    }
+
+    const resourceId = serverId + ":" + toolName;
+    const action = policy.beginAction({
+      roomId,
+      actorUserId: actor,
+      principalType: PrincipalType.SESSION,
+      principalId: session.sessionId,
+      resourceType: "mcp_tool",
+      resourceId,
+      operation: "call",
+      idempotencyKey: body.idempotencyKey ?? randomUUID(),
+    });
+    if (action.status !== ActionStatus.RUNNING) {
+      res.status(403).json({
+        error: "MCP tool execution is denied. An owner must grant this session permission for this exact tool.",
+        action,
+        resource: { resourceType: "mcp_tool", resourceId, operation: "call" },
+      });
+      return;
+    }
+
+    try {
+      const result = await mcpManager.callTool(
+        roomId,
+        serverId,
+        toolName,
+        args as Record<string, unknown>,
+        actor
+      );
+      const finalAction = policy.finishAction({
+        actionId: action.actionId,
+        actorUserId: actor,
+        status: result.isError === true ? ActionStatus.FAILED : ActionStatus.UNVERIFIED,
+        errorCode: result.isError === true ? "mcp_tool_error" : null,
+      });
+      res.json({ action: finalAction, result, verified: false });
+    } catch (error) {
+      const outcomeUnknown = error instanceof McpToolExecutionError;
+      policy.finishAction({
+        actionId: action.actionId,
+        actorUserId: actor,
+        status: outcomeUnknown ? ActionStatus.UNVERIFIED : ActionStatus.FAILED,
+        errorCode: outcomeUnknown ? "mcp_outcome_unknown" : "mcp_tool_failed",
+      });
+      throw error;
+    }
+  }
+);
+
 app.get("/api/rooms/:roomId/audit", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const limit = req.query.limit ? Number(req.query.limit) : 100;
@@ -414,6 +623,7 @@ app.get("/api/adapters", (req: Request, res: Response) => {
 });
 
 app.post("/api/adapters/:adapterId/health", (req: Request, res: Response) => {
+  actorFrom(req);
   const { status, message, checkedAt } = req.body ?? {};
   const registration = registry.reportHealth(
     param(req, "adapterId"),
@@ -459,40 +669,140 @@ app.get("/api/acp/providers", (_req: Request, res: Response) => {
   res.json({ providers: listProviderCommands() });
 });
 
-app.post("/api/acp/sessions", (req: Request, res: Response) => {
+app.post("/api/acp/sessions", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  const { roomId, provider, label } = req.body ?? {};
-  const session = acpManager.startSession({
+  const { roomId, provider, label, workingDirectory } = req.body ?? {};
+  const outcome = await acpManager.startSession({
     roomId: roomId ?? defaultRoom.roomId,
     actorUserId: actor,
     provider: provider ?? "gemini",
     label: label ?? "ACP Agent Session",
+    workingDirectory,
   });
-  res.status(201).json({ session });
+  res.status(201).json(outcome);
 });
 
-app.post("/api/acp/sessions/:sessionId/prompt", (req: Request, res: Response) => {
+app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { text } = req.body ?? {};
-  const outcome = acpManager.prompt(param(req, "sessionId"), actor, text);
+  const outcome = await acpManager.prompt(param(req, "sessionId"), actor, text);
   res.json(outcome);
 });
 
-app.post("/api/acp/sessions/:sessionId/stop", (req: Request, res: Response) => {
+app.post("/api/acp/sessions/:sessionId/stop", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  const session = acpManager.stopSession(param(req, "sessionId"), actor);
+  const session = await acpManager.stopSession(param(req, "sessionId"), actor);
   res.json({ session });
 });
 
-// --- Playwright Live Browser Stub ---
-
-app.post("/api/playwright/observe", (_req: Request, res: Response) => {
-  res.status(501).json({
-    error: "Not yet migrated",
-    detail:
-      "Live Chromium Playwright observation is unavailable in this Node.js web container.",
-    descriptor: playwrightAdapter.descriptor,
+app.get("/api/acp/sessions/:sessionId/events", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const sinceSequence =
+    typeof req.query.sinceSequence === "string" ? Number(req.query.sinceSequence) : 0;
+  res.json({
+    events: acpManager.listSessionEvents(
+      param(req, "sessionId"),
+      actor,
+      sinceSequence
+    ),
   });
+});
+
+app.get("/api/acp/sessions/:sessionId/permissions", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({
+    requests: acpManager.listPendingPermissions(param(req, "sessionId"), actor),
+  });
+});
+
+app.post(
+  "/api/acp/sessions/:sessionId/permissions/:permissionId",
+  (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const optionId =
+      typeof req.body?.optionId === "string" ? req.body.optionId : null;
+    const result = acpManager.resolvePermissionRequest(
+      param(req, "sessionId"),
+      actor,
+      param(req, "permissionId"),
+      optionId
+    );
+    res.json(result);
+  }
+);
+
+// --- Read-only Chromium Browser Observation ---
+
+app.get("/api/browser/targets", async (req: Request, res: Response) => {
+  actorFrom(req);
+  const targets = await chromiumBrowserAdapter.listTargets();
+  res.json({ targets });
+});
+
+async function observeChromiumBrowser(req: Request, res: Response): Promise<void> {
+  const actor = actorFrom(req);
+  const body = req.body ?? {};
+  for (const key of ["includeVisualEvidence", "includeLabels", "includePageTitle"]) {
+    if (body[key] !== undefined && typeof body[key] !== "boolean") {
+      throw new ValidationError(key + " must be a boolean");
+    }
+  }
+  if (body.environmentId !== undefined && typeof body.environmentId !== "string") {
+    throw new ValidationError("environmentId must be a string");
+  }
+
+  const observation = await chromiumBrowserAdapter.observe({
+    environmentId: typeof body.environmentId === "string" ? body.environmentId.trim() : "",
+    requestedBy: actor,
+    includeVisualEvidence: body.includeVisualEvidence === true,
+    includeLabels: body.includeLabels === true,
+    includePageTitle: body.includePageTitle === true,
+  });
+  res.json({ observation });
+}
+
+app.post("/api/browser/observe", observeChromiumBrowser);
+// Keep the previous endpoint as a compatibility alias for early clients.
+app.post("/api/playwright/observe", observeChromiumBrowser);
+
+
+// --- Optional read-only native desktop observation via Touchpoint ---
+
+function requireTouchpointDesktop(): void {
+  if (!touchpointDesktopEnabled) {
+    throw new PlatformError(
+      "Native desktop observation is disabled. Set UAP_TOUCHPOINT_ENABLED=true after installing the Touchpoint sidecar.",
+      503
+    );
+  }
+}
+
+app.get("/api/desktop/targets", async (req: Request, res: Response) => {
+  actorFrom(req);
+  requireTouchpointDesktop();
+  const targets = await touchpointDesktopAdapter.listTargets();
+  res.json({ targets });
+});
+
+app.post("/api/desktop/observe", async (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  requireTouchpointDesktop();
+  const body = req.body ?? {};
+  for (const key of ["includeVisualEvidence", "includeLabels"]) {
+    if (body[key] !== undefined && typeof body[key] !== "boolean") {
+      throw new ValidationError(key + " must be a boolean");
+    }
+  }
+  if (typeof body.environmentId !== "string" || !body.environmentId.trim()) {
+    throw new ValidationError("environmentId must be a non-empty string");
+  }
+  const observation = await touchpointDesktopAdapter.observe({
+    environmentId: body.environmentId.trim(),
+    requestedBy: actor,
+    includeVisualEvidence: body.includeVisualEvidence === true,
+    includeLabels: body.includeLabels === true,
+  });
+  res.json({ observation });
 });
 
 // Error handler
@@ -501,13 +811,64 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
     res.status(err.statusCode).json({ error: err.message, type: err.name });
     return;
   }
+
+  const errorType =
+    typeof err === "object" && err !== null && "type" in err && typeof err.type === "string"
+      ? err.type
+      : undefined;
+  if (errorType === "entity.parse.failed" || err instanceof SyntaxError) {
+    res.status(400).json({ error: "Malformed JSON request body" });
+    return;
+  }
+  if (errorType === "entity.too.large") {
+    res.status(413).json({ error: "Request body exceeds the 256kb limit" });
+    return;
+  }
+
   console.error(err);
   res.status(500).json({ error: "Internal server error" });
 });
 
-const port = Number(process.env.PORT) || 3000;
-const host = process.env.HOST || "0.0.0.0";
+export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV === "production") {
+    throw new Error(
+      "Production startup is blocked until real authentication and secure identity handling are configured."
+    );
+  }
 
-app.listen(port, host, () => {
-  console.log(`Universal AI Platform listening on http://${host}:${port}`);
-});
+  if (env.UAP_ENABLE_INSECURE_DEV_AUTH === "true") {
+    const host = env.HOST ?? "127.0.0.1";
+    if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+      throw new Error(
+        "Insecure development identity mode may only bind to localhost/loopback."
+      );
+    }
+  }
+}
+
+export function startServer() {
+  assertRuntimeConfiguration();
+  const port = Number(process.env.PORT ?? "3000");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error("PORT must be an integer between 0 and 65535.");
+  }
+  const host = process.env.HOST || "127.0.0.1";
+  const server = app.listen(port, host, () => {
+    console.log(`Universal AI Platform listening on http://${host}:${port}`);
+  });
+  const shutdown = () => {
+    server.close();
+  };
+  process.once("SIGINT", shutdown);
+  process.once("SIGTERM", shutdown);
+  server.once("close", () => {
+    process.removeListener("SIGINT", shutdown);
+    process.removeListener("SIGTERM", shutdown);
+    void mcpManager.stopAll();
+  });
+  return server;
+}
+
+if (process.env.NODE_ENV !== "test") {
+  startServer();
+}
