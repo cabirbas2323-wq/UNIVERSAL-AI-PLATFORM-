@@ -1,10 +1,13 @@
-/** In-memory reference store for workspaces, rooms, sessions, and messages.
+/** Persistent reference store for workspaces, rooms, sessions, and messages.
  *
- * Replaces SQLitePlatformStore for ephemeral Node.js runtime while preserving
- * all workspace/room role checks, session transition guards, and opt-in messaging.
+ * The in-memory maps retain the existing domain behavior while SQLite provides
+ * restart durability for platform records and private session/message state.
  */
 
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { dirname } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import {
   AccessDeniedError,
   AgentMessage,
@@ -66,13 +69,144 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
-export class InMemoryPlatformStore {
+export class SqlitePlatformStore {
   private readonly workspaces = new Map<string, Workspace>();
   private readonly workspaceMembers = new Map<string, Map<string, WorkspaceRole>>();
   private readonly rooms = new Map<string, Room>();
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
+  private readonly db: DatabaseSync | null;
+
+  constructor(databasePath = process.env.UAP_DATABASE_PATH ?? "./data/platform.sqlite") {
+    if (databasePath !== ":memory:") {
+      mkdirSync(dirname(databasePath), { recursive: true });
+    }
+    this.db = new DatabaseSync(databasePath);
+    this.db.exec("PRAGMA foreign_keys = ON");
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS workspaces (
+        workspace_id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS workspace_members (
+        workspace_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, user_id),
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS rooms (
+        room_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        template_id TEXT,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (workspace_id) REFERENCES workspaces(workspace_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS room_members (
+        room_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        PRIMARY KEY (room_id, user_id),
+        FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS agent_sessions (
+        session_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        owner_user_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        label TEXT NOT NULL,
+        status TEXT NOT NULL,
+        messaging_enabled INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
+      );
+      CREATE TABLE IF NOT EXISTS agent_messages (
+        message_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        sender_session_id TEXT NOT NULL,
+        recipient_session_id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (room_id) REFERENCES rooms(room_id) ON DELETE CASCADE
+      );
+    `);
+    this.load();
+  }
+
+  private load(): void {
+    if (!this.db) return;
+
+    for (const row of this.db.prepare(
+      "SELECT workspace_id, name, owner_user_id, created_at FROM workspaces"
+    ).all() as Array<{ workspace_id: string; name: string; owner_user_id: string; created_at: string }>) {
+      this.workspaces.set(row.workspace_id, {
+        workspaceId: row.workspace_id,
+        name: row.name,
+        ownerUserId: row.owner_user_id,
+        createdAt: row.created_at,
+      });
+      this.workspaceMembers.set(row.workspace_id, new Map());
+    }
+    for (const row of this.db.prepare(
+      "SELECT workspace_id, user_id, role FROM workspace_members"
+    ).all() as Array<{ workspace_id: string; user_id: string; role: WorkspaceRole }>) {
+      this.workspaceMembers.get(row.workspace_id)?.set(row.user_id, row.role);
+    }
+
+    for (const row of this.db.prepare(
+      "SELECT room_id, workspace_id, name, owner_user_id, template_id, created_at FROM rooms"
+    ).all() as Array<{ room_id: string; workspace_id: string; name: string; owner_user_id: string; template_id: string | null; created_at: string }>) {
+      this.rooms.set(row.room_id, {
+        roomId: row.room_id,
+        workspaceId: row.workspace_id,
+        name: row.name,
+        ownerUserId: row.owner_user_id,
+        templateId: row.template_id,
+        createdAt: row.created_at,
+      });
+      this.roomMembers.set(row.room_id, new Map());
+    }
+    for (const row of this.db.prepare(
+      "SELECT room_id, user_id, role FROM room_members"
+    ).all() as Array<{ room_id: string; user_id: string; role: RoomRole }>) {
+      this.roomMembers.get(row.room_id)?.set(row.user_id, row.role);
+    }
+
+    for (const row of this.db.prepare(
+      "SELECT session_id, room_id, owner_user_id, provider, label, status, messaging_enabled, created_at, updated_at FROM agent_sessions"
+    ).all() as Array<{ session_id: string; room_id: string; owner_user_id: string; provider: string; label: string; status: SessionStatus; messaging_enabled: number; created_at: string; updated_at: string }>) {
+      this.sessions.set(row.session_id, {
+        sessionId: row.session_id,
+        roomId: row.room_id,
+        ownerUserId: row.owner_user_id,
+        provider: row.provider,
+        label: row.label,
+        status: row.status,
+        messagingEnabled: row.messaging_enabled === 1,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      });
+    }
+
+    for (const row of this.db.prepare(
+      "SELECT message_id, room_id, sender_session_id, recipient_session_id, body, created_at FROM agent_messages"
+    ).all() as Array<{ message_id: string; room_id: string; sender_session_id: string; recipient_session_id: string; body: string; created_at: string }>) {
+      this.messages.push({
+        messageId: row.message_id,
+        roomId: row.room_id,
+        senderSessionId: row.sender_session_id,
+        recipientSessionId: row.recipient_session_id,
+        body: row.body,
+        createdAt: row.created_at,
+      });
+    }
+  }
 
   createWorkspace(
     name: string,
@@ -100,6 +234,12 @@ export class InMemoryPlatformStore {
       workspaceId,
       new Map([[cleanOwner, WorkspaceRole.OWNER]])
     );
+    this.db?.prepare(
+      "INSERT INTO workspaces (workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?)"
+    ).run(workspaceId, workspace.name, workspace.ownerUserId, workspace.createdAt);
+    this.db?.prepare(
+      "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)"
+    ).run(workspaceId, cleanOwner, WorkspaceRole.OWNER);
     return workspace;
   }
 
@@ -136,6 +276,9 @@ export class InMemoryPlatformStore {
       throw new ValidationError("workspace owner role cannot be changed");
     }
     this.workspaceMembers.get(cleanWs)!.set(cleanMember, role);
+    this.db?.prepare(
+      "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(workspace_id, user_id) DO UPDATE SET role = excluded.role"
+    ).run(cleanWs, cleanMember, role);
   }
 
   createRoom(
@@ -171,6 +314,12 @@ export class InMemoryPlatformStore {
     };
     this.rooms.set(roomId, room);
     this.roomMembers.set(roomId, new Map([[cleanActor, RoomRole.OWNER]]));
+    this.db?.prepare(
+      "INSERT INTO rooms (room_id, workspace_id, name, owner_user_id, template_id, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(roomId, room.workspaceId, room.name, room.ownerUserId, room.templateId, room.createdAt);
+    this.db?.prepare(
+      "INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, ?)"
+    ).run(roomId, cleanActor, RoomRole.OWNER);
     return room;
   }
 
@@ -196,6 +345,9 @@ export class InMemoryPlatformStore {
       throw new AccessDeniedError("room members must first belong to the workspace");
     }
     this.roomMembers.get(cleanRoom)!.set(cleanMember, role);
+    this.db?.prepare(
+      "INSERT INTO room_members (room_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET role = excluded.role"
+    ).run(cleanRoom, cleanMember, role);
   }
 
   getRoom(roomId: string, requestedBy: string): Room {
@@ -267,6 +419,9 @@ export class InMemoryPlatformStore {
       updatedAt: now,
     };
     this.sessions.set(sessionId, session);
+    this.db?.prepare(
+      "INSERT INTO agent_sessions (session_id, room_id, owner_user_id, provider, label, status, messaging_enabled, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(sessionId, cleanRoom, cleanActor, cleanProvider, cleanLabel, session.status, 0, now, now);
     return session;
   }
 
@@ -348,6 +503,7 @@ export class InMemoryPlatformStore {
       updatedAt: nowIso(),
     };
     this.sessions.set(cleanSession, updated);
+    this.persistSession(updated);
     return updated;
   }
 
@@ -377,6 +533,7 @@ export class InMemoryPlatformStore {
       updatedAt: nowIso(),
     };
     this.sessions.set(cleanSession, updated);
+    this.persistSession(updated);
     return updated;
   }
 
@@ -422,6 +579,9 @@ export class InMemoryPlatformStore {
       createdAt: nowIso(),
     };
     this.messages.push(message);
+    this.db?.prepare(
+      "INSERT INTO agent_messages (message_id, room_id, sender_session_id, recipient_session_id, body, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+    ).run(message.messageId, message.roomId, message.senderSessionId, message.recipientSessionId, message.body, message.createdAt);
     return message;
   }
 
@@ -440,6 +600,18 @@ export class InMemoryPlatformStore {
         (m) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId));
+  }
+
+  private persistSession(session: AgentSession): void {
+    this.db?.prepare(
+      `UPDATE agent_sessions
+       SET status = ?, messaging_enabled = ?, updated_at = ?
+       WHERE session_id = ?`
+    ).run(session.status, session.messagingEnabled ? 1 : 0, session.updatedAt, session.sessionId);
+  }
+
+  close(): void {
+    this.db?.close();
   }
 
   requireWorkspaceRole(
@@ -478,3 +650,6 @@ export class InMemoryPlatformStore {
     return role;
   }
 }
+
+/** Backward-compatible name for existing integrations. */
+export { SqlitePlatformStore as InMemoryPlatformStore };

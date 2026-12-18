@@ -4,7 +4,7 @@
 
 Universal AI Platform connects existing AI systems and agents to shared workspaces, reusable rooms, tools, and structured information about digital environments. It does not create or host a new foundation model, and the platform itself does not contain an autonomous task-planning AI. Planning and coordination remain with the AI system selected by the user; the platform provides the execution infrastructure, context, integrations, and permission boundaries.
 
-> **Project status: early development.** Implemented: Environment Core 0.2.0 (environment contracts and adapter registry), Playwright adapter 0.2.0 (read-only DOM and incremental events), Platform Core 0.1.0 (SQLite workspaces/rooms, independent session metadata, opt-in messaging), and an ACP session manager that connects local provider processes to stored room/session lifecycle. Production authentication/API, OS sandboxing, real provider smoke tests, dashboard, and desktop/game adapters remain incomplete.
+> **Project status: early development.** Implemented: Environment Core 0.2.0 (environment contracts and adapter registry), Playwright adapter 0.2.0 (read-only DOM and incremental events), a restart-persistent Node.js SQLite core for workspaces/rooms/independent sessions/messages, and an ACP session manager with stored room/session lifecycle. Production authentication/API, OS sandboxing, real provider smoke tests, dashboard, and desktop/game adapters remain incomplete.
 
 ## Product principles
 

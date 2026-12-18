@@ -35,6 +35,7 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 ## Milestone 3 — rooms, tools, and sessions
 
 - [x] Add SQLite workspace and room metadata with owner/editor/viewer membership checks.
+- [x] Persist Node.js workspace, room, membership, session, and opt-in message records across server restarts.
 - [x] Add independent provider-neutral agent-session records and lifecycle transitions.
 - [x] Add private-by-default session details and message history.
 - [x] Add opt-in inter-agent messaging requiring consent from both sessions in the same room.

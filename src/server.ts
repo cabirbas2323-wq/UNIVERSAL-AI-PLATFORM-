@@ -21,13 +21,13 @@ import {
   PermissionEffect,
   PrincipalType,
 } from "./platform/security.js";
-import { InMemoryPlatformStore } from "./platform/store.js";
+import { SqlitePlatformStore } from "./platform/store.js";
 
 const app = express();
 app.use(express.json());
 
 // Core platform instances (in-memory store replacing SQLite for ephemeral container)
-export const store = new InMemoryPlatformStore();
+export const store = new SqlitePlatformStore();
 export const policy = new ActionPolicy(store);
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
@@ -37,15 +37,26 @@ registry.register(playwrightAdapter);
 
 // Seed default workspace and room for immediate inspection
 const DEFAULT_USER = "user_owner";
-const defaultWorkspace = store.createWorkspace("Default Workspace", DEFAULT_USER, {
-  workspaceId: "ws_default",
-});
-const defaultRoom = store.createRoom(
-  defaultWorkspace.workspaceId,
-  DEFAULT_USER,
-  "General Collaboration Room",
-  { roomId: "room_default" }
-);
+let defaultWorkspace = store
+  .listWorkspacesForUser(DEFAULT_USER)
+  .find((workspace) => workspace.workspaceId === "ws_default");
+if (!defaultWorkspace) {
+  defaultWorkspace = store.createWorkspace("Default Workspace", DEFAULT_USER, {
+    workspaceId: "ws_default",
+  });
+}
+
+let defaultRoom = store
+  .listRooms(defaultWorkspace.workspaceId, DEFAULT_USER)
+  .find((room) => room.roomId === "room_default");
+if (!defaultRoom) {
+  defaultRoom = store.createRoom(
+    defaultWorkspace.workspaceId,
+    DEFAULT_USER,
+    "General Collaboration Room",
+    { roomId: "room_default" }
+  );
+}
 
 function actorFrom(req: Request): string {
   const headerUser = req.header("x-actor-user-id");
@@ -198,7 +209,7 @@ app.get("/api/health", (_req: Request, res: Response) => {
     status: "ok",
     platform: "universal-ai-platform",
     version: "0.2.0",
-    storage: "in_memory",
+    storage: "sqlite",
   });
 });
 

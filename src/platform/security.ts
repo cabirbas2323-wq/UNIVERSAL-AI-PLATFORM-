@@ -8,7 +8,7 @@ import {
   SessionStatus,
   ValidationError,
 } from "./models.js";
-import { InMemoryPlatformStore, newId, nowIso, requiredText } from "./store.js";
+import { SqlitePlatformStore, newId, nowIso, requiredText } from "./store.js";
 
 const TOKEN_RE = /^[a-z][a-z0-9_.:-]{0,127}$/;
 
@@ -105,7 +105,7 @@ export class ActionPolicy {
   private readonly actions = new Map<string, ActionRecord>();
   private readonly auditEvents: AuditEvent[] = [];
 
-  constructor(private readonly store: InMemoryPlatformStore) {}
+  constructor(private readonly store: SqlitePlatformStore) {}
 
   grantActionPermission(params: {
     roomId: string;
