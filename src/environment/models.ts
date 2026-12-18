@@ -68,6 +68,10 @@ export interface ObservationRequest {
   readonly environmentId: string;
   readonly requestedBy: string;
   readonly includeVisualEvidence?: boolean;
+  /** Include accessible names only when the caller explicitly opts in. */
+  readonly includeLabels?: boolean;
+  /** Include the current browser tab title only when explicitly requested. */
+  readonly includePageTitle?: boolean;
   readonly sinceEventId?: string | null;
 }
 
