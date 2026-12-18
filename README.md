@@ -76,7 +76,7 @@ npm test
 npm run build
 ~~~
 
-GitHub Actions runs the same checks on Node.js 22 and 24.
+GitHub Actions runs Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux.
 
 ## Run a local development demo
 
