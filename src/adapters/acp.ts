@@ -11,7 +11,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, realpath } from "node:fs/promises";
-import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   AccessDeniedError,
@@ -243,26 +242,37 @@ function spawnProvider(
 
 class AcpStdioClient {
   private readonly pending = new Map<RpcId, JsonRpcPendingRequest>();
-  private readonly lines: ReadlineInterface;
   private readonly exitPromise: Promise<void>;
   private nextRequestId = 1;
   private closed = false;
-  private stderr = "";
+  private stdoutBuffer = "";
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
     private readonly handlers: AcpStdioClientHandlers
   ) {
-    this.lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
-    this.lines.on("line", (line) => this.handleLine(line));
-    child.stderr.on("data", (chunk: Buffer | string) => {
-      this.stderr = (this.stderr + chunk.toString()).slice(-8000);
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      this.stdoutBuffer += chunk;
+      let newlineIndex = this.stdoutBuffer.indexOf("\\n");
+      while (newlineIndex >= 0) {
+        const line = this.stdoutBuffer.slice(0, newlineIndex);
+        this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+        this.handleLine(line);
+        newlineIndex = this.stdoutBuffer.indexOf("\\n");
+      }
+      if (this.stdoutBuffer.length > 1_000_000) {
+        this.failPending(new Error("ACP agent exceeded the 1MB newline-free output limit."));
+        void this.stop();
+      }
     });
+    // Drain stderr without retaining it; provider output can contain secrets.
+    child.stderr.on("data", () => undefined);
     child.on("error", (error) => this.failPending(error));
     this.exitPromise = new Promise((resolveExit) => {
       child.once("exit", (code, signal) => {
         this.closed = true;
-        this.lines.close();
+        this.stdoutBuffer = "";
         this.failPending(
           new Error(
             `ACP process exited (code=${String(code)}, signal=${String(signal)}).`
