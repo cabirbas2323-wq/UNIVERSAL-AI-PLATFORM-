@@ -6,9 +6,11 @@
   "private": true,
   "scripts": {
     "dev": "tsx src/server.ts",
+    "check": "tsc --noEmit",
+    "lint": "npm run check",
+    "test": "tsx --test src/tests/*.test.ts",
     "build": "tsc",
-    "start": "node dist/server.js",
-    "lint": "tsc --noEmit"
+    "start": "node dist/server.js"
   },
   "dependencies": {
     "@types/express": "^5.0.6",
