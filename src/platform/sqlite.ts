@@ -10,33 +10,26 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import {
+import { RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
+import type {
   AgentMessage,
   AgentSession,
   Room,
-  RoomRole,
-  SessionStatus,
   Workspace,
-  WorkspaceRole,
 } from "./models.js";
-import {
-  InMemoryPlatformStore,
-  PlatformStoreSnapshot,
-} from "./store.js";
-import {
+import { InMemoryPlatformStore } from "./store.js";
+import type { PlatformStoreSnapshot } from "./store.js";
+import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
+import type {
   ActionPermissionGrant,
-  ActionPolicy,
   ActionPolicySnapshot,
   ActionRecord,
-  ActionStatus,
   AuditEvent,
-  PermissionEffect,
-  PrincipalType,
 } from "./security.js";
 
 type SqlRow = Record<string, unknown>;
 
-function queryRows<T extends SqlRow>(database: DatabaseSync, sql: string): T[] {
+function queryRows<T extends object>(database: DatabaseSync, sql: string): T[] {
   return database.prepare(sql).all() as T[];
 }
 
