@@ -5,7 +5,7 @@
 
 ## Runtime dependencies
 
-The current Node.js application uses Express for HTTP routing. TypeScript and tsx provide type-checking, build, and development execution. No third-party autonomous agent framework is a required runtime dependency.
+The current Node.js application uses Express for HTTP routing. TypeScript and tsx provide type-checking, build, and development execution. SQLite is provided by the Node built-in node:sqlite module, so no native addon dependency is required. Node documents node:sqlite as experimental in Node.js 22 and a release candidate in the current Node.js 24 line; review this before production deployment.
 
 ## First-party adapters currently in the repository
 
@@ -15,6 +15,10 @@ The current Node.js application uses Express for HTTP routing. TypeScript and ts
 | Playwright | Read-only adapter descriptor and capability metadata | Live Playwright Page observation, browser lifecycle management, real Chromium integration tests, browser actions |
 
 The presence of a provider command profile or adapter descriptor must not be interpreted as a working external connection.
+
+## Persistence implementation
+
+SQLitePlatformStore and SQLiteActionPolicy persist domain state in normalized SQLite tables using transactional snapshot upserts. The current tables include workspaces, memberships, rooms, sessions, messages, permission grants, action records, and audit events. Versioned migration infrastructure starts at schema version 1. This bridge preserves existing domain validation but is not yet a high-write repository architecture.
 
 ## Candidate upstream projects
 
