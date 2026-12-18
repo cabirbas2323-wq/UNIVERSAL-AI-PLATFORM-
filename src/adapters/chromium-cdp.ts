@@ -621,6 +621,11 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         },
       };
     } finally {
+      try {
+        await connection.send("Accessibility.disable");
+      } catch {
+        // Best-effort cleanup; the observation result is already bounded/read-only.
+      }
       connection.close();
     }
   }
@@ -631,6 +636,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
     try {
       response = await this.fetcher(new URL("/json/list", endpoint), {
         signal: AbortSignal.timeout(this.commandTimeoutMs),
+        redirect: "manual",
       });
     } catch (error) {
       throw new PlatformError(
