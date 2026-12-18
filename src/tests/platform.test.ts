@@ -95,6 +95,29 @@ test("agent sessions remain private and messages require both sessions to opt in
   );
 });
 
+test("room batch creation rolls back when one room cannot be created", () => {
+  const store = new InMemoryPlatformStore();
+  const workspace = store.createWorkspace("Project", "alice");
+
+  assert.throws(() =>
+    store.createRooms([
+      {
+        workspaceId: workspace.workspaceId,
+        actorUserId: "alice",
+        name: "Development",
+        options: { templateId: "software-development@1" },
+      },
+      {
+        workspaceId: "missing-workspace",
+        actorUserId: "alice",
+        name: "Review",
+      },
+    ])
+  );
+
+  assert.deepEqual(store.listRooms(workspace.workspaceId, "alice"), []);
+});
+
 test("session lifecycle rejects invalid transitions", () => {
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("Project", "alice");
