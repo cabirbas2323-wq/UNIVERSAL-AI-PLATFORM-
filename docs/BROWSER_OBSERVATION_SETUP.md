@@ -1,0 +1,105 @@
+# Local Chromium Browser Observation Setup
+
+The platform's first real browser observer uses Chrome DevTools Protocol (CDP) to read a local Chromium page's accessibility tree and viewport geometry. It is read-only: no page JavaScript is evaluated, no clicks or input are sent, and screenshots are not captured.
+
+> **Security warning:** Chrome's remote-debugging endpoint grants powerful access to the browser. Bind it to loopback, use a separate disposable Chrome profile, and never connect this port to a LAN, public network, reverse proxy, or an untrusted agent. Do not use a browser profile containing personal or logged-in accounts for the first test.
+
+## 1. Start an isolated Chrome instance
+
+Close any test instance using the chosen debugging port, then start a separate Chrome process with a temporary profile. Example PowerShell command:
+
+~~~powershell
+$profile = Join-Path $env:TEMP "uap-chrome-profile"
+New-Item -ItemType Directory -Force -Path $profile | Out-Null
+
+$chrome = (Get-Command chrome.exe -ErrorAction Stop).Source
+Start-Process -FilePath $chrome -ArgumentList @(
+  "--remote-debugging-address=127.0.0.1",
+  "--remote-debugging-port=9222",
+  "--user-data-dir=$profile",
+  "https://example.com"
+)
+~~~
+
+If chrome.exe is not in PATH, use the installed Chrome executable's full path. Keep the custom profile path and do not change the debugging address to 0.0.0.0.
+
+The platform reads http://127.0.0.1:9222/json/list and requires the target's WebSocket endpoint to remain on loopback and the same port. The observer rejects a non-loopback endpoint.
+
+## 2. Configure and start the platform
+
+In the repository root:
+
+~~~powershell
+$env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
+$env:UAP_CHROME_CDP_URL = "http://127.0.0.1:9222"
+npm run dev
+~~~
+
+The insecure identity mode is only for local development and must not be used on a network-facing host. Production authentication is not implemented.
+
+## 3. List available browser tabs
+
+In a second PowerShell terminal:
+
+~~~powershell
+$headers = @{ "x-actor-user-id" = "user_owner" }
+$targets = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/browser/targets" -Headers $headers
+$targets.targets
+~~~
+
+The response contains a local environment ID and the page origin. It intentionally does not return the page URL path/query or tab title.
+
+## 4. Request a read-only observation
+
+Select one environment ID from the previous response:
+
+~~~powershell
+$environmentId = $targets.targets[0].environmentId
+$body = @{
+  environmentId = $environmentId
+  includeLabels = $false
+  includePageTitle = $false
+} | ConvertTo-Json
+
+$observeRequest = @{
+  Method = "Post"
+  Uri = "http://127.0.0.1:3000/api/browser/observe"
+  Headers = $headers
+  ContentType = "application/json"
+  Body = $body
+}
+$observation = Invoke-RestMethod @observeRequest
+$observation.observation
+~~~
+
+Accessible names can contain user-visible data. Keep includeLabels false by default and enable it only for a task that needs names such as button labels. includePageTitle is also opt-in. Example:
+
+~~~powershell
+$body = @{
+  environmentId = $environmentId
+  includeLabels = $true
+  includePageTitle = $true
+} | ConvertTo-Json
+~~~
+
+If several tabs are open, the platform requires an explicit environmentId; it will not guess which tab the user intended.
+
+## Observation privacy and scope
+
+The adapter currently collects only:
+- Interactive accessibility roles and a bounded set of safe state properties such as disabled, checked, selected, and focused.
+- Element geometry in the CSS viewport coordinate frame.
+- The page origin.
+
+By default it does not collect:
+- Accessible names/labels or the page title.
+- Text field values, form contents, page body text, cookies, local/session storage, or full URL paths and query strings.
+- Screenshots or pixels.
+
+The adapter sends a fixed allowlist of CDP read commands. It does not expose a generic CDP command endpoint, evaluate arbitrary page scripts, click, type, or submit forms. Physical screen offsets remain unknown; viewport geometry must not be treated as physical screen coordinates.
+
+This is a Chromium-only first adapter. It is not a Playwright page driver, a Firefox/WebKit integration, or a native Windows UI Automation adapter.
+
+## Verification status
+
+Automated tests exercise the CDP message flow with a fake local target and a fake WebSocket, including privacy defaults and loopback restrictions. A live Chrome smoke test on the user's Windows machine has not been performed by CI; verify it locally before relying on this connection.
