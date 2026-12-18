@@ -150,3 +150,18 @@ test("rejects visual and malformed element records instead of guessing", async (
     /invalid element metadata/
   );
 });
+
+
+test("does not infer false visibility or enabled state when Touchpoint has no state evidence", async () => {
+  const { adapter } = adapterWith({
+    ok: true,
+    windows: [windowFixture],
+    elements: [{ ...elementFixture, states: [] }],
+  });
+  const observation = await adapter.observe({
+    environmentId: windowFixture.id,
+    requestedBy: "owner",
+  });
+  assert.equal(observation.elements[0].visible, undefined);
+  assert.equal(observation.elements[0].enabled, undefined);
+});
