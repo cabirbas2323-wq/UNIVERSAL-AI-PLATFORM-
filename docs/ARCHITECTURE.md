@@ -6,14 +6,25 @@ Universal AI Platform is infrastructure around AI systems selected by the user. 
 
 ## Current TypeScript runtime
 
-The current implementation lives under src/:
+The implementation lives under src/:
 
-- **Platform models and store:** workspace, room, membership, session, and message records. The current InMemoryPlatformStore is volatile and is not a production database.
-- **Platform security:** room-scoped permission grants, action lifecycle records, and audit events. These are also held in memory.
+- **Platform models and store:** workspace, room, membership, session, and message records. InMemoryPlatformStore is used by tests and explicit disposable-memory mode.
+- **SQLite persistence:** SQLitePlatformStore maps the existing domain-store snapshots to normalized tables in a migration-backed database. SQLiteActionPolicy persists grants, actions, and audit events in the same database.
+- **Platform security:** room-scoped permission grants, action lifecycle records, and audit events. The current policy denies by default and requires evidence before an action can be marked succeeded.
 - **Environment:** coordinate-frame definitions, observation contracts, and an adapter registry.
 - **ACP adapter:** provider command profiles for Gemini, Codex, and Claude. The current session manager simulates a provider response; it does not spawn or supervise a CLI process.
 - **Playwright adapter:** publishes a read-only adapter descriptor. Live observation is not implemented in this TypeScript runtime and the HTTP endpoint returns 501.
 - **HTTP server:** Express routes for the demo workspace/room/session, policy, registry, and coordinate contracts.
+
+## SQLite persistence model
+
+Schema version 1 stores workspaces, workspace membership, rooms, room membership, agent sessions, agent messages, permission grants, action records, and audit events. Foreign keys and role/status/effect checks protect persisted relationships and enumerated fields. Mutations run in SQLite transactions.
+
+The first implementation uses snapshot upserts to preserve existing in-memory domain validation and authorization rules. This deliberately favors a low-risk migration over a fully rewritten repository layer. It is not yet optimized for large data sets or high write concurrency; focused repositories and explicit deletion semantics are future work.
+
+When the platform restarts, sessions previously in connecting, ready, or busy states are marked failed and messaging consent is disabled. The database cannot prove an external process is still alive.
+
+The current adapter uses Node's built-in node:sqlite API. Its stability level differs by Node release: it remains experimental in Node.js 22, while current Node.js 24 documentation labels it a release candidate. This is a development foundation, not a production stability guarantee.
 
 ## Intended request path
 
@@ -62,8 +73,8 @@ Sensitive content such as credentials, cookies, storage, form values, and privat
 
 ## Security and deployment boundary
 
-The current server uses an in-memory store and has no production authentication provider. An insecure development identity mode is opt-in and must bind only to loopback. Production startup is blocked until real authentication and durable storage are implemented. This does not provide OS sandboxing or isolate provider processes.
+Development mode can use caller-supplied identity only when UAP_ENABLE_INSECURE_DEV_AUTH=true and the server binds to loopback. Production startup remains blocked because a real authentication provider and secure identity/session validation are not implemented. SQLite persistence does not provide OS sandboxing, secret management, or provider-process isolation.
 
 ## Planned modules
 
-Company/workspace collaboration, room templates, plugin discovery and approval, Context Engine, evidence-backed inference, verified action execution, desktop/game adapters, public API/SDK, and dashboard remain future work. See the implementation plan for exit criteria.
+Company invitations, room templates, plugin discovery and approval, Context Engine, evidence-backed inference, verified action execution, desktop/game adapters, public API/SDK, and dashboard remain future work. See the implementation plan for exit criteria.
