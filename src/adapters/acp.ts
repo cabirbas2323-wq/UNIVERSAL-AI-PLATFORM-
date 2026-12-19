@@ -13,7 +13,7 @@ import {
   SessionStatus,
   ValidationError,
 } from "../platform/models.js";
-import { InMemoryPlatformStore } from "../platform/store.js";
+import { SqlitePlatformStore } from "../platform/store.js";
 
 export interface ProviderCommand {
   readonly providerId: string;
@@ -76,7 +76,7 @@ interface ManagedSession {
 export class ACPPlatformSessionManager {
   private readonly managed = new Map<string, ManagedSession>();
 
-  constructor(private readonly store: InMemoryPlatformStore) {}
+  constructor(private readonly store: SqlitePlatformStore) {}
 
   startSession(params: {
     roomId: string;

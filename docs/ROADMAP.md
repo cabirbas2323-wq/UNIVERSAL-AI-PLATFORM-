@@ -30,11 +30,13 @@ The roadmap is intentionally incremental. The stated long-term capability of coo
 - [x] Add action lifecycle records with idempotency keys and terminal outcome states.
 - [x] Require verification evidence before an action can be marked succeeded.
 - [x] Add room-owner audit events for grants, revocations, authorization decisions, and action outcomes.
+- [x] Persist permission grants, idempotent action records, and audit history with atomic grant/action audit writes.
 - [ ] Connect action records to a permission-checked environment adapter runner with deadlines and cancellation.
 
 ## Milestone 3 — rooms, tools, and sessions
 
 - [x] Add SQLite workspace and room metadata with owner/editor/viewer membership checks.
+- [x] Persist Node.js workspace, room, membership, session, and opt-in message records across server restarts.
 - [x] Add independent provider-neutral agent-session records and lifecycle transitions.
 - [x] Add private-by-default session details and message history.
 - [x] Add opt-in inter-agent messaging requiring consent from both sessions in the same room.

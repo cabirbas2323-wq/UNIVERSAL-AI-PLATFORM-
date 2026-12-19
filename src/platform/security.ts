@@ -8,7 +8,7 @@ import {
   SessionStatus,
   ValidationError,
 } from "./models.js";
-import { InMemoryPlatformStore, newId, nowIso, requiredText } from "./store.js";
+import { SqlitePlatformStore, newId, nowIso, requiredText } from "./store.js";
 
 const TOKEN_RE = /^[a-z][a-z0-9_.:-]{0,127}$/;
 
@@ -100,12 +100,46 @@ function validateEffect(value: unknown): PermissionEffect {
   return value;
 }
 
+function isPrincipalType(value: string): value is PrincipalType {
+  return value === PrincipalType.USER || value === PrincipalType.SESSION;
+}
+
+function isPermissionEffect(value: string): value is PermissionEffect {
+  return value === PermissionEffect.ALLOW || value === PermissionEffect.DENY;
+}
+
+function isActionStatus(value: string): value is ActionStatus {
+  return Object.values(ActionStatus).some((status) => status === value);
+}
+
 export class ActionPolicy {
   private readonly grants = new Map<string, ActionPermissionGrant>();
   private readonly actions = new Map<string, ActionRecord>();
   private readonly auditEvents: AuditEvent[] = [];
 
-  constructor(private readonly store: InMemoryPlatformStore) {}
+  constructor(private readonly store: SqlitePlatformStore) {
+    for (const grant of store.listPermissionGrants()) {
+      if (!isPrincipalType(grant.principalType) || !isPermissionEffect(grant.effect)) {
+        throw new Error(`invalid persisted permission grant '${grant.grantId}'`);
+      }
+      this.grants.set(grant.grantId, {
+        ...grant,
+        principalType: grant.principalType,
+        effect: grant.effect,
+      });
+    }
+    for (const action of store.listActionRecords()) {
+      if (!isPrincipalType(action.principalType) || !isActionStatus(action.status)) {
+        throw new Error(`invalid persisted action record '${action.actionId}'`);
+      }
+      this.actions.set(action.actionId, {
+        ...action,
+        principalType: action.principalType,
+        status: action.status,
+      });
+    }
+    this.auditEvents.push(...store.listAuditEvents());
+  }
 
   grantActionPermission(params: {
     roomId: string;
@@ -173,17 +207,20 @@ export class ActionPolicy {
       expiresAt: expiresAtIso,
       revokedAt: null,
     };
-    this.grants.set(grant.grantId, grant);
-    this.audit(roomId, actorUserId, "permission.granted", {
-      grant_id: grant.grantId,
-      principal_type: principalType,
-      principal_id: principalId,
-      resource_type: resourceType,
-      resource_id: resourceId,
-      operation,
-      effect,
-      expires_at: expiresAtIso,
+    this.store.withTransaction(() => {
+      this.store.savePermissionGrant(grant);
+      this.audit(roomId, actorUserId, "permission.granted", {
+        grant_id: grant.grantId,
+        principal_type: principalType,
+        principal_id: principalId,
+        resource_type: resourceType,
+        resource_id: resourceId,
+        operation,
+        effect,
+        expires_at: expiresAtIso,
+      });
     });
+    this.grants.set(grant.grantId, grant);
     return { ...grant };
   }
 
@@ -198,10 +235,14 @@ export class ActionPolicy {
     if (grant.revokedAt !== null) {
       return false;
     }
-    grant.revokedAt = nowIso();
-    this.audit(grant.roomId, cleanActor, "permission.revoked", {
-      grant_id: cleanGrantId,
+    const revokedAt = nowIso();
+    this.store.withTransaction(() => {
+      this.store.updatePermissionGrantRevocation(cleanGrantId, revokedAt);
+      this.audit(grant.roomId, cleanActor, "permission.revoked", {
+        grant_id: cleanGrantId,
+      });
     });
+    grant.revokedAt = revokedAt;
     return true;
   }
 
@@ -320,18 +361,21 @@ export class ActionPolicy {
       evidenceRef: null,
       errorCode: null,
     };
-    this.actions.set(record.actionId, record);
-    this.audit(roomId, actorUserId, allowed ? "action.started" : "action.denied", {
-      action_id: record.actionId,
-      principal_type: principalType,
-      principal_id: principalId,
-      resource_type: resourceType,
-      resource_id: resourceId,
-      operation,
-      status: record.status,
-      reason,
-      idempotency_key: idempotencyKey,
+    this.store.withTransaction(() => {
+      this.store.saveActionRecord(record);
+      this.audit(roomId, actorUserId, allowed ? "action.started" : "action.denied", {
+        action_id: record.actionId,
+        principal_type: principalType,
+        principal_id: principalId,
+        resource_type: resourceType,
+        resource_id: resourceId,
+        operation,
+        status: record.status,
+        reason,
+        idempotency_key: idempotencyKey,
+      });
     });
+    this.actions.set(record.actionId, record);
     return { ...record };
   }
 
@@ -381,16 +425,23 @@ export class ActionPolicy {
       }
       throw new ConflictError(`action is already terminal: ${record.status}`);
     }
-    record.status = params.status;
-    record.updatedAt = nowIso();
-    record.evidenceRef = evidenceRef;
-    record.errorCode = errorCode;
-    this.audit(record.roomId, actorUserId, `action.${params.status}`, {
-      action_id: actionId,
+    const updated: ActionRecord = {
+      ...record,
       status: params.status,
-      evidence_ref: evidenceRef,
-      error_code: errorCode,
+      updatedAt: nowIso(),
+      evidenceRef,
+      errorCode,
+    };
+    this.store.withTransaction(() => {
+      this.store.updateActionRecord(updated);
+      this.audit(record.roomId, actorUserId, `action.${params.status}`, {
+        action_id: actionId,
+        status: params.status,
+        evidence_ref: evidenceRef,
+        error_code: errorCode,
+      });
     });
+    Object.assign(record, updated);
     return { ...record };
   }
 
@@ -503,6 +554,7 @@ export class ActionPolicy {
       details,
       createdAt: nowIso(),
     };
+    this.store.saveAuditEvent(event);
     this.auditEvents.push(event);
     return event.eventId;
   }
