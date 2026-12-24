@@ -42,6 +42,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     <section class="card">
       <div class="row">
         <label>Workspace <select id="workspace"></select></label>
+        <form id="new-workspace" class="row"><label>New workspace name <input id="workspace-name" maxlength="120" required /></label><button>Create workspace</button></form>
         <label>Room <select id="room"></select></label>
         <form id="new-room" class="row"><label>New room name <input id="room-name" maxlength="120" required /></label><button>Create room</button></form>
       </div>
@@ -236,6 +237,14 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
   byId("refresh").addEventListener("click", refresh);
   byId("workspace").addEventListener("change", () => loadRooms().catch((error) => setStatus(error.message, true)));
   byId("room").addEventListener("change", () => renderRoom().catch((error) => setStatus(error.message, true)));
+  byId("new-workspace").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await request("/api/workspaces", { method: "POST", body: JSON.stringify({ name: byId("workspace-name").value }) });
+      byId("workspace-name").value = "";
+      await loadWorkspaces();
+    } catch (error) { setStatus(error.message, true); }
+  });
   byId("new-room").addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
