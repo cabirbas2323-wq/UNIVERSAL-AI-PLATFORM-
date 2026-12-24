@@ -158,7 +158,8 @@ export class ActionPolicy {
     const principalType = validatePrincipalType(params.principalType);
     const effect = validateEffect(params.effect ?? PermissionEffect.ALLOW);
     const principalId = requiredText("principal_id", params.principalId, 128);
-    const resourceType = token("resource_type", params.resourceType);
+    const resourceType =
+      params.resourceType === "*" ? "*" : token("resource_type", params.resourceType);
     const resourceId = requiredText("resource_id", params.resourceId, 256);
     const operation = token("operation", params.operation);
 
