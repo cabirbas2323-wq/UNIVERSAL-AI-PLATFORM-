@@ -89,6 +89,24 @@ test("adapter health updates require the identity gate", async () => {
   }
 });
 
+test("development identity mode rejects requests without an explicit actor", async () => {
+  const previousMode = process.env.NODE_ENV;
+  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  process.env.NODE_ENV = "development";
+  process.env.UAP_ENABLE_INSECURE_DEV_AUTH = "true";
+  try {
+    const response = await fetch(`${baseUrl}/api/workspaces`);
+    assert.equal(response.status, 401);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) {
+      delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+    } else {
+      process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
+    }
+  }
+});
+
 test("adapter health updates are restricted to the platform owner", async () => {
   const previousMode = process.env.NODE_ENV;
   const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
