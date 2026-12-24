@@ -65,7 +65,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
 - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
 - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
-- There is no secret manager, complete plugin manifest lifecycle, Context Engine, game adapter, or production action executor. The initial local dashboard covers workspaces, rooms, ACP sessions, events, room grants, and audit.
+- There is no secret manager, complete plugin manifest lifecycle, Context Engine, game adapter, or production action executor. The initial local dashboard covers workspaces, rooms, ACP sessions, live event polling, owner-controlled ACP permission requests, room grants, and audit.
 
 ## Requirements
 
