@@ -80,7 +80,16 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       </section>
       <section class="card">
         <h2>Room integrations</h2>
-        <div id="servers" class="stack"></div>
+        <p class="muted">Only register local commands you trust. Processes run with this server’s OS account; this dashboard does not sandbox them.</p>
+        <form id="new-mcp-server" class="stack">
+          <label>Server name <input id="mcp-name" maxlength="120" required /></label>
+          <label>Executable path or command <input id="mcp-command" maxlength="512" required /></label>
+          <label>Arguments (JSON string array) <textarea id="mcp-args" placeholder='["--stdio"]'></textarea></label>
+          <label>Working directory under the workspace root <input id="mcp-working-directory" maxlength="512" /></label>
+          <label>Inherited environment variable names (JSON string array) <textarea id="mcp-env-keys" placeholder='["GITHUB_TOKEN"]'></textarea></label>
+          <button class="primary">Register local MCP server</button>
+        </form>
+        <div id="servers" class="stack" style="margin-top:.8rem"></div>
         <h2 style="margin-top:1rem">Permission grants</h2>
         <div id="grants" class="stack"></div>
       </section>
@@ -359,9 +368,92 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     }
     if (!(results[5].artifacts || []).length) byId("artifacts").append(item("No shared artifacts", "Text outputs saved for this room will appear here."));
     for (const server of results[1].servers || []) {
-      byId("servers").append(item(server.name || server.serverId, server.state || "unknown"));
+      const serverCard = item(server.name || server.serverId, server.state + " · " + server.toolCount + " tools · " + server.command + " " + (server.args || []).join(" "));
+      const actions = document.createElement("div");
+      actions.className = "item-actions";
+      const discover = document.createElement("button");
+      discover.textContent = "Discover tools";
+      const toolsPanel = document.createElement("div");
+      toolsPanel.className = "stack";
+      discover.addEventListener("click", async () => {
+        discover.disabled = true;
+        clear(toolsPanel);
+        try {
+          const data = await request(roomPath + "/mcp/servers/" + encodeURIComponent(server.serverId) + "/tools");
+          for (const tool of data.tools || []) {
+            const toolCard = item(tool.name, tool.description || "No description");
+            const sessionSelect = document.createElement("select");
+            sessionSelect.setAttribute("aria-label", "Session allowed to call " + tool.name);
+            const placeholder = document.createElement("option");
+            placeholder.value = "";
+            placeholder.textContent = "Choose session";
+            sessionSelect.append(placeholder);
+            for (const session of sessions) {
+              const option = document.createElement("option");
+              option.value = session.sessionId;
+              option.textContent = (session.label || session.sessionId) + " · " + session.status;
+              sessionSelect.append(option);
+            }
+            const grant = document.createElement("button");
+            grant.textContent = "Grant this tool";
+            grant.addEventListener("click", async () => {
+              if (!sessionSelect.value) {
+                setStatus("Choose a session before granting this tool.", true);
+                return;
+              }
+              grant.disabled = true;
+              try {
+                await request(roomPath + "/grants", {
+                  method: "POST",
+                  body: JSON.stringify({
+                    principalType: "session",
+                    principalId: sessionSelect.value,
+                    resourceType: "mcp_tool",
+                    resourceId: server.serverId + ":" + tool.name,
+                    operation: "call",
+                    effect: "allow"
+                  })
+                });
+                setStatus("Tool permission granted to the selected session.", false);
+                await renderRoom();
+              } catch (error) {
+                setStatus(error.message, true);
+                grant.disabled = false;
+              }
+            });
+            const toolActions = document.createElement("div");
+            toolActions.className = "row";
+            toolActions.append(sessionSelect, grant);
+            toolCard.append(toolActions);
+            toolsPanel.append(toolCard);
+          }
+          if (!(data.tools || []).length) toolsPanel.append(textNode("div", "This server exposes no tools.", "item-meta"));
+          discover.textContent = "Refresh discovered tools";
+        } catch (error) {
+          toolsPanel.append(textNode("div", "Unable to discover tools: " + error.message, "item-meta"));
+        } finally {
+          discover.disabled = false;
+        }
+      });
+      actions.append(discover);
+      const remove = document.createElement("button");
+      remove.textContent = "Remove server";
+      remove.addEventListener("click", async () => {
+        remove.disabled = true;
+        try {
+          await request(roomPath + "/mcp/servers/" + encodeURIComponent(server.serverId), { method: "DELETE" });
+          setStatus("MCP server removed.", false);
+          await renderRoom();
+        } catch (error) {
+          setStatus(error.message, true);
+          remove.disabled = false;
+        }
+      });
+      actions.append(remove);
+      serverCard.append(actions, toolsPanel);
+      byId("servers").append(serverCard);
     }
-    if (!(results[1].servers || []).length) byId("servers").append(item("No MCP servers", "Room owners can register local servers through the API."));
+    if (!(results[1].servers || []).length) byId("servers").append(item("No MCP servers", "Register a trusted local stdio server above."));
     for (const grant of results[2].grants || []) {
       byId("grants").append(item(grant.operation, grant.effect + " · " + grant.principalType + " " + grant.principalId + " · " + (grant.revokedAt ? "revoked" : "active")));
     }
@@ -612,6 +704,34 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       });
       byId("artifact-title").value = "";
       byId("artifact-content").value = "";
+      await renderRoom();
+    } catch (error) { setStatus(error.message, true); }
+  });
+  byId("new-mcp-server").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    let args;
+    let envKeys;
+    try {
+      args = byId("mcp-args").value.trim() ? JSON.parse(byId("mcp-args").value) : [];
+      envKeys = byId("mcp-env-keys").value.trim() ? JSON.parse(byId("mcp-env-keys").value) : [];
+      if (!Array.isArray(args) || args.some((value) => typeof value !== "string")) throw new Error("Arguments must be a JSON array of strings.");
+      if (!Array.isArray(envKeys) || envKeys.some((value) => typeof value !== "string")) throw new Error("Environment keys must be a JSON array of strings.");
+      await request("/api/rooms/" + encodeURIComponent(byId("room").value) + "/mcp/servers", {
+        method: "POST",
+        body: JSON.stringify({
+          name: byId("mcp-name").value,
+          command: byId("mcp-command").value,
+          args,
+          workingDirectory: byId("mcp-working-directory").value || undefined,
+          envKeys
+        })
+      });
+      byId("mcp-name").value = "";
+      byId("mcp-command").value = "";
+      byId("mcp-args").value = "";
+      byId("mcp-working-directory").value = "";
+      byId("mcp-env-keys").value = "";
+      setStatus("Local MCP server connected.", false);
       await renderRoom();
     } catch (error) { setStatus(error.message, true); }
   });
