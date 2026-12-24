@@ -78,7 +78,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
 <script>
 (() => {
   const byId = (id) => document.getElementById(id);
-  const state = { workspaces: [], rooms: [], eventTimer: null, eventCursor: 0, watchSessionId: "", pollingEvents: false };
+  const state = { workspaces: [], rooms: [], eventTimer: null, eventCursor: 0, watchSessionId: "", pollingEvents: false, permissionTimer: null, permissionBusy: false, activeRoomId: "" };
   function setStatus(message, isError) {
     byId("status").textContent = message;
     byId("status").className = isError ? "error" : "muted";
@@ -148,6 +148,9 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
   }
   async function renderRoom() {
     const roomId = byId("room").value;
+    if (state.permissionTimer) clearInterval(state.permissionTimer);
+    state.permissionTimer = null;
+    state.activeRoomId = roomId;
     clear(byId("sessions")); clear(byId("servers")); clear(byId("grants")); clear(byId("audit"));
     if (!roomId) return;
     const roomPath = "/api/rooms/" + encodeURIComponent(roomId);
@@ -157,7 +160,9 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       request(roomPath + "/grants"),
       request(roomPath + "/audit?limit=100")
     ]);
+    if (state.activeRoomId !== roomId || byId("room").value !== roomId) return;
     const sessions = results[0].sessions || [];
+    const permissionPanels = [];
     for (const session of sessions) {
       const card = item(session.label || session.sessionId, session.provider + " · " + session.status + " · " + session.sessionId);
       const actions = document.createElement("div");
@@ -197,10 +202,27 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         finally { send.disabled = false; }
       });
       actions.append(promptForm);
-      card.append(actions);
+      const permissions = document.createElement("div");
+      permissions.className = "stack";
+      permissions.setAttribute("aria-live", "polite");
+      card.append(actions, permissions);
+      permissionPanels.push({ sessionId: session.sessionId, node: permissions });
       byId("sessions").append(card);
     }
     if (!sessions.length) byId("sessions").append(item("No sessions in this room", "Start a provider session to begin."));
+    if (permissionPanels.length) {
+      const pollPermissions = async () => {
+        if (state.permissionBusy || state.activeRoomId !== roomId) return;
+        state.permissionBusy = true;
+        try {
+          await Promise.all(permissionPanels.map((entry) => renderPermissionRequests(entry.sessionId, entry.node)));
+        } finally {
+          state.permissionBusy = false;
+        }
+      };
+      pollPermissions();
+      state.permissionTimer = setInterval(pollPermissions, 5000);
+    }
     for (const server of results[1].servers || []) {
       byId("servers").append(item(server.name || server.serverId, server.state || "unknown"));
     }
@@ -213,6 +235,46 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       byId("audit").append(item(event.eventType || event.action || "Audit event", event.createdAt || event.timestamp || event.actorUserId || ""));
     }
     if (!(results[3].events || []).length) byId("audit").append(item("No audit events", "Room activity will appear here."));
+  }
+  async function renderPermissionRequests(sessionId, panel) {
+    try {
+      const data = await request("/api/acp/sessions/" + encodeURIComponent(sessionId) + "/permissions");
+      clear(panel);
+      const requests = data.requests || [];
+      if (!requests.length) {
+        panel.append(textNode("div", "No pending permission requests", "item-meta"));
+        return;
+      }
+      for (const permission of requests) {
+        const call = permission.toolCall || {};
+        const heading = call.title || call.name || call.kind || "Provider permission request";
+        const details = call.rawInput === undefined ? "Review the requested operation before responding." : JSON.stringify(call.rawInput, null, 2).slice(0, 1500);
+        const requestCard = item(heading, details);
+        const actions = document.createElement("div");
+        actions.className = "item-actions";
+        for (const option of permission.options || []) {
+          const button = document.createElement("button");
+          button.textContent = option.name || option.optionId;
+          button.addEventListener("click", async () => {
+            button.disabled = true;
+            try {
+              await request("/api/acp/sessions/" + encodeURIComponent(sessionId) + "/permissions/" + encodeURIComponent(permission.permissionId), { method: "POST", body: JSON.stringify({ optionId: option.optionId }) });
+              await renderPermissionRequests(sessionId, panel);
+              setStatus("Permission response submitted: " + (option.name || option.optionId), false);
+            } catch (error) {
+              setStatus(error.message, true);
+              await renderPermissionRequests(sessionId, panel);
+            }
+          });
+          actions.append(button);
+        }
+        requestCard.append(actions);
+        panel.append(requestCard);
+      }
+    } catch (error) {
+      clear(panel);
+      panel.append(textNode("div", "Unable to load permission requests: " + error.message, "item-meta"));
+    }
   }
   function watchEvents(sessionId) {
     if (state.eventTimer) clearInterval(state.eventTimer);
