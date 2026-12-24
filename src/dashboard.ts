@@ -63,6 +63,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         <form id="new-task" class="stack">
           <label>Title <input id="task-title" maxlength="160" required /></label>
           <label>Description <textarea id="task-description" maxlength="4000"></textarea></label>
+          <label>Assign session <select id="task-session"><option value="">Unassigned</option></select></label>
           <button class="primary">Create task</button>
         </form>
         <div id="tasks" class="stack" style="margin-top:.8rem"></div>
@@ -253,6 +254,18 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       state.permissionTimer = setInterval(pollPermissions, 5000);
     }
     const tasks = results[4].tasks || [];
+    const sessionSelect = byId("task-session");
+    clear(sessionSelect);
+    const unassignedSession = document.createElement("option");
+    unassignedSession.value = "";
+    unassignedSession.textContent = "Unassigned";
+    sessionSelect.append(unassignedSession);
+    for (const session of sessions) {
+      const option = document.createElement("option");
+      option.value = session.sessionId;
+      option.textContent = session.label + " · " + session.status;
+      sessionSelect.append(option);
+    }
     const taskSelect = byId("artifact-task");
     clear(taskSelect);
     const noTask = document.createElement("option");
@@ -274,6 +287,27 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         status.append(statusOption);
       }
       status.value = task.status;
+      const assignment = document.createElement("select");
+      assignment.setAttribute("aria-label", "Assigned session for " + task.title);
+      const none = document.createElement("option");
+      none.value = "";
+      none.textContent = "Unassigned";
+      assignment.append(none);
+      for (const session of sessions) {
+        const option = document.createElement("option");
+        option.value = session.sessionId;
+        option.textContent = session.label;
+        assignment.append(option);
+      }
+      assignment.value = task.assignedSessionId || "";
+      assignment.addEventListener("change", async () => {
+        assignment.disabled = true;
+        try {
+          await request(roomPath + "/tasks/" + encodeURIComponent(task.taskId), { method: "PATCH", body: JSON.stringify({ assignedSessionId: assignment.value || null }) });
+          await renderRoom();
+        } catch (error) { setStatus(error.message, true); assignment.value = task.assignedSessionId || ""; }
+        finally { assignment.disabled = false; }
+      });
       status.addEventListener("change", async () => {
         status.disabled = true;
         try {
@@ -282,7 +316,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         } catch (error) { setStatus(error.message, true); status.value = task.status; }
         finally { status.disabled = false; }
       });
-      card.append(status);
+      card.append(status, assignment);
       byId("tasks").append(card);
     }
     if (!tasks.length) byId("tasks").append(item("No shared tasks", "Create a task to coordinate work in this room."));
@@ -398,7 +432,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     try {
       await request("/api/rooms/" + encodeURIComponent(byId("room").value) + "/tasks", {
         method: "POST",
-        body: JSON.stringify({ title: byId("task-title").value, description: byId("task-description").value })
+        body: JSON.stringify({ title: byId("task-title").value, description: byId("task-description").value, assignedSessionId: byId("task-session").value || null })
       });
       byId("task-title").value = "";
       byId("task-description").value = "";
