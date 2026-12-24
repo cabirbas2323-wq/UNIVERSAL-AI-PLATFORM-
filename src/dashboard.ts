@@ -227,7 +227,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         try {
           const outcome = await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/prompt", { method: "POST", body: JSON.stringify({ text: prompt.value }) });
           prompt.value = "";
-          state.lastResponses.set(session.sessionId, outcome.response || "(No text response · " + (outcome.stopReason || "finished") + ")");
+          state.lastResponses.set(byId("actor").value.trim() + ":" + session.sessionId, outcome.response || "(No text response · " + (outcome.stopReason || "finished") + ")");
           await refresh();
           setStatus("Prompt finished: " + (outcome.stopReason || "completed"), false);
         } catch (error) { setStatus(error.message, true); }
@@ -237,7 +237,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       const permissions = document.createElement("div");
       permissions.className = "stack";
       permissions.setAttribute("aria-live", "polite");
-      const responseText = state.lastResponses.get(session.sessionId);
+      const responseText = session.ownerUserId === byId("actor").value.trim() ? state.lastResponses.get(byId("actor").value.trim() + ":" + session.sessionId) : undefined;
       if (typeof responseText === "string") {
         const responseCard = item("Last ACP response", responseText.length > 12000 ? "Showing the first 12,000 characters" : "Session response");
         const response = document.createElement("pre");
@@ -562,6 +562,18 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     try { await loadProviders(); await loadWorkspaces(); setStatus("Updated", false); }
     catch (error) { setStatus(error.message, true); }
   }
+  byId("actor").addEventListener("input", () => {
+    state.lastResponses.clear();
+    if (state.eventTimer) clearInterval(state.eventTimer);
+    if (state.permissionTimer) clearInterval(state.permissionTimer);
+    state.eventTimer = null;
+    state.permissionTimer = null;
+    state.watchSessionId = "";
+    state.activeRoomId = "";
+    for (const id of ["workspace", "room", "sessions", "servers", "grants", "audit", "tasks", "artifacts", "events"]) clear(byId(id));
+    byId("events-empty").textContent = "Choose “Watch events” on a session to follow its event updates.";
+    setStatus("Actor changed. Refresh to reload accessible data.", false);
+  });
   byId("refresh").addEventListener("click", refresh);
   byId("workspace").addEventListener("change", () => loadRooms().catch((error) => setStatus(error.message, true)));
   byId("room").addEventListener("change", () => renderRoom().catch((error) => setStatus(error.message, true)));
