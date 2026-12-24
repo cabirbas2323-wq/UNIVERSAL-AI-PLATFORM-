@@ -161,6 +161,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/actions/:actionId/finish",
       "GET /api/rooms/:roomId/audit",
       "GET /api/adapters",
+      "POST /api/adapters/:adapterId/health/check",
       "POST /api/adapters/:adapterId/health",
       "POST /api/coordinates/convert",
       "GET /api/acp/providers",
@@ -620,6 +621,7 @@ app.get("/api/rooms/:roomId/audit", (req: Request, res: Response) => {
 // --- Environment Registry & Coordinates ---
 
 app.get("/api/adapters", (req: Request, res: Response) => {
+  actorFrom(req);
   const capability =
     typeof req.query.capability === "string" ? req.query.capability : undefined;
   const health =
@@ -627,6 +629,12 @@ app.get("/api/adapters", (req: Request, res: Response) => {
       ? (req.query.health as AdapterHealth)
       : undefined;
   res.json({ adapters: registry.listRegistrations({ capability, health }) });
+});
+
+app.post("/api/adapters/:adapterId/health/check", async (req: Request, res: Response) => {
+  actorFrom(req);
+  const registration = await registry.checkHealth(param(req, "adapterId"));
+  res.json({ registration });
 });
 
 app.post("/api/adapters/:adapterId/health", (req: Request, res: Response) => {
