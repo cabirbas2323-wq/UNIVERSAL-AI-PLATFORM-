@@ -15,6 +15,9 @@ import type {
   AgentMessage,
   AgentSession,
   Room,
+  RoomArtifact,
+  RoomTask,
+  RoomTaskStatus,
   Workspace,
 } from "./models.js";
 import { InMemoryPlatformStore } from "./store.js";
@@ -112,6 +115,29 @@ function createSchema(database: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS room_tasks (
+      task_id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      description TEXT NOT NULL,
+      status TEXT NOT NULL CHECK (status IN ('todo', 'in_progress', 'blocked', 'completed', 'cancelled')),
+      assigned_session_id TEXT REFERENCES agent_sessions(session_id) ON DELETE SET NULL,
+      created_by_user_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS room_artifacts (
+      artifact_id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      task_id TEXT REFERENCES room_tasks(task_id) ON DELETE SET NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      content_type TEXT NOT NULL CHECK (content_type = 'text/plain'),
+      created_by_user_id TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS permission_grants (
       grant_id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
@@ -158,12 +184,16 @@ function createSchema(database: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_sessions_room ON agent_sessions(room_id);
     CREATE INDEX IF NOT EXISTS idx_messages_sender ON agent_messages(sender_session_id);
     CREATE INDEX IF NOT EXISTS idx_messages_recipient ON agent_messages(recipient_session_id);
+    CREATE INDEX IF NOT EXISTS idx_room_tasks_room ON room_tasks(room_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_room_artifacts_room ON room_artifacts(room_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_grants_scope ON permission_grants(room_id, principal_type, principal_id);
     CREATE INDEX IF NOT EXISTS idx_actions_scope ON action_records(room_id, idempotency_key);
     CREATE INDEX IF NOT EXISTS idx_audit_room_time ON audit_events(room_id, created_at);
 
     INSERT OR IGNORE INTO schema_migrations(version, applied_at)
     VALUES (1, datetime('now'));
+    INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+    VALUES (2, datetime('now'));
   `);
 }
 
@@ -239,7 +269,38 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
       createdAt: row.created_at,
     }));
 
-  return { workspaces, workspaceMembers, rooms, roomMembers, sessions, messages };
+  const tasks = queryRows<{
+    task_id: string; room_id: string; title: string; description: string; status: RoomTaskStatus;
+    assigned_session_id: string | null; created_by_user_id: string; created_at: string; updated_at: string;
+  }>(database, "SELECT * FROM room_tasks")
+    .map((row): RoomTask => ({
+      taskId: row.task_id,
+      roomId: row.room_id,
+      title: row.title,
+      description: row.description,
+      status: row.status,
+      assignedSessionId: row.assigned_session_id,
+      createdByUserId: row.created_by_user_id,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    }));
+
+  const artifacts = queryRows<{
+    artifact_id: string; room_id: string; task_id: string | null; title: string;
+    content: string; content_type: "text/plain"; created_by_user_id: string; created_at: string;
+  }>(database, "SELECT * FROM room_artifacts")
+    .map((row): RoomArtifact => ({
+      artifactId: row.artifact_id,
+      roomId: row.room_id,
+      taskId: row.task_id,
+      title: row.title,
+      content: row.content,
+      contentType: row.content_type,
+      createdByUserId: row.created_by_user_id,
+      createdAt: row.created_at,
+    }));
+
+  return { workspaces, workspaceMembers, rooms, roomMembers, sessions, messages, tasks, artifacts };
 }
 
 function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot): void {
@@ -291,6 +352,26 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
       message.run(
         item.messageId, item.roomId, item.senderSessionId, item.recipientSessionId,
         item.body, item.createdAt
+      );
+    }
+
+    const task = database.prepare(
+      "INSERT INTO room_tasks(task_id, room_id, title, description, status, assigned_session_id, created_by_user_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(task_id) DO UPDATE SET room_id=excluded.room_id, title=excluded.title, description=excluded.description, status=excluded.status, assigned_session_id=excluded.assigned_session_id, updated_at=excluded.updated_at"
+    );
+    for (const item of snapshot.tasks ?? []) {
+      task.run(
+        item.taskId, item.roomId, item.title, item.description, item.status,
+        item.assignedSessionId, item.createdByUserId, item.createdAt, item.updatedAt
+      );
+    }
+
+    const artifact = database.prepare(
+      "INSERT INTO room_artifacts(artifact_id, room_id, task_id, title, content, content_type, created_by_user_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(artifact_id) DO UPDATE SET room_id=excluded.room_id, task_id=excluded.task_id, title=excluded.title, content=excluded.content"
+    );
+    for (const item of snapshot.artifacts ?? []) {
+      artifact.run(
+        item.artifactId, item.roomId, item.taskId, item.title, item.content,
+        item.contentType, item.createdByUserId, item.createdAt
       );
     }
   });
