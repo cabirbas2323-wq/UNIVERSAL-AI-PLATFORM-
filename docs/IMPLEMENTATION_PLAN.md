@@ -74,13 +74,14 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 
 ### Phase 3 — Environment observation and safe actions (P1)
 
-- [ ] Migrate the existing Environment contracts and coordinate-frame implementation into the TypeScript runtime with tests.
+- [x] Migrate Environment contracts, adapter registration, and coordinate-frame definitions into the TypeScript runtime; the remaining coordinate test expansion is tracked below.
 - [x] Implement a read-only local Chromium CDP observer for accessibility roles/states and viewport geometry, using only fixed read commands and a loopback endpoint.
 - [ ] Add live Chromium smoke tests on the target Windows host and extend integration coverage beyond the fake CDP transport.
 - [x] Add an opt-in Touchpoint sidecar for read-only native desktop windows, accessibility roles/states, and window-relative geometry; no actions, screenshots, descriptions, or field values are exposed.
 - [ ] Run live Touchpoint UI Automation smoke tests on Windows; fake sidecar tests and Python syntax checks do not prove live desktop integration.
 - [x] Keep page text, form values, cookies, storage, screenshots, and URL paths and query strings discarded after origin extraction; labels and page titles require explicit opt-in.
-- [ ] Add adapter health checks and capability discovery without treating discovery as authorization.
+- [x] Expose adapter capability discovery separately from permission checks.
+- [ ] Add active health probes and monitoring; the current API accepts manual health reports but does not probe adapters automatically.
 - [ ] Implement an action runner that re-checks scoped policy at execution time, enforces deadlines/cancellation/idempotency, and records audit events.
 - [ ] Verify actions with a fresh observation or authoritative result evidence; return succeeded, failed, unverified, or denied.
 - [ ] Add a coordinate conversion test matrix covering origins, axis directions, scale factors, unknown offsets, and invalid game-world conversions.
@@ -123,18 +124,17 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 
 **Exit criteria:** API/SDK compatibility is documented; dashboard operations enforce server-side policy; load-test results support the published concurrency limits.
 
-## 4. First execution order
+## 4. Initial execution order (historical)
 
-The first implementation cycle should be deliberately narrow:
+The initial implementation sequence was:
 
 1. Fix repository/documentation mismatch and establish CI/tests.
-2. Secure the HTTP identity boundary and add durable SQLite storage.
-3. Replace ACP simulation with one real provider process end-to-end (Codex first is a reasonable initial target), then add Claude and Gemini through the same ACP adapter.
-4. Restore live read-only Playwright observation.
-5. Connect the permission-checked action runner and verification loop.
-6. Only then expand room templates, multi-user collaboration, desktop/game adapters, and dashboard features.
+2. Add SQLite persistence while keeping production identity blocked.
+3. Replace ACP simulation with real provider subprocesses.
+4. Add read-only browser and desktop observation.
+5. Add room collaboration and the local dashboard.
 
-This order avoids building more product surface on top of an in-memory demo server or simulated agent runtime.
+Those items are now implemented to varying degrees on this branch. Current priority is to close the remaining production gaps below: real authenticated identity, OS-level process isolation, verified action execution, durable MCP registrations, live provider/browser/desktop smoke tests, and deployment/backup guidance.
 
 ## 5. Third-party reuse and licensing
 
