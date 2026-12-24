@@ -852,7 +852,7 @@ export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env)
   }
 
   if (env.UAP_ENABLE_INSECURE_DEV_AUTH === "true") {
-    const host = env.HOST ?? "127.0.0.1";
+    const host = env.HOST || "127.0.0.1";
     if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
       throw new Error(
         "Insecure development identity mode may only bind to localhost/loopback."
@@ -879,7 +879,9 @@ export function startServer() {
   server.once("close", () => {
     process.removeListener("SIGINT", shutdown);
     process.removeListener("SIGTERM", shutdown);
-    void mcpManager.stopAll();
+    void Promise.allSettled([mcpManager.stopAll(), acpManager.stopAll()]).then(() => {
+      if (store instanceof SQLitePlatformStore) store.close();
+    });
   });
   return server;
 }

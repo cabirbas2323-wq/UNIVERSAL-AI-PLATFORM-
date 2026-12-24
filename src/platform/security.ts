@@ -158,7 +158,9 @@ export class ActionPolicy {
     const principalType = validatePrincipalType(params.principalType);
     const effect = validateEffect(params.effect ?? PermissionEffect.ALLOW);
     const principalId = requiredText("principal_id", params.principalId, 128);
-    const resourceType = token("resource_type", params.resourceType);
+    // Only grants may use the "*" wildcard; requests must name a concrete type.
+    const resourceType =
+      params.resourceType === "*" ? "*" : token("resource_type", params.resourceType);
     const resourceId = requiredText("resource_id", params.resourceId, 256);
     const operation = token("operation", params.operation);
 
@@ -403,9 +405,15 @@ export class ActionPolicy {
     if (!record) {
       throw new NotFoundError(`action '${actionId}' was not found`);
     }
-    if (record.requestedByUserId !== actorUserId) {
-      this.store.requireRoomRole(record.roomId, actorUserId, new Set([RoomRole.OWNER]));
-    }
+    this.store.requireRoomRole(
+      record.roomId,
+      actorUserId,
+      new Set(
+        record.requestedByUserId === actorUserId
+          ? [RoomRole.OWNER, RoomRole.EDITOR]
+          : [RoomRole.OWNER]
+      )
+    );
     if (record.status !== ActionStatus.RUNNING) {
       if (
         record.status === params.status &&
@@ -438,7 +446,7 @@ export class ActionPolicy {
     this.store.requireRoomRole(cleanRoom, cleanUser, new Set([RoomRole.OWNER]));
     return this.auditEvents
       .filter((e) => e.roomId === cleanRoom)
-      .slice(0, limit);
+      .slice(-limit);
   }
 
   private validateGrantPrincipal(

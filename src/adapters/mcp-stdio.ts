@@ -11,6 +11,7 @@
  * This is not an OS sandbox: a server runs with the platform process identity.
  */
 
+import { mkdirInside } from "../platform/safe-dir.js";
 import { randomUUID } from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, realpath } from "node:fs/promises";
@@ -900,12 +901,7 @@ export class McpPlatformManager {
     if (!isInside(root, candidate)) {
       throw new ValidationError("MCP workingDirectory must stay inside UAP_WORKSPACE_ROOT.");
     }
-    await mkdir(candidate, { recursive: true });
-    const actual = await realpath(candidate);
-    if (!isInside(root, actual)) {
-      throw new ValidationError("MCP workingDirectory resolved outside UAP_WORKSPACE_ROOT.");
-    }
-    return actual;
+    return mkdirInside(root, candidate);
   }
 
   private summary(item: ManagedMcpServer): McpServerSummary {

@@ -430,6 +430,10 @@ export class InMemoryPlatformStore {
         );
       }
     }
+    // Starting new work needs a current writer role; finishing or stopping does not.
+    if (status === SessionStatus.CONNECTING || status === SessionStatus.BUSY) {
+      this.requireRoomRole(current.roomId, cleanActor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    }
     if (!ALLOWED_TRANSITIONS[current.status].has(status)) {
       throw new InvalidTransitionError(
         `cannot change session status from ${current.status} to ${status}`
@@ -466,6 +470,7 @@ export class InMemoryPlatformStore {
     if (current.ownerUserId !== cleanActor) {
       throw new AccessDeniedError("only the session owner may change messaging consent");
     }
+    if (enabled) this.requireSessionWriter(cleanSession, cleanActor);
     if (enabled && !ACTIVE_SESSION_STATES.has(current.status)) {
       throw new ConflictError("messaging can only be enabled for a ready or busy session");
     }
@@ -499,6 +504,7 @@ export class InMemoryPlatformStore {
     if (sender.ownerUserId !== cleanActor) {
       throw new AccessDeniedError("only the sender session owner may send a message");
     }
+    this.requireSessionWriter(cleanSenderId, cleanActor);
     if (sender.roomId !== recipient.roomId) {
       throw new AccessDeniedError("agents may only message sessions in the same room");
     }
@@ -673,6 +679,15 @@ export class InMemoryPlatformStore {
       .filter((artifact) => artifact.roomId === cleanRoomId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.artifactId.localeCompare(b.artifactId))
       .map((artifact) => ({ ...artifact }));
+  }
+
+  /** The session owner must still be an owner or editor of its room. */
+  requireSessionWriter(sessionId: string, userId: string): void {
+    const session = this.sessions.get(sessionId);
+    if (!session) {
+      throw new NotFoundError(`agent session '${sessionId}' was not found`);
+    }
+    this.requireRoomRole(session.roomId, userId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
   }
 
   requireWorkspaceRole(

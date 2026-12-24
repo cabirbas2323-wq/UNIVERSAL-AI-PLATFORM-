@@ -8,6 +8,7 @@
  * ever interpolated into that command line.
  */
 
+import { mkdirInside } from "../platform/safe-dir.js";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, realpath } from "node:fs/promises";
@@ -59,7 +60,7 @@ export function getProviderCommand(providerId: string): ProviderCommand {
     throw new ValidationError("provider_id must be a non-empty string");
   }
   const normalized = providerId.trim().toLowerCase();
-  const profile = PROVIDER_COMMANDS[normalized];
+  const profile = Object.hasOwn(PROVIDER_COMMANDS, normalized) ? PROVIDER_COMMANDS[normalized] : undefined;
   if (!profile) {
     throw new ValidationError(`no built-in ACP command is defined for '${normalized}'`);
   }
@@ -730,9 +731,9 @@ export class ACPPlatformSessionManager {
       throw new ConflictError(`session '${sessionId}' is not ready to receive a prompt`);
     }
 
+    this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
     managed.busy = true;
     managed.responseText = "";
-    this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
     try {
       const result = await managed.client.prompt(
         managed.acpSessionId,
@@ -793,6 +794,18 @@ export class ACPPlatformSessionManager {
     return current;
   }
 
+  /** Stops every provider process, for server shutdown. */
+  async stopAll(): Promise<void> {
+    const entries = Array.from(this.managed.entries());
+    this.managed.clear();
+    await Promise.allSettled(
+      entries.map(([sessionId, managed]) => {
+        this.cancelPermissionsForSession(sessionId);
+        return managed.client.stop(managed.acpSessionId);
+      })
+    );
+  }
+
   managedSessionIds(actorUserId: string): string[] {
     return Array.from(this.managed.entries())
       .filter(([, entry]) => entry.ownerUserId === actorUserId)
@@ -839,6 +852,7 @@ export class ACPPlatformSessionManager {
     optionId: string | null
   ): { resolved: boolean } {
     this.store.getAgentSession(sessionId, actorUserId);
+    this.store.requireSessionWriter(sessionId, actorUserId);
     const pending = this.pendingPermissions.get(permissionId);
     if (!pending || pending.sessionId !== sessionId) {
       throw new NotFoundError("pending ACP permission request was not found");
@@ -893,12 +907,7 @@ export class ACPPlatformSessionManager {
     if (!isPathInside(root, target)) {
       throw new ValidationError("working_directory escapes the configured workspace root");
     }
-    await mkdir(target, { recursive: true });
-    const actual = await realpath(target);
-    if (!isPathInside(root, actual)) {
-      throw new ValidationError("working_directory resolves outside the configured workspace root");
-    }
-    return actual;
+    return mkdirInside(root, target);
   }
 
   private handleProcessExit(sessionId: string, ownerUserId: string): void {
