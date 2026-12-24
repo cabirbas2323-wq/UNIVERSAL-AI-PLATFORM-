@@ -148,6 +148,14 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
   }
   async function renderRoom() {
     const roomId = byId("room").value;
+    const previousRoomId = state.activeRoomId;
+    if (previousRoomId !== roomId && state.eventTimer) {
+      clearInterval(state.eventTimer);
+      state.eventTimer = null;
+      state.watchSessionId = "";
+      clear(byId("events"));
+      byId("events-empty").textContent = "Choose “Watch events” on a session to follow its event updates.";
+    }
     if (state.permissionTimer) clearInterval(state.permissionTimer);
     state.permissionTimer = null;
     state.activeRoomId = roomId;
@@ -205,7 +213,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       const permissions = document.createElement("div");
       permissions.className = "stack";
       permissions.setAttribute("aria-live", "polite");
-      card.append(actions, permissions);
+      card.append(actions, textNode("div", "Pending permission requests", "item-title"), permissions);
       permissionPanels.push({ sessionId: session.sessionId, node: permissions });
       byId("sessions").append(card);
     }
