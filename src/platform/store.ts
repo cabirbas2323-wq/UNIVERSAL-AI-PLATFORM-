@@ -1,7 +1,6 @@
-/** In-memory reference store for workspaces, rooms, sessions, and messages.
+/** In-memory store for tests and explicitly disposable development mode.
  *
- * Replaces SQLitePlatformStore for ephemeral Node.js runtime while preserving
- * all workspace/room role checks, session transition guards, and opt-in messaging.
+ * SQLitePlatformStore wraps these domain rules with durable persistence.
  */
 
 import { randomUUID } from "node:crypto";
@@ -19,6 +18,22 @@ import {
   Workspace,
   WorkspaceRole,
 } from "./models.js";
+
+export interface RoomCreationInput {
+  workspaceId: string;
+  actorUserId: string;
+  name: string;
+  options?: { templateId?: string | null; roomId?: string };
+}
+
+export interface PlatformStoreSnapshot {
+  workspaces: Workspace[];
+  workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
+  rooms: Room[];
+  roomMembers: Array<{ roomId: string; userId: string; role: RoomRole }>;
+  sessions: AgentSession[];
+  messages: AgentMessage[];
+}
 
 const PROVIDER_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const ACTIVE_SESSION_STATES = new Set<SessionStatus>([
@@ -73,6 +88,61 @@ export class InMemoryPlatformStore {
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
+
+  exportSnapshot(): PlatformStoreSnapshot {
+    return {
+      workspaces: Array.from(this.workspaces.values()).map((item) => ({ ...item })),
+      workspaceMembers: Array.from(this.workspaceMembers.entries()).flatMap(
+        ([workspaceId, members]) =>
+          Array.from(members.entries()).map(([userId, role]) => ({
+            workspaceId,
+            userId,
+            role,
+          }))
+      ),
+      rooms: Array.from(this.rooms.values()).map((item) => ({ ...item })),
+      roomMembers: Array.from(this.roomMembers.entries()).flatMap(
+        ([roomId, members]) =>
+          Array.from(members.entries()).map(([userId, role]) => ({
+            roomId,
+            userId,
+            role,
+          }))
+      ),
+      sessions: Array.from(this.sessions.values()).map((item) => ({ ...item })),
+      messages: this.messages.map((item) => ({ ...item })),
+    };
+  }
+
+  restoreSnapshot(snapshot: PlatformStoreSnapshot): void {
+    this.workspaces.clear();
+    this.workspaceMembers.clear();
+    this.rooms.clear();
+    this.roomMembers.clear();
+    this.sessions.clear();
+    this.messages.splice(0, this.messages.length);
+
+    for (const item of snapshot.workspaces) {
+      this.workspaces.set(item.workspaceId, { ...item });
+    }
+    for (const item of snapshot.workspaceMembers) {
+      const members = this.workspaceMembers.get(item.workspaceId) ?? new Map();
+      members.set(item.userId, item.role);
+      this.workspaceMembers.set(item.workspaceId, members);
+    }
+    for (const item of snapshot.rooms) {
+      this.rooms.set(item.roomId, { ...item });
+    }
+    for (const item of snapshot.roomMembers) {
+      const members = this.roomMembers.get(item.roomId) ?? new Map();
+      members.set(item.userId, item.role);
+      this.roomMembers.set(item.roomId, members);
+    }
+    for (const item of snapshot.sessions) {
+      this.sessions.set(item.sessionId, { ...item });
+    }
+    this.messages.push(...snapshot.messages.map((item) => ({ ...item })));
+  }
 
   createWorkspace(
     name: string,
@@ -172,6 +242,21 @@ export class InMemoryPlatformStore {
     this.rooms.set(roomId, room);
     this.roomMembers.set(roomId, new Map([[cleanActor, RoomRole.OWNER]]));
     return room;
+  }
+
+  createRooms(inputs: RoomCreationInput[]): Room[] {
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 20) {
+      throw new ValidationError("room batch must contain between 1 and 20 rooms");
+    }
+    const before = this.exportSnapshot();
+    try {
+      return inputs.map((input) =>
+        this.createRoom(input.workspaceId, input.actorUserId, input.name, input.options)
+      );
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
   }
 
   addRoomMember(

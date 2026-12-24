@@ -1,0 +1,164 @@
+# ACP Provider Setup and Local Smoke Test
+
+This guide connects locally installed provider CLIs to the Universal AI Platform ACP v1 stdio runtime.
+
+> **Development-only warning:** the examples use the insecure local demo identity. Keep the server bound to 127.0.0.1 and do not expose it to a LAN, reverse proxy, public IP, or untrusted user. Production authentication and OS-level process sandboxing are not implemented.
+
+## 1. Start the platform
+
+Requirements: Node.js 22.13+ and Bun for the committed lockfile.
+
+From the repository root:
+
+~~~powershell
+bun install --frozen-lockfile
+$env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
+$env:UAP_WORKSPACE_ROOT = ".\workspaces"
+npm run dev
+~~~
+
+The server listens on `http://127.0.0.1:3000` by default.
+
+## 2. Install the provider you want to use
+
+You do not need to install all providers. Install only the one(s) you intend to use. The platform launches the command from the system PATH; it does not install provider software or sign in to provider accounts for you.
+
+### Gemini CLI
+
+Install Google's Gemini CLI using its official instructions. For a global npm installation:
+
+~~~powershell
+npm install -g @google/gemini-cli
+gemini --version
+~~~
+
+The ACP runtime launches it as `gemini --acp`.
+
+Official project: https://github.com/google-gemini/gemini-cli
+
+### Codex ACP bridge
+
+~~~powershell
+npm install -g @agentclientprotocol/codex-acp
+codex-acp --help
+~~~
+
+The ACP runtime launches `codex-acp`. Complete the Codex authentication/configuration required by the installed CLI before starting a session.
+
+Official bridge: https://github.com/agentclientprotocol/codex-acp
+
+### Claude ACP bridge
+
+~~~powershell
+npm install -g @agentclientprotocol/claude-agent-acp
+claude-agent-acp --help
+~~~
+
+The ACP runtime launches `claude-agent-acp`. Complete the Claude authentication/configuration required by the installed bridge before starting a session.
+
+Official bridge: https://github.com/agentclientprotocol/claude-agent-acp
+
+## 3. Check which providers are installed
+
+In a second PowerShell terminal:
+
+~~~powershell
+Get-Command gemini, codex-acp, claude-agent-acp -ErrorAction SilentlyContinue |
+  Select-Object Name, Source
+~~~
+
+An empty result means that command is not available in the current PATH. Close and reopen PowerShell after changing the global npm PATH.
+
+The provider catalog endpoint describes supported launch profiles; it does not guarantee that a provider CLI is installed or authenticated:
+
+~~~powershell
+Invoke-RestMethod http://127.0.0.1:3000/api/acp/providers
+~~~
+
+## 4. Start one real provider session
+
+This example starts Gemini. Change `provider` to `codex` or `claude` after installing the corresponding bridge.
+
+~~~powershell
+$headers = @{ "x-actor-user-id" = "user_owner" }
+$body = @{
+  roomId = "room_default"
+  provider = "gemini"
+  label = "Gemini test"
+} | ConvertTo-Json
+
+$startRequest = @{
+  Method = "Post"
+  Uri = "http://127.0.0.1:3000/api/acp/sessions"
+  Headers = $headers
+  ContentType = "application/json"
+  Body = $body
+}
+$started = Invoke-RestMethod @startRequest
+
+$started
+$sessionId = $started.session.sessionId
+~~~
+
+A successful start means the provider executable was found, the ACP v1 initialize request succeeded, and the agent created an ACP session. It does not mean every tool operation is safe or sandboxed.
+
+## 5. Send a prompt and read streamed events
+
+~~~powershell
+$prompt = @{ text = "Explain the files in this project. Do not modify anything." } |
+  ConvertTo-Json
+
+$promptRequest = @{
+  Method = "Post"
+  Uri = "http://127.0.0.1:3000/api/acp/sessions/$sessionId/prompt"
+  Headers = $headers
+  ContentType = "application/json"
+  Body = $prompt
+}
+Invoke-RestMethod @promptRequest
+
+Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/acp/sessions/$sessionId/events" -Headers $headers
+~~~
+
+The prompt response includes the text chunks accumulated for that turn and the ACP stop reason. The events endpoint returns the bounded session event history.
+
+## 6. Approve or reject an ACP permission request
+
+When the provider asks for permission, the prompt request remains pending. In another terminal, inspect the pending request:
+
+~~~powershell
+$pending = Invoke-RestMethod -Uri "http://127.0.0.1:3000/api/acp/sessions/$sessionId/permissions" -Headers $headers
+$pending.requests
+~~~
+
+Review the tool name, title, and raw input carefully. Choose only a one-time option that appears in the response. To allow once:
+
+~~~powershell
+$permissionId = $pending.requests[0].permissionId
+$decision = @{ optionId = "allow-once" } | ConvertTo-Json
+$decisionRequest = @{
+  Method = "Post"
+  Uri = "http://127.0.0.1:3000/api/acp/sessions/$sessionId/permissions/$permissionId"
+  Headers = $headers
+  ContentType = "application/json"
+  Body = $decision
+}
+Invoke-RestMethod @decisionRequest
+~~~
+
+Use `reject-once` to reject the request. Requests expire to cancelled by default. Persistent "always allow" choices are not accepted by the platform.
+
+## 7. Stop the session
+
+~~~powershell
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$sessionId/stop" -Headers $headers
+~~~
+
+## Runtime boundaries
+
+- Each agent session has its own operating-system child process and ACP session.
+- The default working directory is generated under `UAP_WORKSPACE_ROOT`. The optional `workingDirectory` field must be a relative path under that root.
+- The child process receives common runtime variables and an allowlist of credentials for its selected provider.
+- This is not an OS sandbox. The provider process runs with the platform server's operating-system account privileges and may be able to access files beyond its working directory.
+- Provider CLIs may have their own sandbox and permission settings. Configure and test those separately.
+- CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini account smoke tests must be performed on the machine where those CLIs are installed.
