@@ -248,6 +248,10 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       .map((window) => ({ environmentId: window.id }));
   }
 
+  async healthCheck(): Promise<void> {
+    await this.listTargets();
+  }
+
   async observe(request: ObservationRequest): Promise<EnvironmentObservation> {
     if (request.includeVisualEvidence) {
       throw new ValidationError("Touchpoint desktop observation is structural-only; screenshots are not supported.");
