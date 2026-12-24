@@ -17,6 +17,7 @@ import {
   NotFoundError,
   PlatformError,
   RoomRole,
+  RoomTaskStatus,
   SessionStatus,
   ValidationError,
   WorkspaceRole,
@@ -127,6 +128,11 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/workspaces/:workspaceId/rooms",
       "POST /api/workspaces/:workspaceId/rooms",
       "POST /api/rooms/:roomId/members",
+      "GET /api/rooms/:roomId/tasks",
+      "POST /api/rooms/:roomId/tasks",
+      "PATCH /api/rooms/:roomId/tasks/:taskId",
+      "GET /api/rooms/:roomId/artifacts",
+      "POST /api/rooms/:roomId/artifacts",
       "GET /api/rooms/:roomId/sessions",
       "POST /api/rooms/:roomId/sessions",
       "PATCH /api/sessions/:sessionId/status",
@@ -268,6 +274,43 @@ app.post("/api/rooms/:roomId/members", (req: Request, res: Response) => {
 });
 
 // --- Agent Sessions & Opt-In Messaging ---
+
+app.get("/api/rooms/:roomId/tasks", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ tasks: store.listRoomTasks(param(req, "roomId"), actor) });
+});
+
+app.post("/api/rooms/:roomId/tasks", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { title, description, assignedSessionId } = req.body ?? {};
+  const task = store.createRoomTask(param(req, "roomId"), actor, title, {
+    description,
+    assignedSessionId,
+  });
+  res.status(201).json({ task });
+});
+
+app.patch("/api/rooms/:roomId/tasks/:taskId", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { status, assignedSessionId } = req.body ?? {};
+  const task = store.updateRoomTask(param(req, "roomId"), param(req, "taskId"), actor, {
+    status: status === undefined ? undefined : status as RoomTaskStatus,
+    assignedSessionId,
+  });
+  res.json({ task });
+});
+
+app.get("/api/rooms/:roomId/artifacts", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  res.json({ artifacts: store.listRoomArtifacts(param(req, "roomId"), actor) });
+});
+
+app.post("/api/rooms/:roomId/artifacts", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { title, content, taskId } = req.body ?? {};
+  const artifact = store.createRoomArtifact(param(req, "roomId"), actor, title, content, taskId);
+  res.status(201).json({ artifact });
+});
 
 app.get("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   const actor = actorFrom(req);
