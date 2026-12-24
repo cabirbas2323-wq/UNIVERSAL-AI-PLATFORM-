@@ -62,7 +62,8 @@ Long-term coordination of many agents is a scale target, not a current performan
 - [ ] Add opt-in support for the 2026-07-28 stateless server/discover and subscriptions/listen protocol era.
 - [ ] Add resources/prompts and server-initiated sampling/elicitation support if required by selected room workflows.
 - [ ] Run smoke tests with selected third-party MCP servers (GitHub, Godot, Colab) and their real credentials on the target host.
-- [ ] Add human-controlled task/artifact handoff and opt-in agent messaging.
+- [x] Add human-created room tasks with status/assignment updates and text artifact handoff linked to tasks.
+- [x] Keep agent-to-agent messaging opt-in; both same-room sessions must enable it.
 - [ ] Add multi-user invitations and explicit consent before cross-user agent execution or artifact sharing.
 - [x] Provide a software-development template with development, test/review, and bug-fix rooms.
 
@@ -77,7 +78,7 @@ Long-term coordination of many agents is a scale target, not a current performan
 
 ## Milestone 6 — dashboard, SDK, and scale
 
-- [x] Add an initial local dashboard for workspaces, rooms, ACP sessions, live event polling, owner-controlled ACP permission requests, room grants, and audit. MCP administration and production identity are still outside the dashboard.
+- [x] Add an initial local dashboard for workspaces, rooms, ACP sessions, live event polling, owner-controlled ACP permission requests, room tasks/artifacts, room grants, and audit. MCP administration and production identity are still outside the dashboard.
 - [ ] Publish a versioned REST API and SDK.
 - [ ] Add durable event replay, back-pressure, quotas, scheduling, and resource-aware concurrency.
 - [ ] Load-test increasing agent concurrency before publishing a supported limit.
