@@ -101,7 +101,7 @@ $grant = Invoke-RestMethod -Method Post `
 $grant.grant
 ~~~
 
-A grant can be time-limited with expiresAt (an ISO 8601 timestamp). Revoke it with:
+A grant can be time-limited with expiresAt (an ISO 8601 timestamp). In the dashboard, one hour is the default; the room owner can choose 8 hours, 24 hours, or no expiry. Active grants can be revoked in the dashboard or through the API:
 
 ~~~powershell
 Invoke-RestMethod -Method Delete `
