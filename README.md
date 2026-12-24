@@ -65,7 +65,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
 - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
 - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
-- There is no secret manager, full plugin manifest lifecycle, Context Engine, game adapter, production action executor, or dashboard.
+- There is no secret manager, complete plugin manifest lifecycle, Context Engine, game adapter, or production action executor. The initial local dashboard covers workspaces, rooms, ACP sessions, events, room grants, and audit.
 
 ## Requirements
 
@@ -98,7 +98,7 @@ $env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
 npm run dev
 ~~~
 
-The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
+The server defaults to 127.0.0.1:3000; open http://127.0.0.1:3000 for the local dashboard. It writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
 
 Production mode refuses to start until real authentication and secure identity handling are implemented.
 
