@@ -235,6 +235,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       const permissions = document.createElement("div");
       permissions.className = "stack";
       permissions.setAttribute("aria-live", "polite");
+      appendMessagingControls(card, session, sessions);
       card.append(actions, textNode("div", "Pending permission requests", "item-title"), permissions);
       permissionPanels.push({ sessionId: session.sessionId, node: permissions });
       byId("sessions").append(card);
@@ -341,6 +342,124 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     }
     if (!(results[3].events || []).length) byId("audit").append(item("No audit events", "Room activity will appear here."));
   }
+  function appendMessagingControls(card, session, sessions) {
+    const section = document.createElement("div");
+    section.className = "stack";
+    section.append(textNode("div", "Recorded room messages", "item-title"));
+    section.append(textNode("div", "Messages are stored in the room history; sending one does not automatically prompt a provider.", "item-meta"));
+    if (session.ownerUserId !== byId("actor").value.trim()) {
+      section.append(textNode("div", "Only this session’s owner can change its messaging consent or read its private history.", "item-meta"));
+      card.append(section);
+      return;
+    }
+
+    const consentLabel = document.createElement("label");
+    const consent = document.createElement("input");
+    consent.type = "checkbox";
+    consent.checked = session.messagingEnabled;
+    consent.disabled = !session.messagingEnabled && session.status !== "ready" && session.status !== "busy";
+    consentLabel.append(consent, document.createTextNode(" Allow this session to exchange room messages"));
+    consent.addEventListener("change", async () => {
+      consent.disabled = true;
+      try {
+        await request("/api/sessions/" + encodeURIComponent(session.sessionId) + "/messaging", {
+          method: "PATCH",
+          body: JSON.stringify({ enabled: consent.checked })
+        });
+        await refresh();
+      } catch (error) {
+        consent.checked = session.messagingEnabled;
+        consent.disabled = false;
+        setStatus(error.message, true);
+      }
+    });
+    section.append(consentLabel);
+
+    const messageForm = document.createElement("form");
+    messageForm.className = "stack";
+    const recipientLabel = document.createElement("label");
+    recipientLabel.textContent = "Recipient session";
+    const recipient = document.createElement("select");
+    recipient.required = true;
+    let availableRecipients = 0;
+    const peers = sessions.filter((candidate) => candidate.sessionId !== session.sessionId);
+    if (!peers.length) {
+      const option = document.createElement("option");
+      option.textContent = "No other sessions in this room";
+      option.value = "";
+      option.disabled = true;
+      recipient.append(option);
+    }
+    for (const peer of peers) {
+      const option = document.createElement("option");
+      option.value = peer.sessionId;
+      const ready = peer.status === "ready" || peer.status === "busy";
+      const enabled = peer.messagingEnabled && ready;
+      option.textContent = peer.label + " · " + peer.status + " · " + (peer.messagingEnabled ? "messages on" : "messages off");
+      option.disabled = !enabled;
+      if (enabled) availableRecipients++;
+      recipient.append(option);
+    }
+    recipientLabel.append(recipient);
+    const message = document.createElement("textarea");
+    message.maxLength = 4000;
+    message.required = true;
+    message.placeholder = "Message (saved to platform history)";
+    const send = document.createElement("button");
+    send.textContent = "Save message";
+    send.disabled = !session.messagingEnabled || availableRecipients === 0;
+    messageForm.append(recipientLabel, message, send);
+    messageForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      send.disabled = true;
+      try {
+        await request("/api/messages", {
+          method: "POST",
+          body: JSON.stringify({
+            senderSessionId: session.sessionId,
+            recipientSessionId: recipient.value,
+            body: message.value
+          })
+        });
+        message.value = "";
+        setStatus("Message saved to the room history.", false);
+        await renderMessages(session.sessionId, history);
+      } catch (error) { setStatus(error.message, true); }
+      finally { send.disabled = !session.messagingEnabled || availableRecipients === 0; }
+    });
+    section.append(messageForm);
+
+    const historyButton = document.createElement("button");
+    historyButton.textContent = "Load private message history";
+    const history = document.createElement("div");
+    history.className = "stack";
+    historyButton.addEventListener("click", () => renderMessages(session.sessionId, history));
+    section.append(historyButton, history);
+    card.append(section);
+  }
+
+  async function renderMessages(sessionId, panel) {
+    try {
+      const data = await request("/api/sessions/" + encodeURIComponent(sessionId) + "/messages");
+      clear(panel);
+      const messages = (data.messages || []).slice(-20);
+      if (!messages.length) {
+        panel.append(textNode("div", "No room messages", "item-meta"));
+        return;
+      }
+      for (const message of messages) {
+        const row = item(message.createdAt, message.senderSessionId + " → " + message.recipientSessionId);
+        const body = document.createElement("pre");
+        body.textContent = message.body;
+        row.append(body);
+        panel.append(row);
+      }
+    } catch (error) {
+      clear(panel);
+      panel.append(textNode("div", "Unable to load message history: " + error.message, "item-meta"));
+    }
+  }
+
   async function renderPermissionRequests(sessionId, panel) {
     try {
       const data = await request("/api/acp/sessions/" + encodeURIComponent(sessionId) + "/permissions");
