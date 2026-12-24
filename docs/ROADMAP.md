@@ -44,7 +44,7 @@ Long-term coordination of many agents is a scale target, not a current performan
 - [ ] Run a live Chrome smoke test on the target Windows host; the fake-CDP test is not proof of a real browser connection.
 - [x] Add an opt-in, read-only Touchpoint sidecar for native desktop window discovery and accessibility roles/states/geometry; values, screenshots, and actions are excluded.
 - [ ] Run a live Touchpoint UI Automation smoke test on the target Windows host; CI syntax-checks the helper but does not prove UIA works on a real desktop.
-- [ ] Add environment adapter health checks and capability discovery without conflating discovery with permission.
+- [ ] Validate the user-triggered, read-only adapter health probes and capability discovery in automated and target-host checks; background monitoring remains open.
 - [ ] Implement a permission-checked action runner with deadlines, cancellation, idempotency, and audit records.
 - [ ] Verify actions with fresh environment evidence; never equate command submission with success.
 - [ ] Expand coordinate tests for scale, origin, axis direction, unknown offsets, and invalid game-world conversion.
