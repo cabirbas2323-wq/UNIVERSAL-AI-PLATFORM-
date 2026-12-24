@@ -1,6 +1,6 @@
 /** Registry for read-only and action-capable environment adapters. */
 
-import { ConflictError, NotFoundError, ValidationError } from "../platform/models.js";
+import { ConflictError, NotFoundError, PlatformError, ValidationError } from "../platform/models.js";
 import { AdapterDescriptor, ReadOnlyEnvironmentAdapter } from "./models.js";
 
 export enum AdapterHealth {
@@ -91,6 +91,24 @@ export class AdapterRegistry {
     return list.sort((a, b) =>
       a.descriptor.adapterId.localeCompare(b.descriptor.adapterId)
     );
+  }
+
+  async checkHealth(adapterId: string): Promise<AdapterRegistration> {
+    const entry = this.entries.get(adapterId);
+    if (!entry) {
+      throw new NotFoundError(`adapter '${adapterId}' is not registered`);
+    }
+    if (!entry.adapter.healthCheck) {
+      throw new PlatformError("This adapter does not provide a read-only health probe.", 501);
+    }
+    try {
+      await entry.adapter.healthCheck();
+      return this.reportHealth(adapterId, AdapterHealth.HEALTHY);
+    } catch {
+      return this.reportHealth(adapterId, AdapterHealth.UNHEALTHY, {
+        message: "Read-only health probe failed.",
+      });
+    }
   }
 
   reportHealth(
