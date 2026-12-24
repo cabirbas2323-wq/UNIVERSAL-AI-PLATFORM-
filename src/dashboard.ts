@@ -202,7 +202,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     }
     if (!sessions.length) byId("sessions").append(item("No sessions in this room", "Start a provider session to begin."));
     for (const server of results[1].servers || []) {
-      byId("servers").append(item(server.name || server.serverId, server.status || "Registered"));
+      byId("servers").append(item(server.name || server.serverId, server.state || "unknown"));
     }
     if (!(results[1].servers || []).length) byId("servers").append(item("No MCP servers", "Room owners can register local servers through the API."));
     for (const grant of results[2].grants || []) {
