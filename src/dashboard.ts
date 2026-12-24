@@ -59,6 +59,25 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         <div id="sessions" class="stack"></div>
       </section>
       <section class="card">
+        <h2>Shared tasks</h2>
+        <form id="new-task" class="stack">
+          <label>Title <input id="task-title" maxlength="160" required /></label>
+          <label>Description <textarea id="task-description" maxlength="4000"></textarea></label>
+          <button class="primary">Create task</button>
+        </form>
+        <div id="tasks" class="stack" style="margin-top:.8rem"></div>
+      </section>
+      <section class="card">
+        <h2>Shared artifacts</h2>
+        <form id="new-artifact" class="stack">
+          <label>Title <input id="artifact-title" maxlength="160" required /></label>
+          <label>Linked task <select id="artifact-task"><option value="">No task</option></select></label>
+          <label>Text <textarea id="artifact-content" maxlength="65536" required></textarea></label>
+          <button class="primary">Save artifact</button>
+        </form>
+        <div id="artifacts" class="stack" style="margin-top:.8rem"></div>
+      </section>
+      <section class="card">
         <h2>Room integrations</h2>
         <div id="servers" class="stack"></div>
         <h2 style="margin-top:1rem">Permission grants</h2>
@@ -159,14 +178,16 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     if (state.permissionTimer) clearInterval(state.permissionTimer);
     state.permissionTimer = null;
     state.activeRoomId = roomId;
-    clear(byId("sessions")); clear(byId("servers")); clear(byId("grants")); clear(byId("audit"));
+    clear(byId("sessions")); clear(byId("servers")); clear(byId("grants")); clear(byId("audit")); clear(byId("tasks")); clear(byId("artifacts"));
     if (!roomId) return;
     const roomPath = "/api/rooms/" + encodeURIComponent(roomId);
     const results = await Promise.all([
       request(roomPath + "/sessions"),
       request(roomPath + "/mcp/servers"),
       request(roomPath + "/grants"),
-      request(roomPath + "/audit?limit=100")
+      request(roomPath + "/audit?limit=100"),
+      request(roomPath + "/tasks"),
+      request(roomPath + "/artifacts")
     ]);
     if (state.activeRoomId !== roomId || byId("room").value !== roomId) return;
     const sessions = results[0].sessions || [];
@@ -231,6 +252,48 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       pollPermissions();
       state.permissionTimer = setInterval(pollPermissions, 5000);
     }
+    const tasks = results[4].tasks || [];
+    const taskSelect = byId("artifact-task");
+    clear(taskSelect);
+    const noTask = document.createElement("option");
+    noTask.value = "";
+    noTask.textContent = "No task";
+    taskSelect.append(noTask);
+    for (const task of tasks) {
+      const option = document.createElement("option");
+      option.value = task.taskId;
+      option.textContent = task.title + " · " + task.status;
+      taskSelect.append(option);
+      const card = item(task.title, task.description || "No description");
+      const status = document.createElement("select");
+      status.setAttribute("aria-label", "Task status for " + task.title);
+      for (const value of ["todo", "in_progress", "blocked", "completed", "cancelled"]) {
+        const statusOption = document.createElement("option");
+        statusOption.value = value;
+        statusOption.textContent = value.replaceAll("_", " ");
+        status.append(statusOption);
+      }
+      status.value = task.status;
+      status.addEventListener("change", async () => {
+        status.disabled = true;
+        try {
+          await request(roomPath + "/tasks/" + encodeURIComponent(task.taskId), { method: "PATCH", body: JSON.stringify({ status: status.value }) });
+          await renderRoom();
+        } catch (error) { setStatus(error.message, true); status.value = task.status; }
+        finally { status.disabled = false; }
+      });
+      card.append(status);
+      byId("tasks").append(card);
+    }
+    if (!tasks.length) byId("tasks").append(item("No shared tasks", "Create a task to coordinate work in this room."));
+    for (const artifact of results[5].artifacts || []) {
+      const card = item(artifact.title, (artifact.taskId ? "Task " + artifact.taskId + " · " : "") + artifact.createdAt);
+      const content = document.createElement("pre");
+      content.textContent = artifact.content;
+      card.append(content);
+      byId("artifacts").append(card);
+    }
+    if (!(results[5].artifacts || []).length) byId("artifacts").append(item("No shared artifacts", "Text outputs saved for this room will appear here."));
     for (const server of results[1].servers || []) {
       byId("servers").append(item(server.name || server.serverId, server.state || "unknown"));
     }
@@ -328,6 +391,34 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       await request("/api/workspaces", { method: "POST", body: JSON.stringify({ name: byId("workspace-name").value }) });
       byId("workspace-name").value = "";
       await loadWorkspaces();
+    } catch (error) { setStatus(error.message, true); }
+  });
+  byId("new-task").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await request("/api/rooms/" + encodeURIComponent(byId("room").value) + "/tasks", {
+        method: "POST",
+        body: JSON.stringify({ title: byId("task-title").value, description: byId("task-description").value })
+      });
+      byId("task-title").value = "";
+      byId("task-description").value = "";
+      await renderRoom();
+    } catch (error) { setStatus(error.message, true); }
+  });
+  byId("new-artifact").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await request("/api/rooms/" + encodeURIComponent(byId("room").value) + "/artifacts", {
+        method: "POST",
+        body: JSON.stringify({
+          title: byId("artifact-title").value,
+          content: byId("artifact-content").value,
+          taskId: byId("artifact-task").value || null
+        })
+      });
+      byId("artifact-title").value = "";
+      byId("artifact-content").value = "";
+      await renderRoom();
     } catch (error) { setStatus(error.message, true); }
   });
   byId("new-room").addEventListener("submit", async (event) => {
