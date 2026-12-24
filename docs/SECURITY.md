@@ -21,6 +21,7 @@ This document separates implemented guardrails from requirements that are not ye
 - JSON request bodies are limited to 256 KiB. Malformed JSON returns 400; oversized JSON returns 413.
 - Responses include a same-origin Content Security Policy, clickjacking and MIME-sniffing protections, a no-referrer policy, and no-store caching for API responses.
 - Adapter health mutation requires the same identity gate as other state-changing platform routes.
+- User-triggered adapter health checks use bounded, read-only target listing and return status only; they do not return page content or desktop accessibility trees.
 - Insecure demo identity is disabled unless UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set. It may only bind to loopback.
 - ACP providers run as separate child processes with a provider-specific environment allowlist and a working directory confined to UAP_WORKSPACE_ROOT.
 - ACP permission requests are shown to the owning user and only one-time options can be selected. Requests expire to cancelled; "always allow" options are not accepted by the platform.
