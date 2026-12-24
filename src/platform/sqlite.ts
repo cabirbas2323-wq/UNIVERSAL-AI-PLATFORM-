@@ -32,6 +32,18 @@ import type {
 
 type SqlRow = Record<string, unknown>;
 
+export interface PersistedMcpServerConfig {
+  readonly serverId: string;
+  readonly roomId: string;
+  readonly registeredByUserId: string;
+  readonly name: string;
+  readonly command: string;
+  readonly args: string[];
+  readonly workingDirectory: string | null;
+  readonly envKeys: string[];
+  readonly createdAt: string;
+}
+
 function queryRows<T extends object>(database: DatabaseSync, sql: string): T[] {
   return database.prepare(sql).all() as T[];
 }
@@ -138,6 +150,19 @@ function createSchema(database: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS mcp_server_configs (
+      server_id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      registered_by_user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      command TEXT NOT NULL,
+      args_json TEXT NOT NULL,
+      working_directory TEXT,
+      env_keys_json TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_mcp_server_configs_room ON mcp_server_configs(room_id, created_at);
+
     CREATE TABLE IF NOT EXISTS permission_grants (
       grant_id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
@@ -194,6 +219,8 @@ function createSchema(database: DatabaseSync): void {
     VALUES (1, datetime('now'));
     INSERT OR IGNORE INTO schema_migrations(version, applied_at)
     VALUES (2, datetime('now'));
+    INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+    VALUES (3, datetime('now'));
   `);
 }
 
@@ -514,6 +541,58 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     };
     this.restoreSnapshot(recovered);
     persistPlatformSnapshot(this.database, recovered);
+  }
+
+  listMcpServerConfigs(roomId: string): PersistedMcpServerConfig[] {
+    const rows = queryRows<{
+      server_id: string;
+      room_id: string;
+      registered_by_user_id: string;
+      name: string;
+      command: string;
+      args_json: string;
+      working_directory: string | null;
+      env_keys_json: string;
+      created_at: string;
+    }>(this.database, "SELECT server_id, room_id, registered_by_user_id, name, command, args_json, working_directory, env_keys_json, created_at FROM mcp_server_configs WHERE room_id = ? ORDER BY created_at, server_id").map((row) => ({
+      serverId: row.server_id,
+      roomId: row.room_id,
+      registeredByUserId: row.registered_by_user_id,
+      name: row.name,
+      command: row.command,
+      args: JSON.parse(row.args_json) as string[],
+      workingDirectory: row.working_directory,
+      envKeys: JSON.parse(row.env_keys_json) as string[],
+      createdAt: row.created_at,
+    }));
+    return rows;
+  }
+
+  getMcpServerConfig(roomId: string, serverId: string): PersistedMcpServerConfig | undefined {
+    return this.listMcpServerConfigs(roomId).find((item) => item.serverId === serverId);
+  }
+
+  saveMcpServerConfig(config: PersistedMcpServerConfig): void {
+    this.database.prepare(
+      "INSERT INTO mcp_server_configs (server_id, room_id, registered_by_user_id, name, command, args_json, working_directory, env_keys_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(
+      config.serverId,
+      config.roomId,
+      config.registeredByUserId,
+      config.name,
+      config.command,
+      JSON.stringify(config.args),
+      config.workingDirectory,
+      JSON.stringify(config.envKeys),
+      config.createdAt
+    );
+  }
+
+  deleteMcpServerConfig(roomId: string, serverId: string): boolean {
+    const result = this.database.prepare(
+      "DELETE FROM mcp_server_configs WHERE room_id = ? AND server_id = ?"
+    ).run(roomId, serverId);
+    return Number(result.changes) > 0;
   }
 
   close(): void {
