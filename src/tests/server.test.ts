@@ -67,6 +67,28 @@ test("production rejects caller-supplied identity", async () => {
   }
 });
 
+test("adapter health updates require the identity gate", async () => {
+  const previousMode = process.env.NODE_ENV;
+  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  process.env.NODE_ENV = "development";
+  delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  try {
+    const response = await fetch(`${baseUrl}/api/adapters/chromium-cdp-browser/health`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status: "healthy" }),
+    });
+    assert.equal(response.status, 401);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) {
+      delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+    } else {
+      process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
+    }
+  }
+});
+
 test("production startup and network-exposed demo auth are blocked", () => {
   assert.throws(() =>
     assertRuntimeConfiguration({ NODE_ENV: "production" } as NodeJS.ProcessEnv)
