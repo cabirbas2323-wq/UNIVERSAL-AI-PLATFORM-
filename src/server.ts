@@ -33,6 +33,17 @@ import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 
 export const app = express();
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  if (req.path.startsWith("/api/")) res.setHeader("Cache-Control", "no-store");
+  next();
+});
+
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
