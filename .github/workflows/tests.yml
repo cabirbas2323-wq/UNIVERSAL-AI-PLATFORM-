@@ -1,0 +1,29 @@
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm install
+      - run: npm run lint
+      - run: npm test
+  p2p:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: p2p
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: |
+          npx wrangler dev --ip 127.0.0.1 --port 8787 &
+          npx --yes wait-on@8 tcp:127.0.0.1:8787
+          npm test

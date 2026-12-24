@@ -1,3 +1,5 @@
+> **Note:** written for the earlier Python implementation; parts are out of date. See the README for the current state.
+
 # Open-Source Integration Review
 
 **Review date:** 2026-12-11  

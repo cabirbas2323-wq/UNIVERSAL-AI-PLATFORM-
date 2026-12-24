@@ -12,3 +12,9 @@ class_name = "Room"
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Room"]
+
+# IP başına dakikada en fazla 30 oda açma/katılma denemesi
+[[ratelimits]]
+name = "SIGNAL_LIMIT"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }

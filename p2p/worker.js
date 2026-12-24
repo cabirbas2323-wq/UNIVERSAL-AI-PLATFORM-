@@ -12,6 +12,10 @@ export default {
     if (url.pathname !== "/signal") return new Response("Bulunamadı", { status: 404 });
     const code = url.searchParams.get("room") ?? "";
     if (!CODE.test(code)) return new Response("Geçersiz oda kodu", { status: 400 });
+    const { success } = await env.SIGNAL_LIMIT.limit({
+      key: request.headers.get("CF-Connecting-IP") ?? "local",
+    });
+    if (!success) return new Response("Çok fazla deneme", { status: 429 });
     if (request.headers.get("Upgrade") !== "websocket") {
       return new Response("WebSocket gerekli", { status: 426 });
     }

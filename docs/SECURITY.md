@@ -1,3 +1,5 @@
+> **Note:** written for the earlier Python implementation; parts are out of date. See the README for the current state.
+
 # Security Model — Initial Requirements
 
 This file records required boundaries; it does not claim that the complete security system has already been implemented.

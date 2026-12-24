@@ -37,6 +37,12 @@ try {
 
   await ali.close();
   await ayse.getByText("Oda kapandı").waitFor();
+  // İstek sınırı: aynı adresten art arda denemeler 429 almalı.
+  const statuses = [];
+  for (let i = 0; i < 40; i++) {
+    statuses.push((await fetch(new URL("signal?room=ZZZZZZZZ", URL_))).status);
+  }
+  assert.ok(statuses.includes(429), "istek sınırı çalışmıyor");
   console.log("Tüm uçtan uca testler geçti");
 } finally {
   await browser.close();

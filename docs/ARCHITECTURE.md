@@ -1,3 +1,5 @@
+> **Note:** written for the earlier Python implementation; parts are out of date. See the README for the current state.
+
 # Initial Architecture
 
 ## 1. System boundary

@@ -19,4 +19,5 @@ Test (dev çalışırken): `npx playwright install chromium && npm test`
 
 - TURN yedeği: bazı ağlarda (özellikle mobil internet) bağlantı kurulamayabilir.
 - Kimlik doğrulama: davet kodunu bilen herkes girer, adlar doğrulanmaz.
-- Oda açma için hız sınırı.
+
+Oda açma/katılma IP başına dakikada 30 denemeyle sınırlıdır.

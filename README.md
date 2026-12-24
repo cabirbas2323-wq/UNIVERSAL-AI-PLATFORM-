@@ -1,73 +1,34 @@
-# UNIVERSAL AI PLATFORM
+# Universal AI Platform
 
-**An open-source, modular platform for AI-agent collaboration, workspace and room management, and universal digital-environment awareness.**
+An open-source platform for shared rooms. **Early development.**
 
-Universal AI Platform connects existing AI systems and agents to shared workspaces, reusable rooms, tools, and structured information about digital environments. It does not create or host a new foundation model, and the platform itself does not contain an autonomous task-planning AI. Planning and coordination remain with the AI system selected by the user; the platform provides the execution infrastructure, context, integrations, and permission boundaries.
+Current direction: rooms share **messages only**. Each participant runs their own AI on their own machine with their own account.
 
-> **Project status: early development.** Implemented: Environment Core 0.2.0 (environment contracts and adapter registry), Playwright adapter 0.2.0 (read-only DOM and incremental events), Platform Core 0.1.0 (SQLite workspaces/rooms, independent session metadata, opt-in messaging), and an ACP session manager that connects local provider processes to stored room/session lifecycle. Production authentication/API, OS sandboxing, real provider smoke tests, dashboard, and desktop/game adapters remain incomplete.
+## What exists
 
-## Product principles
-
-- **Bring your own AI:** connect supported external models and agent runtimes instead of building another model.
-- **Independent sessions:** run multiple sessions of the same or different AI systems without silently sharing their private context.
-- **Human and agent collaboration:** let people and explicitly authorized agents work in shared project spaces.
-- **Reusable rooms:** package tools, resources, instructions, agents, and permissions into task-specific workspaces.
-- **Environment awareness:** prefer structural and event-driven signals; use visual perception when structured data is missing or insufficient.
-- **Evidence-based outcomes:** a submitted command is not proof that an action succeeded.
-- **Least privilege:** rooms, users, agents, integrations, and environments have explicit access boundaries.
-- **Modular and open:** adapters and core capabilities should remain independently usable through documented APIs and SDKs.
-
-## Architecture map
-
-| Module | Responsibility | Status |
+| Part | Folder | State |
 |---|---|---|
-| Core | Sessions, agent identities, task and event foundations | **SQLite room/session core + ACP process-to-session manager** |
-| Company | Users, teams, shared projects and membership | Workspace membership primitives started; full company service planned |
-| Rooms | Reusable workspaces, isolation, resources and permissions | **SQLite rooms, roles, and membership started** |
-| Plugins | Tool discovery, capability descriptions and room preparation | Planned |
-| Environment | Shared environment contracts and adapter interfaces | **Started: 0.2.0 (adapter registry)** |
-| Perception | Structural, visual and event-based sensing | **Read-only browser DOM and incremental event adapter started** |
-| Inference | Evidence-backed state hypotheses and calibrated confidence | Planned |
-| Context Engine | Selective context packaging for connected AI agents | Planned |
-| Actions | Permission checks, execution and post-action verification | Planned |
-| API / SDK | Stable interfaces for external clients and adapters | Planned |
-| Dashboard | Human management interface | Planned |
-| Tests / Docs | Contract tests, integration tests and developer guidance | In progress |
+| Room chat: invite code, WebRTC, small signaling Worker | `p2p/` | Prototype, tested on one machine only. No TURN fallback. |
+| HTTP API: workspaces, rooms, roles, permissions, audit | `src/` | In memory (lost on restart). Bearer-token auth. |
+| ACP provider sessions | `src/adapters/acp.ts` | **Simulated**: no provider process is started. |
+| Browser observation | `src/adapters/playwright.ts` | **Stub**, returns 501. |
 
-The platform is infrastructure, not an additional planner. It exposes capabilities and state to the user's connected AI; it does not independently decide what project should be built or how a task should be decomposed.
+An earlier Python implementation (SQLite storage, real ACP processes, Playwright adapter) is in git history at commit `42ed43a`.
 
-## Repository layout
+## Run the API
 
-~~~text
-.
-├── .github/workflows/tests.yml
-├── docs/
-└── packages/
-    ├── environment-core/
-    ├── platform-core/
-    └── adapters/
-        ├── acp/
-        └── playwright/
-            ├── pyproject.toml
-            ├── src/uap_playwright/
-            └── tests/
-~~~
+Requires Node.js 22+.
 
-## Install and test
+    npm install
+    npm run dev
+    npm test
 
-Requires Python 3.11 or newer. The shared core has no runtime dependencies.
+The server listens on `127.0.0.1:3000` and prints a one-time owner token. To set your own tokens (16+ characters):
 
-~~~bash
-python -m pip install -e ./packages/environment-core
-python -m pip install -e ./packages/platform-core
-python -m pip install -e ./packages/adapters/acp
-python -m pip install -e "./packages/adapters/playwright[browser]"
-python -m playwright install chromium
-make test
-~~~
+    API_TOKENS="user_owner:<token>,bob:<token>"
 
-The Playwright adapter receives an already-authorized asynchronous Playwright Page. It reads visible interactive DOM metadata and viewport-relative geometry; it can also stream bounded, incremental DOM and page events through MutationObserver. Event payloads omit text contents, attribute values, form values, cookies, storage, and full URLs. Page title and visible button/link text are opt-in.
+Send `Authorization: Bearer <token>`. Do not expose the server to the internet without HTTPS.
 
-Viewport coordinates are CSS pixels. The physical screen offset remains unknown until a separate trusted desktop/window adapter provides it; the core intentionally refuses an invented conversion.
+## Run the room chat
 
-See docs/ARCHITECTURE.md, docs/INTEGRATIONS.md, docs/ROADMAP.md, and docs/SECURITY.md for system boundaries, integration decisions, and remaining implementation work.
+See [p2p/README.md](p2p/README.md).

@@ -1,4 +1,5 @@
 import express, { NextFunction, Request, Response } from "express";
+import { createAuth } from "./auth.js";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
 import { PlaywrightBrowserAdapter } from "./adapters/playwright.js";
 import {
@@ -47,24 +48,14 @@ const defaultRoom = store.createRoom(
   { roomId: "room_default" }
 );
 
+const auth = createAuth(process.env.API_TOKENS, DEFAULT_USER);
+app.use("/api", (req: Request, res: Response, next: NextFunction) => {
+  if (req.path === "/health") return next();
+  auth.middleware(req, res, next);
+});
+
 function actorFrom(req: Request): string {
-  const headerUser = req.header("x-actor-user-id");
-  if (headerUser && headerUser.trim()) {
-    return headerUser.trim();
-  }
-  const bodyUser =
-    req.body && typeof req.body === "object" && typeof req.body.actorUserId === "string"
-      ? req.body.actorUserId
-      : undefined;
-  if (bodyUser && bodyUser.trim()) {
-    return bodyUser.trim();
-  }
-  const queryUser =
-    typeof req.query.requestedBy === "string" ? req.query.requestedBy : undefined;
-  if (queryUser && queryUser.trim()) {
-    return queryUser.trim();
-  }
-  return DEFAULT_USER;
+  return req.res!.locals.userId as string;
 }
 
 function param(req: Request, name: string): string {
@@ -117,7 +108,8 @@ const OVERVIEW_HTML = `<!doctype html>
   </div>
 
   <h2>Quick API Inspector</h2>
-  <p class="muted">Inspect live platform state from the migrated Node.js endpoints (default actor: <code>user_owner</code>, room: <code>room_default</code>).</p>
+  <p class="muted">Inspect live platform state from the migrated Node.js endpoints (room: <code>room_default</code>). Paste the API token printed by the server.</p>
+  <input id="token" type="password" placeholder="API token" autocomplete="off" />
   <div>
     <button onclick="callApi('GET', '/api/health')">GET /api/health</button>
     <button onclick="callApi('GET', '/api/workspaces')">GET /api/workspaces</button>
@@ -137,7 +129,7 @@ const OVERVIEW_HTML = `<!doctype html>
       try {
         const res = await fetch(path, {
           method,
-          headers: { 'Content-Type': 'application/json', 'x-actor-user-id': 'user_owner' },
+          headers: { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + document.getElementById('token').value },
           body: body ? JSON.stringify(body) : undefined
         });
         const data = await res.json();
@@ -414,6 +406,10 @@ app.get("/api/adapters", (req: Request, res: Response) => {
 });
 
 app.post("/api/adapters/:adapterId/health", (req: Request, res: Response) => {
+  if (actorFrom(req) !== DEFAULT_USER) {
+    res.status(403).json({ error: "Only the platform owner may report adapter health" });
+    return;
+  }
   const { status, message, checkedAt } = req.body ?? {};
   const registration = registry.reportHealth(
     param(req, "adapterId"),
@@ -510,4 +506,7 @@ const host = process.env.HOST || "127.0.0.1";
 
 app.listen(port, host, () => {
   console.log(`Universal AI Platform listening on http://${host}:${port}`);
+  if (auth.generatedToken) {
+    console.log(`API token for ${DEFAULT_USER} (changes on restart): ${auth.generatedToken}`);
+  }
 });
