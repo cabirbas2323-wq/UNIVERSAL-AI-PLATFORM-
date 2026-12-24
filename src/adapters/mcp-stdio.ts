@@ -550,6 +550,7 @@ export interface PersistedMcpServerConfig {
 export interface McpServerConfigStore {
   listMcpServerConfigs(roomId: string): PersistedMcpServerConfig[];
   getMcpServerConfig(roomId: string, serverId: string): PersistedMcpServerConfig | undefined;
+  countMcpServerConfigs(): number;
   saveMcpServerConfig(config: PersistedMcpServerConfig): void;
   deleteMcpServerConfig(roomId: string, serverId: string): boolean;
 }
@@ -578,7 +579,7 @@ export class McpPlatformManager {
     input: McpServerInput
   ): Promise<McpServerSummary> {
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
-    if (this.servers.size >= MAX_SERVERS_TOTAL) {
+    if (Math.max(this.servers.size, this.configStore?.countMcpServerConfigs() ?? 0) >= MAX_SERVERS_TOTAL) {
       throw new PlatformError("The platform-wide local MCP server limit has been reached.", 429);
     }
     const configuredInRoom = this.configStore?.listMcpServerConfigs(roomId).length ?? 0;
