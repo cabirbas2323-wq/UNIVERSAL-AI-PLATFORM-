@@ -10,14 +10,13 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
+import { RoomRole, RoomTaskStatus, SessionStatus, WorkspaceRole } from "./models.js";
 import type {
   AgentMessage,
   AgentSession,
   Room,
   RoomArtifact,
   RoomTask,
-  RoomTaskStatus,
   Workspace,
 } from "./models.js";
 import { InMemoryPlatformStore } from "./store.js";
@@ -617,6 +616,36 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
   ): AgentMessage {
     return this.commitMutation(() =>
       super.sendAgentMessage(senderSessionId, recipientSessionId, actorUserId, body)
+    );
+  }
+
+  override createRoomTask(
+    roomId: string,
+    actorUserId: string,
+    title: string,
+    options?: { description?: string; assignedSessionId?: string | null }
+  ): RoomTask {
+    return this.commitMutation(() => super.createRoomTask(roomId, actorUserId, title, options));
+  }
+
+  override updateRoomTask(
+    roomId: string,
+    taskId: string,
+    actorUserId: string,
+    changes: { status?: RoomTaskStatus; assignedSessionId?: string | null }
+  ): RoomTask {
+    return this.commitMutation(() => super.updateRoomTask(roomId, taskId, actorUserId, changes));
+  }
+
+  override createRoomArtifact(
+    roomId: string,
+    actorUserId: string,
+    title: string,
+    content: string,
+    taskId?: string | null
+  ): RoomArtifact {
+    return this.commitMutation(() =>
+      super.createRoomArtifact(roomId, actorUserId, title, content, taskId)
     );
   }
 }
