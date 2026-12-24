@@ -46,7 +46,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Local dashboard for workspace and room creation, task/artifact handoff, saving ACP responses as artifacts, session controls/events, permission requests, MCP server registration/removal, tool discovery, per-session MCP grants, and audit.
 - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
-- Versioned schema migrations (v1-v2), foreign-key constraints, transaction-backed writes, and indexed room/session/task lookups.
+- Versioned schema migrations (v1-v3), foreign-key constraints, transaction-backed writes, and indexed room/session/task lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
 - Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and legacy tools/list_changed handling. MCP configurations persist in SQLite and are manually restarted by a room owner after platform restart.
