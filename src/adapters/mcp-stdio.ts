@@ -775,6 +775,18 @@ export class McpPlatformManager {
     }
   }
 
+  async stopServer(roomId: string, serverId: string, actorUserId: string): Promise<void> {
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
+    const managed = this.servers.get(serverId);
+    if (managed && managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
+    const config = this.configStore?.getMcpServerConfig(roomId, serverId);
+    if (!managed && !config) throw new NotFoundError("MCP server was not found.");
+    if (!managed) return;
+    this.servers.delete(serverId);
+    managed.state = "stopped";
+    await managed.client.stop();
+  }
+
   async removeServer(roomId: string, serverId: string, actorUserId: string): Promise<void> {
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     const managed = this.servers.get(serverId);
