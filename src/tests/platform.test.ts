@@ -7,6 +7,7 @@ import {
   WorkspaceRole,
 } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
+import { ActionPolicy, PermissionEffect, PrincipalType } from "../platform/security.js";
 
 test("workspace and room membership checks keep unrelated users out", () => {
   const store = new InMemoryPlatformStore();
@@ -131,4 +132,61 @@ test("session lifecycle rejects invalid transitions", () => {
       SessionStatus.BUSY
     )
   );
+});
+
+
+test("wildcard resource grants authorize matching resources and explicit deny still wins", () => {
+  const store = new InMemoryPlatformStore();
+  const workspace = store.createWorkspace("Project", "alice");
+  const room = store.createRoom(workspace.workspaceId, "alice", "Development");
+  const session = store.createAgentSession(room.roomId, "alice", "codex", "Agent");
+
+  store.updateAgentSessionStatus(session.sessionId, "alice", SessionStatus.CONNECTING);
+  store.updateAgentSessionStatus(session.sessionId, "alice", SessionStatus.READY);
+
+  const policy = new ActionPolicy(store);
+  policy.grantActionPermission({
+    roomId: room.roomId,
+    actorUserId: "alice",
+    principalType: PrincipalType.SESSION,
+    principalId: session.sessionId,
+    resourceType: "*",
+    resourceId: "*",
+    operation: "read",
+    effect: PermissionEffect.ALLOW,
+  });
+
+  const allowed = policy.authorizeAction({
+    roomId: room.roomId,
+    actorUserId: "alice",
+    principalType: PrincipalType.SESSION,
+    principalId: session.sessionId,
+    resourceType: "browser_tab",
+    resourceId: "tab_17",
+    operation: "read",
+  });
+  assert.equal(allowed.allowed, true);
+
+  policy.grantActionPermission({
+    roomId: room.roomId,
+    actorUserId: "alice",
+    principalType: PrincipalType.SESSION,
+    principalId: session.sessionId,
+    resourceType: "browser_tab",
+    resourceId: "tab_17",
+    operation: "read",
+    effect: PermissionEffect.DENY,
+  });
+
+  const denied = policy.authorizeAction({
+    roomId: room.roomId,
+    actorUserId: "alice",
+    principalType: PrincipalType.SESSION,
+    principalId: session.sessionId,
+    resourceType: "browser_tab",
+    resourceId: "tab_17",
+    operation: "read",
+  });
+  assert.equal(denied.allowed, false);
+  assert.equal(denied.reason, "explicit_deny");
 });
