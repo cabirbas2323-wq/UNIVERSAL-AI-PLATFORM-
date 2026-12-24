@@ -100,7 +100,13 @@ function actorFrom(req: Request): string {
   if (queryUser && queryUser.trim()) {
     return queryUser.trim();
   }
-  return DEFAULT_USER;
+  if (process.env.NODE_ENV === "test") {
+    return DEFAULT_USER;
+  }
+  throw new PlatformError(
+    "Development identity must be supplied explicitly; the default test identity is not available at runtime.",
+    401
+  );
 }
 
 function platformOwnerFrom(req: Request): string {
