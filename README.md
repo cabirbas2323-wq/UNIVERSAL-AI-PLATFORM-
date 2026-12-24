@@ -4,7 +4,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is still a local development identity gate, not a real identity provider. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. There is no OS-level process sandbox, production action runner, game adapter, or public dashboard yet. An optional Touchpoint-based native desktop observer is now present but disabled by default; its live UI Automation smoke test remains outstanding. A room-scoped local MCP stdio client is also available for legacy MCP servers, with owner registration and per-session/per-tool grants; remote transport and modern 2026-era discovery are not yet implemented.
+> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is still a local development identity gate, not a real identity provider. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. A local development dashboard now covers room collaboration and session management, but it is not a production UI. There is no OS-level process sandbox, production action runner, or game adapter. An optional Touchpoint-based native desktop observer is now present but disabled by default; its live UI Automation smoke test remains outstanding. A room-scoped local MCP stdio client is also available for legacy MCP servers, with owner registration and per-session/per-tool grants; remote transport and modern 2026-era discovery are not yet implemented.
 
 ## Current source layout
 
@@ -33,16 +33,18 @@ The platform is not another foundation model and does not contain a mandatory ce
 
 - Workspace and room records with owner/editor/viewer membership checks.
 - Independent agent-session metadata, guarded lifecycle transitions, and owner-private session history.
+- Shared room tasks, lifecycle updates, and text artifacts linked to tasks.
 - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
 - Room-scoped permission grants, action lifecycle records, and audit events.
-- File-backed SQLite persistence for the records above, including restore after server restart.
+- File-backed SQLite persistence for the records above, including tasks and text artifacts, with restore after server restart.
 - A versioned Software Development room template that atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
-- Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
+- Session-owner-controlled ACP permission decisions surfaced in the local dashboard. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
+- Local dashboard for workspace and room creation, task/artifact handoff, ACP session controls and events, permission requests, grants, and audit.
 - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
-- Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
+- Versioned schema migrations (v1-v2), foreign-key constraints, transaction-backed writes, and indexed room/session/task lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
 - Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and legacy tools/list_changed handling.
