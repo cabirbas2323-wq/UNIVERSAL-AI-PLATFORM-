@@ -156,6 +156,7 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/rooms/:roomId/mcp/servers",
       "POST /api/rooms/:roomId/mcp/servers",
       "POST /api/rooms/:roomId/mcp/servers/:serverId/start",
+      "POST /api/rooms/:roomId/mcp/servers/:serverId/stop",
       "DELETE /api/rooms/:roomId/mcp/servers/:serverId",
       "GET /api/rooms/:roomId/mcp/servers/:serverId/tools",
       "POST /api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
@@ -485,6 +486,19 @@ app.post(
       actor
     );
     res.json({ server });
+  }
+);
+
+app.post(
+  "/api/rooms/:roomId/mcp/servers/:serverId/stop",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    await mcpManager.stopServer(
+      param(req, "roomId"),
+      param(req, "serverId"),
+      actor
+    );
+    res.json({ stopped: true, configurationRetained: true });
   }
 );
 
