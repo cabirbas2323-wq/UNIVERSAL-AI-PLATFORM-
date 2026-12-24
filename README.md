@@ -49,7 +49,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Versioned schema migrations (v1-v2), foreign-key constraints, transaction-backed writes, and indexed room/session/task lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
-- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and legacy tools/list_changed handling.
+- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and legacy tools/list_changed handling. MCP configurations persist in SQLite and are manually restarted by a room owner after platform restart.
 - MCP server registration/removal restricted to room owners; child processes launched without a shell, with a workspace-root-constrained working directory and explicitly selected inherited environment-variable names.
 - MCP tool calls require an exact per-session/per-tool room grant, create audit/action records, and remain unverified until a separate evidence-backed verification mechanism exists.
 - Optional read-only native desktop observation via the MIT-licensed Touchpoint 0.3.0 Python sidecar (Windows UIA, macOS Accessibility, Linux AT-SPI2); disabled by default, labels opt-in, no values/actions/screenshots.
