@@ -79,6 +79,11 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         <div id="artifacts" class="stack" style="margin-top:.8rem"></div>
       </section>
       <section class="card">
+        <h2>Environment adapters</h2>
+        <p class="muted">Health checks contact the local adapter without returning page or desktop contents.</p>
+        <div id="adapters" class="stack"></div>
+      </section>
+      <section class="card">
         <h2>Room integrations</h2>
         <p class="muted">Only register local commands you trust. Processes run with this server’s OS account; this dashboard does not sandbox them.</p>
         <form id="new-mcp-server" class="stack">
@@ -176,6 +181,36 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       option.textContent = provider.providerId;
       select.append(option);
     }
+  }
+  async function loadAdapters() {
+    const data = await request("/api/adapters");
+    clear(byId("adapters"));
+    for (const registration of data.adapters || []) {
+      const descriptor = registration.descriptor;
+      const card = item(
+        descriptor.displayName,
+        descriptor.adapterId + " · v" + descriptor.version + " · " + registration.health +
+          (registration.lastHealthCheckAt ? " · checked " + registration.lastHealthCheckAt : " · not checked")
+      );
+      card.append(textNode("div", "Capabilities: " + descriptor.capabilities.join(", "), "item-meta"));
+      if (registration.healthMessage) card.append(textNode("div", registration.healthMessage, "item-meta"));
+      const check = document.createElement("button");
+      check.textContent = "Check availability";
+      check.addEventListener("click", async () => {
+        check.disabled = true;
+        try {
+          await request("/api/adapters/" + encodeURIComponent(descriptor.adapterId) + "/health/check", { method: "POST", body: "{}" });
+          await loadAdapters();
+          setStatus("Adapter health check completed.", false);
+        } catch (error) {
+          setStatus(error.message, true);
+          check.disabled = false;
+        }
+      });
+      card.append(check);
+      byId("adapters").append(card);
+    }
+    if (!(data.adapters || []).length) byId("adapters").append(item("No environment adapters registered", "Enable an adapter in server configuration to inspect availability."));
   }
   async function renderRoom() {
     const roomId = byId("room").value;
@@ -730,7 +765,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
   }
   async function refresh() {
     setStatus("Loading…", false);
-    try { await loadProviders(); await loadWorkspaces(); setStatus("Updated", false); }
+    try { await loadProviders(); await loadAdapters(); await loadWorkspaces(); setStatus("Updated", false); }
     catch (error) { setStatus(error.message, true); }
   }
   byId("actor").addEventListener("input", () => {
@@ -741,7 +776,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     state.permissionTimer = null;
     state.watchSessionId = "";
     state.activeRoomId = "";
-    for (const id of ["workspace", "room", "sessions", "servers", "grants", "audit", "tasks", "artifacts", "events"]) clear(byId(id));
+    for (const id of ["workspace", "room", "sessions", "servers", "grants", "audit", "tasks", "artifacts", "events", "adapters"]) clear(byId(id));
     byId("events-empty").textContent = "Choose “Watch events” on a session to follow its event updates.";
     setStatus("Actor changed. Refresh to reload accessible data.", false);
   });
