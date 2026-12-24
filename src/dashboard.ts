@@ -455,21 +455,43 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
           discover.disabled = false;
         }
       });
-      actions.append(discover);
-      const remove = document.createElement("button");
-      remove.textContent = "Remove server";
-      remove.addEventListener("click", async () => {
-        remove.disabled = true;
-        try {
-          await request(roomPath + "/mcp/servers/" + encodeURIComponent(server.serverId), { method: "DELETE" });
-          setStatus("MCP server removed.", false);
-          await renderRoom();
-        } catch (error) {
-          setStatus(error.message, true);
-          remove.disabled = false;
-        }
-      });
-      actions.append(remove);
+      if (server.state === "connected") {
+        actions.append(discover);
+      } else if (server.state === "stopped" || server.state === "failed") {
+        const start = document.createElement("button");
+        start.textContent = canManageGrants ? "Start server" : "Owner must start server";
+        start.disabled = !canManageGrants;
+        start.addEventListener("click", async () => {
+          start.disabled = true;
+          try {
+            await request(roomPath + "/mcp/servers/" + encodeURIComponent(server.serverId) + "/start", { method: "POST", body: "{}" });
+            setStatus("MCP server started.", false);
+            await renderRoom();
+          } catch (error) {
+            setStatus(error.message, true);
+            start.disabled = false;
+          }
+        });
+        actions.append(start);
+      } else {
+        actions.append(textNode("span", "Server is starting", "item-meta"));
+      }
+      if (canManageGrants) {
+        const remove = document.createElement("button");
+        remove.textContent = "Remove server";
+        remove.addEventListener("click", async () => {
+          remove.disabled = true;
+          try {
+            await request(roomPath + "/mcp/servers/" + encodeURIComponent(server.serverId), { method: "DELETE" });
+            setStatus("MCP server removed.", false);
+            await renderRoom();
+          } catch (error) {
+            setStatus(error.message, true);
+            remove.disabled = false;
+          }
+        });
+        actions.append(remove);
+      }
       serverCard.append(actions, toolsPanel);
       byId("servers").append(serverCard);
     }
