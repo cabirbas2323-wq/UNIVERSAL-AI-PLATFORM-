@@ -34,6 +34,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Workspace and room records with owner/editor/viewer membership checks.
 - Independent agent-session metadata, guarded lifecycle transitions, and owner-private session history.
 - Shared room tasks, lifecycle updates, and text artifacts linked to tasks.
+- See [Room collaboration](docs/ROOM_COLLABORATION.md) for task, assignment, artifact, and API details.
 - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including tasks and text artifacts, with restore after server restart.
