@@ -572,6 +572,11 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     return this.listMcpServerConfigs(roomId).find((item) => item.serverId === serverId);
   }
 
+  countMcpServerConfigs(): number {
+    const row = this.database.prepare("SELECT COUNT(*) AS count FROM mcp_server_configs").get() as { count: number | bigint };
+    return Number(row.count);
+  }
+
   saveMcpServerConfig(config: PersistedMcpServerConfig): void {
     this.database.prepare(
       "INSERT INTO mcp_server_configs (server_id, room_id, registered_by_user_id, name, command, args_json, working_directory, env_keys_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
