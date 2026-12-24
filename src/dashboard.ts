@@ -104,7 +104,9 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     byId("status").className = isError ? "error" : "muted";
   }
   async function request(path, options) {
-    const headers = Object.assign({ "x-actor-user-id": byId("actor").value.trim(), "content-type": "application/json" }, options && options.headers);
+    const actorId = byId("actor").value.trim();
+    if (!actorId) throw new Error("Enter a local actor ID before using the dashboard.");
+    const headers = Object.assign({ "x-actor-user-id": actorId, "content-type": "application/json" }, options && options.headers);
     const response = await fetch(path, Object.assign({}, options, { headers }));
     const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || response.status + " " + response.statusText);
