@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { realpath } from "node:fs/promises";
 import { getProviderCommand } from "../adapters/acp.js";
 import { AccessDeniedError, RoomRole, ValidationError, WorkspaceRole } from "../platform/models.js";
 import { mkdirInside } from "../platform/safe-dir.js";
@@ -38,7 +39,7 @@ test("a symlink cannot create directories outside the workspace", async () => {
   try {
     await assert.rejects(mkdirInside(root, "link/created"), ValidationError);
     assert.equal(existsSync(join(outside, "created")), false);
-    assert.equal(await mkdirInside(root, "a/b"), join(root, "a", "b"));
+    assert.equal(await mkdirInside(root, "a/b"), join(await realpath(root), "a", "b"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
