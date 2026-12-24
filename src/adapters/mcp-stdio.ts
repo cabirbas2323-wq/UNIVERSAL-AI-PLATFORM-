@@ -535,19 +535,41 @@ interface ManagedMcpServer {
   refreshPromise?: Promise<McpToolDefinition[]>;
 }
 
+export interface PersistedMcpServerConfig {
+  readonly serverId: string;
+  readonly roomId: string;
+  readonly registeredByUserId: string;
+  readonly name: string;
+  readonly command: string;
+  readonly args: string[];
+  readonly workingDirectory: string | null;
+  readonly envKeys: string[];
+  readonly createdAt: string;
+}
+
+export interface McpServerConfigStore {
+  listMcpServerConfigs(roomId: string): PersistedMcpServerConfig[];
+  getMcpServerConfig(roomId: string, serverId: string): PersistedMcpServerConfig | undefined;
+  saveMcpServerConfig(config: PersistedMcpServerConfig): void;
+  deleteMcpServerConfig(roomId: string, serverId: string): boolean;
+}
+
 export interface McpPlatformManagerOptions {
   readonly workspaceRoot?: string;
+  readonly configStore?: McpServerConfigStore;
 }
 
 export class McpPlatformManager {
   private readonly servers = new Map<string, ManagedMcpServer>();
   private readonly workspaceRoot: string;
+  private readonly configStore?: McpServerConfigStore;
 
   constructor(
     private readonly store: InMemoryPlatformStore,
     options: McpPlatformManagerOptions = {}
   ) {
     this.workspaceRoot = resolve(options.workspaceRoot ?? process.env.UAP_WORKSPACE_ROOT ?? "./workspaces");
+    this.configStore = options.configStore;
   }
 
   async registerServer(
@@ -559,12 +581,74 @@ export class McpPlatformManager {
     if (this.servers.size >= MAX_SERVERS_TOTAL) {
       throw new PlatformError("The platform-wide local MCP server limit has been reached.", 429);
     }
-    const roomServerCount = Array.from(this.servers.values()).filter((item) => item.roomId === roomId).length;
-    if (roomServerCount >= MAX_SERVERS_PER_ROOM) {
+    const configuredInRoom = this.configStore?.listMcpServerConfigs(roomId).length ?? 0;
+    const activeInRoom = Array.from(this.servers.values()).filter((item) => item.roomId === roomId).length;
+    if (Math.max(configuredInRoom, activeInRoom) >= MAX_SERVERS_PER_ROOM) {
       throw new PlatformError("This room has reached its 12 local MCP server limit.", 429);
     }
     const validated = this.validateInput(input);
     const serverId = "mcp_" + randomUUID().replaceAll("-", "");
+    const summary = await this.launchServer(roomId, actorUserId, validated, serverId);
+    if (this.configStore) {
+      try {
+        this.configStore.saveMcpServerConfig({
+          serverId,
+          roomId,
+          registeredByUserId: actorUserId,
+          name: validated.name,
+          command: validated.command,
+          args: [...validated.args],
+          workingDirectory: validated.workingDirectory ?? null,
+          envKeys: [...validated.envKeys],
+          createdAt: summary.createdAt,
+        });
+      } catch {
+        const managed = this.servers.get(serverId);
+        this.servers.delete(serverId);
+        if (managed) {
+          managed.state = "stopped";
+          await managed.client.stop().catch(() => undefined);
+        }
+        throw new PlatformError("MCP server started but its configuration could not be saved; the process was stopped.", 500);
+      }
+    }
+    return summary;
+  }
+
+  async startServer(roomId: string, serverId: string, actorUserId: string): Promise<McpServerSummary> {
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
+    const active = this.servers.get(serverId);
+    if (active) {
+      if (active.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
+      if (active.state === "connected") return this.summary(active);
+      throw new PlatformError("MCP server is already running or failed; remove it before starting again.", 409);
+    }
+    const config = this.configStore?.getMcpServerConfig(roomId, serverId);
+    if (!config) throw new NotFoundError("MCP server configuration was not found.");
+    const validated = this.validateInput({
+      name: config.name,
+      command: config.command,
+      args: config.args,
+      workingDirectory: config.workingDirectory ?? undefined,
+      envKeys: config.envKeys,
+    });
+    if (this.servers.size >= MAX_SERVERS_TOTAL) {
+      throw new PlatformError("The platform-wide local MCP server limit has been reached.", 429);
+    }
+    const activeInRoom = Array.from(this.servers.values()).filter((item) => item.roomId === roomId).length;
+    if (activeInRoom >= MAX_SERVERS_PER_ROOM) {
+      throw new PlatformError("This room has reached its 12 active local MCP server limit.", 429);
+    }
+    return this.launchServer(roomId, config.registeredByUserId, validated, serverId, config.createdAt);
+  }
+
+  private async launchServer(
+    roomId: string,
+    actorUserId: string,
+    validated: { name: string; command: string; args: string[]; workingDirectory?: string; envKeys: string[] },
+    serverId: string,
+    createdAt = new Date().toISOString()
+  ): Promise<McpServerSummary> {
     const workingDirectory = await this.resolveWorkingDirectory(
       roomId,
       serverId,
@@ -588,7 +672,7 @@ export class McpPlatformManager {
       args: validated.args,
       workingDirectory,
       envKeys: validated.envKeys,
-      createdAt: new Date().toISOString(),
+      createdAt,
       client: null as unknown as McpStdioClient,
       state: "connecting",
       tools: [],
@@ -628,9 +712,26 @@ export class McpPlatformManager {
 
   listServers(roomId: string, actorUserId: string): McpServerSummary[] {
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
-    return Array.from(this.servers.values())
-      .filter((item) => item.roomId === roomId)
-      .map((item) => this.summary(item));
+    const summaries = new Map<string, McpServerSummary>();
+    for (const managed of this.servers.values()) {
+      if (managed.roomId === roomId) summaries.set(managed.serverId, this.summary(managed));
+    }
+    for (const config of this.configStore?.listMcpServerConfigs(roomId) ?? []) {
+      if (summaries.has(config.serverId)) continue;
+      summaries.set(config.serverId, {
+        serverId: config.serverId,
+        roomId,
+        name: config.name,
+        command: config.command,
+        args: [...config.args],
+        workingDirectory: config.workingDirectory ?? ".",
+        envKeys: [...config.envKeys],
+        state: "stopped",
+        toolCount: 0,
+        createdAt: config.createdAt,
+      });
+    }
+    return Array.from(summaries.values());
   }
 
   async listTools(roomId: string, serverId: string, actorUserId: string): Promise<McpToolDefinition[]> {
@@ -672,10 +773,15 @@ export class McpPlatformManager {
   async removeServer(roomId: string, serverId: string, actorUserId: string): Promise<void> {
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     const managed = this.servers.get(serverId);
-    if (!managed || managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
-    this.servers.delete(serverId);
-    managed.state = "stopped";
-    await managed.client.stop();
+    if (managed && managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
+    const config = this.configStore?.getMcpServerConfig(roomId, serverId);
+    if (!managed && !config) throw new NotFoundError("MCP server was not found.");
+    if (managed) {
+      this.servers.delete(serverId);
+      managed.state = "stopped";
+      await managed.client.stop();
+    }
+    this.configStore?.deleteMcpServerConfig(roomId, serverId);
   }
 
   async stopAll(): Promise<void> {
