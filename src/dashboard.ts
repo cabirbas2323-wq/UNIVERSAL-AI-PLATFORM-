@@ -196,8 +196,8 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     const results = await Promise.all([
       request(roomPath + "/sessions"),
       request(roomPath + "/mcp/servers"),
-      request(roomPath + "/grants"),
-      request(roomPath + "/audit?limit=100"),
+      request(roomPath + "/grants").catch((error) => ({ grants: [], error: error.message })),
+      request(roomPath + "/audit?limit=100").catch((error) => ({ events: [], error: error.message })),
       request(roomPath + "/tasks"),
       request(roomPath + "/artifacts")
     ]);
@@ -474,11 +474,13 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       }
       byId("grants").append(grantCard);
     }
-    if (!(results[2].grants || []).length) byId("grants").append(item("No permission grants", "Tool discovery does not grant execution permission."));
+    if (results[2].error) byId("grants").append(item("Permission grants", "Visible to room owners only."));
+    else if (!(results[2].grants || []).length) byId("grants").append(item("No permission grants", "Tool discovery does not grant execution permission."));
     for (const event of (results[3].events || []).slice().reverse()) {
       byId("audit").append(item(event.eventType || event.action || "Audit event", event.createdAt || event.timestamp || event.actorUserId || ""));
     }
-    if (!(results[3].events || []).length) byId("audit").append(item("No audit events", "Room activity will appear here."));
+    if (results[3].error) byId("audit").append(item("Room audit", "Visible to room owners only."));
+    else if (!(results[3].events || []).length) byId("audit").append(item("No audit events", "Room activity will appear here."));
   }
   function appendMessagingControls(card, session, sessions) {
     const section = document.createElement("div");
