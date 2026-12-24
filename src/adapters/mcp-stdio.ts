@@ -621,7 +621,11 @@ export class McpPlatformManager {
     if (active) {
       if (active.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
       if (active.state === "connected") return this.summary(active);
-      throw new PlatformError("MCP server is already running or failed; remove it before starting again.", 409);
+      if (active.state !== "failed") {
+        throw new PlatformError("MCP server is already starting; try again after it finishes.", 409);
+      }
+      this.servers.delete(serverId);
+      await active.client.stop().catch(() => undefined);
     }
     const config = this.configStore?.getMcpServerConfig(roomId, serverId);
     if (!config) throw new NotFoundError("MCP server configuration was not found.");
