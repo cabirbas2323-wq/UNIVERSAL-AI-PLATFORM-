@@ -455,7 +455,24 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     }
     if (!(results[1].servers || []).length) byId("servers").append(item("No MCP servers", "Register a trusted local stdio server above."));
     for (const grant of results[2].grants || []) {
-      byId("grants").append(item(grant.operation, grant.effect + " · " + grant.principalType + " " + grant.principalId + " · " + (grant.revokedAt ? "revoked" : "active")));
+      const grantCard = item(grant.operation, grant.effect + " · " + grant.resourceType + " " + grant.resourceId + " · " + grant.principalType + " " + grant.principalId + " · " + (grant.revokedAt ? "revoked" : "active"));
+      if (!grant.revokedAt) {
+        const revoke = document.createElement("button");
+        revoke.textContent = "Revoke permission";
+        revoke.addEventListener("click", async () => {
+          revoke.disabled = true;
+          try {
+            await request("/api/grants/" + encodeURIComponent(grant.grantId), { method: "DELETE" });
+            setStatus("Permission revoked.", false);
+            await renderRoom();
+          } catch (error) {
+            setStatus(error.message, true);
+            revoke.disabled = false;
+          }
+        });
+        grantCard.append(revoke);
+      }
+      byId("grants").append(grantCard);
     }
     if (!(results[2].grants || []).length) byId("grants").append(item("No permission grants", "Tool discovery does not grant execution permission."));
     for (const event of (results[3].events || []).slice().reverse()) {
