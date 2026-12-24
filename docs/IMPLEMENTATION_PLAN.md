@@ -18,7 +18,7 @@ Verified implementation limits on this branch:
 - Chromium observation uses a local read-only CDP adapter. The fake transport is covered, but a real Chrome host smoke test remains outstanding.
 - Touchpoint provides an optional, read-only native desktop observer. Its live UI Automation behavior remains unverified on the target Windows host.
 - Local MCP stdio server configurations persist in SQLite; room owners explicitly start processes after restart. Tool discovery is separate from execution, and each tool call requires an exact room grant. MCP child processes are not OS-isolated.
-- Shared tasks/artifacts, opt-in room messages, and an initial dashboard are implemented. The dashboard changes on this branch have not yet been covered by a reported CI run.
+- Shared tasks/artifacts, opt-in room messages, persistent MCP configurations, and an initial dashboard are implemented. The latest changes on this branch have not yet been covered by a reported CI run.
 - Permission checks, audit records, and action lifecycle records exist, but they do not replace real authentication, process isolation, or a production action runner.
 
 The repository has an MIT license. Keep third-party dependencies optional where possible and preserve all upstream license notices when reusing code.
