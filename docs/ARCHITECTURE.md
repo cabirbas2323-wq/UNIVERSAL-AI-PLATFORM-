@@ -12,9 +12,11 @@ The implementation lives under src/:
 - **SQLite persistence:** SQLitePlatformStore maps the existing domain-store snapshots to normalized tables in a migration-backed database. SQLiteActionPolicy persists grants, actions, and audit events in the same database.
 - **Platform security:** room-scoped permission grants, action lifecycle records, and audit events. The current policy denies by default and requires evidence before an action can be marked succeeded.
 - **Environment:** coordinate-frame definitions, observation contracts, and an adapter registry.
-- **ACP adapter:** provider command profiles for Gemini, Codex, and Claude. The current session manager simulates a provider response; it does not spawn or supervise a CLI process.
-- **Playwright adapter:** publishes a read-only adapter descriptor. Live observation is not implemented in this TypeScript runtime and the HTTP endpoint returns 501.
-- **HTTP server:** Express routes for the demo workspace/room/session, policy, registry, and coordinate contracts.
+- **ACP adapter:** `ACPPlatformSessionManager` launches a separate local ACP v1 stdio process for each Gemini, Codex, or Claude session. It initializes the provider, creates a session, streams updates, handles cancellation and shutdown, and records process failures. Provider CLIs must be installed and authenticated by the host user; CI uses a fake ACP process rather than paid provider accounts.
+- **Browser observation:** `ChromiumCdpBrowserAdapter` performs read-only observation of local Chromium/Chrome over loopback CDP, returning semantic accessibility information and viewport geometry. `src/adapters/playwright.ts` remains a non-operational compatibility stub; it is not the active browser path and should not be described as a working Playwright integration.
+- **Local MCP:** `McpPlatformManager` launches room-owner-registered stdio servers, separates tool discovery from execution, and requires an exact per-session/per-tool permission grant before invocation. Results remain unverified until independent state evidence exists.
+- **Desktop observation:** an optional, read-only Touchpoint sidecar exposes bounded native accessibility information and is disabled by default. It is not an OS sandbox.
+- **HTTP server:** Express routes expose workspace, room, session, policy, adapter, browser, desktop, ACP, and MCP capabilities behind the development identity gate.
 
 ## SQLite persistence model
 
@@ -69,7 +71,7 @@ Game-world coordinates require an explicit camera/projection transform. They mus
 
 ## Perception strategy
 
-When an environment adapter becomes available, use the strongest useful signal in this order:
+The current implementation uses the strongest available structured signal first, while keeping visual inspection as a fallback:
 
 1. Structured application APIs, DOM/accessibility data, and element geometry.
 2. Bounded event streams and incremental state changes.
@@ -83,4 +85,4 @@ Development mode can use caller-supplied identity only when UAP_ENABLE_INSECURE_
 
 ## Planned modules
 
-Company invitations, room templates, plugin discovery and approval, Context Engine, evidence-backed inference, verified action execution, desktop/game adapters, public API/SDK, and dashboard remain future work. See the implementation plan for exit criteria.
+Company invitations, a full plugin manifest lifecycle, Context Engine, evidence-backed inference, verified action execution, game adapters, public SDK, and dashboard remain future work. A basic versioned room-template catalog and optional read-only desktop observer are already present. See the implementation plan for exit criteria.
