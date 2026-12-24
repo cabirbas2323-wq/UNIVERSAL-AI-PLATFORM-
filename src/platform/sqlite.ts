@@ -10,13 +10,14 @@
 import { mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { RoomRole, RoomTaskStatus, SessionStatus, WorkspaceRole } from "./models.js";
+import { RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
 import type {
   AgentMessage,
   AgentSession,
   Room,
   RoomArtifact,
   RoomTask,
+  RoomTaskStatus,
   Workspace,
 } from "./models.js";
 import { InMemoryPlatformStore } from "./store.js";
