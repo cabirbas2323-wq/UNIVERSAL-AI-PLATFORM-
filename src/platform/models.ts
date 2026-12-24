@@ -97,3 +97,34 @@ export interface AgentMessage {
   readonly body: string;
   readonly createdAt: string;
 }
+
+export enum RoomTaskStatus {
+  TODO = "todo",
+  IN_PROGRESS = "in_progress",
+  BLOCKED = "blocked",
+  COMPLETED = "completed",
+  CANCELLED = "cancelled",
+}
+
+export interface RoomTask {
+  readonly taskId: string;
+  readonly roomId: string;
+  readonly title: string;
+  readonly description: string;
+  readonly status: RoomTaskStatus;
+  readonly assignedSessionId: string | null;
+  readonly createdByUserId: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface RoomArtifact {
+  readonly artifactId: string;
+  readonly roomId: string;
+  readonly taskId: string | null;
+  readonly title: string;
+  readonly content: string;
+  readonly contentType: "text/plain";
+  readonly createdByUserId: string;
+  readonly createdAt: string;
+}
