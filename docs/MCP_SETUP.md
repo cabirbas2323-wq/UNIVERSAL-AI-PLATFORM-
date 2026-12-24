@@ -56,7 +56,7 @@ $registered.server
 $serverId = $registered.server.serverId
 ~~~
 
-The process starts immediately. A successful registration means the child process completed MCP initialization and returned a valid tool catalog. It does not mean any tool has permission to execute.
+The process starts immediately. A successful registration means the child process completed MCP initialization and returned a valid tool catalog. It does not mean any tool has permission to execute. The configuration is saved in SQLite after initialization. On restart, the server appears as stopped and never launches automatically; the room owner can explicitly start it from the dashboard.
 
 The working directory must resolve inside UAP_WORKSPACE_ROOT. Absolute paths, parent traversal, and symlinks that resolve outside that root are rejected.
 
@@ -143,7 +143,7 @@ The platform also attempts to stop all registered MCP child processes when its H
 
 ## Current limits
 
-- Server registrations live in memory and must be registered again after a platform restart.
+- Server configurations persist in SQLite. After restart, their status is stopped and their processes are not launched automatically; a room owner can start each server from the dashboard.
 - Only local stdio transport is implemented. Remote Streamable HTTP, OAuth, and URL-based MCP registration are not implemented.
 - The client implements the legacy initialize, notifications/initialized, tools/list, tools/call, and notifications/tools/list_changed flow. The opt-in 2026-07-28 stateless server/discover and subscriptions/listen flow is not implemented yet.
 - Sampling, elicitation, roots, prompts, and resources are not exposed yet. Unsupported server-initiated requests receive JSON-RPC Method Not Found.
