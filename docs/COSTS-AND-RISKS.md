@@ -33,3 +33,20 @@ Tarih: 2026-12-24. Fiyat ve kotalar değişebilir; kurmadan önce tekrar kontrol
 - Cloudflare TURN için ödeme kartı istenip istenmediği
 - Bir "katılma" işleminin kaç istek harcadığı (tahmin: yaklaşık 10)
 - Ücretsiz kod imzalama programının başvuru koşulları
+
+## Sağlayıcı şartları (2026-12-24 kontrolü, hukuki görüş değildir)
+
+- Anthropic ve OpenAI tüketici şartları, hesabı veya giriş bilgisini başkasına kullandırmayı yasaklıyor.
+- Google, Gemini CLI / Antigravity girişinin üçüncü taraf araçlarla kullanılmasını ihlal sayıyor; hesap askıya alınabiliyor.
+- Sonuç: Oda sahibinin kişisel aboneliği başkalarına açılmayacak. Her katılımcı kendi ajanını kendi bilgisayarında ve kendi hesabıyla/API anahtarıyla çalıştırır; odada yalnızca mesaj ve sonuçlar paylaşılır.
+- ACP adaptörünün abonelik girişiyle kullanımı her sağlayıcı için ayrıca doğrulanmalı.
+- İncelenecek: OpenAI "Sign in with ChatGPT" (https://openai.com/policies/sign-in-with-chatgpt-terms/).
+
+Kaynaklar:
+- https://openai.com/api/policies/terms/
+- https://assets.claude.com/43c13f51a6d9755341433f79cf63c966ed9200ea.pdf
+- https://www.geminicli.com/docs/resources/tos-privacy
+
+## KVKK
+
+Kişisel veri işlenirse aydınlatma ve veri güvenliği yükümlülükleri doğar. VERBİS kaydından muaf olmak bunları kaldırmaz.
