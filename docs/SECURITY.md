@@ -37,7 +37,7 @@ This document separates implemented guardrails from requirements that are not ye
 
 ## Development identity warning
 
-When the explicit development flag is enabled, the server accepts caller-supplied x-actor-user-id, body, or query identity. This is deliberately insecure and intended only for a local demo on the developer's own machine. It is not authentication, must not be used on a LAN or public host, and must not be placed behind a network-facing reverse proxy.
+When the explicit development flag is enabled, the server accepts caller-supplied x-actor-user-id, body, or query identity. A caller must supply an identity explicitly; the seeded default identity is available only in NODE_ENV=test and is not a runtime fallback. This development identity is deliberately insecure and intended only for a local demo on the developer's own machine. It is not authentication, must not be used on a LAN or public host, and must not be placed behind a network-facing reverse proxy. Global adapter-health mutations additionally require OWNER membership in the seeded default workspace.
 
 The default bind address is 127.0.0.1. If the development flag is enabled with a non-loopback HOST, startup fails. The HTTP API returns 401 for identity-dependent routes when the flag is not enabled.
 
