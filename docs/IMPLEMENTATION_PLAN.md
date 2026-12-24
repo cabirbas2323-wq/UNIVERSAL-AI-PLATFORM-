@@ -17,7 +17,7 @@ Verified implementation limits on this branch:
 - ACP uses a separate v1 stdio subprocess per session for Gemini CLI, Codex ACP, and Claude ACP. Fake-process tests cover protocol behavior, but real provider account/CLI smoke tests on the user's host remain outstanding.
 - Chromium observation uses a local read-only CDP adapter. The fake transport is covered, but a real Chrome host smoke test remains outstanding.
 - Touchpoint provides an optional, read-only native desktop observer. Its live UI Automation behavior remains unverified on the target Windows host.
-- Local MCP stdio servers can be registered and removed; tool discovery is separate from execution, and each tool call requires an exact room grant. Registrations are memory-only and MCP child processes are not OS-isolated.
+- Local MCP stdio server configurations persist in SQLite; room owners explicitly start processes after restart. Tool discovery is separate from execution, and each tool call requires an exact room grant. MCP child processes are not OS-isolated.
 - Shared tasks/artifacts, opt-in room messages, and an initial dashboard are implemented. The dashboard changes on this branch have not yet been covered by a reported CI run.
 - Permission checks, audit records, and action lifecycle records exist, but they do not replace real authentication, process isolation, or a production action runner.
 
@@ -134,7 +134,7 @@ The initial implementation sequence was:
 4. Add read-only browser and desktop observation.
 5. Add room collaboration and the local dashboard.
 
-Those items are now implemented to varying degrees on this branch. Current priority is to close the remaining production gaps below: real authenticated identity, OS-level process isolation, verified action execution, durable MCP registrations, live provider/browser/desktop smoke tests, and deployment/backup guidance.
+Those items are now implemented to varying degrees on this branch. Current priority is to close the remaining production gaps below: real authenticated identity, OS-level process isolation, verified action execution, live provider/browser/desktop smoke tests, and deployment/backup guidance.
 
 ## 5. Third-party reuse and licensing
 
