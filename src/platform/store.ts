@@ -8,6 +8,9 @@ import {
   AccessDeniedError,
   AgentMessage,
   AgentSession,
+  RoomArtifact,
+  RoomTask,
+  RoomTaskStatus,
   ConflictError,
   InvalidTransitionError,
   NotFoundError,
@@ -33,6 +36,8 @@ export interface PlatformStoreSnapshot {
   roomMembers: Array<{ roomId: string; userId: string; role: RoomRole }>;
   sessions: AgentSession[];
   messages: AgentMessage[];
+  tasks?: RoomTask[];
+  artifacts?: RoomArtifact[];
 }
 
 const PROVIDER_RE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -88,6 +93,8 @@ export class InMemoryPlatformStore {
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
+  private readonly tasks = new Map<string, RoomTask>();
+  private readonly artifacts = new Map<string, RoomArtifact>();
 
   exportSnapshot(): PlatformStoreSnapshot {
     return {
@@ -111,6 +118,8 @@ export class InMemoryPlatformStore {
       ),
       sessions: Array.from(this.sessions.values()).map((item) => ({ ...item })),
       messages: this.messages.map((item) => ({ ...item })),
+      tasks: Array.from(this.tasks.values()).map((item) => ({ ...item })),
+      artifacts: Array.from(this.artifacts.values()).map((item) => ({ ...item })),
     };
   }
 
@@ -121,6 +130,8 @@ export class InMemoryPlatformStore {
     this.roomMembers.clear();
     this.sessions.clear();
     this.messages.splice(0, this.messages.length);
+    this.tasks.clear();
+    this.artifacts.clear();
 
     for (const item of snapshot.workspaces) {
       this.workspaces.set(item.workspaceId, { ...item });
@@ -142,6 +153,8 @@ export class InMemoryPlatformStore {
       this.sessions.set(item.sessionId, { ...item });
     }
     this.messages.push(...snapshot.messages.map((item) => ({ ...item })));
+    for (const item of snapshot.tasks ?? []) this.tasks.set(item.taskId, { ...item });
+    for (const item of snapshot.artifacts ?? []) this.artifacts.set(item.artifactId, { ...item });
   }
 
   createWorkspace(
@@ -525,6 +538,141 @@ export class InMemoryPlatformStore {
         (m) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId));
+  }
+
+  createRoomTask(
+    roomId: string,
+    actorUserId: string,
+    title: string,
+    options?: { description?: string; assignedSessionId?: string | null }
+  ): RoomTask {
+    const cleanRoomId = requiredText("room_id", roomId, 128);
+    const cleanActor = requiredText("actor_user_id", actorUserId, 128);
+    const cleanTitle = requiredText("title", title, 160);
+    const description = options?.description ?? "";
+    if (typeof description !== "string" || description.length > 4000) {
+      throw new ValidationError("description must be text up to 4000 characters");
+    }
+    this.requireRoomRole(cleanRoomId, cleanActor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    const assignedSessionId = options?.assignedSessionId ?? null;
+    if (assignedSessionId !== null) {
+      const session = this.sessions.get(requiredText("assigned_session_id", assignedSessionId, 128));
+      if (!session || session.roomId !== cleanRoomId) {
+        throw new ValidationError("assigned session must belong to the same room");
+      }
+    }
+    const now = new Date().toISOString();
+    const task: RoomTask = {
+      taskId: "task_" + randomUUID().replaceAll("-", ""),
+      roomId: cleanRoomId,
+      title: cleanTitle,
+      description: description.trim(),
+      status: RoomTaskStatus.TODO,
+      assignedSessionId,
+      createdByUserId: cleanActor,
+      createdAt: now,
+      updatedAt: now,
+    };
+    this.tasks.set(task.taskId, task);
+    return { ...task };
+  }
+
+  listRoomTasks(roomId: string, requestedBy: string): RoomTask[] {
+    const cleanRoomId = requiredText("room_id", roomId, 128);
+    this.requireRoomRole(
+      cleanRoomId,
+      requiredText("requested_by", requestedBy, 128),
+      new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER])
+    );
+    return Array.from(this.tasks.values())
+      .filter((task) => task.roomId === cleanRoomId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.taskId.localeCompare(b.taskId))
+      .map((task) => ({ ...task }));
+  }
+
+  updateRoomTask(
+    roomId: string,
+    taskId: string,
+    actorUserId: string,
+    changes: { status?: RoomTaskStatus; assignedSessionId?: string | null }
+  ): RoomTask {
+    const cleanRoomId = requiredText("room_id", roomId, 128);
+    const cleanTaskId = requiredText("task_id", taskId, 128);
+    const cleanActor = requiredText("actor_user_id", actorUserId, 128);
+    this.requireRoomRole(cleanRoomId, cleanActor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    const current = this.tasks.get(cleanTaskId);
+    if (!current || current.roomId !== cleanRoomId) throw new NotFoundError("room task was not found");
+    if (changes.status !== undefined && !Object.values(RoomTaskStatus).includes(changes.status)) {
+      throw new ValidationError("unsupported room task status");
+    }
+    let assignedSessionId = current.assignedSessionId;
+    if (changes.assignedSessionId !== undefined) {
+      assignedSessionId = changes.assignedSessionId === null
+        ? null
+        : requiredText("assigned_session_id", changes.assignedSessionId, 128);
+      if (assignedSessionId !== null) {
+        const session = this.sessions.get(assignedSessionId);
+        if (!session || session.roomId !== cleanRoomId) {
+          throw new ValidationError("assigned session must belong to the same room");
+        }
+      }
+    }
+    const updated: RoomTask = {
+      ...current,
+      status: changes.status ?? current.status,
+      assignedSessionId,
+      updatedAt: new Date().toISOString(),
+    };
+    this.tasks.set(cleanTaskId, updated);
+    return { ...updated };
+  }
+
+  createRoomArtifact(
+    roomId: string,
+    actorUserId: string,
+    title: string,
+    content: string,
+    taskId?: string | null
+  ): RoomArtifact {
+    const cleanRoomId = requiredText("room_id", roomId, 128);
+    const cleanActor = requiredText("actor_user_id", actorUserId, 128);
+    const cleanTitle = requiredText("title", title, 160);
+    if (typeof content !== "string" || !content.trim() || content.length > 65536) {
+      throw new ValidationError("artifact content must be non-empty text up to 65536 characters");
+    }
+    this.requireRoomRole(cleanRoomId, cleanActor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    const cleanTaskId = taskId == null ? null : requiredText("task_id", taskId, 128);
+    if (cleanTaskId !== null) {
+      const task = this.tasks.get(cleanTaskId);
+      if (!task || task.roomId !== cleanRoomId) {
+        throw new ValidationError("linked task must belong to the same room");
+      }
+    }
+    const artifact: RoomArtifact = {
+      artifactId: "artifact_" + randomUUID().replaceAll("-", ""),
+      roomId: cleanRoomId,
+      taskId: cleanTaskId,
+      title: cleanTitle,
+      content,
+      contentType: "text/plain",
+      createdByUserId: cleanActor,
+      createdAt: new Date().toISOString(),
+    };
+    this.artifacts.set(artifact.artifactId, artifact);
+    return { ...artifact };
+  }
+
+  listRoomArtifacts(roomId: string, requestedBy: string): RoomArtifact[] {
+    const cleanRoomId = requiredText("room_id", roomId, 128);
+    this.requireRoomRole(
+      cleanRoomId,
+      requiredText("requested_by", requestedBy, 128),
+      new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER])
+    );
+    return Array.from(this.artifacts.values())
+      .filter((artifact) => artifact.roomId === cleanRoomId)
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.artifactId.localeCompare(b.artifactId))
+      .map((artifact) => ({ ...artifact }));
   }
 
   requireWorkspaceRole(
