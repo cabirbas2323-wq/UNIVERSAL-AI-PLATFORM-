@@ -205,50 +205,57 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     const sessions = results[0].sessions || [];
     const tasks = results[4].tasks || [];
     const permissionPanels = [];
+    const canManageGrants = !results[2].error;
     for (const session of sessions) {
       const card = item(session.label || session.sessionId, session.provider + " · " + session.status + " · " + session.sessionId);
-      const actions = document.createElement("div");
-      actions.className = "item-actions";
-      const watch = document.createElement("button");
-      watch.textContent = "Watch events";
-      watch.addEventListener("click", () => watchEvents(session.sessionId));
-      actions.append(watch);
-      if (session.status !== "stopped" && session.status !== "failed") {
-        const stop = document.createElement("button");
-        stop.textContent = "Stop";
-        stop.addEventListener("click", async () => {
-          try { await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/stop", { method: "POST", body: "{}" }); await refresh(); }
-          catch (error) { setStatus(error.message, true); }
+      const isSessionOwner = session.ownerUserId === byId("actor").value.trim();
+      if (isSessionOwner) {
+        const actions = document.createElement("div");
+        actions.className = "item-actions";
+        const watch = document.createElement("button");
+        watch.textContent = "Watch events";
+        watch.addEventListener("click", () => watchEvents(session.sessionId));
+        actions.append(watch);
+        if (session.status !== "stopped" && session.status !== "failed") {
+          const stop = document.createElement("button");
+          stop.textContent = "Stop";
+          stop.addEventListener("click", async () => {
+            try { await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/stop", { method: "POST", body: "{}" }); await refresh(); }
+            catch (error) { setStatus(error.message, true); }
+          });
+          actions.append(stop);
+        }
+        const promptForm = document.createElement("form");
+        promptForm.className = "row";
+        const prompt = document.createElement("input");
+        prompt.placeholder = "Send a prompt to this session";
+        prompt.setAttribute("aria-label", "Prompt for " + (session.label || session.sessionId));
+        prompt.required = true;
+        prompt.style.flex = "1";
+        const send = document.createElement("button");
+        send.textContent = "Send";
+        promptForm.append(prompt, send);
+        promptForm.addEventListener("submit", async (event) => {
+          event.preventDefault();
+          send.disabled = true;
+          try {
+            const outcome = await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/prompt", { method: "POST", body: JSON.stringify({ text: prompt.value }) });
+            prompt.value = "";
+            state.lastResponses.set(byId("actor").value.trim() + ":" + session.sessionId, outcome.response || "(No text response · " + (outcome.stopReason || "finished") + ")");
+            await refresh();
+            setStatus("Prompt finished: " + (outcome.stopReason || "completed"), false);
+          } catch (error) { setStatus(error.message, true); }
+          finally { send.disabled = false; }
         });
-        actions.append(stop);
+        actions.append(promptForm);
+        card.append(actions);
+      } else {
+        card.append(textNode("div", "Session prompts, events, and controls are private to the session owner.", "item-meta"));
       }
-      const promptForm = document.createElement("form");
-      promptForm.className = "row";
-      const prompt = document.createElement("input");
-      prompt.placeholder = "Send a prompt to this session";
-      prompt.setAttribute("aria-label", "Prompt for " + (session.label || session.sessionId));
-      prompt.required = true;
-      prompt.style.flex = "1";
-      const send = document.createElement("button");
-      send.textContent = "Send";
-      promptForm.append(prompt, send);
-      promptForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
-        send.disabled = true;
-        try {
-          const outcome = await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/prompt", { method: "POST", body: JSON.stringify({ text: prompt.value }) });
-          prompt.value = "";
-          state.lastResponses.set(byId("actor").value.trim() + ":" + session.sessionId, outcome.response || "(No text response · " + (outcome.stopReason || "finished") + ")");
-          await refresh();
-          setStatus("Prompt finished: " + (outcome.stopReason || "completed"), false);
-        } catch (error) { setStatus(error.message, true); }
-        finally { send.disabled = false; }
-      });
-      actions.append(promptForm);
       const permissions = document.createElement("div");
       permissions.className = "stack";
       permissions.setAttribute("aria-live", "polite");
-      const responseText = session.ownerUserId === byId("actor").value.trim() ? state.lastResponses.get(byId("actor").value.trim() + ":" + session.sessionId) : undefined;
+      const responseText = isSessionOwner ? state.lastResponses.get(byId("actor").value.trim() + ":" + session.sessionId) : undefined;
       if (typeof responseText === "string") {
         const responseCard = item("Last ACP response", responseText.length > 12000 ? "Showing the first 12,000 characters" : "Session response");
         const response = document.createElement("pre");
@@ -275,8 +282,10 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         card.append(responseCard);
       }
       appendMessagingControls(card, session, sessions);
-      card.append(actions, textNode("div", "Pending permission requests", "item-title"), permissions);
-      permissionPanels.push({ sessionId: session.sessionId, node: permissions });
+      if (isSessionOwner) {
+        card.append(textNode("div", "Pending permission requests", "item-title"), permissions);
+        permissionPanels.push({ sessionId: session.sessionId, node: permissions });
+      }
       byId("sessions").append(card);
     }
     if (!sessions.length) byId("sessions").append(item("No sessions in this room", "Start a provider session to begin."));
@@ -395,7 +404,8 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
               sessionSelect.append(option);
             }
             const grant = document.createElement("button");
-            grant.textContent = "Grant this tool";
+            grant.textContent = canManageGrants ? "Grant this tool" : "Owner permission required";
+            grant.disabled = !canManageGrants;
             grant.addEventListener("click", async () => {
               if (!sessionSelect.value) {
                 setStatus("Choose a session before granting this tool.", true);
@@ -456,7 +466,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     if (!(results[1].servers || []).length) byId("servers").append(item("No MCP servers", "Register a trusted local stdio server above."));
     for (const grant of results[2].grants || []) {
       const grantCard = item(grant.operation, grant.effect + " · " + grant.resourceType + " " + grant.resourceId + " · " + grant.principalType + " " + grant.principalId + " · " + (grant.revokedAt ? "revoked" : "active"));
-      if (!grant.revokedAt) {
+      if (!grant.revokedAt && canManageGrants) {
         const revoke = document.createElement("button");
         revoke.textContent = "Revoke permission";
         revoke.addEventListener("click", async () => {
