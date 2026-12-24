@@ -47,7 +47,10 @@ export const policy =
     : new ActionPolicy(store);
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
-export const mcpManager = new McpPlatformManager(store);
+export const mcpManager = new McpPlatformManager(
+  store,
+  store instanceof SQLitePlatformStore ? { configStore: store } : {}
+);
 
 const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
 registry.register(chromiumBrowserAdapter);
@@ -152,6 +155,7 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/acp/providers",
       "GET /api/rooms/:roomId/mcp/servers",
       "POST /api/rooms/:roomId/mcp/servers",
+      "POST /api/rooms/:roomId/mcp/servers/:serverId/start",
       "DELETE /api/rooms/:roomId/mcp/servers/:serverId",
       "GET /api/rooms/:roomId/mcp/servers/:serverId/tools",
       "POST /api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
@@ -470,6 +474,19 @@ app.post("/api/rooms/:roomId/mcp/servers", async (req: Request, res: Response) =
   );
   res.status(201).json({ server });
 });
+
+app.post(
+  "/api/rooms/:roomId/mcp/servers/:serverId/start",
+  async (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    const server = await mcpManager.startServer(
+      param(req, "roomId"),
+      param(req, "serverId"),
+      actor
+    );
+    res.json({ server });
+  }
+);
 
 app.delete(
   "/api/rooms/:roomId/mcp/servers/:serverId",
