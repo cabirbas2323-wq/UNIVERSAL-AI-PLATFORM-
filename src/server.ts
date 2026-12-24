@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import express, { NextFunction, Request, Response } from "express";
+import { DASHBOARD_HTML } from "./dashboard.js";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
 import { TouchpointDesktopAdapter } from "./adapters/touchpoint-desktop.js";
@@ -108,88 +109,9 @@ function param(req: Request, name: string): string {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
 }
 
-const OVERVIEW_HTML = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Universal AI Platform</title>
-  <style>
-    body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; color: #111827; line-height: 1.5; }
-    h1, h2 { margin-bottom: 0.5rem; }
-    .muted { color: #4b5563; font-size: 0.95rem; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
-    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; background: #f9fafb; }
-    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
-    pre { background: #111827; color: #f3f4f6; padding: 0.85rem; border-radius: 6px; overflow-x: auto; max-height: 320px; }
-    button { cursor: pointer; padding: 0.45rem 0.85rem; border: 1px solid #d1d5db; border-radius: 6px; background: #ffffff; font-weight: 500; margin: 0.25rem 0.25rem 0.25rem 0; }
-    button:hover { background: #f3f4f6; }
-    ul { padding-left: 1.2rem; margin: 0.5rem 0; }
-  </style>
-</head>
-<body>
-  <h1>Universal AI Platform</h1>
-  <p class="muted">An open-source, modular platform for AI-agent collaboration, workspace and room management, and universal digital-environment awareness.</p>
-
-  <div class="grid">
-    <div class="card">
-      <h2>Platform Core</h2>
-      <ul>
-        <li>In-memory workspaces, rooms &amp; RBAC</li>
-        <li>Independent agent session lifecycle</li>
-        <li>Opt-in inter-agent messaging</li>
-        <li>Deny-by-default ActionPolicy &amp; audit log</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h2>Environment &amp; Adapters</h2>
-      <ul>
-        <li>CoordinateFrame screen conversion</li>
-        <li>AdapterRegistry capability discovery</li>
-        <li>ACP provider profiles (gemini, codex, claude)</li>
-        <li>Chromium accessibility observer (read-only; labels opt-in)</li>
-        <li>Optional Touchpoint native desktop observer (read-only; explicit opt-in)</li>
-      </ul>
-    </div>
-  </div>
-
-  <h2>Quick API Inspector</h2>
-  <p class="muted">Inspect live platform state from the migrated Node.js endpoints (default actor: <code>user_owner</code>, room: <code>room_default</code>).</p>
-  <div>
-    <button onclick="callApi('GET', '/api/health')">GET /api/health</button>
-    <button onclick="callApi('GET', '/api/workspaces')">GET /api/workspaces</button>
-    <button onclick="callApi('GET', '/api/workspaces/ws_default/rooms')">GET /api/workspaces/ws_default/rooms</button>
-    <button onclick="callApi('GET', '/api/adapters')">GET /api/adapters</button>
-    <button onclick="callApi('GET', '/api/acp/providers')">GET /api/acp/providers</button>
-    <button onclick="callApi('GET', '/api/rooms/room_default/audit')">GET /api/rooms/room_default/audit</button>
-    <button onclick="callApi('POST', '/api/acp/sessions', { roomId: 'room_default', provider: 'gemini', label: 'Gemini Session' })">POST /api/acp/sessions</button>
-    <button onclick="callApi('POST', '/api/coordinates/convert', { frame: { frameId: 'win1', space: 'window', width: 800, height: 600, scaleFactor: 2, screenOffsetX: 100, screenOffsetY: 50 }, point: { x: 10, y: 20 } })">POST /api/coordinates/convert</button>
-  </div>
-  <pre id="output">Click an endpoint above to inspect the response...</pre>
-
-  <script>
-    async function callApi(method, path, body) {
-      const out = document.getElementById('output');
-      out.textContent = method + ' ' + path + ' ...';
-      try {
-        const res = await fetch(path, {
-          method,
-          headers: { 'Content-Type': 'application/json', 'x-actor-user-id': 'user_owner' },
-          body: body ? JSON.stringify(body) : undefined
-        });
-        const data = await res.json();
-        out.textContent = res.status + ' ' + res.statusText + '\\n' + JSON.stringify(data, null, 2);
-      } catch (err) {
-        out.textContent = 'Request failed: ' + err.message;
-      }
-    }
-  </script>
-</body>
-</html>`;
-
 app.get("/", (req: Request, res: Response) => {
   if (req.accepts("html") && !req.is("application/json")) {
-    res.type("html").send(OVERVIEW_HTML);
+    res.type("html").send(DASHBOARD_HTML);
     return;
   }
   res.json({
