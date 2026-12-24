@@ -77,7 +77,7 @@ Long-term coordination of many agents is a scale target, not a current performan
 
 ## Milestone 6 — dashboard, SDK, and scale
 
-- [x] Add an initial local dashboard for workspaces, rooms, ACP sessions, live session events, room grants, and audit. MCP administration and production identity are still outside the dashboard.
+- [x] Add an initial local dashboard for workspaces, rooms, ACP sessions, live event polling, owner-controlled ACP permission requests, room grants, and audit. MCP administration and production identity are still outside the dashboard.
 - [ ] Publish a versioned REST API and SDK.
 - [ ] Add durable event replay, back-pressure, quotas, scheduling, and resource-aware concurrency.
 - [ ] Load-test increasing agent concurrency before publishing a supported limit.
