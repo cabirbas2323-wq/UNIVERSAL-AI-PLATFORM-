@@ -42,7 +42,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
 - Session-owner-controlled ACP permission decisions surfaced in the local dashboard. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
-- Local dashboard for workspace and room creation, task/artifact handoff, ACP session controls and events, permission requests, grants, and audit.
+- Local dashboard for workspace and room creation, task/artifact handoff, saving ACP responses as artifacts, session controls/events, permission requests, grants, and audit.
 - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
 - Versioned schema migrations (v1-v2), foreign-key constraints, transaction-backed writes, and indexed room/session/task lookups.
