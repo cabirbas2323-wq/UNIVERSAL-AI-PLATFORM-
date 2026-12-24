@@ -81,7 +81,7 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 - [ ] Run live Touchpoint UI Automation smoke tests on Windows; fake sidecar tests and Python syntax checks do not prove live desktop integration.
 - [x] Keep page text, form values, cookies, storage, screenshots, and URL paths and query strings discarded after origin extraction; labels and page titles require explicit opt-in.
 - [x] Expose adapter capability discovery separately from permission checks.
-- [ ] Add active health probes and monitoring; the current API accepts manual health reports but does not probe adapters automatically.
+- [ ] Validate user-triggered read-only health probes in automated and target-host checks; background monitoring remains open.
 - [ ] Implement an action runner that re-checks scoped policy at execution time, enforces deadlines/cancellation/idempotency, and records audit events.
 - [ ] Verify actions with a fresh observation or authoritative result evidence; return succeeded, failed, unverified, or denied.
 - [ ] Add a coordinate conversion test matrix covering origins, axis directions, scale factors, unknown offsets, and invalid game-world conversions.
