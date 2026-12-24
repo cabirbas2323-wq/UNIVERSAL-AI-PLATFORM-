@@ -98,7 +98,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
 <script>
 (() => {
   const byId = (id) => document.getElementById(id);
-  const state = { workspaces: [], rooms: [], eventTimer: null, eventCursor: 0, watchSessionId: "", pollingEvents: false, permissionTimer: null, permissionBusy: false, activeRoomId: "" };
+  const state = { workspaces: [], rooms: [], eventTimer: null, eventCursor: 0, watchSessionId: "", pollingEvents: false, permissionTimer: null, permissionBusy: false, activeRoomId: "", lastResponses: new Map() };
   function setStatus(message, isError) {
     byId("status").textContent = message;
     byId("status").className = isError ? "error" : "muted";
@@ -192,6 +192,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     ]);
     if (state.activeRoomId !== roomId || byId("room").value !== roomId) return;
     const sessions = results[0].sessions || [];
+    const tasks = results[4].tasks || [];
     const permissionPanels = [];
     for (const session of sessions) {
       const card = item(session.label || session.sessionId, session.provider + " · " + session.status + " · " + session.sessionId);
@@ -226,8 +227,9 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         try {
           const outcome = await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/prompt", { method: "POST", body: JSON.stringify({ text: prompt.value }) });
           prompt.value = "";
-          setStatus(outcome.status ? "Prompt " + outcome.status : "Prompt submitted", false);
+          state.lastResponses.set(session.sessionId, outcome.response || "(No text response · " + (outcome.stopReason || "finished") + ")");
           await refresh();
+          setStatus("Prompt finished: " + (outcome.stopReason || "completed"), false);
         } catch (error) { setStatus(error.message, true); }
         finally { send.disabled = false; }
       });
@@ -235,6 +237,32 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       const permissions = document.createElement("div");
       permissions.className = "stack";
       permissions.setAttribute("aria-live", "polite");
+      const responseText = state.lastResponses.get(session.sessionId);
+      if (typeof responseText === "string") {
+        const responseCard = item("Last ACP response", responseText.length > 12000 ? "Showing the first 12,000 characters" : "Session response");
+        const response = document.createElement("pre");
+        response.textContent = responseText.slice(0, 12000);
+        const saveResponse = document.createElement("button");
+        saveResponse.textContent = "Save response as room artifact";
+        saveResponse.disabled = responseText.length > 65536;
+        if (saveResponse.disabled) responseCard.append(textNode("div", "Response exceeds the 65,536-character artifact limit.", "item-meta"));
+        saveResponse.addEventListener("click", async () => {
+          saveResponse.disabled = true;
+          try {
+            await request(roomPath + "/artifacts", {
+              method: "POST",
+              body: JSON.stringify({ title: "ACP response: " + (session.label || session.sessionId), content: responseText })
+            });
+            setStatus("ACP response saved as a room artifact.", false);
+            await renderRoom();
+          } catch (error) {
+            setStatus(error.message, true);
+            saveResponse.disabled = responseText.length > 65536;
+          }
+        });
+        responseCard.append(response, saveResponse);
+        card.append(responseCard);
+      }
       appendMessagingControls(card, session, sessions);
       card.append(actions, textNode("div", "Pending permission requests", "item-title"), permissions);
       permissionPanels.push({ sessionId: session.sessionId, node: permissions });
@@ -254,7 +282,6 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       pollPermissions();
       state.permissionTimer = setInterval(pollPermissions, 5000);
     }
-    const tasks = results[4].tasks || [];
     const sessionSelect = byId("task-session");
     clear(sessionSelect);
     const unassignedSession = document.createElement("option");
