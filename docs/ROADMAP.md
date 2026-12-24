@@ -14,7 +14,7 @@ Long-term coordination of many agents is a scale target, not a current performan
 
 ## Milestone 1 — durable core and real identity
 
-- [x] Add migration-backed SQLite storage for workspaces, memberships, rooms, sessions, and messages.
+- [x] Add migration-backed SQLite storage for workspaces, memberships, rooms, sessions, messages, grants, actions, audit events, tasks, artifacts, and MCP server configurations (schema migrations v1-v3).
 - [x] Persist permission grants, action records, and audit events.
 - [x] Add restart/recovery tests and mark sessions from old processes failed.
 - [ ] Replace snapshot persistence bridge with focused repositories before high-write production use.
