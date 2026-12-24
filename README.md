@@ -43,12 +43,12 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
 - Session-owner-controlled ACP permission decisions surfaced in the local dashboard. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
-- Local dashboard for workspace and room creation, task/artifact handoff, saving ACP responses as artifacts, session controls/events, permission requests, MCP server registration/start/stop/removal, tool discovery, expiring per-session MCP grants, and audit.
+- Local dashboard for workspace and room creation, task/artifact handoff, saving ACP responses as artifacts, session controls/events, permission requests, MCP server registration/start/stop/removal, tool discovery, expiring per-session MCP grants, environment adapter status, and audit.
 - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
 - Versioned schema migrations (v1-v3), foreign-key constraints, transaction-backed writes, and indexed room/session/task lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
-- Adapter registration and capability discovery; discovery does not grant permission.
+- Adapter registration, capability discovery, and user-triggered read-only health checks; discovery does not grant permission.
 - Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and legacy tools/list_changed handling. MCP configurations persist in SQLite and are manually restarted by a room owner after platform restart.
 - MCP server registration/removal restricted to room owners; child processes launched without a shell, with a workspace-root-constrained working directory and explicitly selected inherited environment-variable names.
 - MCP tool calls require an exact per-session/per-tool room grant, create audit/action records, and remain unverified until a separate evidence-backed verification mechanism exists.
