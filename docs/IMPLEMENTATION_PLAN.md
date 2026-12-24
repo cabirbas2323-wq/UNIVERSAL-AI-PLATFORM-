@@ -1,23 +1,25 @@
 # Universal AI Platform — Initial Implementation Plan
 
-**Plan status:** active; P0 foundation, SQLite persistence, first room template, and ACP subprocess foundation implemented on the target branch  
-**Baseline reviewed:** 2026-12-18  
-**Target branch:** `plan/initial-implementation-roadmap`
+**Plan status:** active; SQLite persistence, real ACP subprocess sessions, local MCP stdio, room collaboration, and a local dashboard are implemented on the development branch. Production identity, process isolation, verified environment actions, and live host smoke tests remain open.  
+**Baseline reviewed:** 2026-12-18; current implementation status was rechecked against `codex/room-session-dashboard`  
+**Target branch:** `codex/room-session-dashboard` (based on the open draft PR #11 work; not merged into `main`)
 
 This plan preserves the product boundary: Universal AI Platform is infrastructure for user-selected AI agents. It must not introduce a mandatory platform-owned planning agent.
 
 ## 1. Repository baseline and verified gaps
 
-The current `main` branch is a TypeScript/Node.js implementation (package version 0.2.0), while several README and documentation sections still describe the earlier Python package layout. The root tree currently contains `src/`, `package.json`, `bun.lock`, and `docs/`; the documented Python package paths and the documented `.github/workflows/tests.yml` were not present in the inspected tree.
+The development branch is a TypeScript/Node.js implementation (package version 0.2.0) with `src/`, `package.json`, `bun.lock`, documentation, tests, and GitHub Actions configuration. The older Python package descriptions were baseline findings and are no longer an accurate description of this branch.
 
-Verified implementation limits:
+Verified implementation limits on this branch:
 
-- Platform data is held in `InMemoryPlatformStore`; it is lost when the server process restarts.
-- The HTTP server derives identity from `x-actor-user-id`, request body, or query parameters and falls back to a default user. This is not authentication and must not be treated as a production identity boundary.
-- At baseline review, the ACP manager simulated provider responses. The target branch now launches a separate ACP v1 stdio child process per session using the installed Gemini CLI, Codex ACP bridge, or Claude ACP bridge. CI exercises the protocol with a fake ACP subprocess; provider-account smoke tests on the user's host are not yet completed.
-- The former Playwright stub has been replaced by an optional local Chromium CDP observer. It reads a bounded accessibility tree and viewport metrics; the fake transport is covered by tests, but a real Chrome host smoke test remains outstanding. It is not a Playwright Page adapter.
-- There are no test files or CI workflow in the inspected current root tree. The current latest commit had no reported combined commit statuses.
-- The existing permission and audit modules are useful foundations, but they do not replace authentication, durable storage, process isolation, or a production action runner.
+- SQLite persists workspaces, rooms, memberships, sessions, messages, grants, actions, audit events, room tasks, and text artifacts. Snapshot upserts remain a migration bridge, and Node's built-in SQLite stability is still a deployment concern.
+- Development identity is caller-controlled and loopback-only when explicitly enabled. Production startup rejects caller-supplied identities; no real identity provider or secure session validation exists.
+- ACP uses a separate v1 stdio subprocess per session for Gemini CLI, Codex ACP, and Claude ACP. Fake-process tests cover protocol behavior, but real provider account/CLI smoke tests on the user's host remain outstanding.
+- Chromium observation uses a local read-only CDP adapter. The fake transport is covered, but a real Chrome host smoke test remains outstanding.
+- Touchpoint provides an optional, read-only native desktop observer. Its live UI Automation behavior remains unverified on the target Windows host.
+- Local MCP stdio servers can be registered and removed; tool discovery is separate from execution, and each tool call requires an exact room grant. Registrations are memory-only and MCP child processes are not OS-isolated.
+- Shared tasks/artifacts, opt-in room messages, and an initial dashboard are implemented. The dashboard changes on this branch have not yet been covered by a reported CI run.
+- Permission checks, audit records, and action lifecycle records exist, but they do not replace real authentication, process isolation, or a production action runner.
 
 The repository has an MIT license. Keep third-party dependencies optional where possible and preserve all upstream license notices when reusing code.
 
@@ -92,8 +94,8 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 - [x] Add a versioned room-template catalog and atomic template instantiation for the first software-development template.
 - [ ] Add room resource bindings for repositories, files, environment targets, and tools.
 - [ ] Add plugin/adapter manifests with declared capabilities, provenance, version, and requested permissions.
-- [ ] Require explicit owner approval before enabling a tool in a room; support revocation.
-- [ ] Implement human-controlled task/artifact handoff and opt-in agent-to-agent messaging.
+- [x] Require explicit room-owner approval for exact MCP tool grants; support revocation.
+- [x] Implement human-controlled task/artifact handoff and opt-in agent-to-agent messaging.
 - [ ] Add cross-user workspace invitations and explicit consent before another user's agent can execute or share artifacts.
 - [x] Build the first software-development room template (development, test/review, and bug-fix rooms).
 
@@ -103,7 +105,7 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 
 - [ ] Build a Context Engine that sends only relevant observations, events, and evidence to the requesting session.
 - [ ] Add evidence-backed state hypotheses; do not emit confidence percentages until calibrated on labelled evaluation scenarios.
-- [ ] Add desktop accessibility adapters (Windows UI Automation first, then Linux/macOS equivalents) behind the same Environment contract.
+- [x] Add optional read-only desktop accessibility through the Touchpoint sidecar (Windows UIA, macOS Accessibility, Linux AT-SPI2); real Windows host smoke testing remains open.
 - [ ] Add game adapters only through supported APIs, plugins, or protocol-level state access; keep world-to-screen projection explicit.
 - [ ] Add optional visual perception only when structural/event data are missing or insufficient.
 - [ ] Evaluate Open Computer Use, Playwright MCP, Chrome DevTools MCP, AgentTeams, and other candidate projects as optional adapters—not as a replacement planner.
@@ -112,7 +114,7 @@ The repository has an MIT license. Keep third-party dependencies optional where 
 
 ### Phase 6 — Dashboard, SDK, and scale (P3)
 
-- [ ] Build a dashboard for workspaces, rooms, sessions, permissions, events, and audit records.
+- [x] Build an initial local dashboard for workspaces, rooms, sessions, ACP permissions/events, MCP administration, task/artifact collaboration, room grants, and audit records. Production identity and deployment controls remain outside its scope.
 - [ ] Publish a versioned REST API and SDK for external agents and adapter authors.
 - [ ] Add durable event delivery/replay and back-pressure.
 - [ ] Add quotas, scheduling, cancellation, resource-aware concurrency, and per-provider limits.
