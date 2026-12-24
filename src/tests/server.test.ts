@@ -89,6 +89,31 @@ test("adapter health updates require the identity gate", async () => {
   }
 });
 
+test("adapter health updates are restricted to the platform owner", async () => {
+  const previousMode = process.env.NODE_ENV;
+  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  process.env.NODE_ENV = "development";
+  process.env.UAP_ENABLE_INSECURE_DEV_AUTH = "true";
+  try {
+    const response = await fetch(`${baseUrl}/api/adapters/chromium-cdp-browser/health`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-actor-user-id": "unprivileged_user",
+      },
+      body: JSON.stringify({ status: "healthy" }),
+    });
+    assert.equal(response.status, 403);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) {
+      delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+    } else {
+      process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
+    }
+  }
+});
+
 test("production startup and network-exposed demo auth are blocked", () => {
   assert.throws(() =>
     assertRuntimeConfiguration({ NODE_ENV: "production" } as NodeJS.ProcessEnv)
