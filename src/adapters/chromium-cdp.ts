@@ -455,6 +455,10 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
     }));
   }
 
+  async healthCheck(): Promise<void> {
+    await this.listTargets();
+  }
+
   async observe(request: ObservationRequest): Promise<EnvironmentObservation> {
     if (request.includeVisualEvidence) {
       throw new ValidationError("This adapter is structural-only and does not capture screenshots.");
