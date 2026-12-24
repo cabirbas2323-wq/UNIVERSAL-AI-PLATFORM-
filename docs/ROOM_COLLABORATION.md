@@ -39,4 +39,4 @@ The server validates that assigned sessions and linked tasks belong to the same 
 
 ## Dashboard
 
-Open `http://127.0.0.1:3000` during local development. The dashboard can create workspaces, rooms and tasks; update task status and assignment; save and read artifacts; and manage ACP sessions and permission requests. It uses the local development identity mode and must not be exposed to a network.
+Open `http://127.0.0.1:3000` during local development. The dashboard can create workspaces, rooms and tasks; update task status and assignment; save and read artifacts; save ACP text responses as artifacts on explicit user action; and manage ACP sessions, permission requests, and opt-in message history. It uses the local development identity mode and must not be exposed to a network.
