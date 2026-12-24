@@ -131,7 +131,17 @@ Every call creates an action and audit record. A result without isError = true i
 
 Without a matching session grant, the call is denied and the MCP server is not invoked.
 
-## 7. Stop and remove the server
+## 7. Stop or remove the server
+
+To stop the child process while keeping its SQLite configuration for a later manual start:
+
+~~~powershell
+Invoke-RestMethod -Method Post `
+  -Uri "http://127.0.0.1:3000/api/rooms/room_default/mcp/servers/$serverId/stop" `
+  -Headers $headers -Body "{}"
+~~~
+
+To stop and permanently remove its configuration:
 
 ~~~powershell
 Invoke-RestMethod -Method Delete `
