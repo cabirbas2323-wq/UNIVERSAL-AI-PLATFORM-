@@ -457,6 +457,22 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       });
       if (server.state === "connected") {
         actions.append(discover);
+        if (canManageGrants) {
+          const stop = document.createElement("button");
+          stop.textContent = "Stop (keep config)";
+          stop.addEventListener("click", async () => {
+            stop.disabled = true;
+            try {
+              await request(roomPath + "/mcp/servers/" + encodeURIComponent(server.serverId) + "/stop", { method: "POST", body: "{}" });
+              setStatus("MCP server stopped; its configuration was retained.", false);
+              await renderRoom();
+            } catch (error) {
+              setStatus(error.message, true);
+              stop.disabled = false;
+            }
+          });
+          actions.append(stop);
+        }
       } else if (server.state === "stopped" || server.state === "failed") {
         const start = document.createElement("button");
         start.textContent = canManageGrants ? "Start server" : "Owner must start server";
