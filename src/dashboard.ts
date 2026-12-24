@@ -69,8 +69,8 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         <div id="audit" class="stack"></div>
       </section>
       <section class="card wide">
-        <h2>Session event stream</h2>
-        <div id="events-empty" class="muted">Choose “Watch events” on a session to attach to its live stream.</div>
+        <h2>Session events</h2>
+        <div id="events-empty" class="muted">Choose “Watch events” on a session to follow its event updates.</div>
         <pre id="events" aria-live="polite"></pre>
       </section>
     </div>
@@ -78,7 +78,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
 <script>
 (() => {
   const byId = (id) => document.getElementById(id);
-  const state = { workspaces: [], rooms: [], eventSource: null };
+  const state = { workspaces: [], rooms: [], eventTimer: null, eventCursor: 0, watchSessionId: "", pollingEvents: false };
   function setStatus(message, isError) {
     byId("status").textContent = message;
     byId("status").className = isError ? "error" : "muted";
@@ -215,19 +215,34 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     if (!(results[3].events || []).length) byId("audit").append(item("No audit events", "Room activity will appear here."));
   }
   function watchEvents(sessionId) {
-    if (state.eventSource) state.eventSource.close();
+    if (state.eventTimer) clearInterval(state.eventTimer);
+    state.eventCursor = 0;
+    state.watchSessionId = sessionId;
+    state.pollingEvents = false;
     clear(byId("events"));
-    byId("events-empty").textContent = "Connected to " + sessionId;
-    const url = "/api/acp/sessions/" + encodeURIComponent(sessionId) + "/events?requestedBy=" + encodeURIComponent(byId("actor").value.trim()) + "&live=1";
-    const source = new EventSource(url);
-    state.eventSource = source;
-    source.onmessage = (event) => {
-      const line = document.createElement("div");
-      line.textContent = event.data;
-      byId("events").append(line);
-      byId("events").scrollTop = byId("events").scrollHeight;
-    };
-    source.onerror = () => { byId("events-empty").textContent = "Event stream disconnected or unavailable."; };
+    byId("events-empty").textContent = "Loading events for " + sessionId;
+    async function poll() {
+      if (state.pollingEvents || state.watchSessionId !== sessionId) return;
+      state.pollingEvents = true;
+      try {
+        const path = "/api/acp/sessions/" + encodeURIComponent(sessionId) + "/events?sinceSequence=" + state.eventCursor;
+        const data = await request(path);
+        for (const event of data.events || []) {
+          state.eventCursor = Math.max(state.eventCursor, event.sequence || 0);
+          const line = document.createElement("div");
+          line.textContent = (event.occurredAt || "") + " · #" + event.sequence + "\\n" + JSON.stringify(event.update, null, 2);
+          byId("events").append(line);
+          while (byId("events").childElementCount > 200) byId("events").firstElementChild.remove();
+        }
+        byId("events-empty").textContent = "Following " + sessionId + " · sequence " + state.eventCursor;
+      } catch (error) {
+        byId("events-empty").textContent = "Unable to load events: " + error.message;
+      } finally {
+        state.pollingEvents = false;
+      }
+    }
+    poll();
+    state.eventTimer = setInterval(poll, 1500);
   }
   async function refresh() {
     setStatus("Loading…", false);
