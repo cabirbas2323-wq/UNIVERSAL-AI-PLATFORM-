@@ -23,6 +23,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 │   │   ├── store.ts
 │   │   └── sqlite.ts
 │   ├── tests/
+│   ├── dashboard.ts
 │   └── server.ts
 ├── package.json
 ├── bun.lock
