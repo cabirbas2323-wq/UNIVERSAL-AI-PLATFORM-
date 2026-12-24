@@ -54,7 +54,7 @@ Long-term coordination of many agents is a scale target, not a current performan
 - [x] Add a versioned room template catalog and atomic template instantiation API.
 - [ ] Add room resource bindings for repositories, files, environments, and tools.
 - [ ] Add plugin manifests, provenance, capability declarations, explicit owner approval, and revocation.
-- [x] Add a room-scoped local stdio MCP client/registry. Room owners register and remove local processes; remote Streamable HTTP remains open.
+- [x] Add a room-scoped local stdio MCP client/registry. Configurations persist in SQLite, but processes require an explicit owner start after restart; remote Streamable HTTP remains open.
 - [x] Implement the legacy MCP 2025-11-25 lifecycle and earlier supported revisions: initialize, tools/list pagination, tools/call, notifications/tools/list_changed, message bounds, and timeouts.
 - [x] Separate discovery from execution: tool listing is not permission; execution requires an exact per-session/per-tool room grant, with owner-controlled allow/deny, expiry, revocation, and audit.
 - [x] Add fake MCP stdio subprocess tests and Windows/Linux CI coverage for initialization, tool listing/calling, list-changed refresh, permission denial/allow, owner-only registration, environment passthrough boundaries, and process shutdown.
