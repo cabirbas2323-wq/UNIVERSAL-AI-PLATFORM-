@@ -78,4 +78,6 @@ export interface ObservationRequest {
 export interface ReadOnlyEnvironmentAdapter {
   readonly descriptor: AdapterDescriptor;
   observe(request: ObservationRequest): Promise<EnvironmentObservation>;
+  /** Optional read-only availability probe. It must not collect observation content. */
+  healthCheck?(): Promise<void>;
 }
