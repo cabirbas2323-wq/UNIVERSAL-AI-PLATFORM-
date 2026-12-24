@@ -35,7 +35,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Independent agent-session metadata, guarded lifecycle transitions, and owner-private session history.
 - Shared room tasks, lifecycle updates, and text artifacts linked to tasks.
 - See [Room collaboration](docs/ROOM_COLLABORATION.md) for task, assignment, artifact, and API details.
-- Room messages require both ready sessions to opt in and are stored in private session history; they do not automatically prompt providers.
+- Room messages require both active (ready or busy) sessions to opt in and are stored in private session history; they do not automatically prompt providers.
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including tasks and text artifacts, with restore after server restart.
 - A versioned Software Development room template that atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
