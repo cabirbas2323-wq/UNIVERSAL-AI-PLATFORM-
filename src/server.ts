@@ -103,6 +103,16 @@ function actorFrom(req: Request): string {
   return DEFAULT_USER;
 }
 
+function platformOwnerFrom(req: Request): string {
+  const actor = actorFrom(req);
+  store.requireWorkspaceRole(
+    defaultWorkspace.workspaceId,
+    actor,
+    new Set([WorkspaceRole.OWNER])
+  );
+  return actor;
+}
+
 function param(req: Request, name: string): string {
   const value = req.params[name];
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
@@ -623,7 +633,7 @@ app.get("/api/adapters", (req: Request, res: Response) => {
 });
 
 app.post("/api/adapters/:adapterId/health", (req: Request, res: Response) => {
-  actorFrom(req);
+  platformOwnerFrom(req);
   const { status, message, checkedAt } = req.body ?? {};
   const registration = registry.reportHealth(
     param(req, "adapterId"),
