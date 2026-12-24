@@ -403,6 +403,14 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
               option.textContent = (session.label || session.sessionId) + " · " + session.status;
               sessionSelect.append(option);
             }
+            const duration = document.createElement("select");
+            duration.setAttribute("aria-label", "Permission duration for " + tool.name);
+            for (const [value, label] of [["3600000", "1 hour (default)"], ["28800000", "8 hours"], ["86400000", "24 hours"], ["never", "No expiry"]]) {
+              const option = document.createElement("option");
+              option.value = value;
+              option.textContent = label;
+              duration.append(option);
+            }
             const grant = document.createElement("button");
             grant.textContent = canManageGrants ? "Grant this tool" : "Owner permission required";
             grant.disabled = !canManageGrants;
@@ -413,6 +421,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
               }
               grant.disabled = true;
               try {
+                const expiresAt = duration.value === "never" ? null : new Date(Date.now() + Number(duration.value)).toISOString();
                 await request(roomPath + "/grants", {
                   method: "POST",
                   body: JSON.stringify({
@@ -421,7 +430,8 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
                     resourceType: "mcp_tool",
                     resourceId: server.serverId + ":" + tool.name,
                     operation: "call",
-                    effect: "allow"
+                    effect: "allow",
+                    expiresAt
                   })
                 });
                 setStatus("Tool permission granted to the selected session.", false);
@@ -433,7 +443,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
             });
             const toolActions = document.createElement("div");
             toolActions.className = "row";
-            toolActions.append(sessionSelect, grant);
+            toolActions.append(sessionSelect, duration, grant);
             toolCard.append(toolActions);
             toolsPanel.append(toolCard);
           }
