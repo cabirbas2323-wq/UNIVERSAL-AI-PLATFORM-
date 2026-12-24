@@ -1,0 +1,258 @@
+export const DASHBOARD_HTML = String.raw`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Universal AI Platform</title>
+  <style>
+    :root { color-scheme: light; font-family: Inter, ui-sans-serif, system-ui, sans-serif; color: #172033; background: #f5f7fb; }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding: 1rem 1.5rem; background: #fff; border-bottom: 1px solid #e2e8f0; position: sticky; top: 0; z-index: 2; }
+    h1 { font-size: 1.15rem; margin: 0; } h2 { font-size: 1rem; margin: 0 0 .8rem; }
+    main { max-width: 1180px; margin: 1.3rem auto; padding: 0 1rem 2rem; }
+    .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+    .layout { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; margin-top: 1rem; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 1rem; min-width: 0; }
+    label { display: grid; gap: .3rem; color: #526078; font-size: .82rem; }
+    input, select, textarea, button { font: inherit; border: 1px solid #cbd5e1; border-radius: 7px; padding: .5rem .65rem; background: #fff; color: inherit; }
+    input, select, textarea { min-width: 0; } button { cursor: pointer; font-weight: 600; } button:hover { background: #eef3ff; }
+    .primary { color: #fff; background: #3159c9; border-color: #3159c9; } .primary:hover { background: #2448ac; }
+    .muted { color: #64748b; font-size: .85rem; } .notice { padding: .7rem .8rem; border-radius: 8px; background: #fff8e6; color: #6c4b00; margin: 0 0 1rem; }
+    .stack { display: grid; gap: .65rem; } .item { border: 1px solid #e6ebf2; border-radius: 8px; padding: .7rem; }
+    .item-title { font-weight: 650; } .item-meta { color: #64748b; font-size: .8rem; margin-top: .2rem; overflow-wrap: anywhere; }
+    .item-actions { display: flex; gap: .4rem; margin-top: .6rem; flex-wrap: wrap; }
+    pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 230px; overflow: auto; color: #dbeafe; background: #101827; padding: .75rem; border-radius: 8px; margin: .5rem 0 0; }
+    textarea { width: 100%; min-height: 72px; resize: vertical; } .wide { grid-column: 1 / -1; }
+    #status { min-height: 1.2rem; } .error { color: #b42318; }
+    @media (max-width: 760px) { header { align-items: flex-start; flex-direction: column; } .layout { grid-template-columns: 1fr; } .wide { grid-column: auto; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div><h1>Universal AI Platform</h1><div class="muted">Workspaces, rooms, sessions and local integrations</div></div>
+    <div class="row">
+      <label>Local actor ID <input id="actor" value="user_owner" autocomplete="off" /></label>
+      <button id="refresh" class="primary">Refresh</button>
+    </div>
+  </header>
+  <main>
+    <p class="notice">This dashboard uses the local development identity mode. Keep the server on localhost and enable UAP_ENABLE_INSECURE_DEV_AUTH only for development. It is unavailable in production.</p>
+    <div id="status" class="muted" role="status" aria-live="polite"></div>
+    <section class="card">
+      <div class="row">
+        <label>Workspace <select id="workspace"></select></label>
+        <label>Room <select id="room"></select></label>
+        <form id="new-room" class="row"><label>New room name <input id="room-name" maxlength="120" required /></label><button>Create room</button></form>
+      </div>
+    </section>
+    <div class="layout">
+      <section class="card">
+        <h2>Agent sessions</h2>
+        <form id="start-session" class="row">
+          <label>Provider <select id="provider"></select></label>
+          <label>Label <input id="session-label" maxlength="120" value="Agent session" /></label>
+          <button class="primary">Start session</button>
+        </form>
+        <p class="muted">Starting a session launches the selected provider CLI on this host.</p>
+        <div id="sessions" class="stack"></div>
+      </section>
+      <section class="card">
+        <h2>Room integrations</h2>
+        <div id="servers" class="stack"></div>
+        <h2 style="margin-top:1rem">Permission grants</h2>
+        <div id="grants" class="stack"></div>
+      </section>
+      <section class="card wide">
+        <h2>Room audit</h2>
+        <div id="audit" class="stack"></div>
+      </section>
+      <section class="card wide">
+        <h2>Session event stream</h2>
+        <div id="events-empty" class="muted">Choose “Watch events” on a session to attach to its live stream.</div>
+        <pre id="events" aria-live="polite"></pre>
+      </section>
+    </div>
+  </main>
+<script>
+(() => {
+  const byId = (id) => document.getElementById(id);
+  const state = { workspaces: [], rooms: [], eventSource: null };
+  function setStatus(message, isError) {
+    byId("status").textContent = message;
+    byId("status").className = isError ? "error" : "muted";
+  }
+  async function request(path, options) {
+    const headers = Object.assign({ "x-actor-user-id": byId("actor").value.trim(), "content-type": "application/json" }, options && options.headers);
+    const response = await fetch(path, Object.assign({}, options, { headers }));
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || response.status + " " + response.statusText);
+    return data;
+  }
+  function clear(node) { node.replaceChildren(); }
+  function textNode(tag, value, className) {
+    const node = document.createElement(tag);
+    node.textContent = value == null ? "" : String(value);
+    if (className) node.className = className;
+    return node;
+  }
+  function item(title, details) {
+    const node = document.createElement("div");
+    node.className = "item";
+    node.append(textNode("div", title, "item-title"));
+    if (details) node.append(textNode("div", details, "item-meta"));
+    return node;
+  }
+  async function loadWorkspaces() {
+    const data = await request("/api/workspaces");
+    state.workspaces = data.workspaces || [];
+    const select = byId("workspace");
+    const previous = select.value;
+    clear(select);
+    for (const workspace of state.workspaces) {
+      const option = document.createElement("option");
+      option.value = workspace.workspaceId;
+      option.textContent = workspace.name;
+      select.append(option);
+    }
+    if (state.workspaces.some((workspace) => workspace.workspaceId === previous)) select.value = previous;
+    if (select.value) await loadRooms();
+    else { clear(byId("room")); await renderRoom(); }
+  }
+  async function loadRooms() {
+    const data = await request("/api/workspaces/" + encodeURIComponent(byId("workspace").value) + "/rooms");
+    state.rooms = data.rooms || [];
+    const select = byId("room");
+    const previous = select.value;
+    clear(select);
+    for (const room of state.rooms) {
+      const option = document.createElement("option");
+      option.value = room.roomId;
+      option.textContent = room.name;
+      select.append(option);
+    }
+    if (state.rooms.some((room) => room.roomId === previous)) select.value = previous;
+    await renderRoom();
+  }
+  async function loadProviders() {
+    const data = await request("/api/acp/providers");
+    const select = byId("provider");
+    clear(select);
+    for (const provider of data.providers || []) {
+      const option = document.createElement("option");
+      option.value = provider.providerId;
+      option.textContent = provider.providerId;
+      select.append(option);
+    }
+  }
+  async function renderRoom() {
+    const roomId = byId("room").value;
+    clear(byId("sessions")); clear(byId("servers")); clear(byId("grants")); clear(byId("audit"));
+    if (!roomId) return;
+    const roomPath = "/api/rooms/" + encodeURIComponent(roomId);
+    const results = await Promise.all([
+      request(roomPath + "/sessions"),
+      request(roomPath + "/mcp/servers"),
+      request(roomPath + "/grants"),
+      request(roomPath + "/audit?limit=100")
+    ]);
+    const sessions = results[0].sessions || [];
+    for (const session of sessions) {
+      const card = item(session.label || session.sessionId, session.provider + " · " + session.status + " · " + session.sessionId);
+      const actions = document.createElement("div");
+      actions.className = "item-actions";
+      const watch = document.createElement("button");
+      watch.textContent = "Watch events";
+      watch.addEventListener("click", () => watchEvents(session.sessionId));
+      actions.append(watch);
+      if (session.status !== "stopped" && session.status !== "failed") {
+        const stop = document.createElement("button");
+        stop.textContent = "Stop";
+        stop.addEventListener("click", async () => {
+          try { await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/stop", { method: "POST", body: "{}" }); await refresh(); }
+          catch (error) { setStatus(error.message, true); }
+        });
+        actions.append(stop);
+      }
+      const promptForm = document.createElement("form");
+      promptForm.className = "row";
+      const prompt = document.createElement("input");
+      prompt.placeholder = "Send a prompt to this session";
+      prompt.setAttribute("aria-label", "Prompt for " + (session.label || session.sessionId));
+      prompt.required = true;
+      prompt.style.flex = "1";
+      const send = document.createElement("button");
+      send.textContent = "Send";
+      promptForm.append(prompt, send);
+      promptForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        send.disabled = true;
+        try {
+          const outcome = await request("/api/acp/sessions/" + encodeURIComponent(session.sessionId) + "/prompt", { method: "POST", body: JSON.stringify({ text: prompt.value }) });
+          prompt.value = "";
+          setStatus(outcome.status ? "Prompt " + outcome.status : "Prompt submitted", false);
+          await refresh();
+        } catch (error) { setStatus(error.message, true); }
+        finally { send.disabled = false; }
+      });
+      actions.append(promptForm);
+      card.append(actions);
+      byId("sessions").append(card);
+    }
+    if (!sessions.length) byId("sessions").append(item("No sessions in this room", "Start a provider session to begin."));
+    for (const server of results[1].servers || []) {
+      byId("servers").append(item(server.name || server.serverId, server.status || "Registered"));
+    }
+    if (!(results[1].servers || []).length) byId("servers").append(item("No MCP servers", "Room owners can register local servers through the API."));
+    for (const grant of results[2].grants || []) {
+      byId("grants").append(item(grant.operation, grant.effect + " · " + grant.principalType + " " + grant.principalId + " · " + (grant.revokedAt ? "revoked" : "active")));
+    }
+    if (!(results[2].grants || []).length) byId("grants").append(item("No permission grants", "Tool discovery does not grant execution permission."));
+    for (const event of (results[3].events || []).slice().reverse()) {
+      byId("audit").append(item(event.eventType || event.action || "Audit event", event.createdAt || event.timestamp || event.actorUserId || ""));
+    }
+    if (!(results[3].events || []).length) byId("audit").append(item("No audit events", "Room activity will appear here."));
+  }
+  function watchEvents(sessionId) {
+    if (state.eventSource) state.eventSource.close();
+    clear(byId("events"));
+    byId("events-empty").textContent = "Connected to " + sessionId;
+    const url = "/api/acp/sessions/" + encodeURIComponent(sessionId) + "/events?requestedBy=" + encodeURIComponent(byId("actor").value.trim()) + "&live=1";
+    const source = new EventSource(url);
+    state.eventSource = source;
+    source.onmessage = (event) => {
+      const line = document.createElement("div");
+      line.textContent = event.data;
+      byId("events").append(line);
+      byId("events").scrollTop = byId("events").scrollHeight;
+    };
+    source.onerror = () => { byId("events-empty").textContent = "Event stream disconnected or unavailable."; };
+  }
+  async function refresh() {
+    setStatus("Loading…", false);
+    try { await loadProviders(); await loadWorkspaces(); setStatus("Updated", false); }
+    catch (error) { setStatus(error.message, true); }
+  }
+  byId("refresh").addEventListener("click", refresh);
+  byId("workspace").addEventListener("change", () => loadRooms().catch((error) => setStatus(error.message, true)));
+  byId("room").addEventListener("change", () => renderRoom().catch((error) => setStatus(error.message, true)));
+  byId("new-room").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await request("/api/workspaces/" + encodeURIComponent(byId("workspace").value) + "/rooms", { method: "POST", body: JSON.stringify({ name: byId("room-name").value }) });
+      byId("room-name").value = "";
+      await loadRooms();
+    } catch (error) { setStatus(error.message, true); }
+  });
+  byId("start-session").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    try {
+      await request("/api/acp/sessions", { method: "POST", body: JSON.stringify({ roomId: byId("room").value, provider: byId("provider").value, label: byId("session-label").value }) });
+      await refresh();
+    } catch (error) { setStatus(error.message, true); }
+  });
+  refresh();
+})();
+</script>
+</body>
+</html>`;
