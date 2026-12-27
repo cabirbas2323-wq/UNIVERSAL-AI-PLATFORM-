@@ -1,0 +1,44 @@
+# INACTIVE EXAMPLE ONLY. Not auto-discovered as wrangler.toml.
+# This example was NOT launched or deployed.
+# No account ID, route, custom domain, secret value, or remote binding.
+# Explicit authorization, privacy review and real local/runtime testing required.
+name = "uap-signaling-pilot"
+main = "src/collaboration/cloudflare-signaling.ts"
+compatibility_date = "2026-12-26"
+workers_dev = false
+preview_urls = false
+send_metrics = false
+
+[[durable_objects.bindings]]
+name = "SIGNALING_MAILBOX"
+class_name = "SignalMailboxDurableObject"
+
+# Legacy migrations-array syntax, still supported. Do not combine it with
+# the newer exports lifecycle configuration. SQLite backend is mandatory.
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SignalMailboxDurableObject"]
+
+# Names only: no secret values. Inject in an authorized private environment.
+# Additional per-client admission limit for create/join. Mailbox limits still apply.
+[[ratelimits]]
+name = "SIGNAL_LIMIT"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
+[secrets]
+required = ["SIGNALING_OPERATOR_TOKEN"]
+
+# Do not collect application-level Worker invocation logs or traces here.
+# These settings cannot guarantee provider-level metadata/retention behavior.
+[observability.logs]
+enabled = false
+
+[observability.traces]
+enabled = false
+
+# Only an explicitly requested local dev session would use this stanza.
+# Worker requires HTTPS; do not disable TLS verification to work around a cert.
+[dev]
+ip = "127.0.0.1"
+local_protocol = "https"

@@ -1,0 +1,701 @@
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { request } from "node:http";
+import { existsSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+process.env.NODE_ENV = "test";
+delete process.env.UAP_TOUCHPOINT_ENABLED;
+
+const { app, assertRuntimeConfiguration, mcpManager, store, policy } = await import("../server.js");
+const { SessionStatus, WorkspaceRole } = await import("../platform/models.js");
+const { fileURLToPath } = await import("node:url");
+const fakeMcpServerPath = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
+const server = app.listen(0, "127.0.0.1");
+await new Promise<void>((resolve, reject) => {
+  server.once("listening", resolve);
+  server.once("error", reject);
+});
+const address = server.address();
+if (!address || typeof address === "string") {
+  throw new Error("Test server did not bind to a TCP address");
+}
+const baseUrl = `http://127.0.0.1:${address.port}`;
+
+after(async () => {
+  await mcpManager.stopAll();
+  await new Promise<void>((resolve, reject) => {
+    server.close((error) => (error ? reject(error) : resolve()));
+  });
+});
+
+test("health endpoint reports runtime state", async () => {
+  const response = await fetch(`${baseUrl}/api/health`);
+  assert.equal(response.status, 200);
+  const payload = (await response.json()) as { status: string; storage: string };
+  assert.equal(payload.status, "ok");
+  assert.equal(payload.storage, "in_memory");
+});
+
+test("development identity is rejected unless explicitly enabled", async () => {
+  const previousMode = process.env.NODE_ENV;
+  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  process.env.NODE_ENV = "development";
+  delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  try {
+    const response = await fetch(`${baseUrl}/api/workspaces`, {
+      headers: { "x-actor-user-id": "user_owner" },
+    });
+    assert.equal(response.status, 401);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) {
+      delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+    } else {
+      process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
+    }
+  }
+});
+
+test("production rejects caller-supplied identity", async () => {
+  const previousMode = process.env.NODE_ENV;
+  process.env.NODE_ENV = "production";
+  try {
+    const response = await fetch(`${baseUrl}/api/workspaces`, {
+      headers: { "x-actor-user-id": "user_owner" },
+    });
+    assert.equal(response.status, 401);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+  }
+});
+
+test("adapter health updates require the identity gate", async () => {
+  const previousMode = process.env.NODE_ENV;
+  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  process.env.NODE_ENV = "development";
+  delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  try {
+    const response = await fetch(`${baseUrl}/api/adapters/chromium-cdp-browser/health`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ status: "healthy" }),
+    });
+    assert.equal(response.status, 401);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) {
+      delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+    } else {
+      process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
+    }
+  }
+});
+
+test("development identity mode rejects requests without an explicit actor", async () => {
+  const previousMode = process.env.NODE_ENV;
+  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  process.env.NODE_ENV = "development";
+  process.env.UAP_ENABLE_INSECURE_DEV_AUTH = "true";
+  try {
+    const response = await fetch(`${baseUrl}/api/workspaces`);
+    assert.equal(response.status, 401);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) {
+      delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+    } else {
+      process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
+    }
+  }
+});
+
+test("adapter health updates are restricted to the platform owner", async () => {
+  const previousMode = process.env.NODE_ENV;
+  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+  process.env.NODE_ENV = "development";
+  process.env.UAP_ENABLE_INSECURE_DEV_AUTH = "true";
+  try {
+    const response = await fetch(`${baseUrl}/api/adapters/chromium-cdp-browser/health`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-actor-user-id": "unprivileged_user",
+      },
+      body: JSON.stringify({ status: "healthy" }),
+    });
+    assert.equal(response.status, 403);
+  } finally {
+    process.env.NODE_ENV = previousMode;
+    if (previousFlag === undefined) {
+      delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
+    } else {
+      process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
+    }
+  }
+});
+
+test("production startup and all network-exposed development modes are blocked", () => {
+  assert.throws(() =>
+    assertRuntimeConfiguration({ NODE_ENV: "production" } as NodeJS.ProcessEnv)
+  );
+  assert.throws(() =>
+    assertRuntimeConfiguration({
+      NODE_ENV: "development",
+      HOST: "0.0.0.0",
+      UAP_ENABLE_INSECURE_DEV_AUTH: "true",
+    } as NodeJS.ProcessEnv)
+  );
+  assert.throws(() => assertRuntimeConfiguration({ NODE_ENV: "development", HOST: "0.0.0.0" }));
+  assert.throws(() => assertRuntimeConfiguration({ NODE_ENV: "development", HOST: "example.test" }));
+  assert.throws(() => assertRuntimeConfiguration({ NODE_ENV: "test", HOST: "::" }));
+  assert.doesNotThrow(() =>
+    assertRuntimeConfiguration({
+      NODE_ENV: "development",
+      HOST: "127.0.0.1",
+      UAP_ENABLE_INSECURE_DEV_AUTH: "true",
+    } as NodeJS.ProcessEnv)
+  );
+});
+
+test("software development room template creates three rooms without granting tools", async () => {
+  const catalogResponse = await fetch(`${baseUrl}/api/room-templates`);
+  assert.equal(catalogResponse.status, 200);
+  const catalog = (await catalogResponse.json()) as {
+    templates: Array<{ templateId: string; rooms: unknown[] }>;
+  };
+  assert.ok(catalog.templates.some((item) => item.templateId === "software-development"));
+
+  const response = await fetch(
+    `${baseUrl}/api/workspaces/ws_default/room-templates/software-development/instantiate`,
+    {
+      method: "POST",
+      headers: { "x-actor-user-id": "user_owner" },
+    }
+  );
+  assert.equal(response.status, 201);
+  const result = (await response.json()) as {
+    templateId: string;
+    rooms: Array<{ name: string; templateId: string | null }>;
+    resourcesBound: boolean;
+    agentSessionsCreated: boolean;
+    permissionsGranted: boolean;
+  };
+  assert.equal(result.templateId, "software-development@1");
+  assert.deepEqual(result.rooms.map((room) => room.name), [
+    "Development",
+    "Test and Review",
+    "Bug Fix",
+  ]);
+  assert.ok(result.rooms.every((room) => room.templateId === "software-development@1"));
+  assert.equal(result.resourcesBound, false);
+  assert.equal(result.agentSessionsCreated, false);
+  assert.equal(result.permissionsGranted, false);
+});
+
+test("room template instantiation requires workspace membership", async () => {
+  const response = await fetch(
+    `${baseUrl}/api/workspaces/ws_default/room-templates/software-development/instantiate`,
+    {
+      method: "POST",
+      headers: { "x-actor-user-id": "uninvited_user" },
+    }
+  );
+  assert.equal(response.status, 403);
+});
+
+test("malformed JSON returns 400 instead of an internal server error", async () => {
+  const response = await fetch(`${baseUrl}/api/workspaces`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-actor-user-id": "user_owner",
+    },
+    body: "{",
+  });
+  assert.equal(response.status, 400);
+});
+
+test("oversized JSON returns 413", async () => {
+  const response = await fetch(`${baseUrl}/api/workspaces`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-actor-user-id": "user_owner",
+    },
+    body: JSON.stringify({ payload: "x".repeat(300 * 1024) }),
+  });
+  assert.equal(response.status, 413);
+});
+
+
+test("native desktop observation stays disabled until explicitly enabled", async () => {
+  const response = await fetch(`${baseUrl}/api/desktop/targets`, {
+    headers: { "x-actor-user-id": "user_owner" },
+  });
+  assert.equal(response.status, 503);
+  const payload = (await response.json()) as { error: string };
+  assert.match(payload.error, /UAP_TOUCHPOINT_ENABLED=true/);
+});
+
+test("MCP tool execution is denied until the agent session has an exact room grant", async () => {
+  const headers = { "x-actor-user-id": "user_owner", "content-type": "application/json" };
+  let serverId = "";
+  try {
+    const registerResponse = await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        name: "Fake MCP server",
+        command: process.execPath,
+        args: [fakeMcpServerPath],
+      }),
+    });
+    assert.equal(registerResponse.status, 201);
+    const registered = (await registerResponse.json()) as {
+      server: { serverId: string; state: string; toolCount: number };
+    };
+    serverId = registered.server.serverId;
+    assert.equal(registered.server.state, "connected");
+    assert.equal(registered.server.toolCount, 3);
+
+    const session = store.createAgentSession(
+      "room_default",
+      "user_owner",
+      "test",
+      "MCP permission test"
+    );
+    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.READY);
+
+    const callUrl = `${baseUrl}/api/rooms/room_default/mcp/servers/${serverId}/tools/echo/call`;
+    const callBody = { sessionId: session.sessionId, arguments: { text: "permissioned" } };
+    const denied = await fetch(callUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(callBody),
+    });
+    assert.equal(denied.status, 403);
+
+    const grantResponse = await fetch(`${baseUrl}/api/rooms/room_default/grants`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        principalType: "session",
+        principalId: session.sessionId,
+        resourceType: "mcp_tool",
+        resourceId: `${serverId}:echo`,
+        operation: "call",
+        effect: "allow",
+      }),
+    });
+    assert.equal(grantResponse.status, 201);
+
+    const genericBegin = await fetch(`${baseUrl}/api/rooms/room_default/actions/begin`, {
+      method: "POST", headers, body: JSON.stringify({
+        principalType: "session", principalId: session.sessionId,
+        resourceType: " mcp_tool ", resourceId: `${serverId}:echo`, operation: "call",
+        idempotencyKey: "generic-forgery",
+      }),
+    });
+    assert.equal(genericBegin.status, 400);
+
+    const allowed = await fetch(callUrl, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...callBody, idempotencyKey: "successful-echo" }),
+    });
+    assert.equal(allowed.status, 200);
+    const outcome = (await allowed.json()) as {
+      action: { actionId: string; status: string };
+      result: { content: Array<{ text: string }> };
+      verified: boolean;
+    };
+    assert.equal(outcome.action.status, "unverified");
+    assert.equal(outcome.result.content[0]?.text, "echo: permissioned");
+    assert.equal(outcome.verified, false);
+    const repeat = await fetch(callUrl, {
+      method: "POST", headers,
+      body: JSON.stringify({ ...callBody, arguments: { text: "different" }, idempotencyKey: "successful-echo" }),
+    });
+    assert.equal(repeat.status, 409);
+    const replay = await repeat.json() as { action: { actionId: string; status: string }; replayed: boolean };
+    assert.equal(replay.replayed, true);
+    assert.equal(replay.action.actionId, outcome.action.actionId);
+    assert.equal(replay.action.status, "unverified");
+    const forge = await fetch(`${baseUrl}/api/actions/${outcome.action.actionId}/finish`, {
+      method: "POST", headers,
+      body: JSON.stringify({ status: "succeeded", evidenceRef: "claimed" }),
+    });
+    assert.equal(forge.status, 403);
+  } finally {
+    if (serverId) {
+      await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers/${serverId}`, {
+        method: "DELETE",
+        headers,
+      });
+    }
+  }
+});
+
+test("MCP server registration is restricted to the room owner", async () => {
+  const response = await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers`, {
+    method: "POST",
+    headers: {
+      "x-actor-user-id": "not_a_room_owner",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      name: "Should be denied",
+      command: process.execPath,
+      args: [fakeMcpServerPath],
+    }),
+  });
+  assert.equal(response.status, 403);
+});
+
+test("only an explicit actor header is accepted, not query or body identities", async () => {
+  for (const response of [
+    await fetch(`${baseUrl}/api/workspaces?requestedBy=user_owner`),
+    await fetch(`${baseUrl}/api/workspaces`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Should not be created", actorUserId: "user_owner" }),
+    }),
+    await fetch(`${baseUrl}/api/workspaces`),
+  ]) {
+    assert.equal(response.status, 401);
+    await response.json();
+  }
+  const response = await fetch(`${baseUrl}/api/workspaces?requestedBy=someone_else`, {
+    headers: { "x-actor-user-id": "user_owner" },
+  });
+  assert.equal(response.status, 200);
+  const payload = await response.json() as { workspaces: Array<{ workspaceId: string }> };
+  assert.ok(payload.workspaces.some(item => item.workspaceId === "ws_default"));
+});
+
+test("local HTTP rejects hostile or mismatched Host and cross-site Origin before routing", async () => {
+  const get = (headers: Record<string, string>) => new Promise<{status: number; cache?: string}>((resolve, reject) => {
+    const req = request(`${baseUrl}/api/health`, { headers }, res => {
+      res.resume();
+      res.on("end", () => resolve({ status: res.statusCode!, cache: res.headers["cache-control"] }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  for (const host of ["attacker.invalid:" + address.port, "127.0.0.1:1",
+    "127.0.0.1.attacker.invalid:" + address.port, "127.0.0.1@attacker.invalid:" + address.port]) {
+    assert.equal((await get({ host })).status, 403, host);
+  }
+  for (const origin of ["https://attacker.invalid", "null", "http://localhost:" + address.port,
+    "http://127.0.0.1:1"]) {
+    assert.equal((await get({ origin })).status, 403, origin);
+  }
+  assert.equal((await get({ origin: baseUrl })).status, 200);
+  assert.equal((await get({})).cache, "no-store");
+  assert.equal((await get({ host: "localhost:" + address.port, origin: "http://localhost:" + address.port })).status, 200);
+});
+
+test("host-local observations and adapter inspection require default workspace owner", async () => {
+  store.createWorkspace("Separate workspace", "other_owner");
+  store.addWorkspaceMember("ws_default", "user_owner", "local_viewer", WorkspaceRole.VIEWER);
+  const endpoints = [
+    ["GET", "/api/adapters"], ["GET", "/api/browser/targets"],
+    ["POST", "/api/browser/observe"], ["POST", "/api/playwright/observe"],
+    ["GET", "/api/desktop/targets"], ["POST", "/api/desktop/observe"],
+  ];
+  for (const [method, path] of endpoints) {
+    const anonymous = await fetch(baseUrl + path, { method });
+    assert.equal(anonymous.status, 401, path);
+    await anonymous.json();
+    for (const actor of ["other_owner", "local_viewer"]) {
+      const response = await fetch(baseUrl + path, {
+        method, headers: { "x-actor-user-id": actor },
+      });
+      assert.equal(response.status, 403, path + " " + actor);
+      await response.json();
+    }
+  }
+  const permitted = await fetch(baseUrl + "/api/adapters", { headers: { "x-actor-user-id": "user_owner" } });
+  assert.equal(permitted.status, 200);
+  // Input validation occurs before contacting the host observer.
+  const invalid = await fetch(baseUrl + "/api/browser/observe", {
+    method: "POST", headers: { "x-actor-user-id": "user_owner", "content-type": "application/json" },
+    body: JSON.stringify({ includeLabels: "invalid" }),
+  });
+  assert.equal(invalid.status, 400);
+});
+
+test("revoking MCP permission during catalog refresh prevents dispatch", { timeout: 12000 }, async () => {
+  const headers = { "x-actor-user-id": "user_owner", "content-type": "application/json" };
+  const roomUrl = baseUrl + "/api/rooms/room_default";
+  let serverId = "";
+  let workingDirectory = "";
+  async function post(url: string, body: unknown, expected: number) {
+    const response = await fetch(url, {
+      method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(6000),
+    });
+    assert.equal(response.status, expected, await response.clone().text());
+    return response.json();
+  }
+  async function waitUntil(check: () => boolean) {
+    const deadline = Date.now() + 3000;
+    while (!check()) {
+      if (Date.now() >= deadline) throw new Error("Timed out waiting for race test synchronization.");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
+  try {
+    const registered = await post(roomUrl + "/mcp/servers", {
+      name: "Refresh race fixture", command: process.execPath, args: [fakeMcpServerPath],
+    }, 201);
+    ({ serverId, workingDirectory } = registered.server);
+    const session = store.createAgentSession("room_default", "user_owner", "mock", "Refresh race");
+    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.READY);
+    async function grant(tool: string) {
+      return post(roomUrl + "/grants", {
+        principalType: "session", principalId: session.sessionId, resourceType: "mcp_tool",
+        resourceId: serverId + ":" + tool, operation: "call", effect: "allow",
+      }, 201);
+    }
+    await grant("add-tool");
+    const echoGrant = await grant("echo");
+    const toolBase = roomUrl + "/mcp/servers/" + serverId + "/tools/";
+    await post(toolBase + "add-tool/call", {
+      sessionId: session.sessionId, arguments: { delayCatalog: true },
+    }, 200);
+    await waitUntil(() => existsSync(join(workingDirectory, "catalog-refresh.started")));
+    const pending = fetch(toolBase + "echo/call", {
+      method: "POST", headers, signal: AbortSignal.timeout(6000),
+      body: JSON.stringify({
+        sessionId: session.sessionId, arguments: { text: "hold-open" },
+        idempotencyKey: "revoked-during-catalog-refresh",
+      }),
+    }).then(response => ({ response }), error => ({ error }));
+    await waitUntil(() => policy.exportSnapshot().actions.some(action =>
+      action.idempotencyKey === "revoked-during-catalog-refresh" && action.status === "running"
+    ));
+    const revoked = await fetch(baseUrl + "/api/grants/" + echoGrant.grant.grantId, {
+      method: "DELETE", headers,
+    });
+    assert.equal(revoked.status, 200);
+    writeFileSync(join(workingDirectory, "catalog-refresh.release"), "release");
+    const outcome = await pending;
+    assert.ok("response" in outcome, "Request must complete without dispatch");
+    assert.equal(outcome.response.status, 403, await outcome.response.text());
+    const action = policy.exportSnapshot().actions.find(item =>
+      item.idempotencyKey === "revoked-during-catalog-refresh"
+    );
+    assert.equal(action?.status, "cancelled");
+    assert.equal(action?.errorCode, "mcp_dispatch_denied");
+    assert.equal(existsSync(join(workingDirectory, "hold-open.started")), false);
+  } finally {
+    if (workingDirectory) writeFileSync(join(workingDirectory, "catalog-refresh.release"), "release");
+    if (serverId) await fetch(roomUrl + "/mcp/servers/" + serverId, { method: "DELETE", headers });
+  }
+});
+
+test("local dashboard serves separated assets with CSP and accessible labels", async () => {
+  const response = await fetch(baseUrl + "/", { headers: { accept: "text/html" } });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
+  assert.match(response.headers.get("content-security-policy") ?? "", /script-src 'self'/);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const html = await response.text();
+  assert.match(html, /<html lang="tr">/);
+  assert.match(html, /<label for="actor">/);
+  assert.match(html, /<label for="workspace">/);
+  assert.match(html, /<label for="room">/);
+  assert.match(html, /<label for="session">/);
+  assert.match(html, /role="status" aria-live="polite"/);
+  assert.doesNotMatch(html, /onclick=|<script>/);
+  const script = await fetch(baseUrl + "/ui/dashboard.js");
+  assert.equal(script.status, 200);
+  assert.match(script.headers.get("content-type") ?? "", /javascript/);
+  assert.doesNotMatch(await script.text(), /innerHTML|localStorage|sessionStorage/);
+  const css = await fetch(baseUrl + "/ui/dashboard.css");
+  assert.equal(css.status, 200);
+  assert.match(await css.text(), /:focus-visible/);
+});
+
+test("dashboard controllers create and navigate actual local rooms, then isolate an actor switch", async () => {
+  // Lightweight DOM contract harness (not a browser rendering test), executing
+  // the served JS in a VM with fetch bound to the real test HTTP server.
+  const { runInNewContext } = await import("node:vm");
+  class Element {
+    value = "";
+    textContent = "";
+    disabled = false;
+    children: Element[] = [];
+    listeners = new Map<string, () => unknown>();
+    constructor(public readonly select = false) {}
+    addEventListener(event: string, listener: () => unknown) { this.listeners.set(event, listener); }
+    replaceChildren(...children: Element[]) { this.children = children; if (this.select) this.value = ""; }
+    add(child: Element) { this.children.push(child); if (this.children.length === 1) this.value = child.value; }
+    append(child: Element) { this.children.push(child); }
+    querySelectorAll(_query: string) { return []; }
+    async fire(event: string) { await this.listeners.get(event)?.(); }
+  }
+  class Option extends Element {
+    constructor(label: string, value: string) { super(); this.textContent = label; this.value = value; }
+  }
+  const elements = new Map<string, Element>();
+  const get = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Element(["workspace", "room", "session", "recipient", "provider"].includes(id)));
+    return elements.get(id)!;
+  };
+  get("actor").value = "dashboard_test_owner";
+  const script = await (await fetch(baseUrl + "/ui/dashboard.js")).text();
+  runInNewContext(script, {
+    document: { getElementById: get, createElement: () => new Element() },
+    Option, fetch: (url: string, options: RequestInit) => fetch(baseUrl + url, options),
+  });
+  await get("connect").fire("click");
+  assert.equal(get("workspace").value, "");
+  get("workspace-name").value = "Dashboard test";
+  await get("create-workspace").fire("click");
+  assert.ok(get("workspace").value.startsWith("ws_"));
+  const workspace = get("workspace").value;
+  await get("template").fire("click");
+  assert.equal(get("room").children.length, 3);
+  const rooms = await fetch(baseUrl + "/api/workspaces/" + workspace + "/rooms", { headers: { "x-actor-user-id": "dashboard_test_owner" } });
+  assert.equal((await rooms.json() as {rooms: unknown[]}).rooms.length, 3);
+  get("room-name").value = "Extra room";
+  await get("create-room").fire("click");
+  assert.equal(get("room").children.length, 4);
+  get("actor").value = "dashboard_other_actor";
+  await get("actor").fire("input");
+  assert.equal(get("create-room").disabled, true);
+  assert.match(get("status").textContent, /Kimlik değişti/);
+  assert.match(get("output").textContent, /İşlem çıktısı/);
+  await get("connect").fire("click");
+  assert.equal(get("workspace").value, "");
+  assert.equal(get("room").value, "");
+  assert.equal(get("session-controls").disabled, true);
+});
+
+test("integrated structural-context routes enforce platform owner, allowlist and privacy fields", async () => {
+  const payload = { adapterId: "chromium-cdp-browser", environmentId: "test-target" };
+  const observe = "/api/environment/context/observe";
+  const reset = "/api/environment/context/reset";
+  async function post(path: string, body: unknown, actor?: string, expected = 200) {
+    const response = await fetch(baseUrl + path, {
+      method: "POST", headers: {
+        "content-type": "application/json",
+        ...(actor ? { "x-actor-user-id": actor } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(Object.hasOwn(data, "observation"), false);
+    return data;
+  }
+  for (const path of [observe, reset]) {
+    await post(path, payload, undefined, 401);
+    await post(path, payload, "context_outsider", 403);
+  }
+  await post(observe, { ...payload, adapterId: "unregistered-adapter" }, "user_owner", 404);
+  await post(observe, { ...payload, adapterId: "touchpoint-native-desktop" }, "user_owner", 503);
+  for (const invalid of [
+    { ...payload, includeLabels: true },
+    { ...payload, includePageTitle: true },
+    { ...payload, includeVisualEvidence: true },
+    { ...payload, requestedBy: "context_outsider" },
+    { ...payload, diagnoseElementIds: ["same", "same"] },
+    { ...payload, environmentId: "" },
+  ]) await post(observe, invalid, "user_owner", 400);
+  await post(reset, { ...payload, diagnoseElementIds: ["unused"] }, "user_owner", 400);
+  assert.deepEqual(await post(reset, payload, "user_owner"), { reset: true, pendingObservation: false });
+  // Reset never contacts or activates even a disabled/unknown adapter.
+  assert.deepEqual(await post(reset, { ...payload, adapterId: "unregistered-adapter" }, "user_owner"),
+    { reset: true, pendingObservation: false });
+});
+
+test("HTTP viewer downgrade stops only that member's room sessions and pages private messages",async()=>{
+ const ws=store.createWorkspace("role test","role-alice"),room=store.createRoom(ws.workspaceId,"role-alice","room");
+ store.addWorkspaceMember(ws.workspaceId,"role-alice","role-bob",WorkspaceRole.EDITOR);
+ const {RoomRole}=await import("../platform/models.js");store.addRoomMember(room.roomId,"role-alice","role-bob",RoomRole.EDITOR);
+ const a=store.createAgentSession(room.roomId,"role-alice","codex","a"),b=store.createAgentSession(room.roomId,"role-bob","claude","b");
+ for(const s of [a,b]){store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.CONNECTING);store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.READY);store.setAgentMessaging(s.sessionId,s.ownerUserId,true);}
+ for(let i=0;i<3;i++)store.sendAgentMessage(a.sessionId,b.sessionId,"role-alice",`msg ${i}`);
+ const req=(path:string,actor:string,method="GET",body?:unknown)=>fetch(baseUrl+path,{method,headers:{"x-actor-user-id":actor,"content-type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
+ const url=`/api/sessions/${b.sessionId}/messages`;
+ assert.equal((await req(url,"role-alice")).status,403);assert.equal((await req(url+"?limit=101","role-bob")).status,400);
+ const page=await(await req(url+"?limit=2","role-bob")).json();assert.equal(page.messages.length,2);assert.ok(page.nextBefore);
+ const older=await(await req(url+"?limit=2&before="+page.nextBefore,"role-bob")).json();assert.equal(older.messages.length,1);assert.equal(older.nextBefore,null);
+ assert.equal((await req(`/api/rooms/${room.roomId}/members`,"role-alice","POST",{memberUserId:"role-bob",role:"viewer"})).status,204);
+ assert.equal(store.getAgentSession(b.sessionId,"role-bob").status,SessionStatus.STOPPED);
+ assert.equal(store.getAgentSession(a.sessionId,"role-alice").status,SessionStatus.READY);
+ assert.equal((await req(`/api/sessions/${b.sessionId}/messaging`,"role-bob","PATCH",{enabled:true})).status,403);
+ assert.equal((await req(url,"role-bob")).status,200);
+});
+
+test("coordinate endpoint rejects ungrounded and malformed geometry with 400", async () => {
+  const frame = { frameId: "test", space: "window", width: 800, height: 600 };
+  const convert = (body: unknown) => fetch(`${baseUrl}/api/coordinates/convert`, {
+    method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify(body)
+  });
+  for (const body of [
+    {frame, point:{x:1,y:2}},
+    {frame:{...frame,space:"bad"},point:{x:1,y:2}},
+    {frame:{...frame,space:"screen"},point:null},
+    {frame:{...frame,space:"screen"},rect:[]},
+    {frame:{...frame,space:"screen"}},
+    {frame:{...frame,space:"screen",scaleFactor:1e308},point:{x:99,y:2}}
+  ]) assert.equal((await convert(body)).status,400);
+  const success = await convert({frame:{...frame,screenOffsetX:-100,screenOffsetY:50},point:{x:1,y:2}});
+  assert.equal(success.status,200);
+  assert.deepEqual(await success.json(),{frameId:"test",screenPoint:{x:-99,y:52}});
+});
+
+test("local task handoff requires same-room bilateral opt-in and an explicit recipient decision", async () => {
+  const { RoomRole } = await import("../platform/models.js");
+  const workspace = store.createWorkspace("Handoff", "task-sender");
+  const room = store.createRoom(workspace.workspaceId, "task-sender", "Task room");
+  store.addWorkspaceMember(workspace.workspaceId, "task-sender", "task-recipient", WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId, "task-sender", "task-recipient", RoomRole.EDITOR);
+  const sender = store.createAgentSession(room.roomId, "task-sender", "local", "Sender");
+  const recipient = store.createAgentSession(room.roomId, "task-recipient", "local", "Recipient");
+  for (const session of [sender, recipient]) {
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.READY);
+  }
+  const api = (session: typeof sender, actor: string, body?: object, suffix = "") =>
+    fetch(`${baseUrl}/api/sessions/${session.sessionId}/handoffs${suffix}`, {
+      method: body ? "POST" : "GET",
+      headers: { "x-actor-user-id": actor, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const offer = { recipientSessionId: recipient.sessionId, body: "Review the approved local fixture." };
+  assert.equal((await api(sender, sender.ownerUserId, offer)).status, 403);
+  for (const session of [sender, recipient]) store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
+  const offered = await api(sender, sender.ownerUserId, offer);
+  assert.equal(offered.status, 201);
+  const id = (await offered.json()).task.taskId;
+  const route = "/" + id + "/decision";
+  assert.equal((await api(recipient, sender.ownerUserId)).status, 403);
+  assert.equal((await api(sender, sender.ownerUserId, { decision: "accept" }, route)).status, 403);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Too early" }, route)).status, 409);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "accept" }, route)).status, 200);
+  const consent = await fetch(`${baseUrl}/api/sessions/${sender.sessionId}/messaging`, {
+    method: "PATCH",
+    headers: { "x-actor-user-id": sender.ownerUserId, "content-type": "application/json" },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(consent.status, 200);
+  const revoked = await api(recipient, recipient.ownerUserId);
+  assert.deepEqual((await revoked.json()).tasks, []);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Unavailable" }, route)).status, 404);
+  store.setAgentMessaging(sender.sessionId, sender.ownerUserId, true);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Old task" }, route)).status, 404);
+  const fresh = (await (await api(sender, sender.ownerUserId, offer)).json()).task;
+  const freshRoute = "/" + fresh.taskId + "/decision";
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "accept" }, freshRoute)).status, 200);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Fixture reviewed" }, freshRoute)).status, 200);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Replay" }, freshRoute)).status, 409);
+  const inbox = await api(sender, sender.ownerUserId);
+  assert.equal((await inbox.json()).tasks[0].result, "Fixture reviewed");
+});

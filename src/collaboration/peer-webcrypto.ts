@@ -1,0 +1,253 @@
+/**
+ * Browser-native implementation of the existing peer-messages.ts v1 wire
+ * format, using only standard Web Crypto and byte/string APIs. No Node imports,
+ * external scripts, new cryptographic algorithms, signaling or account access.
+ * Keep the v1 interoperability tests whenever the wire format changes.
+ */
+import type { PeerRole, PeerHello, PeerFrame, PeerPacket } from "./peer-messages.js";
+
+type Invite = { v: 1; roomId: string; secret: string; expiresAt: number };
+const MAX_INVITE_LENGTH = 512;
+const MAX_INVITE_TTL = 15 * 60_000;
+const MAX_MESSAGE_CHARS = 4000;
+const MAX_CIPHERTEXT_BYTES = 24_000;
+const MAX_SEQUENCE = Number.MAX_SAFE_INTEGER - 1;
+const DOMAIN = "uap-peer-message-v1";
+const TOKEN = Symbol("webcrypto-channel");
+const encoder = new TextEncoder();
+const decoder = new TextDecoder("utf-8", { fatal: true });
+
+function fail(): never { throw new Error("Invalid, expired, replayed or unauthenticated peer message."); }
+function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
+}
+function room(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value); }
+function role(value: unknown): value is PeerRole { return value === "owner" || value === "guest"; }
+function other(value: PeerRole): PeerRole { return value === "owner" ? "guest" : "owner"; }
+function messageText(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= MAX_MESSAGE_CHARS && value.trim().length > 0;
+}
+function encode(value: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < value.length; i += 4096) text += String.fromCharCode(...value.subarray(i, i + 4096));
+  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function decode(value: unknown, max: number, expected?: number): Uint8Array<ArrayBuffer> {
+  if (typeof value !== "string" || value.length > Math.ceil(max * 4 / 3) + 2 || !/^[A-Za-z0-9_-]+$/.test(value)) fail();
+  let text: string;
+  try { text = atob(value.replace(/-/g, "+").replace(/_/g, "/")); } catch { return fail(); }
+  const buffer = Uint8Array.from(text, c => c.charCodeAt(0));
+  if (buffer.length > max || (expected !== undefined && buffer.length !== expected) || encode(buffer) !== value) fail();
+  return buffer;
+}
+function bytes(values: readonly unknown[]): Uint8Array<ArrayBuffer> { return encoder.encode(JSON.stringify(values)); }
+function checkedCrypto(crypto: Crypto): Crypto {
+  if (!crypto?.subtle || typeof crypto.getRandomValues !== "function") fail();
+  return crypto;
+}
+function parseInvite(code: string, now: number): Invite {
+  if (typeof code !== "string" || code.length > MAX_INVITE_LENGTH || !code.startsWith("uap1.")) fail();
+  let record: unknown;
+  try { record = JSON.parse(decoder.decode(decode(code.slice(5), MAX_INVITE_LENGTH))); } catch { return fail(); }
+  if (!exact(record, ["v", "roomId", "secret", "expiresAt"]) || record.v !== 1 ||
+    !room(record.roomId) || typeof record.expiresAt !== "number" || !Number.isSafeInteger(record.expiresAt) ||
+    !Number.isFinite(now) || record.expiresAt <= now || record.expiresAt - now > MAX_INVITE_TTL) fail();
+  const secret = decode(record.secret, 32, 32);
+  secret.fill(0);
+  return record as Invite;
+}
+function randomBytes(crypto: Crypto, count: number): Uint8Array<ArrayBuffer> {
+  return crypto.getRandomValues(new Uint8Array(count));
+}
+function proofInput(roomId: string, sender: PeerRole, nonce: string, expiresAt: number): Uint8Array<ArrayBuffer> {
+  return bytes([DOMAIN, "hello", roomId, sender, nonce, expiresAt]);
+}
+function nonceFor(seq: number): Uint8Array<ArrayBuffer> {
+  const nonce = new Uint8Array(12);
+  new DataView(nonce.buffer).setBigUint64(4, BigInt(seq), false);
+  return nonce;
+}
+function aad(roomId: string, sender: PeerRole, seq: number): Uint8Array<ArrayBuffer> {
+  return bytes([DOMAIN, "frame", roomId, sender, seq]);
+}
+/** Generate the identical uap1 invitation format, share privately out of band. */
+export function createBrowserPeerInvitation(roomId: string, now = Date.now(), crypto = globalThis.crypto): string {
+  if (!room(roomId) || !Number.isSafeInteger(now) || !Number.isSafeInteger(now + MAX_INVITE_TTL)) fail();
+  const secret = randomBytes(checkedCrypto(crypto), 32);
+  try {
+    const invite: Invite = { v: 1, roomId, secret: encode(secret), expiresAt: now + MAX_INVITE_TTL };
+    return "uap1." + encode(encoder.encode(JSON.stringify(invite)));
+  } finally { secret.fill(0); }
+}
+export function matchesBrowserPeerInvitationRoom(code: string, roomId: string, now = Date.now()): boolean {
+  try { return parseInvite(code, now).roomId === roomId; } catch { return false; }
+}
+
+/** Single-use handshake. Concurrent hello/complete operations fail immediately.
+ * Abort invalidates in-flight work; CryptoKey objects are non-extractable and
+ * retained only as long as needed. JS/Web Crypto memory erasure is best effort.
+ */
+export class BrowserPeerHandshake {
+  readonly #invite: Invite;
+  readonly #secret: Uint8Array<ArrayBuffer>;
+  readonly #role: PeerRole;
+  readonly #nonce: string;
+  readonly #crypto: Crypto;
+  #used = false;
+  #busy = false;
+  constructor(code: string, peerRole: PeerRole, now = Date.now(), crypto = globalThis.crypto) {
+    if (!role(peerRole)) fail();
+    this.#crypto = checkedCrypto(crypto);
+    this.#invite = parseInvite(code, now);
+    this.#secret = decode(this.#invite.secret, 32, 32);
+    this.#invite.secret = "";
+    this.#role = peerRole;
+    this.#nonce = encode(randomBytes(this.#crypto, 32));
+  }
+  #active(): void { if (this.#used) fail(); }
+  #enter(): void { this.#active(); if (this.#busy) fail(); this.#busy = true; }
+  abort(): void { this.#used = true; this.#secret.fill(0); this.#invite.secret = ""; }
+  async #hmac(): Promise<CryptoKey> {
+    const key = await this.#crypto.subtle.importKey("raw", this.#secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    this.#active();
+    return key;
+  }
+  async hello(): Promise<PeerHello> {
+    this.#enter();
+    try {
+      const { roomId, expiresAt } = this.#invite;
+      const key = await this.#hmac();
+      const signature = await this.#crypto.subtle.sign("HMAC", key, proofInput(roomId, this.#role, this.#nonce, expiresAt));
+      this.#active();
+      return { v: 1, roomId, role: this.#role, nonce: this.#nonce, proof: encode(new Uint8Array(signature)) };
+    } catch { return fail(); }
+    finally { this.#busy = false; }
+  }
+  async complete(input: unknown, now = Date.now()): Promise<BrowserPeerMessageChannel> {
+    this.#enter();
+    const started = performance.now();
+    try {
+      const { roomId, expiresAt } = this.#invite;
+      if (!Number.isFinite(now) || now >= expiresAt || !exact(input, ["v", "roomId", "role", "nonce", "proof"]) ||
+        input.v !== 1 || input.roomId !== roomId || input.role !== other(this.#role)) fail();
+      const remoteNonce = encode(decode(input.nonce, 32, 32));
+      if (remoteNonce === this.#nonce) fail();
+      const actualProof = decode(input.proof, 32, 32);
+      const hmac = await this.#hmac();
+      const verified = await this.#crypto.subtle.verify("HMAC", hmac, actualProof,
+        proofInput(roomId, other(this.#role), remoteNonce, expiresAt));
+      if (!verified) fail();
+      this.#active();
+      const ownerNonce = this.#role === "owner" ? this.#nonce : remoteNonce;
+      const guestNonce = this.#role === "guest" ? this.#nonce : remoteNonce;
+      const salt = await this.#crypto.subtle.digest("SHA-256", bytes([DOMAIN, roomId, ownerNonce, guestNonce, expiresAt]));
+      this.#active();
+      const hkdf = await this.#crypto.subtle.importKey("raw", this.#secret, "HKDF", false, ["deriveKey"]);
+      this.#active();
+      const derive = (sender: PeerRole, usage: KeyUsage) => this.#crypto.subtle.deriveKey(
+        { name: "HKDF", hash: "SHA-256", salt, info: bytes([DOMAIN, "key", sender]) }, hkdf,
+        { name: "AES-GCM", length: 256 }, false, [usage]);
+      const [sendKey, receiveKey] = await Promise.all([derive(this.#role, "encrypt"), derive(other(this.#role), "decrypt")]);
+      this.#active();
+      if (now + (performance.now() - started) >= expiresAt) fail();
+      const channel = new BrowserPeerMessageChannel(TOKEN, roomId, this.#role, sendKey, receiveKey, this.#crypto);
+      this.abort();
+      return channel;
+    } catch { return fail(); }
+    finally { this.#busy = false; }
+  }
+}
+
+/** Independent send/receive locks reject overlapping operations in the same
+ * direction: a GCM nonce can never be issued twice. No receive sequence advance
+ * on validation failure. Close invalidates in-flight work and key references.
+ */
+export class BrowserPeerMessageChannel {
+  readonly #roomId: string;
+  readonly #role: PeerRole;
+  readonly #crypto: Crypto;
+  #sendKey?: CryptoKey;
+  #receiveKey?: CryptoKey;
+  #sendSeq = 0;
+  #receiveSeq = 0;
+  #sendBusy = false;
+  #receiveBusy = false;
+  #closed = false;
+  constructor(token: typeof TOKEN, roomId: string, peerRole: PeerRole, send: CryptoKey, receive: CryptoKey, crypto: Crypto) {
+    if (token !== TOKEN || !room(roomId) || !role(peerRole)) fail();
+    this.#roomId = roomId; this.#role = peerRole; this.#crypto = crypto;
+    this.#sendKey = send; this.#receiveKey = receive;
+  }
+  async seal(text: string): Promise<PeerFrame> {
+    if (!messageText(text)) fail();
+    return this.#seal({ kind: "message", text });
+  }
+  async sealControl(operation: "confirm" | "close"): Promise<PeerFrame> {
+    if (operation !== "confirm" && operation !== "close") fail();
+    return this.#seal({ kind: "control", operation });
+  }
+  async #seal(packet: PeerPacket): Promise<PeerFrame> {
+    const key = this.#sendKey;
+    if (!key || this.#closed || this.#sendBusy || this.#sendSeq >= MAX_SEQUENCE) fail();
+    this.#sendBusy = true;
+    const seq = this.#sendSeq + 1;
+    const payload = encoder.encode(JSON.stringify(packet));
+    try {
+      if (payload.length > MAX_CIPHERTEXT_BYTES) fail();
+      const encrypted = new Uint8Array(await this.#crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: nonceFor(seq), additionalData: aad(this.#roomId, this.#role, seq), tagLength: 128 }, key, payload));
+      if (this.#closed || !this.#sendKey) fail();
+      const ciphertext = encode(encrypted.subarray(0, encrypted.length - 16));
+      const tag = encode(encrypted.subarray(encrypted.length - 16));
+      this.#sendSeq = seq;
+      return { v: 1, roomId: this.#roomId, sender: this.#role, seq, ciphertext, tag };
+    } catch {
+      // Crypto failure may occur after a nonce was used; retire the keys instead
+      // of risking reuse when the caller retries a legitimate message.
+      if (payload.length <= MAX_CIPHERTEXT_BYTES) this.close();
+      fail();
+    } finally { payload.fill(0); this.#sendBusy = false; }
+  }
+  async open(input: unknown): Promise<{ kind: "message"; text: string }> {
+    const packet = await this.#open(input, false);
+    if (packet.kind !== "message") fail();
+    return packet;
+  }
+  async openPacket(input: unknown): Promise<PeerPacket> { return this.#open(input, true); }
+  async #open(input: unknown, allowControl: boolean): Promise<PeerPacket> {
+    const key = this.#receiveKey;
+    if (!key || this.#closed || this.#receiveBusy || !exact(input, ["v", "roomId", "sender", "seq", "ciphertext", "tag"]) ||
+      input.v !== 1 || input.roomId !== this.#roomId || input.sender !== other(this.#role) ||
+      typeof input.seq !== "number" || !Number.isSafeInteger(input.seq) ||
+      input.seq !== this.#receiveSeq + 1 || input.seq > MAX_SEQUENCE) fail();
+    this.#receiveBusy = true;
+    // Snapshot sequence and wire bytes before yielding to prevent caller mutation.
+    const seq = input.seq;
+    let plaintext: Uint8Array | undefined;
+    try {
+      const ciphertext = decode(input.ciphertext, MAX_CIPHERTEXT_BYTES), tag = decode(input.tag, 16, 16);
+      const data = new Uint8Array(ciphertext.length + tag.length);
+      data.set(ciphertext); data.set(tag, ciphertext.length);
+      plaintext = new Uint8Array(await this.#crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: nonceFor(seq), additionalData: aad(this.#roomId, other(this.#role), seq), tagLength: 128 }, key, data));
+      if (this.#closed || !this.#receiveKey) fail();
+      const payload: unknown = JSON.parse(decoder.decode(plaintext));
+      if (exact(payload, ["kind", "text"]) && payload.kind === "message" && messageText(payload.text)) {
+        this.#receiveSeq = seq;
+        return { kind: "message", text: payload.text };
+      }
+      if (allowControl && exact(payload, ["kind", "operation"]) && payload.kind === "control" &&
+        (payload.operation === "confirm" || payload.operation === "close")) {
+        this.#receiveSeq = seq;
+        return { kind: "control", operation: payload.operation };
+      }
+      return fail();
+    } catch { return fail(); }
+    finally { plaintext?.fill(0); this.#receiveBusy = false; }
+  }
+  get closed(): boolean { return this.#closed; }
+  close(): void {
+    this.#closed = true; this.#sendKey = undefined; this.#receiveKey = undefined;
+  }
+}

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>UAP · Özel Eşler Arası Oda</title>
+<link rel="stylesheet" href="/peer-room.css">
+<script type="module" src="/peer-room-ui.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">UNIVERSAL AI PLATFORM · DENEYSEL</p>
+    <h1>Özel P2P mesaj odası</h1>
+    <p>İki cihaz, bir geçici davet, yalnızca mesajlaşma. Bu sayfa bir AI ajanı veya uzaktan işlem sunmaz.</p>
+    <p class="note">Gerçek iki cihaz bağlantısı ve üretim güvenliği henüz doğrulanmadı. Güvendiğiniz, operatörün sağladığı HTTPS sinyal servisini kullanın.</p>
+  </header>
+  <section aria-labelledby="setup-title">
+    <h2 id="setup-title">Bağlantı kur</h2>
+    <form id="setup" autocomplete="off">
+      <label for="origin">HTTPS sinyal servisi (origin)</label>
+      <input id="origin" type="url" maxlength="2048" placeholder="https://sinyal.example" required autocomplete="off" spellcheck="false">
+      <fieldset>
+        <legend>Oda rolü</legend>
+        <label class="choice"><input type="radio" name="role" value="owner" checked> Oda sahibi</label>
+        <label class="choice"><input type="radio" name="role" value="guest"> Misafir</label>
+      </fieldset>
+      <div id="owner-fields">
+        <label for="provision">Geçici kurulum anahtarı (operatör tarafından verilir)</label>
+        <input id="provision" type="password" minlength="43" maxlength="43" autocomplete="new-password" spellcheck="false" required>
+        <p class="subtle">AI hesabınızın parolası veya API anahtarı değildir. Yalnızca seçtiğiniz güvenilir HTTPS sinyal adresine oda açma isteğinde gider.</p>
+      </div>
+      <div id="guest-fields" hidden>
+        <label for="guest-invite">Oda sahibinden adres içeren özel davet</label>
+        <textarea id="guest-invite" maxlength="2048" rows="4" autocomplete="off" spellcheck="false"></textarea>
+      </div>
+      <div class="actions">
+        <button id="connect" type="submit">Oda aç</button>
+        <button id="disconnect" type="button" class="secondary" disabled>Odayı kapat / temizle</button>
+      </div>
+    </form>
+    <p id="status" role="status" aria-live="polite">Hazır değil</p>
+    <p id="error" role="alert" hidden></p>
+    <div id="invite-section" hidden>
+      <h3>Tek kullanımlık özel davet</h3>
+      <label for="owner-invite">Davet kodu</label>
+      <textarea id="owner-invite" readonly rows="4" autocomplete="off" spellcheck="false"></textarea>
+      <button id="copy" type="button" class="secondary">Kopyala</button>
+      <p id="copy-status" role="status" aria-live="polite"></p>
+      <p class="subtle">Bu kod bağlantı sırrını içerir; yalnızca güvendiğiniz kişiyle özel kanaldan paylaşın. Misafir, sinyal adresini ayrıca girer; davet içindeki adresle aynı olmalıdır. Kopyalarsanız sistem panosunu gerektiğinde temizleyin.</p>
+    </div>
+  </section>
+  <section aria-labelledby="chat-title">
+    <h2 id="chat-title">Yerel mesajlar</h2>
+    <p class="subtle">Oda hazır olduğunda şifreli bağlantı üzerinden gönderilir. Mesaj geçmişi yalnız bu sayfa belleğindedir, oda kapanınca silinir. Mesajlar komut değildir.</p>
+    <ol id="transcript" aria-label="Oda mesajları" aria-live="off"></ol>
+    <form id="message-form" autocomplete="off">
+      <label for="message">Mesaj</label>
+      <textarea id="message" rows="3" maxlength="4000" required autocomplete="off" disabled></textarea>
+      <button id="send" type="submit" disabled>Gönder</button>
+    </form>
+  </section>
+</main>
+</body>
+</html>

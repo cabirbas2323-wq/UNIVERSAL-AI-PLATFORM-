@@ -1,7 +1,6 @@
-/** In-memory reference store for workspaces, rooms, sessions, and messages.
+/** In-memory store for tests and explicitly disposable development mode.
  *
- * Replaces SQLitePlatformStore for ephemeral Node.js runtime while preserving
- * all workspace/room role checks, session transition guards, and opt-in messaging.
+ * SQLitePlatformStore wraps these domain rules with durable persistence.
  */
 
 import { randomUUID } from "node:crypto";
@@ -20,7 +19,24 @@ import {
   WorkspaceRole,
 } from "./models.js";
 
+export interface RoomCreationInput {
+  workspaceId: string;
+  actorUserId: string;
+  name: string;
+  options?: { templateId?: string | null; roomId?: string };
+}
+
+export interface PlatformStoreSnapshot {
+  workspaces: Workspace[];
+  workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
+  rooms: Room[];
+  roomMembers: Array<{ roomId: string; userId: string; role: RoomRole }>;
+  sessions: AgentSession[];
+  messages: AgentMessage[];
+}
+
 const PROVIDER_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const ROOM_OPERATORS = new Set([RoomRole.OWNER, RoomRole.EDITOR]);
 const ACTIVE_SESSION_STATES = new Set<SessionStatus>([
   SessionStatus.READY,
   SessionStatus.BUSY,
@@ -73,6 +89,61 @@ export class InMemoryPlatformStore {
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
+
+  exportSnapshot(): PlatformStoreSnapshot {
+    return {
+      workspaces: Array.from(this.workspaces.values()).map((item) => ({ ...item })),
+      workspaceMembers: Array.from(this.workspaceMembers.entries()).flatMap(
+        ([workspaceId, members]) =>
+          Array.from(members.entries()).map(([userId, role]) => ({
+            workspaceId,
+            userId,
+            role,
+          }))
+      ),
+      rooms: Array.from(this.rooms.values()).map((item) => ({ ...item })),
+      roomMembers: Array.from(this.roomMembers.entries()).flatMap(
+        ([roomId, members]) =>
+          Array.from(members.entries()).map(([userId, role]) => ({
+            roomId,
+            userId,
+            role,
+          }))
+      ),
+      sessions: Array.from(this.sessions.values()).map((item) => ({ ...item })),
+      messages: this.messages.map((item) => ({ ...item })),
+    };
+  }
+
+  restoreSnapshot(snapshot: PlatformStoreSnapshot): void {
+    this.workspaces.clear();
+    this.workspaceMembers.clear();
+    this.rooms.clear();
+    this.roomMembers.clear();
+    this.sessions.clear();
+    this.messages.splice(0, this.messages.length);
+
+    for (const item of snapshot.workspaces) {
+      this.workspaces.set(item.workspaceId, { ...item });
+    }
+    for (const item of snapshot.workspaceMembers) {
+      const members = this.workspaceMembers.get(item.workspaceId) ?? new Map();
+      members.set(item.userId, item.role);
+      this.workspaceMembers.set(item.workspaceId, members);
+    }
+    for (const item of snapshot.rooms) {
+      this.rooms.set(item.roomId, { ...item });
+    }
+    for (const item of snapshot.roomMembers) {
+      const members = this.roomMembers.get(item.roomId) ?? new Map();
+      members.set(item.userId, item.role);
+      this.roomMembers.set(item.roomId, members);
+    }
+    for (const item of snapshot.sessions) {
+      this.sessions.set(item.sessionId, { ...item });
+    }
+    this.messages.push(...snapshot.messages.map((item) => ({ ...item })));
+  }
 
   createWorkspace(
     name: string,
@@ -174,6 +245,21 @@ export class InMemoryPlatformStore {
     return room;
   }
 
+  createRooms(inputs: RoomCreationInput[]): Room[] {
+    if (!Array.isArray(inputs) || inputs.length < 1 || inputs.length > 20) {
+      throw new ValidationError("room batch must contain between 1 and 20 rooms");
+    }
+    const before = this.exportSnapshot();
+    try {
+      return inputs.map((input) =>
+        this.createRoom(input.workspaceId, input.actorUserId, input.name, input.options)
+      );
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
+  }
+
   addRoomMember(
     roomId: string,
     actorUserId: string,
@@ -196,6 +282,13 @@ export class InMemoryPlatformStore {
       throw new AccessDeniedError("room members must first belong to the workspace");
     }
     this.roomMembers.get(cleanRoom)!.set(cleanMember, role);
+    // Downgrade withdraws all existing sharing consent. Promotion never silently
+    // resurrects it. The HTTP runtime separately stops affected live processes.
+    if (role === RoomRole.VIEWER) for (const [id, session] of this.sessions) {
+      if (session.roomId === cleanRoom && session.ownerUserId === cleanMember && session.messagingEnabled) {
+        this.sessions.set(id, { ...session, messagingEnabled: false, updatedAt: nowIso() });
+      }
+    }
   }
 
   getRoom(roomId: string, requestedBy: string): Room {
@@ -332,6 +425,9 @@ export class InMemoryPlatformStore {
         );
       }
     }
+    if (status !== SessionStatus.STOPPED && status !== SessionStatus.FAILED) {
+      this.requireRoomRole(current.roomId, current.ownerUserId, ROOM_OPERATORS);
+    }
     if (!ALLOWED_TRANSITIONS[current.status].has(status)) {
       throw new InvalidTransitionError(
         `cannot change session status from ${current.status} to ${status}`
@@ -368,6 +464,7 @@ export class InMemoryPlatformStore {
     if (current.ownerUserId !== cleanActor) {
       throw new AccessDeniedError("only the session owner may change messaging consent");
     }
+    if (enabled) this.requireRoomRole(current.roomId, cleanActor, ROOM_OPERATORS);
     if (enabled && !ACTIVE_SESSION_STATES.has(current.status)) {
       throw new ConflictError("messaging can only be enabled for a ready or busy session");
     }
@@ -380,12 +477,12 @@ export class InMemoryPlatformStore {
     return updated;
   }
 
-  sendAgentMessage(
+  validateAgentMessage(
     senderSessionId: string,
     recipientSessionId: string,
     actorUserId: string,
     body: string
-  ): AgentMessage {
+  ): { senderSessionId: string; recipientSessionId: string; roomId: string; body: string } {
     const cleanSenderId = requiredText("sender_session_id", senderSessionId, 128);
     const cleanRecipientId = requiredText("recipient_session_id", recipientSessionId, 128);
     const cleanActor = requiredText("actor_user_id", actorUserId, 128);
@@ -404,6 +501,8 @@ export class InMemoryPlatformStore {
     if (sender.roomId !== recipient.roomId) {
       throw new AccessDeniedError("agents may only message sessions in the same room");
     }
+    this.requireRoomRole(sender.roomId, sender.ownerUserId, ROOM_OPERATORS);
+    this.requireRoomRole(recipient.roomId, recipient.ownerUserId, ROOM_OPERATORS);
     if (!sender.messagingEnabled || !recipient.messagingEnabled) {
       throw new AccessDeniedError("both agent sessions must opt in to messaging");
     }
@@ -413,12 +512,14 @@ export class InMemoryPlatformStore {
     ) {
       throw new ConflictError("both agent sessions must be ready or busy");
     }
+    return {senderSessionId: cleanSenderId, recipientSessionId: cleanRecipientId, roomId: sender.roomId, body: cleanBody};
+  }
+
+  sendAgentMessage(senderSessionId: string, recipientSessionId: string, actorUserId: string, body: string): AgentMessage {
+    const validated = this.validateAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
     const message: AgentMessage = {
       messageId: newId("msg"),
-      roomId: sender.roomId,
-      senderSessionId: cleanSenderId,
-      recipientSessionId: cleanRecipientId,
-      body: cleanBody,
+      ...validated,
       createdAt: nowIso(),
     };
     this.messages.push(message);
@@ -440,6 +541,23 @@ export class InMemoryPlatformStore {
         (m) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId));
+  }
+
+  /** Latest page in chronological order, with an exclusive owner-scoped cursor. */
+  listAgentMessagePage(sessionId: string, requestedBy: string, limit = 100, before?: string): {
+    messages: AgentMessage[]; nextBefore: string | null;
+  } {
+    const history = this.listAgentMessages(sessionId, requestedBy);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ValidationError("message page limit must be between 1 and 100");
+    let end = history.length;
+    if (before !== undefined) {
+      const cursor = requiredText("before", before, 128);
+      end = history.findIndex(m => m.messageId === cursor);
+      if (end < 0) throw new ValidationError("message cursor is not in this session history");
+    }
+    const start = Math.max(0, end - limit);
+    const messages = history.slice(start, end).map(m => ({...m}));
+    return {messages, nextBefore: start > 0 ? messages[0].messageId : null};
   }
 
   requireWorkspaceRole(

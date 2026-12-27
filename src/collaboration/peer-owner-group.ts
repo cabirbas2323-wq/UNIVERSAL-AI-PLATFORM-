@@ -1,0 +1,118 @@
+/** Owner-local, bounded fanout over independent v1 encrypted pair rooms.
+ * This is not a group-key protocol or guest-to-guest relay. No message is
+ * sent to the signaling provider; guests' messages remain private to owner.
+ * Host explicitly creates a fresh signaling provider/invite for each guest. */
+import { createBrowserOwnerPeerRoom, type BrowserOwnerPeerRoom, type BrowserRoomOptions } from "./peer-browser-room.js";
+import type { PrivateRoomInvite } from "./peer-room.js";
+import type { SignalingProvider } from "./signaling.js";
+
+const MAX_MEMBERS=8,MAX_TEXT=4000;
+const memberPattern=/^[A-Za-z0-9:_-]{1,80}$/;
+export type OwnerGroupMemberState="connecting"|"ready"|"closed";
+export interface OwnerGroupMember {readonly memberId:string;readonly state:OwnerGroupMemberState}
+export interface OwnerGroupInvitation {readonly memberId:string;readonly invite:PrivateRoomInvite;readonly signalingExpiresAt:number}
+export type GroupSendStatus="transport_accepted"|"not_ready"|"busy"|"failed"|"closed";
+export interface GroupSendResult {readonly memberId:string;readonly status:GroupSendStatus}
+export interface OwnerGroupOptions {
+  readonly maxMembers?:number;
+  readonly onGuestMessage:(message:Readonly<{memberId:string;text:string}>)=>void;
+  readonly onMemberState?:(member:OwnerGroupMember)=>void;
+  /** Test-only or trusted host factory; must produce an independent v1 owner room. */
+  readonly createOwner?:(options:BrowserRoomOptions)=>Promise<BrowserOwnerPeerRoom>;
+  readonly roomOptions?:Omit<BrowserRoomOptions,"signaling"|"signal"|"onMessage"|"onState">;
+}
+interface Entry {
+  readonly memberId:string;readonly controller:AbortController;
+  state:OwnerGroupMemberState;room?:BrowserOwnerPeerRoom;busy:boolean;
+}
+function validId(id:unknown):id is string{return typeof id==="string"&&memberPattern.test(id);}
+function validText(text:unknown):text is string{return typeof text==="string"&&text.trim().length>0&&text.length<=MAX_TEXT;}
+function fail():never{throw new Error("Owner group member unavailable, invalid or closed.");}
+export class BrowserOwnerPeerGroup {
+  readonly #members=new Map<string,Entry>();
+  readonly #options:OwnerGroupOptions;
+  readonly #cap:number;
+  #closed=false;
+  #closePromise?:Promise<void>;
+  constructor(options:OwnerGroupOptions){
+    const cap=options.maxMembers??MAX_MEMBERS;
+    if(!Number.isInteger(cap)||cap<1||cap>MAX_MEMBERS)throw new Error("Owner group peer capacity must be 1–8.");
+    this.#cap=cap;this.#options={...options};
+  }
+  get closed():boolean{return this.#closed;}
+  list():readonly OwnerGroupMember[]{return [...this.#members.values()].map(e=>({memberId:e.memberId,state:e.state}));}
+  #live(entry:Entry):boolean{return !this.#closed&&!entry.controller.signal.aborted&&this.#members.get(entry.memberId)===entry;}
+  #emit(entry:Entry,state:OwnerGroupMemberState):void{
+    entry.state=state;try{this.#options.onMemberState?.({memberId:entry.memberId,state});}catch{}
+  }
+  #retire(entry:Entry):Promise<void>{
+    if(this.#members.get(entry.memberId)!==entry)return Promise.resolve();
+    this.#members.delete(entry.memberId);entry.controller.abort();this.#emit(entry,"closed");
+    return entry.room?Promise.resolve().then(()=>entry.room!.close()):Promise.resolve();
+  }
+  /** Each member has a separate secret/ticket/RTC session. Returned invitation
+   * must only be given to that guest; it is never included in list()/events. */
+  async invite(memberId:string,signaling:SignalingProvider):Promise<OwnerGroupInvitation>{
+    if(this.#closed||!validId(memberId)||this.#members.has(memberId)||this.#members.size>=this.#cap)fail();
+    const entry:Entry={memberId,controller:new AbortController(),state:"connecting",busy:false};
+    this.#members.set(memberId,entry);this.#emit(entry,"connecting");
+    try{
+      if(!this.#live(entry))fail();
+      const room=await (this.#options.createOwner??createBrowserOwnerPeerRoom)({...this.#options.roomOptions,signaling,signal:entry.controller.signal,
+        onMessage:message=>{
+          if(this.#live(entry)&&entry.state==="ready"&&message.sender==="guest"&&validText(message.text)){
+            // No implicit forwarding, no member identity taken from peer text.
+            try{this.#options.onGuestMessage({memberId:entry.memberId,text:message.text});}catch{}
+          }
+        },
+        onState:state=>{if(state==="closed"&&this.#live(entry))void this.#retire(entry).catch(()=>{});}
+      });
+      if(!this.#live(entry)||room.role!=="owner"){await room.close().catch(()=>{});fail();}
+      entry.room=room;
+      void room.ready.then(()=>{
+        if(this.#live(entry)&&room.state==="ready")this.#emit(entry,"ready");
+        else if(this.#live(entry))void this.#retire(entry).catch(()=>{});
+      },()=>{if(this.#live(entry))void this.#retire(entry).catch(()=>{});});
+      return {memberId,invite:{...room.invite},signalingExpiresAt:room.signalingExpiresAt};
+    }catch(e){await this.#retire(entry).catch(()=>{});throw e;}
+  }
+  /** Revokes exactly this peer, destroys the mailbox/transport via room.close.
+   * Unknown or already retired members are no-op; no other peer is affected. */
+  async remove(memberId:string):Promise<boolean>{
+    const entry=this.#members.get(memberId);if(!entry)return false;
+    await this.#retire(entry);return true;
+  }
+  /** Explicit targeted owner fanout; no guest relay. Each result reports only
+   * local transport acceptance, NEVER remote delivery/read receipt. */
+  async send(memberIds:readonly string[],text:string):Promise<readonly GroupSendResult[]>{
+    if(!validText(text)||!Array.isArray(memberIds)||!memberIds.length||memberIds.length>this.#cap||
+       new Set(memberIds).size!==memberIds.length||memberIds.some(id=>!validId(id)))throw new Error("Explicit unique group recipients and bounded text required.");
+    return Promise.all(memberIds.map(async memberId=>{
+      const result=(status:GroupSendStatus):GroupSendResult=>({memberId,status});
+      if(this.#closed)return result("closed");
+      const entry=this.#members.get(memberId);
+      if(!entry||!this.#live(entry)||entry.state!=="ready"||entry.room?.state!=="ready")return result("not_ready");
+      if(entry.busy)return result("busy");
+      entry.busy=true;
+      try{
+        await entry.room.send(text);
+        return result(this.#live(entry)&&entry.room.state==="ready"?"transport_accepted":"closed");
+      }catch{return result(this.#live(entry)?"failed":"closed");}
+      finally{entry.busy=false;}
+    }));
+  }
+  /** Owner closure immediately invalidates every member and aborts any
+   * in-flight invite. Late factory completions are closed on resolution. */
+  close():Promise<void>{
+    if(this.#closePromise)return this.#closePromise;
+    this.#closed=true;
+    const entries=[...this.#members.values()];
+    // Install the promise before invoking callbacks (which could reenter).
+    this.#closePromise=Promise.resolve().then(async()=>{
+      const results=await Promise.allSettled(entries.map(e=>this.#retire(e)));
+      if(results.some(r=>r.status==="rejected"))throw new Error("Group locally closed; one or more peer cleanups could not be confirmed.");
+    });
+    for(const entry of entries)entry.controller.abort();
+    return this.#closePromise;
+  }
+}

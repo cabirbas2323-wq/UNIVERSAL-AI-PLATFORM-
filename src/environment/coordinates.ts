@@ -48,6 +48,22 @@ function assertFinite(name: string, value: number): void {
   }
 }
 
+function requireRecord(name: string, value: unknown): void {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new ValidationError(`${name} must be an object`);
+  }
+}
+
+function assertEnum<T extends string>(name: string, value: T, values: readonly T[]): void {
+  if (!values.includes(value)) throw new ValidationError(`${name} must be a supported value`);
+}
+
+function finitePoint(point: Point2D): Point2D {
+  assertFinite("converted x", point.x);
+  assertFinite("converted y", point.y);
+  return point;
+}
+
 export interface CoordinateFrameConfig {
   frameId: string;
   space: CoordinateSpace;
@@ -76,6 +92,7 @@ export class CoordinateFrame {
   public readonly screenOffsetY: number | null;
 
   constructor(config: CoordinateFrameConfig) {
+    requireRecord("frame", config);
     if (typeof config.frameId !== "string" || !config.frameId.trim()) {
       throw new ValidationError("frame_id must not be empty");
     }
@@ -83,13 +100,24 @@ export class CoordinateFrame {
     this.space = config.space;
     this.width = config.width;
     this.height = config.height;
-    this.unit = config.unit ?? CoordinateUnit.PIXEL;
-    this.origin = config.origin ?? CoordinateOrigin.TOP_LEFT;
-    this.xAxis = config.xAxis ?? AxisDirection.POSITIVE_RIGHT;
-    this.yAxis = config.yAxis ?? AxisDirection.POSITIVE_DOWN;
-    this.scaleFactor = config.scaleFactor ?? 1.0;
-    this.screenOffsetX = config.screenOffsetX === undefined ? 0.0 : config.screenOffsetX;
-    this.screenOffsetY = config.screenOffsetY === undefined ? 0.0 : config.screenOffsetY;
+    this.unit = config.unit === undefined ? (this.space === CoordinateSpace.GAME_WORLD ? CoordinateUnit.WORLD : CoordinateUnit.PIXEL) : config.unit;
+    this.origin = config.origin === undefined ? CoordinateOrigin.TOP_LEFT : config.origin;
+    this.xAxis = config.xAxis === undefined ? AxisDirection.POSITIVE_RIGHT : config.xAxis;
+    this.yAxis = config.yAxis === undefined ? AxisDirection.POSITIVE_DOWN : config.yAxis;
+    this.scaleFactor = config.scaleFactor === undefined ? 1.0 : config.scaleFactor;
+    // Physical screen coordinates are not inferred for window, viewport,
+    // document, application or world frames. Only screen itself defaults to 0.
+    const noOffsets = config.screenOffsetX === undefined && config.screenOffsetY === undefined;
+    if (!noOffsets && (config.screenOffsetX === undefined || config.screenOffsetY === undefined)) {
+      throw new ValidationError("screen offsets must be supplied as a pair");
+    }
+    const defaultOffset = this.space === CoordinateSpace.SCREEN ? 0 : null;
+    this.screenOffsetX = noOffsets ? defaultOffset : config.screenOffsetX!;
+    this.screenOffsetY = noOffsets ? defaultOffset : config.screenOffsetY!;
+
+    assertEnum("space", this.space, Object.values(CoordinateSpace));
+    assertEnum("unit", this.unit, Object.values(CoordinateUnit));
+    assertEnum("origin", this.origin, Object.values(CoordinateOrigin));
 
     assertFinite("width", this.width);
     assertFinite("height", this.height);
@@ -110,9 +138,6 @@ export class CoordinateFrame {
     if (this.scaleFactor <= 0) {
       throw new ValidationError("scale_factor must be positive");
     }
-    if (this.unit === CoordinateUnit.WORLD || this.space === CoordinateSpace.GAME_WORLD) {
-      return;
-    }
     if (
       this.xAxis !== AxisDirection.POSITIVE_RIGHT &&
       this.xAxis !== AxisDirection.POSITIVE_LEFT
@@ -128,6 +153,7 @@ export class CoordinateFrame {
   }
 
   toScreenPoint(point: Point2D): Point2D {
+    requireRecord("point", point);
     assertFinite("x", point.x);
     assertFinite("y", point.y);
     this.requireScreenMapping();
@@ -137,13 +163,14 @@ export class CoordinateFrame {
       x += this.width / 2;
       y += this.height / 2;
     }
-    return {
+    return finitePoint({
       x: x * this.scaleFactor + this.screenOffsetX!,
       y: y * this.scaleFactor + this.screenOffsetY!,
-    };
+    });
   }
 
   fromScreenPoint(point: Point2D): Point2D {
+    requireRecord("point", point);
     assertFinite("x", point.x);
     assertFinite("y", point.y);
     this.requireScreenMapping();
@@ -159,10 +186,11 @@ export class CoordinateFrame {
     if (this.yAxis === AxisDirection.POSITIVE_UP) {
       y = -y;
     }
-    return { x, y };
+    return finitePoint({ x, y });
   }
 
   toScreenRect(rect: Rect): Rect {
+    requireRecord("rect", rect);
     assertFinite("rect.x", rect.x);
     assertFinite("rect.y", rect.y);
     assertFinite("rect.width", rect.width);
@@ -179,7 +207,10 @@ export class CoordinateFrame {
     const right = Math.max(first.x, second.x);
     const top = Math.min(first.y, second.y);
     const bottom = Math.max(first.y, second.y);
-    return { x: left, y: top, width: right - left, height: bottom - top };
+    const width = right - left, height = bottom - top;
+    assertFinite("converted width", width);
+    assertFinite("converted height", height);
+    return { x: left, y: top, width, height };
   }
 
   private requireScreenMapping(): void {

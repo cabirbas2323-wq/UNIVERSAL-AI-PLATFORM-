@@ -1,0 +1,88 @@
+# Yerel, manuel yapısal bağlam HTTP arayüzü
+
+Bu modül `src/environment/context-api.ts` altında Express route kayıt fonksiyonudur; `src/server.ts` içine owner yetkisi, açık Chromium/Touchpoint allowlist ve kapanış temizliği ile entegre edilmiştir. Kendi kendine gözlem yapmaz, ekran görüntüsü veya AI hesabı kullanmaz, cihazı kontrol etmez. Yalnızca açık istemle, mevcut ve yetkilendirilmiş yapısal adaptörden bir gözlem alıp `STRUCTURAL_CONTEXT_TR.md` belgesindeki SDK ile karşılaştırır ve seçili elemanları teşhis eder.
+
+## Kayıt / entegrasyon
+
+`src/server.ts` içinde mevcut yerel Host/Origin, dev-auth ve JSON body sınırları **korunmalıdır**. Import ekleyip mevcut hata işleyicisinden önce kayıt yapın. Adaptörleri genel eklenti keşfinden otomatik açmayın: yerel, explicit allowlist kullanın.
+
+```ts
+import { registerStructuralContextRoutes } from "./environment/context-api.js";
+
+// Mevcut platformOwnerFrom() ve requireTouchpointDesktop() fonksiyonları.
+// Express JSON/Host/Origin middleware'den SONRA ve error handler'dan ÖNCE:
+const structuralContextApi = registerStructuralContextRoutes(app, {
+  authorizeOwner: platformOwnerFrom,
+  resolveAdapter(adapterId, actor) {
+    // actor zaten platformOwnerFrom ile doğrulanır; ek yetki gerekiyorsa
+    // burada adapter + actor özelinde kontrol edin.
+    if (adapterId === chromiumBrowserAdapter.descriptor.adapterId) {
+      return chromiumBrowserAdapter;
+    }
+    if (adapterId === touchpointDesktopAdapter.descriptor.adapterId) {
+      requireTouchpointDesktop();
+      return touchpointDesktopAdapter;
+    }
+    throw new NotFoundError("Unsupported structural adapter");
+  },
+});
+// startServer() içindeki beginDrain() aşamasında:
+// structuralContextApi.close();
+```
+
+Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sağlanır; bunlar gerçek üretim hesap kimliği değildir. Aktör, mevcut platform-owner kontrolü ile doğrulanır. Üretim sunucusu veya LAN üzerinde açmayın. Modülün kendisi mahalle/ağ, kimlik sağlayıcısı veya OS sandbox kontrolü uygulamaz; bunlar mevcut app altyapısının sorumluluğudur.
+
+## İstekler
+
+`POST /api/environment/context/observe`
+
+```json
+{
+  "adapterId": "chromium-cdp-browser",
+  "environmentId": "tab-id-from-local-target-list",
+  "diagnoseElementIds": ["cdp:opaque-element-id-from-observation"]
+}
+```
+
+`diagnoseElementIds` isteğe bağlıdır; en çok 64 benzersiz, boş olmayan kimlik. `environmentId` ve `adapterId` açık, en fazla 512 karakter ve kontrol karakteri içermeyen değerlerdir. `includeLabels`, `includePageTitle`, `includeVisualEvidence`, başka actor, keyfi metadata veya başka alan kabul edilmez. Adaptör her zaman false bayraklarla çağrılır. Kullanıcının yetkili hedef seçmesi gerekir.
+
+Örnek cevap (ilk çağrı):
+
+```json
+{
+  "context": {
+    "schemaVersion": 1,
+    "observation": {"observationId": "sample-1", "capturedAt": "2026-01-01T00:00:00Z"},
+    "delta": null,
+    "diagnoses": [],
+    "sampleSequence": 1,
+    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false}
+  }
+}
+```
+
+İkinci başarılı çağrıda (aynı actor, adapter, environment ve TTL içinde), `delta` yapısal değişim ve önceki/yeni gözlem referanslarını içerir. Teşhisler eleman kimliği ve ayrı kanıt temelli bulgular ile döner. Ham gözlem, etiket, başlık, özellik değerleri, screenshot, orijinal evidence veya event payload'ları dışarı verilmez. Kimlik ve zaman bilgileri de yerel bağlamdır; ortak oda ile otomatik paylaşılmaz. `Cache-Control: no-store` eklenir.
+
+`POST /api/environment/context/reset`
+
+```json
+{"adapterId":"chromium-cdp-browser","environmentId":"tab-id-from-local-target-list"}
+```
+
+`{"reset":true,"pendingObservation":false}` cevabı döner. Reset adaptörü çağırmaz. Aynı scope içinde gözlem çalışıyorsa `pendingObservation:true`; o gözlemin sonucu iptal edilir ve tamamlanana kadar aynı scope'a yeni istem kabul edilmez. Önceki örnek silinir.
+
+## Sınırlar ve hata davranışı
+
+- Varsayılan 120 saniye boşta kalma TTL (en fazla 300 saniye), 24 toplam oturum, actor başına 8 oturum ve aynı anda 4 gözlem; toplam ve eşzamanlı sınırlar yapılandırılabilir, 64'ü aşmaz. Süresi dolan boş örnekler zamanlayıcıyla silinir. Kalıcı disk verisi veya sunucu tarafında içerik arşivi oluşturulmaz.
+- Her scope için aynı anda bir gözlem. Eşzamanlı ikinci çağrı 409; kapasite dolması 429. Kullanıcılar/ortamlar arasında örnek taşınmaz. Yetki ve adaptör kullanılabilirliği gözlem sonrası tekrar doğrulanır. Yetki reddi veya başarısız örnek, önceki scope önbelleğini geçersiz kılar.
+- 30 saniye HTTP gözlem zaman aşımı (maksimum 60 saniye), 504 döner. Bugünkü adaptör arayüzü iptal sinyali desteklemediği için reset veya timeout sonrasında arka plandaki çağrı tamamlanana kadar kapasite slotu rezerve kalır. Böylece hiçbir zaman kontrolsüz şekilde yeni çağrı başlatılmaz veya zaman aşımından sonra eski gözlem yazılmaz. Adaptör sonsuza kadar takılırsa yeni istekler engellenebilir; gerçek adaptörlerin kendi timeout'ları ve ileride abort-sinyali gerekir.
+- Ham adaptör hataları kullanıcıya dökülmez; uyumsuz gözlem veya driver hatası genel 502. Kimlik/rol, izin verilen adaptör ve malformed request hataları ayrı 401/403/404/400.
+- Son kullanıcı rolü iptal edilirse mevcut istek gözlem sonrası reddedilir; idle cache en fazla TTL boyunca kalabilir, fakat her çağrıda yetkilendirme yeniden yapılır. Kapatma, reset veya süre dolunca örnek bırakılır.
+- Bu HTTP modülü için sahte adaptör ve gerçek loopback Express HTTP istemcisi ile test yapılmıştır. Üretim auth, canlı Chrome/Windows/oyun gözlemi, action doğrulaması ya da otomatik polling kapsamda değildir. Mevcut ham browser/desktop observe API'leri değiştirilmemiştir.
+
+Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
+
+### Olay özeti (gece turu 2)
+Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını, `sample_only` veya `unknown` kapsamını ve kesilme bayrağını içerir. Ham bildirim parametreleri, event ID, sayfa adresi ve adaptörün kendi sequence değeri cevapta yoktur. En çok 256 giriş incelenir; 1024 yakın event ID digest'i oturuma özgü tutulur. Önceki örnek zamanından eski/eşit, gelecekteki, geçersiz ve tekrar ID'li olaylar sayılmaz; ilk örnekte 120 saniyelik üst sınır vardır. Aynı observation ID ile tekrar örnek kabul edilmez. Belge sınırında event dedup kapsamı resetlenir.
+
+Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, Page.loadEventFired, DOM.documentUpdated ve Accessibility.nodesUpdated bildirimlerini toplar; payload tutulmaz. Erişim kapalıyken veya örnekler arasında sürekli takip yok. Diğer adaptörler event desteği bildirmediğinde kapsam `unknown` kalır. Sıfır olay değişiklik olmadığı anlamına gelmez, bir olay da beklenen kullanıcı eyleminin başarı kanıtı değildir. Olaylar ve sayaçlar otomatik P2P/oda paylaşımına gönderilmez.

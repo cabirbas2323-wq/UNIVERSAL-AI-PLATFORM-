@@ -1,0 +1,234 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import express, { type Request, type Response, type NextFunction } from "express";
+import { registerStructuralContextRoutes, type StructuralContextApiOptions } from "../environment/context-api.js";
+import { CoordinateFrame, CoordinateSpace } from "../environment/coordinates.js";
+import type { EnvironmentObservation, ObservationRequest, ReadOnlyEnvironmentAdapter } from "../environment/models.js";
+import { AccessDeniedError, NotFoundError, PlatformError } from "../platform/models.js";
+
+function delay(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+function sample(request: ObservationRequest, serial: number): EnvironmentObservation {
+  return {
+    observationId: "o-" + serial, environmentId: request.environmentId,
+    adapterId: "fake-structural", capturedAt: new Date(1_700_000_000_000 + serial).toISOString(),
+    frames: [new CoordinateFrame({ frameId: "viewport", space: CoordinateSpace.VIEWPORT, width: 800, height: 600 })],
+    elements: [{
+      elementId: "node", role: "button", frameId: "viewport", visible: true,
+      label: "Private test title", attributes: { secret: "raw attributes" },
+      bounds: { x: serial * 10, y: 0, width: 25, height: 25 },
+    }],
+    events: [{ eventId: "e", eventType: "private event", occurredAt: new Date().toISOString(), schemaVersion: 1,
+      payload: { secret: "raw event" } }],
+    evidence: [],
+    metadata: { elementsTruncated: false, pageTitle: "Private page title", pageOrigin: "https://internal.test",
+      arbitrary: "raw metadata" },
+  };
+}
+async function fixture(options: Partial<StructuralContextApiOptions> = {}) {
+  const app = express();
+  app.use(express.json({ limit: "256kb" }));
+  const owners = new Set(["owner", "owner2"]);
+  const calls: ObservationRequest[] = [];
+  let observe = async (req: ObservationRequest, serial: number) => sample(req, serial);
+  const adapter: ReadOnlyEnvironmentAdapter = {
+    descriptor: { adapterId: "fake-structural", displayName: "Fake structure", version: "1", supportedSpaces: [CoordinateSpace.VIEWPORT],
+      capabilities: ["observe.structural"], metadata: {} },
+    async observe(req) { calls.push(req); return observe(req, calls.length); },
+  };
+  let available = true;
+  const control = registerStructuralContextRoutes(app, {
+    authorizeOwner(req) {
+      const actor = req.header("x-actor-user-id");
+      if (!actor) throw new PlatformError("Explicit actor required", 401);
+      if (!owners.has(actor)) throw new AccessDeniedError("Workspace owner required");
+      return actor;
+    },
+    resolveAdapter(adapterId) {
+      if (!available || adapterId !== adapter.descriptor.adapterId) throw new NotFoundError("Unknown structural adapter");
+      return adapter;
+    },
+    ...options,
+  });
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    res.status(err instanceof PlatformError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : "error" });
+  });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
+  const addr = server.address();
+  if (!addr || typeof addr === "string") throw new Error("Unexpected test listener address");
+  const base = "http://127.0.0.1:" + addr.port;
+  function send(route: "observe" | "reset", body: unknown, actor?: string) {
+    return fetch(base + "/api/environment/context/" + route, {
+      method: "POST", body: JSON.stringify(body),
+      headers: { "content-type": "application/json", ...(actor ? { "x-actor-user-id": actor } : {}) },
+    });
+  }
+  async function close() {
+    control.close();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+  return { send, close, owners, calls, control, setObserve(fn: typeof observe) { observe = fn; }, disable() { available = false; } };
+}
+const scope = { adapterId: "fake-structural", environmentId: "tab" };
+const requestBody = { ...scope, diagnoseElementIds: ["node"] };
+
+test("owner-only structural context HTTP endpoints deny anonymous and outsider requests without adapter calls", async () => {
+  const f = await fixture();
+  try {
+    for (const route of ["observe", "reset"] as const) {
+      const body = route === "observe" ? requestBody : scope;
+      assert.equal((await f.send(route, body)).status, 401);
+      assert.equal((await f.send(route, body, "guest")).status, 403);
+    }
+    assert.deepEqual(f.calls, []);
+  } finally { await f.close(); }
+});
+test("HTTP observation passes only structural flags and returns delta and diagnosis with no raw data", async () => {
+  const f = await fixture();
+  try {
+    const first = await f.send("observe", requestBody, "owner");
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get("cache-control"), "no-store");
+    const initial = await first.json();
+    assert.equal(initial.context.delta, null);
+    assert.equal(initial.context.diagnoses[0].findings[0].code, "inside_frame");
+    const second = await f.send("observe", requestBody, "owner");
+    const body = await second.json();
+    assert.equal(body.context.delta.previous.observationId, "o-1");
+    assert.deepEqual(body.context.delta.changes, [{ subject: "element", id: "node", kind: "changed", fields: ["bounds"] }]);
+    assert.doesNotMatch(JSON.stringify([initial, body]), /private|raw|secret|internal.test/i);
+    assert.deepEqual(f.calls, Array.from({ length: 2 }, () => ({
+      environmentId: "tab", requestedBy: "owner", includeVisualEvidence: false,
+      includeLabels: false, includePageTitle: false,
+    })));
+  } finally { await f.close(); }
+});
+test("HTTP validation rejects extra flags, missing scope, malformed IDs, excessive/duplicate diagnosis targets before observing", async () => {
+  const f = await fixture();
+  try {
+    for (const body of [null, [], {}, { ...scope, environmentId: "" }, { ...scope, adapterId: "x".repeat(513) },
+      { ...scope, environmentId: "tab\nother" }, { ...scope, includeLabels: false }, { ...scope, includeVisualEvidence: true },
+      { ...scope, requestedBy: "owner2" }, { ...scope, diagnoseElementIds: ["node", "node"] },
+      { ...scope, diagnoseElementIds: Array.from({ length: 65 }, (_, i) => String(i)) },
+      { ...scope, diagnoseElementIds: [42] }, { ...scope, diagnoseElementIds: "node" }]) {
+      assert.equal((await f.send("observe", body, "owner")).status, 400);
+    }
+    assert.equal((await f.send("reset", requestBody, "owner")).status, 400);
+    assert.equal((await f.send("observe", { ...scope, adapterId: "missing" }, "owner")).status, 404);
+    assert.equal(f.calls.length, 0);
+  } finally { await f.close(); }
+});
+test("contexts are isolated by actor and target, and reset affects only the exact scope", async () => {
+  const f = await fixture();
+  try {
+    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
+    assert.equal((await (await f.send("observe", scope, "owner2")).json()).context.delta, null);
+    assert.equal((await (await f.send("observe", { ...scope, environmentId: "tab2" }, "owner")).json()).context.delta, null);
+    assert.equal((await (await f.send("reset", scope, "owner2")).json()).reset, true);
+    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta.previous.observationId, "o-1");
+    assert.equal((await (await f.send("observe", scope, "owner2")).json()).context.delta, null);
+    assert.equal((await (await f.send("observe", { ...scope, environmentId: "tab2" }, "owner")).json()).context.delta.previous.observationId, "o-3");
+  } finally { await f.close(); }
+});
+test("in-flight overlap returns conflict; reset invalidates stale async result and reserves slot until settlement", async () => {
+  const f = await fixture({ maxInFlight: 1 });
+  const entered = deferred<{ req: ObservationRequest; serial: number }>();
+  const pending = deferred<EnvironmentObservation>();
+  f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
+  try {
+    const first = f.send("observe", scope, "owner");
+    const work = await entered.promise;
+    assert.equal((await f.send("observe", scope, "owner")).status, 409);
+    assert.equal((await f.send("observe", scope, "owner2")).status, 429);
+    assert.deepEqual(await (await f.send("reset", scope, "owner")).json(), { reset: true, pendingObservation: true });
+    assert.equal((await f.send("observe", scope, "owner")).status, 409);
+    pending.resolve(sample(work.req, work.serial));
+    assert.equal((await first).status, 409);
+    f.setObserve(async (req, serial) => sample(req, serial));
+    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
+  } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
+});
+test("revocation during observation prevents response and discards cached baseline", async () => {
+  const f = await fixture();
+  const pending = deferred<EnvironmentObservation>(), entered = deferred<{ req: ObservationRequest; serial: number }>();
+  try {
+    assert.equal((await f.send("observe", scope, "owner")).status, 200);
+    f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
+    const response = f.send("observe", scope, "owner");
+    const work = await entered.promise;
+    f.owners.delete("owner");
+    pending.resolve(sample(work.req, work.serial));
+    assert.equal((await response).status, 403);
+    f.owners.add("owner");
+    f.setObserve(async (req, serial) => sample(req, serial));
+    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
+  } finally { await f.close(); }
+});
+test("idle retention is time-bounded and actor/total capacity fails closed", async () => {
+  const f = await fixture({ ttlMs: 150, maxSessions: 2, maxSessionsPerActor: 1 });
+  try {
+    assert.equal((await f.send("observe", scope, "owner")).status, 200);
+    assert.equal((await f.send("observe", { ...scope, environmentId: "other" }, "owner")).status, 429);
+    assert.equal((await f.send("observe", scope, "owner2")).status, 200);
+    await delay(250);
+    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
+    assert.equal((await (await f.send("observe", scope, "owner2")).json()).context.delta, null);
+  } finally { await f.close(); }
+});
+test("timeout retains bounded work slot until actual settlement and never commits late results", async () => {
+  const f = await fixture({ observeTimeoutMs: 30, maxInFlight: 1 });
+  const pending = deferred<EnvironmentObservation>(), entered = deferred<{ req: ObservationRequest; serial: number }>();
+  f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
+  try {
+    const first = f.send("observe", scope, "owner");
+    const work = await entered.promise;
+    assert.equal((await first).status, 504);
+    assert.equal((await f.send("observe", scope, "owner")).status, 409);
+    assert.equal((await f.send("observe", scope, "owner2")).status, 429);
+    pending.resolve(sample(work.req, work.serial));
+    await delay(20);
+    f.setObserve(async (req, serial) => sample(req, serial));
+    const afterTimeout = await f.send("observe", scope, "owner");
+    assert.equal(afterTimeout.status, 200);
+    assert.equal((await afterTimeout.json()).context.delta, null);
+  } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
+});
+test("adapter failures are sanitized, incompatible observations rejected, and disabled adapter baselines can be reset", async () => {
+  const f = await fixture();
+  try {
+    assert.equal((await f.send("observe", scope, "owner")).status, 200);
+    f.setObserve(async () => { throw new Error("Private token from driver"); });
+    const failed = await f.send("observe", scope, "owner");
+    assert.equal(failed.status, 502);
+    assert.doesNotMatch(JSON.stringify(await failed.json()), /private|token/i);
+    f.setObserve(async (req, serial) => ({ ...sample(req, serial), environmentId: "wrong-target" }));
+    assert.equal((await f.send("observe", scope, "owner")).status, 502);
+    f.setObserve(async (req, serial) => sample(req, serial));
+    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
+    f.disable();
+    assert.equal((await f.send("reset", scope, "owner")).status, 200);
+    assert.equal((await f.send("observe", scope, "owner")).status, 404);
+  } finally { await f.close(); }
+});
+
+test("event summaries use the existing owner-only scope and never expose event payloads",async()=>{
+ const f=await fixture();
+ try {
+  f.setObserve(async(req,serial)=>{const o=sample(req,serial);return {...o,metadata:{...o.metadata,eventCoverage:"sample_only"},events:[{eventId:"private-id",eventType:"page_loaded",occurredAt:o.capturedAt,schemaVersion:1,payload:{secret:"private content"}}]};});
+  const first=await(await f.send("observe",scope,"owner")).json();
+  assert.deepEqual(first.context.eventSummary.counts,[{kind:"page_loaded",count:1}]);
+  const next=await(await f.send("observe",scope,"owner")).json();
+  assert.equal(next.context.sampleSequence,2);assert.deepEqual(next.context.eventSummary.counts,[]);
+  const other=await(await f.send("observe",scope,"owner2")).json();
+  assert.equal(other.context.sampleSequence,1);assert.deepEqual(other.context.eventSummary.counts,[{kind:"page_loaded",count:1}]);
+  assert.equal((await f.send("observe",scope,"guest")).status,403);
+  assert.doesNotMatch(JSON.stringify([first,next,other]),/private-id|private content/);
+ }finally{await f.close();}
+});

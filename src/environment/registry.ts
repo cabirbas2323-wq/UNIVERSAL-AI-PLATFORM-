@@ -105,15 +105,28 @@ export class AdapterRegistry {
     if (!Object.values(AdapterHealth).includes(status)) {
       throw new ValidationError("status must be an AdapterHealth value");
     }
-    const timestamp = options?.checkedAt
-      ? new Date(options.checkedAt).toISOString()
-      : new Date().toISOString();
+    let timestamp: string;
+    if (options?.checkedAt !== undefined) {
+      if (typeof options.checkedAt !== "string") {
+        throw new ValidationError("checked_at must be a valid date string");
+      }
+      const parsed = new Date(options.checkedAt);
+      if (!Number.isFinite(parsed.getTime())) {
+        throw new ValidationError("checked_at must be a valid date string");
+      }
+      timestamp = parsed.toISOString();
+    } else {
+      timestamp = new Date().toISOString();
+    }
     const prev = entry.registration.lastHealthCheckAt;
     if (prev !== null && timestamp < prev) {
       throw new ValidationError("health check timestamp cannot move backwards");
     }
     let message: string | null = null;
     if (options?.message !== undefined && options?.message !== null) {
+      if (typeof options.message !== "string") {
+        throw new ValidationError("message must be a string");
+      }
       const trimmed = options.message.trim();
       if (trimmed.length > 256) {
         throw new ValidationError("message must be at most 256 characters");
