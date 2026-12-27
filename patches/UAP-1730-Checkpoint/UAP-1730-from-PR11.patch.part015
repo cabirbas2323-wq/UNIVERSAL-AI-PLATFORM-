@@ -1,0 +1,993 @@
++      assert.equal(recovered.listActionPermissionGrants(room.roomId, "alice")[0]?.grantId, grant.grantId);
++      const replay = recovered.beginActionOnce(request);
++      assert.equal(replay.created, false);
++      assert.equal(replay.action.actionId, action.actionId);
++      assert.equal(replay.action.status, ActionStatus.UNVERIFIED);
++      const events = recovered.listAuditEvents(room.roomId, "alice");
++      assert.ok(events.some(e => e.eventType === "action.started"));
++      assert.ok(events.some(e => e.eventType === "action.unverified"));
++    } finally { reopened.close(); }
++    assert.equal(digest(backup), backupHash, "restored DB runtime mutated backup");
++    assert.equal(store.listRooms(ws.workspaceId, "alice").length, 2, "live source independent");
++    assert.equal(readdirSync(directory).some(name => name.startsWith(".uap-snapshot-")), false);
++  } finally {
++    store.close();
++    rmSync(directory, { recursive: true, force: true });
++  }
++});
++
++test("backup and restore refuse overwrite, source alias, dangling symlinks and stale SQLite sidecars", () => {
++  const dir = mkdtempSync(join(tmpdir(), "uap-snapshot-reject-"));
++  const source = join(dir, "source.sqlite"), existing = join(dir, "existing.sqlite");
++  const store = new SQLitePlatformStore(source);
++  try {
++    writeFileSync(existing, "preserve me");
++    errorCode(() => createLocalSQLiteSnapshot(source, existing), "destination");
++    errorCode(() => restoreLocalSQLiteSnapshot(source, existing), "destination");
++    errorCode(() => createLocalSQLiteSnapshot(source, source), "destination");
++    assert.equal(readFileSync(existing, "utf8"), "preserve me");
++    const target = join(dir, "stale.sqlite");
++    writeFileSync(target + "-wal", "must not touch");
++    errorCode(() => createLocalSQLiteSnapshot(source, target), "destination");
++    assert.equal(readFileSync(target + "-wal", "utf8"), "must not touch");
++    assert.equal(existsSync(target), false);
++    if (process.platform !== "win32") {
++      const alias = join(dir, "alias.sqlite");
++      symlinkSync(source, alias);
++      errorCode(() => validateLocalSQLiteSnapshot(alias), "source");
++      const dangling = join(dir, "dangling.sqlite");
++      symlinkSync(join(dir, "missing.sqlite"), dangling);
++      errorCode(() => createLocalSQLiteSnapshot(source, dangling), "destination");
++    }
++    errorCode(() => createLocalSQLiteSnapshot(source, join(dir, "missing-dir", "out.sqlite")), "destination");
++    errorCode(() => validateLocalSQLiteSnapshot(join(dir, "absent.sqlite")), "source");
++    assert.equal(existsSync(join(dir, "absent.sqlite")), false);
++  } finally {
++    store.close(); rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("reject corrupt, unsupported-version, incomplete and unknown-schema databases without publishing", () => {
++  const dir = mkdtempSync(join(tmpdir(), "uap-snapshot-invalid-"));
++  try {
++    const out = join(dir, "out.sqlite");
++    const corrupt = join(dir, "corrupt.sqlite");
++    writeFileSync(corrupt, "not a database: synthetic secret fixture");
++    const oldHash = digest(corrupt);
++    errorCode(() => createLocalSQLiteSnapshot(corrupt, out), "integrity");
++    assert.equal(digest(corrupt), oldHash);
++    assert.equal(existsSync(out), false);
++    assert.throws(() => validateLocalSQLiteSnapshot(corrupt), e =>
++      e instanceof SQLiteSnapshotError && !e.message.includes("secret fixture"));
++    for (const [name, mutation] of [
++      ["version", "UPDATE schema_migrations SET version=2"],
++      ["missing", "DROP TABLE audit_events"],
++      ["unknown", "CREATE TABLE unrelated_private_table(content TEXT)"],
++    ]) {
++      const path = join(dir, name + ".sqlite");
++      const store = new SQLitePlatformStore(path);
++      store.database.exec(mutation);
++      store.close();
++      const before = digest(path);
++      errorCode(() => createLocalSQLiteSnapshot(path, out), "schema");
++      assert.equal(existsSync(out), false);
++      assert.equal(digest(path), before);
++    }
++    const incomplete = join(dir, "stamp-only.sqlite");
++    const db = new DatabaseSync(incomplete);
++    db.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES (1);");
++    db.close();
++    errorCode(() => validateLocalSQLiteSnapshot(incomplete), "schema");
++    assert.equal(readdirSync(dir).some(name => name.startsWith(".uap-snapshot-")), false);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("foreign-key violations fail snapshot validation even when SQLite integrity passes", () => {
++  const dir = mkdtempSync(join(tmpdir(), "uap-snapshot-integrity-"));
++  try {
++    const path = join(dir, "invalid.sqlite");
++    const store = new SQLitePlatformStore(path);
++    store.database.exec("PRAGMA foreign_keys=OFF; INSERT INTO workspace_members VALUES ('missing', 'synthetic', 'owner');");
++    store.close();
++    const out = join(dir, "out.sqlite");
++    errorCode(() => createLocalSQLiteSnapshot(path, out), "integrity");
++    assert.equal(existsSync(out), false);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
+diff --git a/src/tests/sqlite.test.ts b/src/tests/sqlite.test.ts
+index 66f2923..fc53be7 100644
+--- a/src/tests/sqlite.test.ts
++++ b/src/tests/sqlite.test.ts
+@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
++import { DatabaseSync } from "node:sqlite";
+ import { RoomRole, SessionStatus, WorkspaceRole } from "../platform/models.js";
+ import { SQLiteActionPolicy, SQLitePlatformStore } from "../platform/sqlite.js";
+ import {
+@@ -96,7 +97,7 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
+     });
+     assert.equal(grant.effect, PermissionEffect.ALLOW);
+ 
+-    const action = firstPolicy.beginAction({
++    const beginInput = {
+       roomId: room.roomId,
+       actorUserId: "alice",
+       principalType: PrincipalType.USER,
+@@ -105,7 +106,10 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
+       resourceId: "project-repo",
+       operation: "read",
+       idempotencyKey: "read-project-repo-once",
+-    });
++    };
++    const { action, created } = firstPolicy.beginActionOnce(beginInput);
++    assert.equal(created, true);
++    assert.deepEqual(firstPolicy.beginActionOnce(beginInput), { action, created: false });
+     assert.equal(action.status, ActionStatus.RUNNING);
+     firstPolicy.finishAction({
+       actionId: action.actionId,
+@@ -143,11 +147,16 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
+       reopenedPolicy.listActionPermissionGrants(room.roomId, "alice")[0]?.grantId,
+       grant.grantId
+     );
++    const replay = reopenedPolicy.beginActionOnce(beginInput);
++    assert.equal(replay.created, false);
++    assert.equal(replay.action.actionId, action.actionId);
++    assert.equal(replay.action.status, ActionStatus.SUCCEEDED);
++
+     const auditTypes = reopenedPolicy
+       .listAuditEvents(room.roomId, "alice")
+       .map((event) => event.eventType);
+     assert.ok(auditTypes.includes("permission.granted"));
+-    assert.ok(auditTypes.includes("action.started"));
++    assert.equal(auditTypes.filter(type => type === "action.started").length, 1);
+     assert.ok(auditTypes.includes("action.succeeded"));
+ 
+     reopenedStore.close();
+@@ -155,3 +164,119 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
+     rmSync(directory, { recursive: true, force: true });
+   }
+ });
++
++test("interrupted actions become unverified once, retaining idempotency across restarts", () => {
++  const directory = mkdtempSync(join(tmpdir(), "uap-recover-"));
++  const db = join(directory, "platform.sqlite");
++  let store = new SQLitePlatformStore(db);
++  try {
++    let policy = new SQLiteActionPolicy(store, store.database);
++    const workspace = store.createWorkspace("Project", "alice");
++    const room = store.createRoom(workspace.workspaceId, "alice", "Build");
++    const request = {
++      roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER,
++      principalId: "alice", resourceType: "repository", resourceId: "test",
++      operation: "read", idempotencyKey: "once",
++    };
++    policy.grantActionPermission({ ...request, effect: PermissionEffect.ALLOW });
++    const { action } = policy.beginActionOnce(request);
++    assert.equal(action.status, ActionStatus.RUNNING);
++    store.close();
++    for (let iteration = 0; iteration < 2; iteration++) {
++      store = new SQLitePlatformStore(db);
++      policy = new SQLiteActionPolicy(store, store.database);
++      const replay = policy.beginActionOnce(request);
++      assert.equal(replay.created, false);
++      assert.equal(replay.action.actionId, action.actionId);
++      assert.equal(replay.action.status, ActionStatus.UNVERIFIED);
++      assert.equal(replay.action.evidenceRef, null);
++      assert.equal(replay.action.errorCode, "runtime_restart_outcome_unknown");
++      const audits = policy.listAuditEvents(room.roomId, "alice");
++      const recovery = audits.filter(event => event.details.reason === "runtime_restart");
++      assert.equal(recovery.length, 1);
++      assert.equal(recovery[0]?.actorUserId, "system:runtime-recovery");
++      assert.equal(recovery[0]?.details.action_id, action.actionId);
++      assert.equal(audits.filter(event => event.eventType === "action.started").length, 1);
++      store.close();
++    }
++  } finally {
++    store.close();
++    rmSync(directory, { recursive: true, force: true });
++  }
++});
++
++test("failed persistence rolls back the action reservation and audit, allowing a safe retry", () => {
++  const store = new SQLitePlatformStore(":memory:");
++  try {
++    const policy = new SQLiteActionPolicy(store, store.database);
++    const workspace = store.createWorkspace("Project", "alice");
++    const room = store.createRoom(workspace.workspaceId, "alice", "Build");
++    const request = {
++      roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER,
++      principalId: "alice", resourceType: "repository", resourceId: "test",
++      operation: "read", idempotencyKey: "retry-after-abort",
++    };
++    policy.grantActionPermission({ ...request, effect: PermissionEffect.ALLOW });
++    store.database.exec(`CREATE TRIGGER reject_started_audit BEFORE INSERT ON audit_events
++      WHEN NEW.event_type = 'action.started' BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;`);
++    assert.throws(() => policy.beginActionOnce(request), /simulated failure/);
++    assert.equal(policy.exportSnapshot().actions.length, 0);
++    assert.equal(policy.listAuditEvents(room.roomId, "alice").length, 1);
++    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM action_records").get()?.count, 0);
++    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM audit_events").get()?.count, 1);
++    store.database.exec("DROP TRIGGER reject_started_audit");
++    assert.equal(policy.beginActionOnce(request).created, true);
++    assert.equal(policy.beginActionOnce(request).created, false);
++  } finally {
++    store.close();
++  }
++});
++
++test("SQLite rejects unknown or unversioned schemas without stamping or rebuilding them", () => {
++  const directory = mkdtempSync(join(tmpdir(), "uap-schema-"));
++  try {
++    const cases = [
++      { name: "unversioned", setup: "CREATE TABLE legacy (value TEXT); INSERT INTO legacy VALUES ('keep');", error: /unversioned/ },
++      { name: "future", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (2, 'future');", error: /schema version/ },
++      { name: "incomplete", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (1, 'old');", error: /Incomplete/ },
++    ];
++    for (const item of cases) {
++      const path = join(directory, item.name + ".sqlite");
++      const first = new DatabaseSync(path);
++      first.exec(item.setup);
++      const before = first.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
++      first.close();
++      assert.throws(() => new SQLitePlatformStore(path), item.error);
++      const verify = new DatabaseSync(path, { readOnly: true });
++      try {
++        assert.deepEqual(verify.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all(), before);
++        if (item.name === "unversioned") {
++          assert.equal(verify.prepare("SELECT value FROM legacy").get()?.value, "keep");
++        } else {
++          assert.equal(verify.prepare("SELECT version FROM schema_migrations").get()?.version,
++            item.name === "future" ? 2 : 1);
++        }
++      } finally {
++        verify.close();
++      }
++    }
++  } finally {
++    rmSync(directory, { recursive: true, force: true });
++  }
++});
++
++test("SQLite store close truly closes the minimum-runtime handle and is idempotent", () => {
++  const store = new SQLitePlatformStore(":memory:");
++  assert.equal(store.database.prepare("SELECT 1 AS n").get()?.n, 1);
++  store.close();
++  assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
++  assert.doesNotThrow(() => store.close());
++});
++
++test("SQLite store close tolerates already closed publicly exposed database", () => {
++  const store = new SQLitePlatformStore(":memory:");
++  store.database.close();
++  assert.doesNotThrow(() => store.close());
++  assert.doesNotThrow(() => store.close());
++  assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
++});
+diff --git a/src/tests/structural-context-api.test.ts b/src/tests/structural-context-api.test.ts
+new file mode 100644
+index 0000000..c98aebb
+--- /dev/null
++++ b/src/tests/structural-context-api.test.ts
+@@ -0,0 +1,219 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import express, { type Request, type Response, type NextFunction } from "express";
++import { registerStructuralContextRoutes, type StructuralContextApiOptions } from "../environment/context-api.js";
++import { CoordinateFrame, CoordinateSpace } from "../environment/coordinates.js";
++import type { EnvironmentObservation, ObservationRequest, ReadOnlyEnvironmentAdapter } from "../environment/models.js";
++import { AccessDeniedError, NotFoundError, PlatformError } from "../platform/models.js";
++
++function delay(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
++function deferred<T>() {
++  let resolve!: (value: T) => void;
++  let reject!: (error: Error) => void;
++  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
++  return { promise, resolve, reject };
++}
++function sample(request: ObservationRequest, serial: number): EnvironmentObservation {
++  return {
++    observationId: "o-" + serial, environmentId: request.environmentId,
++    adapterId: "fake-structural", capturedAt: new Date(1_700_000_000_000 + serial).toISOString(),
++    frames: [new CoordinateFrame({ frameId: "viewport", space: CoordinateSpace.VIEWPORT, width: 800, height: 600 })],
++    elements: [{
++      elementId: "node", role: "button", frameId: "viewport", visible: true,
++      label: "Private test title", attributes: { secret: "raw attributes" },
++      bounds: { x: serial * 10, y: 0, width: 25, height: 25 },
++    }],
++    events: [{ eventId: "e", eventType: "private event", occurredAt: new Date().toISOString(), schemaVersion: 1,
++      payload: { secret: "raw event" } }],
++    evidence: [],
++    metadata: { elementsTruncated: false, pageTitle: "Private page title", pageOrigin: "https://internal.test",
++      arbitrary: "raw metadata" },
++  };
++}
++async function fixture(options: Partial<StructuralContextApiOptions> = {}) {
++  const app = express();
++  app.use(express.json({ limit: "256kb" }));
++  const owners = new Set(["owner", "owner2"]);
++  const calls: ObservationRequest[] = [];
++  let observe = async (req: ObservationRequest, serial: number) => sample(req, serial);
++  const adapter: ReadOnlyEnvironmentAdapter = {
++    descriptor: { adapterId: "fake-structural", displayName: "Fake structure", version: "1", supportedSpaces: [CoordinateSpace.VIEWPORT],
++      capabilities: ["observe.structural"], metadata: {} },
++    async observe(req) { calls.push(req); return observe(req, calls.length); },
++  };
++  let available = true;
++  const control = registerStructuralContextRoutes(app, {
++    authorizeOwner(req) {
++      const actor = req.header("x-actor-user-id");
++      if (!actor) throw new PlatformError("Explicit actor required", 401);
++      if (!owners.has(actor)) throw new AccessDeniedError("Workspace owner required");
++      return actor;
++    },
++    resolveAdapter(adapterId) {
++      if (!available || adapterId !== adapter.descriptor.adapterId) throw new NotFoundError("Unknown structural adapter");
++      return adapter;
++    },
++    ...options,
++  });
++  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
++    res.status(err instanceof PlatformError ? err.statusCode : 400).json({ error: err instanceof Error ? err.message : "error" });
++  });
++  const server = app.listen(0, "127.0.0.1");
++  await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
++  const addr = server.address();
++  if (!addr || typeof addr === "string") throw new Error("Unexpected test listener address");
++  const base = "http://127.0.0.1:" + addr.port;
++  function send(route: "observe" | "reset", body: unknown, actor?: string) {
++    return fetch(base + "/api/environment/context/" + route, {
++      method: "POST", body: JSON.stringify(body),
++      headers: { "content-type": "application/json", ...(actor ? { "x-actor-user-id": actor } : {}) },
++    });
++  }
++  async function close() {
++    control.close();
++    server.closeAllConnections();
++    await new Promise<void>(resolve => server.close(() => resolve()));
++  }
++  return { send, close, owners, calls, control, setObserve(fn: typeof observe) { observe = fn; }, disable() { available = false; } };
++}
++const scope = { adapterId: "fake-structural", environmentId: "tab" };
++const requestBody = { ...scope, diagnoseElementIds: ["node"] };
++
++test("owner-only structural context HTTP endpoints deny anonymous and outsider requests without adapter calls", async () => {
++  const f = await fixture();
++  try {
++    for (const route of ["observe", "reset"] as const) {
++      const body = route === "observe" ? requestBody : scope;
++      assert.equal((await f.send(route, body)).status, 401);
++      assert.equal((await f.send(route, body, "guest")).status, 403);
++    }
++    assert.deepEqual(f.calls, []);
++  } finally { await f.close(); }
++});
++test("HTTP observation passes only structural flags and returns delta and diagnosis with no raw data", async () => {
++  const f = await fixture();
++  try {
++    const first = await f.send("observe", requestBody, "owner");
++    assert.equal(first.status, 200);
++    assert.equal(first.headers.get("cache-control"), "no-store");
++    const initial = await first.json();
++    assert.equal(initial.context.delta, null);
++    assert.equal(initial.context.diagnoses[0].findings[0].code, "inside_frame");
++    const second = await f.send("observe", requestBody, "owner");
++    const body = await second.json();
++    assert.equal(body.context.delta.previous.observationId, "o-1");
++    assert.deepEqual(body.context.delta.changes, [{ subject: "element", id: "node", kind: "changed", fields: ["bounds"] }]);
++    assert.doesNotMatch(JSON.stringify([initial, body]), /private|raw|secret|internal.test/i);
++    assert.deepEqual(f.calls, Array.from({ length: 2 }, () => ({
++      environmentId: "tab", requestedBy: "owner", includeVisualEvidence: false,
++      includeLabels: false, includePageTitle: false,
++    })));
++  } finally { await f.close(); }
++});
++test("HTTP validation rejects extra flags, missing scope, malformed IDs, excessive/duplicate diagnosis targets before observing", async () => {
++  const f = await fixture();
++  try {
++    for (const body of [null, [], {}, { ...scope, environmentId: "" }, { ...scope, adapterId: "x".repeat(513) },
++      { ...scope, environmentId: "tab\nother" }, { ...scope, includeLabels: false }, { ...scope, includeVisualEvidence: true },
++      { ...scope, requestedBy: "owner2" }, { ...scope, diagnoseElementIds: ["node", "node"] },
++      { ...scope, diagnoseElementIds: Array.from({ length: 65 }, (_, i) => String(i)) },
++      { ...scope, diagnoseElementIds: [42] }, { ...scope, diagnoseElementIds: "node" }]) {
++      assert.equal((await f.send("observe", body, "owner")).status, 400);
++    }
++    assert.equal((await f.send("reset", requestBody, "owner")).status, 400);
++    assert.equal((await f.send("observe", { ...scope, adapterId: "missing" }, "owner")).status, 404);
++    assert.equal(f.calls.length, 0);
++  } finally { await f.close(); }
++});
++test("contexts are isolated by actor and target, and reset affects only the exact scope", async () => {
++  const f = await fixture();
++  try {
++    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
++    assert.equal((await (await f.send("observe", scope, "owner2")).json()).context.delta, null);
++    assert.equal((await (await f.send("observe", { ...scope, environmentId: "tab2" }, "owner")).json()).context.delta, null);
++    assert.equal((await (await f.send("reset", scope, "owner2")).json()).reset, true);
++    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta.previous.observationId, "o-1");
++    assert.equal((await (await f.send("observe", scope, "owner2")).json()).context.delta, null);
++    assert.equal((await (await f.send("observe", { ...scope, environmentId: "tab2" }, "owner")).json()).context.delta.previous.observationId, "o-3");
++  } finally { await f.close(); }
++});
++test("in-flight overlap returns conflict; reset invalidates stale async result and reserves slot until settlement", async () => {
++  const f = await fixture({ maxInFlight: 1 });
++  const entered = deferred<{ req: ObservationRequest; serial: number }>();
++  const pending = deferred<EnvironmentObservation>();
++  f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
++  try {
++    const first = f.send("observe", scope, "owner");
++    const work = await entered.promise;
++    assert.equal((await f.send("observe", scope, "owner")).status, 409);
++    assert.equal((await f.send("observe", scope, "owner2")).status, 429);
++    assert.deepEqual(await (await f.send("reset", scope, "owner")).json(), { reset: true, pendingObservation: true });
++    assert.equal((await f.send("observe", scope, "owner")).status, 409);
++    pending.resolve(sample(work.req, work.serial));
++    assert.equal((await first).status, 409);
++    f.setObserve(async (req, serial) => sample(req, serial));
++    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
++  } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
++});
++test("revocation during observation prevents response and discards cached baseline", async () => {
++  const f = await fixture();
++  const pending = deferred<EnvironmentObservation>(), entered = deferred<{ req: ObservationRequest; serial: number }>();
++  try {
++    assert.equal((await f.send("observe", scope, "owner")).status, 200);
++    f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
++    const response = f.send("observe", scope, "owner");
++    const work = await entered.promise;
++    f.owners.delete("owner");
++    pending.resolve(sample(work.req, work.serial));
++    assert.equal((await response).status, 403);
++    f.owners.add("owner");
++    f.setObserve(async (req, serial) => sample(req, serial));
++    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
++  } finally { await f.close(); }
++});
++test("idle retention is time-bounded and actor/total capacity fails closed", async () => {
++  const f = await fixture({ ttlMs: 150, maxSessions: 2, maxSessionsPerActor: 1 });
++  try {
++    assert.equal((await f.send("observe", scope, "owner")).status, 200);
++    assert.equal((await f.send("observe", { ...scope, environmentId: "other" }, "owner")).status, 429);
++    assert.equal((await f.send("observe", scope, "owner2")).status, 200);
++    await delay(250);
++    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
++    assert.equal((await (await f.send("observe", scope, "owner2")).json()).context.delta, null);
++  } finally { await f.close(); }
++});
++test("timeout retains bounded work slot until actual settlement and never commits late results", async () => {
++  const f = await fixture({ observeTimeoutMs: 30, maxInFlight: 1 });
++  const pending = deferred<EnvironmentObservation>(), entered = deferred<{ req: ObservationRequest; serial: number }>();
++  f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
++  try {
++    const first = f.send("observe", scope, "owner");
++    const work = await entered.promise;
++    assert.equal((await first).status, 504);
++    assert.equal((await f.send("observe", scope, "owner")).status, 409);
++    assert.equal((await f.send("observe", scope, "owner2")).status, 429);
++    pending.resolve(sample(work.req, work.serial));
++    await delay(20);
++    f.setObserve(async (req, serial) => sample(req, serial));
++    const afterTimeout = await f.send("observe", scope, "owner");
++    assert.equal(afterTimeout.status, 200);
++    assert.equal((await afterTimeout.json()).context.delta, null);
++  } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
++});
++test("adapter failures are sanitized, incompatible observations rejected, and disabled adapter baselines can be reset", async () => {
++  const f = await fixture();
++  try {
++    assert.equal((await f.send("observe", scope, "owner")).status, 200);
++    f.setObserve(async () => { throw new Error("Private token from driver"); });
++    const failed = await f.send("observe", scope, "owner");
++    assert.equal(failed.status, 502);
++    assert.doesNotMatch(JSON.stringify(await failed.json()), /private|token/i);
++    f.setObserve(async (req, serial) => ({ ...sample(req, serial), environmentId: "wrong-target" }));
++    assert.equal((await f.send("observe", scope, "owner")).status, 502);
++    f.setObserve(async (req, serial) => sample(req, serial));
++    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.delta, null);
++    f.disable();
++    assert.equal((await f.send("reset", scope, "owner")).status, 200);
++    assert.equal((await f.send("observe", scope, "owner")).status, 404);
++  } finally { await f.close(); }
++});
+diff --git a/src/tests/structural-context.test.ts b/src/tests/structural-context.test.ts
+new file mode 100644
+index 0000000..5d5f863
+--- /dev/null
++++ b/src/tests/structural-context.test.ts
+@@ -0,0 +1,213 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { compareStructuralObservations, diagnoseStructuralElement } from "../environment/context.js";
++import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, CoordinateUnit } from "../environment/coordinates.js";
++import type { EnvironmentObservation, ElementSnapshot } from "../environment/models.js";
++import { ValidationError } from "../platform/models.js";
++
++const baseFrame = new CoordinateFrame({ frameId: "v", space: CoordinateSpace.VIEWPORT, width: 800, height: 600,
++  unit: CoordinateUnit.DIP, scaleFactor: 2, screenOffsetX: null, screenOffsetY: null });
++const node = (id: string, overrides: Partial<ElementSnapshot> = {}): ElementSnapshot => ({
++  elementId: id, role: "button", frameId: "v", bounds: { x: 20, y: 30, width: 100, height: 40 },
++  ...overrides,
++});
++function observation(overrides: Partial<EnvironmentObservation> = {}): EnvironmentObservation {
++  return {
++    observationId: "o1", adapterId: "adapter", environmentId: "tab", capturedAt: "2026-01-01T00:00:00.000Z",
++    frames: [baseFrame], elements: [node("button")], evidence: [], events: [], metadata: { elementsTruncated: false },
++    ...overrides,
++  };
++}
++test("structural delta reports changed fields without exporting labels, raw attributes, metadata or event payloads", () => {
++  const previous = observation({
++    elements: [node("a", { label: "privateA", visible: true, attributes: { arbitrary: "secret1" } }), node("gone")],
++    metadata: { elementsTruncated: false, windowVisible: true, password: "privateMetadata" },
++  });
++  const current = observation({
++    observationId: "o2", capturedAt: "2026-01-01T00:00:01.000Z",
++    frames: [new CoordinateFrame({ ...baseFrame, width: 640 })],
++    elements: [node("new"), node("a", { visible: false, bounds: { x: 40, y: 30, width: 100, height: 40 },
++      label: "privateB", attributes: { arbitrary: "secret2" } })],
++    metadata: { elementsTruncated: true, windowVisible: false, secret: "privateMetadata" },
++    events: [{ eventId: "e", eventType: "arbitrary", occurredAt: "2026-01-01T00:00:01Z",
++      schemaVersion: 1, payload: { private: "privateEvent" } }],
++  });
++  const delta = compareStructuralObservations(previous, current);
++  assert.deepEqual(delta.changes, [
++    { subject: "frame", id: "v", kind: "changed", fields: ["width"] },
++    { subject: "element", id: "a", kind: "changed", fields: ["bounds", "visible"] },
++    { subject: "element", id: "gone", kind: "no_longer_observed", fields: [] },
++    { subject: "element", id: "new", kind: "first_observed", fields: [] },
++  ]);
++  assert.deepEqual(delta.windowStateChanged, ["windowVisible"]);
++  assert.equal(delta.coverage, "bounded_or_unknown");
++  assert.equal(delta.outputTruncated, false);
++  assert.doesNotMatch(JSON.stringify(delta), /private|secret|password/i);
++});
++test("known page-origin changes avoid element identity continuity claims", () => {
++  const first = observation({ metadata: { pageOrigin: "https://private-one.test", elementsTruncated: false } });
++  const second = observation({ metadata: { pageOrigin: "https://private-two.test", elementsTruncated: false },
++    elements: [node("changed")] });
++  const delta = compareStructuralObservations(first, second);
++  assert.equal(delta.pageOriginChanged, true);
++  assert.deepEqual(delta.changes, []);
++  assert.doesNotMatch(JSON.stringify(delta), /private-one|private-two/);
++});
++test("label and attribute-only differences do not appear in output", () => {
++  const result = compareStructuralObservations(
++    observation({ elements: [node("a", { label: "secret", attributes: { secret: "secret" } })] }),
++    observation({ elements: [node("a", { label: "new secret", attributes: { secret: "more" } })] }));
++  assert.equal(result.coverage, "adapter_reports_not_truncated");
++  assert.deepEqual(result.changes, []);
++});
++test("rejects mixed scope, stale snapshots and duplicate identities", () => {
++  assert.throws(() => compareStructuralObservations(observation(), observation({ adapterId: "other" })), ValidationError);
++  assert.throws(() => compareStructuralObservations(observation(), observation({ environmentId: "other" })), ValidationError);
++  assert.throws(() => compareStructuralObservations(observation(), observation({ capturedAt: "2025-01-01T00:00:00Z" })), ValidationError);
++  assert.throws(() => compareStructuralObservations(observation(), observation({ frames: [baseFrame, baseFrame] })), ValidationError);
++  assert.throws(() => diagnoseStructuralElement(observation({ elements: [node("a"), node("a")] }), "a"), ValidationError);
++});
++test("bounded delta output explicitly reports truncation", () => {
++  const delta = compareStructuralObservations(observation({ elements: [] }),
++    observation({ elements: Array.from({ length: 1_100 }, (_, i) => node(String(i))) }));
++  assert.equal(delta.changes.length, 1_000);
++  assert.equal(delta.outputTruncated, true);
++  assert.throws(() => compareStructuralObservations(observation(),
++    observation({ elements: Array.from({ length: 5_001 }, (_, i) => node(String(i))) })), ValidationError);
++});
++test("absence means not observed with unknown coverage rather than deleted or hidden", () => {
++  const result = diagnoseStructuralElement(observation({
++    elements: [], metadata: { elementsTruncated: true, windowActive: false },
++  }), "missing");
++  assert.deepEqual(result.findings.map(f => [f.code, f.basis]), [
++    ["window_reported_inactive", "reported"],
++    ["not_observed", "reported"],
++    ["observation_bounded_or_unknown", "unknown"],
++  ]);
++  assert.equal(result.findings[0].observation.observationId, "o1");
++});
++test("local geometry distinguishes inside, outside, partly clipped, and empty rectangles without physical offset", () => {
++  const examples: Array<[number, number, number, number, string]> = [
++    [10, 20, 20, 20, "inside_frame"],
++    [800, 0, 20, 20, "outside_frame"],
++    [790, 590, 20, 20, "partly_outside_frame"],
++    [10, 20, 0, 50, "zero_area"],
++    [-10, -10, 20, 20, "partly_outside_frame"],
++  ];
++  for (const [x, y, width, height, expected] of examples) {
++    const result = diagnoseStructuralElement(observation({
++      elements: [node("button", { bounds: { x, y, width, height } })],
++    }), "button");
++    assert.deepEqual(result.findings.map(f => f.code), ["visibility_unreported", expected]);
++  }
++});
++test("center-origin reversed axes use declared local frame rather than screen pixels", () => {
++  const frame = new CoordinateFrame({ frameId: "v", space: CoordinateSpace.WINDOW, width: 400, height: 200,
++    origin: CoordinateOrigin.CENTER, xAxis: AxisDirection.POSITIVE_LEFT, yAxis: AxisDirection.POSITIVE_UP,
++    scaleFactor: 3, screenOffsetX: 333, screenOffsetY: -42 });
++  const result = diagnoseStructuralElement(observation({
++    frames: [frame], elements: [node("button", { visible: true, bounds: { x: 190, y: 0, width: 20, height: 10 } })],
++  }), "button");
++  assert.deepEqual(result.findings.map(f => f.code), ["partly_outside_frame"]);
++  const reversed = new CoordinateFrame({ ...frame, origin: CoordinateOrigin.TOP_LEFT });
++  assert.equal(diagnoseStructuralElement(observation({
++    frames: [reversed], elements: [node("button", { visible: true, bounds: { x: -50, y: -40, width: 20, height: 10 } })],
++  }), "button").findings[0].code, "inside_frame");
++});
++test("hidden and disabled indications stay distinct from geometry, and unsupported geometry remains unknown", () => {
++  const result = diagnoseStructuralElement(observation({
++    elements: [node("button", { visible: false, enabled: false, label: "secret" })],
++    metadata: { windowVisible: false },
++  }), "button");
++  assert.deepEqual(result.findings.map(f => f.code), [
++    "window_reported_hidden", "visibility_reported_hidden", "enabled_reported_false", "inside_frame",
++  ]);
++  assert.doesNotMatch(JSON.stringify(result), /secret/);
++  const game = new CoordinateFrame({ frameId: "v", space: CoordinateSpace.GAME_WORLD, width: 800, height: 600 });
++  for (const [frames, element] of [
++    [[game], node("button")],
++    [[], node("button")],
++    [[baseFrame], node("button", { bounds: { x: NaN, y: 1, width: 10, height: 10 } })],
++    [[baseFrame], node("button", { bounds: { x: 1, y: 1, width: -1, height: 10 } })],
++  ] as [CoordinateFrame[], ElementSnapshot][]) {
++    assert.equal(diagnoseStructuralElement(observation({ frames, elements: [element] }), "button").findings[1].code, "geometry_unavailable");
++  }
++});
++
++import { StructuralContextSession } from "../environment/context.js";
++import { ChromiumCdpBrowserAdapter } from "../adapters/chromium-cdp.js";
++
++test("context session keeps separate scope and previous sample and commits only successful updates", () => {
++  const session = new StructuralContextSession({ adapterId: "adapter", environmentId: "tab" });
++  const firstBounds = { x: 0, y: 0, width: 20, height: 30 };
++  const first = observation({ elements: [node("button", { bounds: firstBounds, label: "secret" })] });
++  assert.equal(session.accept(first, ["button"]).delta, null);
++  firstBounds.x = 500; // caller mutation must not change the stored sample
++  assert.throws(() => session.accept(observation({ environmentId: "other" })), ValidationError);
++  assert.throws(() => session.accept(observation(), ["", "new"]), ValidationError);
++  assert.throws(() => session.accept(observation(), Array.from({ length: 65 }, (_, i) => String(i))), ValidationError);
++  const result = session.accept(observation({
++    observationId: "o2", capturedAt: "2026-01-01T00:00:01Z",
++    elements: [node("button", { bounds: { x: 500, y: 0, width: 20, height: 30 }, label: "secret2" })],
++  }), ["button", "missing"]);
++  assert.deepEqual(result.delta?.changes, [{ subject: "element", id: "button", kind: "changed", fields: ["bounds"] }]);
++  assert.equal(result.delta?.previous.observationId, "o1");
++  assert.equal(result.diagnoses[1].findings[0].code, "not_observed");
++  assert.doesNotMatch(JSON.stringify(result), /secret/i);
++  session.reset();
++  assert.equal(session.accept(first).delta, null);
++});
++
++class ContextFakeCdpSocket extends EventTarget {
++  readyState = 1;
++  readonly methods: string[] = [];
++  constructor(private readonly width: number, private readonly x: number) { super(); }
++  send(raw: string): void {
++    const { id, method } = JSON.parse(raw);
++    this.methods.push(method);
++    let result: Record<string, unknown> = {};
++    if (method === "Page.getLayoutMetrics") result = {
++      cssVisualViewport: { clientWidth: this.width, clientHeight: 600, pageX: 0, pageY: 0, scale: 2 },
++    };
++    else if (method === "Accessibility.getFullAXTree") result = { nodes: [{
++      nodeId: "button-node", backendDOMNodeId: 7, ignored: false,
++      role: { value: "button" }, name: { value: "Private button label" }, properties: [],
++    }] };
++    else if (method === "DOM.getBoxModel") result = {
++      model: { border: [this.x, 5, this.x + 100, 5, this.x + 100, 40, this.x, 40] },
++    };
++    queueMicrotask(() => {
++      const event = new Event("message");
++      Object.defineProperty(event, "data", { value: JSON.stringify({ id, result }) });
++      this.dispatchEvent(event);
++    });
++  }
++  close(): void { this.readyState = 3; this.dispatchEvent(new Event("close")); }
++}
++test("session consumes actual CDP adapter's read-only observations over fake transport", async () => {
++  const sockets = [new ContextFakeCdpSocket(800, 100), new ContextFakeCdpSocket(400, 500)];
++  let index = 0;
++  const adapter = new ChromiumCdpBrowserAdapter({
++    endpoint: "http://127.0.0.1:9222",
++    fetcher: async () => new Response(JSON.stringify([{
++      id: "tab", type: "page", title: "Private title", url: "https://example.test/?secret=foo",
++      webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/tab",
++    }])),
++    socketFactory: () => sockets[index++],
++  });
++  const session = new StructuralContextSession({ adapterId: adapter.descriptor.adapterId, environmentId: "tab" });
++  const first = await adapter.observe({ environmentId: "tab", requestedBy: "owner" });
++  assert.equal(first.elements.length, 1);
++  const id = first.elements[0].elementId;
++  assert.ok(session.accept(first, [id]).diagnoses[0].findings.some(f => f.code === "inside_frame"));
++  const second = await adapter.observe({ environmentId: "tab", requestedBy: "owner" });
++  const update = session.accept(second, [id]);
++  assert.ok(update.delta?.changes.some(c => c.subject === "frame" && c.fields.includes("width")));
++  assert.ok(update.delta?.changes.some(c => c.id === id && c.fields.includes("bounds")));
++  assert.ok(update.diagnoses[0].findings.some(f => f.code === "outside_frame"));
++  assert.doesNotMatch(JSON.stringify(update), /Private title|Private button label|secret|example.test/);
++  for (const socket of sockets) {
++    assert.ok(socket.methods.includes("Accessibility.getFullAXTree"));
++    assert.ok(socket.methods.every(m => m !== "Runtime.evaluate" && m !== "Page.captureScreenshot"));
++  }
++});
+diff --git a/src/tests/verified-action-runner.test.ts b/src/tests/verified-action-runner.test.ts
+new file mode 100644
+index 0000000..47379e9
+--- /dev/null
++++ b/src/tests/verified-action-runner.test.ts
+@@ -0,0 +1,245 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as sleep } from "node:timers/promises";
++import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "../platform/security.js";
++import { InMemoryPlatformStore } from "../platform/store.js";
++import { EvidenceSource, type EnvironmentObservation, type ObservationRequest } from "../environment/models.js";
++import { runVerifiedStructuralAction, structuralActionResourceId, STRUCTURAL_ACTION_RESOURCE_TYPE,
++  type HostStructuralActionInput, type HostStructuralAdapter } from "../environment/verified-action-runner.js";
++
++function setup() {
++  const store = new InMemoryPlatformStore();
++  const workspace = store.createWorkspace("Project", "alice");
++  const room = store.createRoom(workspace.workspaceId, "alice", "Local host");
++  const policy = new ActionPolicy(store);
++  const input: HostStructuralActionInput = {
++    roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER, principalId: "alice",
++    operation: "activate", adapterId: "fake-adapter", environmentId: "fake-env", idempotencyKey: "same",
++    expectation: { kind: "visibility", elementId: "target", expected: true },
++  };
++  const grant = (effect = PermissionEffect.ALLOW) => policy.grantActionPermission({ ...input,
++    resourceType: STRUCTURAL_ACTION_RESOURCE_TYPE, resourceId: structuralActionResourceId(input), effect });
++  let captures = 0, dispatches = 0;
++  let visible = false;
++  function snapshot(): EnvironmentObservation {
++    const capturedAt = new Date().toISOString();
++    return { observationId: "capture-" + captures, environmentId: input.environmentId, adapterId: input.adapterId,
++      capturedAt, frames: [], elements: [{ elementId: "target", role: "button", visible, label: "private" }],
++      evidence: [{ source: EvidenceSource.STRUCTURAL, description: "private evidence", capturedAt }], events: [],
++      metadata: { pageTitle: "secret" },
++    };
++  }
++  const adapter: HostStructuralAdapter = {
++    adapterId: input.adapterId,
++    async observe(req: ObservationRequest, _signal) {
++      captures++;
++      assert.equal(req.requestedBy, "alice");
++      assert.equal(req.includeLabels, false);
++      assert.equal(req.includePageTitle, false);
++      assert.equal(req.includeVisualEvidence, false);
++      // Before captured strictly before dispatch start; after strictly after completion.
++      await sleep(4);
++      const captured = snapshot();
++      await sleep(4);
++      return captured;
++    },
++    async dispatch(target, signal) {
++      dispatches++;
++      assert.equal(target.operation, "activate");
++      assert.equal(signal.aborted, false);
++      await sleep(3);
++      visible = true;
++    },
++  };
++  return { store, policy, input, adapter, grant, counts: () => [captures, dispatches], setVisible: (v: boolean) => {visible = v;} };
++}
++
++test("default deny and wrong actor prevent observation and dispatch", async () => {
++  const s = setup();
++  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(result.action.status, ActionStatus.DENIED);
++  assert.deepEqual(s.counts(), [0, 0]);
++  assert.equal(result.dispatchAttempted, false);
++  await assert.rejects(runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, actorUserId: "bob" }));
++  assert.deepEqual(s.counts(), [0, 0]);
++});
++test("actual authorized policy records successful observed transition and digest", async () => {
++  const s = setup(); s.grant();
++  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(result.action.status, ActionStatus.SUCCEEDED);
++  assert.match(result.action.evidenceRef!, /^structural:v1:sha256:[0-9a-f]{64}$/);
++  assert.equal(result.dispatchAttempted, true);
++  assert.deepEqual(s.counts(), [2, 1]);
++  assert.equal(s.policy.exportSnapshot().actions[0].status, ActionStatus.SUCCEEDED);
++  assert.doesNotMatch(JSON.stringify(s.policy.exportSnapshot()), /private evidence|private|secret/);
++  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(replay.replayed, true);
++  assert.equal(replay.dispatchAttempted, false);
++  assert.deepEqual(s.counts(), [2, 1]);
++});
++test("concurrent replay is never dispatched; changed expectation conflicts with reused key", async () => {
++  const s = setup(); s.grant();
++  const pending = runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(replay.action.status, ActionStatus.RUNNING);
++  assert.equal(replay.replayed, true);
++  await assert.rejects(runVerifiedStructuralAction(s.policy, s.adapter, {
++    ...s.input, expectation: { kind: "visibility", elementId: "target", expected: false },
++  }));
++  assert.equal((await pending).action.status, ActionStatus.SUCCEEDED);
++  assert.deepEqual(s.counts(), [2, 1]);
++});
++test("grant is bound to exact adapter, environment, target and expectation", async () => {
++  const s = setup(); s.grant();
++  for (const changed of [
++    { ...s.input, environmentId: "other", idempotencyKey: "e" },
++    { ...s.input, expectation: { kind: "visibility" as const, elementId: "other", expected: true }, idempotencyKey: "t" },
++    { ...s.input, expectation: { kind: "visibility" as const, elementId: "target", expected: false }, idempotencyKey: "v" },
++    { ...s.input, operation: "other", idempotencyKey: "o" },
++  ]) {
++    assert.equal((await runVerifiedStructuralAction(s.policy, s.adapter, changed)).action.status, ActionStatus.DENIED);
++  }
++  await assert.rejects(runVerifiedStructuralAction(s.policy, { ...s.adapter, adapterId: "wrong" }, s.input));
++  assert.deepEqual(s.counts(), [0, 0]);
++});
++test("revocation during before collection cancels dispatch", async () => {
++  const s = setup(); const grant = s.grant();
++  const original = s.adapter.observe;
++  s.adapter.observe = async (req, signal) => {
++    const result = await original(req, signal);
++    s.policy.revokeActionPermission(grant.grantId, "alice");
++    return result;
++  };
++  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(result.action.status, ActionStatus.CANCELLED);
++  assert.equal(result.action.errorCode, "structural_dispatch_denied");
++  assert.deepEqual(s.counts(), [1, 0]);
++});
++test("revocation after dispatch forbids after capture and leaves unknown outcome", async () => {
++  const s = setup(); const grant = s.grant();
++  const original = s.adapter.dispatch;
++  s.adapter.dispatch = async (target, signal) => {
++    await original(target, signal);
++    s.policy.revokeActionPermission(grant.grantId, "alice");
++  };
++  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(result.dispatchAttempted, true);
++  assert.equal(result.action.status, ActionStatus.UNVERIFIED);
++  assert.deepEqual(s.counts(), [1, 1]);
++});
++test("revocation during second capture suppresses recorded evidence", async () => {
++  const s = setup(); const grant = s.grant();
++  const original = s.adapter.observe;
++  s.adapter.observe = async (req, signal) => {
++    const result = await original(req, signal);
++    if (s.counts()[0] === 2) s.policy.revokeActionPermission(grant.grantId, "alice");
++    return result;
++  };
++  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(result.action.status, ActionStatus.UNVERIFIED);
++  assert.equal(result.action.evidenceRef, null);
++  assert.deepEqual(s.counts(), [2, 1]);
++});
++test("timeout or cancellation before dispatch does not dispatch", async () => {
++  const s = setup(); s.grant();
++  s.adapter.observe = async () => new Promise(() => {});
++  const timeout = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 10 });
++  assert.equal(timeout.action.status, ActionStatus.CANCELLED);
++  assert.equal(timeout.dispatchAttempted, false);
++  const controller = new AbortController(); controller.abort();
++  const abort = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, idempotencyKey: "abort", signal: controller.signal });
++  assert.equal(abort.action.status, ActionStatus.CANCELLED);
++  assert.deepEqual(s.counts(), [0, 0]);
++});
++test("dispatch timeout or exception is unknown even if adapter later changes state", async () => {
++  const s = setup(); s.grant();
++  let called = 0;
++  s.adapter.dispatch = async (_target, signal) => {
++    called++;
++    await sleep(50);
++    assert.equal(signal.aborted, true);
++    s.setVisible(true);
++  };
++  const timeout = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 25 });
++  assert.equal(timeout.action.status, ActionStatus.UNVERIFIED);
++  assert.equal(timeout.dispatchAttempted, true);
++  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(replay.replayed, true);
++  assert.equal(called, 1);
++  await sleep(60);
++  assert.equal(s.policy.exportSnapshot().actions[0].status, ActionStatus.UNVERIFIED);
++  const throwing = setup(); throwing.grant();
++  throwing.adapter.dispatch = async () => { throw new Error("private error"); };
++  const result = await runVerifiedStructuralAction(throwing.policy, throwing.adapter, throwing.input);
++  assert.equal(result.action.status, ActionStatus.UNVERIFIED);
++  assert.equal(result.action.evidenceRef, null);
++  assert.doesNotMatch(JSON.stringify(result), /private error/);
++});
++test("already satisfied, stale or missing before evidence prevent dispatch", async () => {
++  const s = setup(); s.grant(); s.setVisible(true);
++  const done = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(done.action.status, ActionStatus.CANCELLED);
++  assert.equal(done.action.errorCode, "structural_already_satisfied");
++  assert.deepEqual(s.counts(), [1, 0]);
++  const original = s.adapter.observe;
++  s.adapter.observe = async (req, signal) => ({ ...(await original(req, signal)), evidence: [] });
++  const noEvidence = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, idempotencyKey: "missing" });
++  assert.equal(noEvidence.action.status, ActionStatus.FAILED);
++  assert.equal(noEvidence.dispatchAttempted, false);
++  assert.deepEqual(s.counts(), [2, 0]);
++});
++test("explicit contrary after state is failed; missing after state is unverified", async () => {
++  const s = setup(); s.grant();
++  s.adapter.dispatch = async () => { await sleep(2); };
++  const failure = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(failure.action.status, ActionStatus.FAILED);
++  assert.match(failure.action.evidenceRef!, /^structural:v1:sha256:/);
++  const noAfter = setup(); noAfter.grant();
++  const original = noAfter.adapter.observe;
++  noAfter.adapter.observe = async (req, signal) => {
++    const result = await original(req, signal);
++    return noAfter.counts()[0] === 2 ? { ...result, elements: [] } : result;
++  };
++  const unknown = await runVerifiedStructuralAction(noAfter.policy, noAfter.adapter, noAfter.input);
++  assert.equal(unknown.action.status, ActionStatus.UNVERIFIED);
++  assert.equal(unknown.action.evidenceRef, null);
++});
++test("finish persistence failure propagates and reserved action prevents retry", async () => {
++  const s = setup(); s.grant();
++  s.policy.finishAction = () => { throw new Error("simulated persistence failure"); };
++  await assert.rejects(runVerifiedStructuralAction(s.policy, s.adapter, s.input), /persistence/);
++  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
++  assert.equal(replay.replayed, true);
++  assert.equal(replay.action.status, ActionStatus.RUNNING);
++  assert.deepEqual(s.counts(), [2, 1]);
++});
++
++test("monotonic deadline prevents a microtask-only pre-capture from dispatching after timeout", async () => {
++  const s = setup(); s.grant();
++  s.adapter.observe = async () => {
++    // Simulate host blocking the event loop, so the timer itself cannot fire yet.
++    const end = performance.now() + 15;
++    while (performance.now() < end) { /* bounded test-only wait */ }
++    const capturedAt = new Date().toISOString();
++    return { observationId: "late", adapterId: s.input.adapterId, environmentId: s.input.environmentId,
++      capturedAt, frames: [], elements: [{ elementId: "target", role: "button", visible: false }],
++      events: [], evidence: [{ source: EvidenceSource.STRUCTURAL, capturedAt, description: "" }], metadata: {} };
++  };
++  const result = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 5 });
++  assert.equal(result.action.status, ActionStatus.CANCELLED);
++  assert.equal(result.dispatchAttempted, false);
++});
++
++test("adapter reusing a previously returned object cannot rewrite before-state evidence", async () => {
++  const s = setup(); s.grant();
++  const original = s.adapter.observe;
++  let previous: EnvironmentObservation | undefined;
++  s.adapter.observe = async (req, signal) => {
++    const next = await original(req, signal);
++    if (!previous) { previous = next; return next; }
++    // Simulates the host recycling a snapshot object after dispatch.
++    Object.assign(previous, next);
++    return previous;
++  };
++  assert.equal((await runVerifiedStructuralAction(s.policy, s.adapter, s.input)).action.status, ActionStatus.SUCCEEDED);
++});
+diff --git a/wrangler.example.toml b/wrangler.example.toml
+new file mode 100644
+index 0000000..10a2d09
+--- /dev/null
++++ b/wrangler.example.toml
+@@ -0,0 +1,38 @@
++# INACTIVE EXAMPLE ONLY. Not auto-discovered as wrangler.toml.
++# This example was NOT launched or deployed.
++# No account ID, route, custom domain, secret value, or remote binding.
++# Explicit authorization, privacy review and real local/runtime testing required.
++name = "uap-signaling-pilot"
++main = "src/collaboration/cloudflare-signaling.ts"
++compatibility_date = "2026-12-26"
++workers_dev = false
++preview_urls = false
++send_metrics = false
++
++[[durable_objects.bindings]]
++name = "SIGNALING_MAILBOX"
++class_name = "SignalMailboxDurableObject"
++
++# Legacy migrations-array syntax, still supported. Do not combine it with
++# the newer exports lifecycle configuration. SQLite backend is mandatory.
++[[migrations]]
++tag = "v1"
++new_sqlite_classes = ["SignalMailboxDurableObject"]
++
++# Names only: no secret values. Inject in an authorized private environment.
++[secrets]
++required = ["SIGNALING_OPERATOR_TOKEN"]
++

@@ -1,0 +1,1019 @@
++  assertUnverified(verify(observation(true), changed(false, { frameId: "other" }), moving), "frame_changed");
++  assertUnverified(verify(observation(true), observation(false, { frames: [new CoordinateFrame({ ...af, space: CoordinateSpace.GAME_WORLD, unit: CoordinateUnit.WORLD })] }), moving), "geometry_unavailable");
++});
+diff --git a/src/tests/catalog-dashboard.test.ts b/src/tests/catalog-dashboard.test.ts
+new file mode 100644
+index 0000000..29ca74e
+--- /dev/null
++++ b/src/tests/catalog-dashboard.test.ts
+@@ -0,0 +1,166 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import { runInNewContext } from "node:vm";
++import { WorkspaceRole } from "../platform/models.js";
++
++process.env.NODE_ENV = "test";
++const { app, store, policy, mcpManager } = await import("../server.js");
++const server = app.listen(0, "127.0.0.1");
++await new Promise<void>((resolve, reject) => {
++  server.once("listening", resolve);
++  server.once("error", reject);
++});
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("catalog UI listener failed");
++const base = `http://127.0.0.1:${address.port}`;
++after(async () => {
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++});
++
++class Element {
++  value = "";
++  textContent = "";
++  disabled = false;
++  children: Element[] = [];
++  listeners = new Map<string, () => unknown>();
++  constructor(readonly select = false) {}
++  addEventListener(event: string, listener: () => unknown) { this.listeners.set(event, listener); }
++  replaceChildren(...children: Element[]) { this.children = children; if (this.select) this.value = ""; }
++  add(child: Element) { this.children.push(child); if (this.children.length === 1) this.value = child.value; }
++  append(child: Element) { this.children.push(child); }
++  querySelectorAll(_query: string) { return []; }
++  async fire(event: string) { await this.listeners.get(event)?.(); }
++}
++class Option extends Element {
++  constructor(label: string, value: string) { super(); this.textContent = label; this.value = value; }
++}
++
++async function dashboard(actor: string) {
++  const elements = new Map<string, Element>();
++  const get = (id: string) => {
++    if (!elements.has(id)) elements.set(id, new Element([
++      "workspace","room","session","recipient","provider","catalog-template",
++    ].includes(id)));
++    return elements.get(id)!;
++  };
++  get("actor").value = actor;
++  const requests: {url:string;method:string;body:unknown}[] = [];
++  const script = await (await fetch(base + "/ui/dashboard.js")).text();
++  runInNewContext(script, {
++    document:{getElementById:get,createElement:()=>new Element()},
++    Option,
++    fetch: (url:string, options: RequestInit) => {
++      requests.push({url,method:String(options.method),body: options.body ? JSON.parse(String(options.body)) : null});
++      return fetch(base + url, options);
++    },
++  });
++  return {get, requests};
++}
++
++test("catalog UI controls have labels, live recommendation status and no inline script", async () => {
++  const response = await fetch(base + "/",{headers:{accept:"text/html"}});
++  const html = await response.text();
++  assert.equal(response.status, 200);
++  assert.match(html, /<label for="catalog-template">/);
++  assert.match(html, /<label for="recommend-input">/);
++  assert.match(html, /id="recommend-status" role="status" aria-live="polite"/);
++  assert.match(html, /id="catalog-create" type="button"/);
++  assert.match(html, /<pre id="catalog-detail" [^>]*tabindex="0"/);
++  assert.match(html, /<pre id="recommend-output" [^>]*tabindex="0"/);
++  assert.doesNotMatch(html, /onclick=|<script>/);
++});
++
++test("dashboard shows versioned catalogue and declared recommendation, creates exactly selected version only on click", async () => {
++  const actor = "catalog_ui_owner";
++  const workspace = store.createWorkspace("Catalog UI", actor);
++  const {get,requests} = await dashboard(actor);
++  assert.equal(get("catalog-create").disabled,true);
++  await get("connect").fire("click");
++  assert.equal(get("workspace").value,workspace.workspaceId);
++  assert.equal(get("catalog-load").disabled,false);
++  await get("catalog-load").fire("click");
++  assert.equal(get("catalog-template").children.length,8);
++  assert.equal(get("catalog-template").value,"");
++  assert.equal(get("catalog-create").disabled,true);
++  assert.ok(get("catalog-template").children.some(option=>option.value==="video-editing@1"));
++  get("catalog-template").value = "video-editing@1";
++  await get("catalog-template").fire("change");
++  assert.match(get("catalog-detail").textContent,/Video düzenleme/);
++  assert.match(get("catalog-detail").textContent,/media-files/);
++  get("recommend-input").value = JSON.stringify({tools:[
++    {toolId:"editor:render",capabilities:["video.edit","video.render"]},
++    {toolId:"editor:inspect",capabilities:["media.inspect","media.read"]},
++  ],resources:["editing-brief"]});
++  await get("catalog-recommend").fire("click");
++  assert.match(get("recommend-output").textContent,/Doğrulanmamış beyanlara dayalıdır/);
++  assert.match(get("recommend-output").textContent,/video-editing@1/);
++  assert.match(get("recommend-output").textContent,/editor:render/);
++  assert.match(get("recommend-output").textContent,/media-files/);
++  assert.equal(store.listRooms(workspace.workspaceId,actor).length,0);
++  assert.equal(requests.filter(request=>request.url.endsWith("/instantiate")).length,0);
++
++  // A tampered selection cannot trigger an arbitrary instantiation.
++  get("catalog-template").value = "video-editing@999";
++  await get("catalog-template").fire("change");
++  assert.equal(get("catalog-create").disabled,true);
++  await get("catalog-create").fire("click");
++  assert.equal(requests.filter(request=>request.url.endsWith("/instantiate")).length,0);
++  get("catalog-template").value = "video-editing@1";
++  await get("catalog-template").fire("change");
++  await get("catalog-create").fire("click");
++  assert.ok(requests.some(request=>request.url.endsWith("/video-editing%401/instantiate")));
++  const rooms = store.listRooms(workspace.workspaceId,actor);
++  assert.equal(rooms.length,3);
++  for (const room of rooms) {
++    assert.equal(room.templateId,"video-editing@1");
++    assert.deepEqual(store.listRoomSessions(room.roomId,actor),[]);
++    assert.deepEqual(policy.listActionPermissionGrants(room.roomId,actor),[]);
++  }
++});
++
++test("invalid declarations are not sent; changed identity clears data and prevents stale actions", async () => {
++  const actor = "catalog_ui_second";
++  store.createWorkspace("Catalog UI second",actor);
++  const {get,requests} = await dashboard(actor);
++  await get("connect").fire("click");
++  await get("catalog-load").fire("click");
++  get("recommend-input").value = JSON.stringify({tools:[{toolId:"tool",capabilities:["override permission"]}]});
++  await get("catalog-recommend").fire("click");
++  assert.equal(requests.filter(request=>request.url.endsWith("/room-template-recommendations")).length,0);
++  assert.match(get("recommend-status").textContent,/Geçersiz/);
++  get("recommend-input").value = JSON.stringify({tools:[{toolId:"doc",capabilities:["document.read"]}]});
++  await get("catalog-recommend").fire("click");
++  assert.match(get("recommend-output").textContent,/research@1/);
++  get("recommend-input").value = "";
++  await get("recommend-input").fire("input");
++  assert.match(get("recommend-output").textContent,/Öneriler burada/);
++  get("actor").value="different-actor";
++  await get("actor").fire("input");
++  assert.equal(get("recommend-input").value,"");
++  assert.match(get("recommend-output").textContent,/Öneriler burada/);
++  assert.equal(get("catalog-template").children.length,1);
++  assert.equal(get("catalog-create").disabled,true);
++  assert.equal(get("catalog-recommend").disabled,true);
++  const n = requests.length;
++  await get("catalog-create").fire("click");
++  await get("catalog-recommend").fire("click");
++  assert.equal(requests.length,n);
++});
++
++test("viewer may see recommendations but cannot create rooms; server permission check remains authoritative", async () => {
++  const owner = "catalog_view_owner", viewer = "catalog_viewer";
++  const workspace = store.createWorkspace("Viewer workspace",owner);
++  store.addWorkspaceMember(workspace.workspaceId,owner,viewer,WorkspaceRole.VIEWER);
++  const {get} = await dashboard(viewer);
++  await get("connect").fire("click");
++  await get("catalog-load").fire("click");
++  get("recommend-input").value = JSON.stringify({tools:[{toolId:"docs",capabilities:["document.read"]}]});
++  await get("catalog-recommend").fire("click");
++  assert.match(get("recommend-output").textContent,/research@1/);
++  get("catalog-template").value="research@1";
++  await get("catalog-template").fire("change");
++  await get("catalog-create").fire("click");
++  assert.match(get("status").textContent,/403/);
++  assert.equal(store.listRooms(workspace.workspaceId,owner).length,0);
++});
+diff --git a/src/tests/cloudflare-signaling.test.ts b/src/tests/cloudflare-signaling.test.ts
+new file mode 100644
+index 0000000..a5002a3
+--- /dev/null
++++ b/src/tests/cloudflare-signaling.test.ts
+@@ -0,0 +1,444 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { createServer } from "node:http";
++import { createPeerInvitation } from "../collaboration/peer-messages.js";
++import worker, { createSignalingHandler, SignalMailboxDurableObject,
++  type AtomicSignalingStorage, type SignalingTransaction } from "../collaboration/cloudflare-signaling.js";
++import { HttpSignalingProvider } from "../collaboration/http-signaling.js";
++import { cleanHttpSignal, MAX_SIGNALING_JSON_BYTES, SIGNALING_BASE_PATH } from "../collaboration/http-signaling-protocol.js";
++import type { SignalDescription } from "../collaboration/signaling.js";
++
++const operator = Buffer.alloc(32, 1).toString("base64url");
++const invalidToken = Buffer.alloc(32, 2).toString("base64url");
++const origin = "https://signal.example.test";
++const base = origin + SIGNALING_BASE_PATH;
++function sdp(id: string): string {
++  return [
++    "v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0", "a=group:BUNDLE 0", "a=msid-semantic: WMS",
++    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
++    "a=ice-ufrag:" + id, "a=ice-pwd:" + "a".repeat(24), "a=ice-options:trickle",
++    "a=fingerprint:sha-256 " + Array.from({length: 32}, () => "AA").join(":"),
++    "a=setup:actpass", "a=mid:0", "a=sctp-port:5000", "a=max-message-size:262144",
++    "a=candidate:1 1 udp 2122260223 96d9e1c7-9d66-4d19-aa2e-e8953f0774bc.local 51234 typ host generation 0 network-cost 999",
++    "a=end-of-candidates", "",
++  ].join("\r\n");
++}
++const offer: SignalDescription = { type: "offer", sdp: sdp("abcd") };
++const answer: SignalDescription = { type: "answer", sdp: sdp("efgh").replace("actpass", "active") };
++class FakeAtomicStorage implements AtomicSignalingStorage {
++  data = new Map<string, unknown>();
++  private tail: Promise<unknown> = Promise.resolve();
++  alarmTime: number | null = null;
++  transactions = 0;
++  failAlarm = false;
++  transaction<T>(work: (tx: SignalingTransaction) => Promise<T>): Promise<T> {
++    const run = this.tail.then(async () => {
++      this.transactions++;
++      const draft = structuredClone(this.data);
++      const result = await work({
++        async get<T>(key: string) { return structuredClone(draft.get(key)) as T | undefined; },
++        async put(key, value) { draft.set(key, structuredClone(value)); },
++        async delete(key) { return draft.delete(key); },
++      });
++      this.data = draft;
++      return result;
++    });
++    this.tail = run.then(() => undefined, () => undefined);
++    return run;
++  }
++  async getAlarm() { return this.alarmTime; }
++  async setAlarm(time: number) { if (this.failAlarm) throw new Error("private provider exception"); this.alarmTime = time; }
++  async deleteAlarm() { this.alarmTime = null; }
++  inspect() { return JSON.stringify([...this.data.values()]); }
++}
++function request(route: string, token: string | null, body: unknown, extra: HeadersInit = {}, target = base + "/" + route): Request {
++  return new Request(target, {
++    method: "POST", body: JSON.stringify(body),
++    headers: { "Content-Type": "application/json", ...(token ? { authorization: "Bearer " + token } : {}), ...extra },
++  });
++}
++function makeClient(handler: ReturnType<typeof createSignalingHandler>, secret?: string, now = Date.now) {
++  const calls: Array<{ url: string; init?: RequestInit }> = [];
++  const provider = new HttpSignalingProvider({
++    endpoint: origin, provisionToken: secret, now,
++    fetcher: (async (input: string | URL | Request, init?: RequestInit) => {
++      calls.push({ url: String(input), init });
++      return handler.fetch(new Request(input, init));
++    }) as typeof fetch,
++  });
++  return { provider, calls };
++}
++test("HTTPS provider exchanges only bounded SDP, stores hashes not plaintext tokens, and closes both peers", async () => {
++  const storage = new FakeAtomicStorage();
++  const handler = createSignalingHandler({ storage, operatorToken: operator });
++  const host = makeClient(handler, operator), remote = makeClient(handler);
++  await assert.rejects(remote.provider.create());
++  assert.equal(remote.calls.length, 0);
++  const room = await host.provider.create();
++  const personalInvitation = createPeerInvitation("example_room");
++  assert.equal(storage.alarmTime, room.expiresAt);
++  await host.provider.publish(room.owner, offer);
++  await host.provider.publish(room.owner, offer);
++  assert.equal(await host.provider.poll(room.owner), null);
++  const guest = await remote.provider.join(room.join);
++  assert.deepEqual(await remote.provider.poll(guest), offer);
++  await remote.provider.publish(guest, answer);
++  assert.deepEqual(await host.provider.poll(room.owner), answer);
++  const stored = storage.inspect();
++  for (const privateValue of [operator, room.owner.token, room.join.ticket, guest.token, personalInvitation]) {
++    assert.equal(stored.includes(privateValue), false);
++  }
++  assert.match(stored, /ownerHash/);
++  assert.match(stored, /guestHash/);
++  assert.match(stored, /webrtc-datachannel/);
++  for (const call of [...host.calls, ...remote.calls]) {
++    assert.equal(new URL(call.url).search, "");
++    assert.equal(call.init?.redirect, "error");
++    assert.equal(call.init?.credentials, "omit");
++    const wire = JSON.parse(String(call.init?.body));
++    assert.ok(Object.keys(wire).every(key => ["connectionId", "description"].includes(key)));
++    if (wire.description) assert.deepEqual(Object.keys(wire.description).sort(), ["sdp", "type"]);
++  }
++  await host.provider.close(room.owner);
++  await assert.rejects(remote.provider.poll(guest));
++  assert.doesNotMatch(storage.inspect(), /webrtc-datachannel|ownerHash|guestHash/);
++});
++test("atomic one-use guest ticket survives concurrent handler instances over shared storage", async () => {
++  const storage = new FakeAtomicStorage();
++  const a = createSignalingHandler({ storage, operatorToken: operator });
++  const b = createSignalingHandler({ storage, operatorToken: operator });
++  const host = makeClient(a, operator).provider;
++  const guestA = makeClient(a).provider, guestB = makeClient(b).provider;
++  const room = await host.create();
++  const results = await Promise.allSettled([guestA.join(room.join), guestB.join(room.join)]);
++  assert.equal(results.filter(r => r.status === "fulfilled").length, 1);
++  assert.equal(results.filter(r => r.status === "rejected").length, 1);
++  const joined = results.find(r => r.status === "fulfilled");
++  assert.ok(joined?.status === "fulfilled");
++  const guest = joined.value;
++  const other = await host.create();
++  await assert.rejects(guestA.poll({ connectionId: other.owner.connectionId, token: guest.token }));
++  await assert.rejects(guestA.publish(guest, answer)); // offer not yet present
++  await assert.rejects(guestA.publish(guest, offer));
++  await assert.rejects(host.publish(room.owner, answer));
++  await host.publish(room.owner, offer);
++  await assert.rejects(host.publish(room.owner, { type: "offer", sdp: sdp("zzzz") }));
++  await guestA.publish(guest, answer);
++  await assert.rejects(guestA.publish(guest, { type: "answer", sdp: sdp("zzzz") }));
++  assert.deepEqual(await host.poll(room.owner), answer);
++  assert.equal(await host.poll(other.owner), null);
++});
++test("operator provisioning fail-closed and exact route/body/authorization checks", async () => {
++  const storage = new FakeAtomicStorage();
++  const disabled = createSignalingHandler({ storage });
++  assert.equal((await disabled.fetch(request("create", operator, {}))).status, 503);
++  const handler = createSignalingHandler({ storage, operatorToken: operator });
++  assert.equal((await handler.fetch(request("create", null, {}))).status, 403);
++  assert.equal((await handler.fetch(request("create", invalidToken, {}))).status, 403);
++  assert.equal((await handler.fetch(request("create", operator, { owner: "private-account" }))).status, 400);
++  assert.equal((await handler.fetch(request("messages", operator, { message: "private" }))).status, 404);
++  assert.equal((await handler.fetch(request("create", operator, {}, {}, base + "/create?token=private"))).status, 404);
++  assert.equal((await handler.fetch(new Request(base + "/create"))).status, 405);
++  assert.equal((await handler.fetch(request("create", operator, {}, { upgrade: "websocket" }))).status, 405);
++  assert.equal((await handler.fetch(request("create", operator, {}, {}, "http://example.test/v1/signaling/create"))).status, 403);
++  assert.equal(storage.transactions, 0);
++  assert.equal(storage.alarmTime, null);
++  storage.failAlarm = true;
++  const failed = await handler.fetch(request("create", operator, {}));
++  assert.equal(failed.status, 503);
++  assert.doesNotMatch(await failed.text(), /provider exception/);
++  assert.equal(storage.transactions, 0); // a mailbox cannot commit with no alarm
++});
++test("bounded request stream, content encoding, JSON shape and non-data fields rejected", async () => {
++  const storage = new FakeAtomicStorage();
++  const handler = createSignalingHandler({ storage, operatorToken: operator });
++  const { owner } = await makeClient(handler, operator).provider.create();
++  const cases: Array<[Request, number]> = [
++    [request("create", operator, {}, { "content-length": String(MAX_SIGNALING_JSON_BYTES + 1) }), 413],
++    [request("create", operator, { data: "a".repeat(MAX_SIGNALING_JSON_BYTES) }), 413],
++    [request("create", operator, {}, { "content-encoding": "gzip" }), 415],
++    [request("create", operator, {}, { "content-type": "text/plain" }), 415],
++    [request("create", operator, []), 400],
++    [request("publish", owner.token, { connectionId: owner.connectionId, description: { type: "message", text: "secret" } }), 400],
++    [request("publish", owner.token, { connectionId: owner.connectionId, description: offer, invitation: "secret" }), 400],
++    [request("poll", owner.token, { connectionId: "not-an-id" }), 400],
++  ];
++  for (const [req, status] of cases) assert.equal((await handler.fetch(req)).status, status);
++  assert.doesNotMatch(storage.inspect(), /secret/);
++});
++test("network SDP subset rejects unknown attributes and candidate extension values", () => {
++  assert.deepEqual(cleanHttpSignal(offer), offer);
++  for (const value of [
++    { ...offer, sdp: offer.sdp + "a=chat:private-text\r\n" },
++    { ...offer, sdp: offer.sdp.replace("s=-", "s=private chat") },
++    { ...offer, sdp: offer.sdp.replace("network-cost 999", "x-private payload") },
++    { ...offer, sdp: offer.sdp.replace("network-cost 999", "network-cost secret") },
++    { ...offer, sdp: offer.sdp.replace("96d9e1c7-9d66-4d19-aa2e-e8953f0774bc.local", "arbitrary.example.com") },
++    { ...offer, sdp: offer.sdp + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" },
++  ]) assert.throws(() => cleanHttpSignal(value));
++});
++test("strict origin allows only configured browser origin and validates preflight", async () => {
++  const storage = new FakeAtomicStorage();
++  const allowedOrigin = "http://127.0.0.1:3000";
++  const handler = createSignalingHandler({ storage, operatorToken: operator, allowedOrigin });
++  const valid = await handler.fetch(new Request(base + "/join", { method: "OPTIONS", headers: {
++    origin: allowedOrigin, "access-control-request-method": "POST", "access-control-request-headers": "authorization, content-type",
++  } }));
++  assert.equal(valid.status, 204);
++  assert.equal(valid.headers.get("access-control-allow-origin"), allowedOrigin);
++  assert.equal(valid.headers.get("access-control-allow-credentials"), null);
++  for (const extra of [
++    { origin: "https://evil.test", "access-control-request-method": "POST" },
++    { origin: allowedOrigin, "access-control-request-method": "GET" },
++    { origin: allowedOrigin, "access-control-request-method": "POST", "access-control-request-headers": "x-unknown" },
++  ]) assert.equal((await handler.fetch(new Request(base + "/join", { method: "OPTIONS", headers: extra as Record<string, string> }))).status, 403);
++  assert.equal((await handler.fetch(request("create", operator, {}, { origin: "https://evil.test" }))).status, 403);
++  assert.equal(storage.transactions, 0);
++  const allowed = await handler.fetch(request("create", operator, {}, { origin: allowedOrigin }));
++  assert.equal(allowed.status, 201);
++  assert.equal(allowed.headers.get("access-control-allow-origin"), allowedOrigin);
++  assert.equal(allowed.headers.get("cache-control"), "no-store");
++  const denyAllBrowser = createSignalingHandler({ storage, operatorToken: operator });
++  assert.equal((await denyAllBrowser.fetch(request("create", operator, {}, { origin: allowedOrigin }))).status, 403);
++});
++test("TTL expires without extension; alarm removes signaling metadata and tolerates repeat invocation", async () => {
++  let now = 1_000_000;
++  const storage = new FakeAtomicStorage();
++  const handler = createSignalingHandler({ storage, operatorToken: operator, now: () => now });
++  const client = makeClient(handler, operator, () => now).provider;
++  const room = await client.create();
++  await client.publish(room.owner, offer);
++  now += 100_000;
++  await client.poll(room.owner);
++  assert.equal(storage.alarmTime, room.expiresAt);
++  now = room.expiresAt;
++  await assert.rejects(client.poll(room.owner));
++  await assert.rejects(client.join(room.join));
++  await handler.alarm();
++  assert.equal(storage.data.size, 0);
++  assert.equal(storage.alarmTime, null);
++  await handler.alarm();
++  assert.equal(storage.data.size, 0);
++  const replacement = await client.create();
++  assert.notEqual(replacement.owner.connectionId, room.owner.connectionId);
++});
++test("room, provision and global admission caps fail closed, authorized close can clear an exhausted room", async () => {
++  let now = 1_000_000;
++  const storage = new FakeAtomicStorage();
++  const handler = createSignalingHandler({ storage, operatorToken: operator,
++    now: () => now, maxConnections: 1, maxRoomRequestsPerMinute: 2, maxCreatesPerMinute: 1 });
++  const created = await makeClient(handler, operator, () => now).provider.create();
++  assert.equal((await handler.fetch(request("create", operator, {}))).status, 429);
++  const body = { connectionId: created.owner.connectionId };
++  assert.equal((await handler.fetch(request("poll", created.owner.token, body))).status, 200);
++  assert.equal((await handler.fetch(request("poll", created.owner.token, body))).status, 200);
++  assert.equal((await handler.fetch(request("poll", created.owner.token, body))).status, 429);
++  assert.equal((await handler.fetch(request("close", created.owner.token, body))).status, 200);
++  assert.equal((await handler.fetch(request("create", operator, {}))).status, 429); // provision budget
++  now += 60_000;
++  assert.equal((await handler.fetch(request("create", operator, {}))).status, 201);
++  const limiter = createSignalingHandler({ storage: new FakeAtomicStorage(), operatorToken: operator,
++    now: () => now, maxRequestsPerTenSeconds: 1 });
++  assert.equal((await limiter.fetch(request("create", invalidToken, {}))).status, 403);
++  assert.equal((await limiter.fetch(request("create", operator, {}))).status, 429);
++  now += 10_000;
++  assert.equal((await limiter.fetch(request("create", operator, {}))).status, 201);
++});
++test("client refuses insecure endpoints and malformed/redirect responses, and rejects arbitrary fields before network", async () => {
++  for (const endpoint of ["http://example.test", "https://user:pass@example.test", origin + "?key=secret", origin + "/path"]) {
++    assert.throws(() => new HttpSignalingProvider({ endpoint }));
++  }
++  assert.throws(() => new HttpSignalingProvider({ endpoint: "http://127.0.0.1:1234" }));
++  let calls = 0;
++  const provider = new HttpSignalingProvider({
++    endpoint: origin, provisionToken: operator,
++    fetcher: (async () => { calls++; return new Response("not JSON", { status: 201, headers: { "content-type": "application/json" } }); }) as typeof fetch,
++  });
++  await assert.rejects(provider.create());
++  await assert.rejects(provider.publish({ connectionId: "a".repeat(32), token: invalidToken }, { type: "offer", sdp: "secret" }));
++  assert.equal(calls, 1);
++  const redirected = new HttpSignalingProvider({ endpoint: origin, provisionToken: operator,
++    fetcher: (async () => new Response(null, { status: 302, headers: { location: "https://evil.test" } })) as typeof fetch });
++  await assert.rejects(redirected.create());
++});
++test("actual local HTTP loopback provider exercises request/response wire with no deploy", async () => {
++  const storage = new FakeAtomicStorage();
++  const handler = createSignalingHandler({ storage, operatorToken: operator, allowLoopbackHttp: true });
++  const urls: string[] = [];
++  const server = createServer(async (req, res) => {
++    try {
++      urls.push(req.url ?? "/");
++      const chunks: Buffer[] = [];
++      for await (const chunk of req) chunks.push(Buffer.from(chunk));
++      const headers = new Headers();
++      for (const [key, value] of Object.entries(req.headers)) {
++        if (Array.isArray(value)) for (const v of value) headers.append(key, v);
++        else if (value !== undefined) headers.set(key, value);
++      }
++      const response = await handler.fetch(new Request("http://" + req.headers.host + req.url, {
++        method: req.method, headers, body: Buffer.concat(chunks),
++      }));
++      res.writeHead(response.status, Object.fromEntries(response.headers.entries()));
++      res.end(Buffer.from(await response.arrayBuffer()));
++    } catch { res.statusCode = 500; res.end(); }
++  });
++  server.listen(0, "127.0.0.1");
++  await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
++  const address = server.address();
++  assert.ok(address && typeof address !== "string");
++  try {
++    const endpoint = "http://127.0.0.1:" + address.port;
++    const host = new HttpSignalingProvider({ endpoint, provisionToken: operator, allowLoopbackHttp: true });
++    const peer = new HttpSignalingProvider({ endpoint, allowLoopbackHttp: true });
++    const room = await host.create();
++    const guest = await peer.join(room.join);
++    await host.publish(room.owner, offer);
++    assert.deepEqual(await peer.poll(guest), offer);
++    await peer.publish(guest, answer);
++    assert.deepEqual(await host.poll(room.owner), answer);
++    await peer.close(guest);
++    assert.ok(urls.every(url => url.startsWith(SIGNALING_BASE_PATH + "/") && !url.includes("?")));
++  } finally {
++    server.closeAllConnections();
++    await new Promise<void>(resolve => server.close(() => resolve()));
++  }
++});
++test("Worker entry forwards only exact HTTPS routes to fixed private DO and fails closed without binding/secret", async () => {
++  const storage = new FakeAtomicStorage();
++  let tx: SignalingTransaction | null = null;
++  const cloudflareStorage = {
++    transaction<T>(work: () => Promise<T>): Promise<T> {
++      return storage.transaction(async inner => { tx = inner; try { return await work(); } finally { tx = null; } });
++    },
++    get<T>(key: string) { assert.ok(tx); return tx.get<T>(key); },
++    put(key: string, value: unknown) { assert.ok(tx); return tx.put(key, value); },
++    delete(key: string) { assert.ok(tx); return tx.delete(key); },
++    getAlarm: () => storage.getAlarm(),
++    setAlarm: (time: number) => storage.setAlarm(time),
++    deleteAlarm: () => storage.deleteAlarm(),
++  };
++  const obj = new SignalMailboxDurableObject({ storage: cloudflareStorage }, { SIGNALING_OPERATOR_TOKEN: operator });
++  const names: string[] = [];
++  const env = { SIGNALING_OPERATOR_TOKEN: operator, SIGNALING_MAILBOX: {
++    idFromName(name: string) { names.push(name); return name; },
++    get(id: unknown) { assert.equal(id, "uap-signaling-v1"); return obj; },
++  } };
++  assert.equal((await worker.fetch(request("create", operator, {}), {})).status, 503);
++  assert.equal((await worker.fetch(request("arbitrary", operator, {}), env)).status, 404);
++  assert.equal((await worker.fetch(request("create", operator, {}, {}, "http://example.test/v1/signaling/create"), env)).status, 403);
++  assert.equal(names.length, 0);
++  const result = await worker.fetch(request("create", operator, {}), env);
++  assert.equal(result.status, 201);
++  assert.deepEqual(names, ["uap-signaling-v1"]);
++  assert.equal(storage.data.size, 1);
++});
++
++import { prepareOwnerNegotiation, joinGuestNegotiation } from "../collaboration/peer-negotiation.js";
++import { PeerDataSession } from "../collaboration/peer-data-channel.js";
++class LocalWire extends EventTarget {
++  label = "uap-peer-v1"; protocol = "uap-peer-v1"; ordered = true;
++  maxRetransmits = null; maxPacketLifeTime = null; bufferedAmount = 0;
++  readyState: RTCDataChannelState = "connecting";
++  peer?: LocalWire;
++  send(data: string) {
++    assert.equal(this.readyState, "open");
++    queueMicrotask(() => this.peer?.dispatchEvent(new MessageEvent("message", { data })));
++  }
++  open() { this.readyState = "open"; this.dispatchEvent(new Event("open")); }
++  close() {
++    if (this.readyState === "closed") return;
++    this.readyState = "closed"; this.dispatchEvent(new Event("close"));
++    queueMicrotask(() => this.peer?.close());
++  }
++}
++class MockPeer extends EventTarget {
++  iceGatheringState: RTCIceGatheringState = "complete";
++  connectionState: RTCPeerConnectionState = "new";
++  localDescription: RTCSessionDescriptionInit | null = null;
++  wire = new LocalWire();
++  peer?: MockPeer;
++  createDataChannel() { return this.wire; }
++  async createOffer() { return offer; }
++  async createAnswer() { return answer; }
++  async setLocalDescription(desc: RTCSessionDescriptionInit) { this.localDescription = desc; }
++  async setRemoteDescription(desc: RTCSessionDescriptionInit) {
++    if (desc.type === "offer") this.dispatchEvent(Object.assign(new Event("datachannel"), { channel: this.wire }));
++    else {
++      this.connectionState = "connected"; this.peer!.connectionState = "connected";
++      this.wire.open(); this.peer!.wire.open();
++    }
++  }
++  close() {
++    this.connectionState = "closed"; this.wire.close(); this.dispatchEvent(new Event("connectionstatechange"));
++  }
++  rtc(): RTCPeerConnection { return this as unknown as RTCPeerConnection; }
++}
++test("actual peer-negotiation and encrypted message layer use HTTP signaling only over fake RTC transport", async () => {
++  const storage = new FakeAtomicStorage(), handler = createSignalingHandler({ storage, operatorToken: operator });
++  const host = makeClient(handler, operator), guest = makeClient(handler);
++  const ownerRtc = new MockPeer(), guestRtc = new MockPeer();
++  ownerRtc.peer = guestRtc; guestRtc.peer = ownerRtc;
++  ownerRtc.wire.peer = guestRtc.wire; guestRtc.wire.peer = ownerRtc.wire;
++  const invitation = createPeerInvitation("private_room");
++  let ownerSession!: PeerDataSession, guestSession!: PeerDataSession;
++  const received: string[] = [];
++  const room = await prepareOwnerNegotiation({
++    signaling: host.provider, rtcFactory: () => ownerRtc.rtc(), timeoutMs: 2000, pollIntervalMs: 100,
++    onChannel: transport => {
++      ownerSession = new PeerDataSession({ invitation, transport, role: "owner", onMessage: m => received.push(m.text) });
++      ownerSession.start();
++    },
++  });
++  const endpoint = joinGuestNegotiation(room.join, {
++    signaling: guest.provider, rtcFactory: () => guestRtc.rtc(), timeoutMs: 2000, pollIntervalMs: 100,
++    onChannel: transport => {
++      guestSession = new PeerDataSession({ invitation, transport, role: "guest", onMessage: m => received.push(m.text) });
++      guestSession.start();
++    },
++  });
++  const [left, right] = await Promise.all([room.ready, endpoint]);
++  try {
++    await new Promise(resolve => setTimeout(resolve, 0));
++    assert.equal(ownerSession.state, "ready"); assert.equal(guestSession.state, "ready");
++    ownerSession.send("private AI result must never use signaling");
++    await new Promise(resolve => setTimeout(resolve, 0));
++    assert.deepEqual(received, ["private AI result must never use signaling"]);
++    const bodies = [...host.calls, ...guest.calls].map(call => String(call.init?.body)).join("\n");
++    for (const privateValue of [invitation, "private AI result must never use signaling"]) {
++      assert.equal(bodies.includes(privateValue), false);
++      assert.equal(storage.inspect().includes(privateValue), false);
++    }
++  } finally {
++    ownerSession.close();
++    await Promise.all([left.close(), right.close()]);
++  }
++  await assert.rejects(guest.provider.join(room.join));
++});
++
++test("non-close flood cannot monopolize close admission; invalid close remains bounded and missing auth is cheap", async () => {
++  let now = 1_000_000;
++  const storage = new FakeAtomicStorage();
++  const handler = createSignalingHandler({
++    storage, operatorToken: operator, now: () => now,
++    maxRequestsPerTenSeconds: 2, maxCloseRequestsPerTenSeconds: 2,
++  });
++  const owner = await makeClient(handler, operator, () => now).provider.create();
++  // A valid-format unauthorized ordinary request uses the last regular slot.
++  assert.equal((await handler.fetch(request("poll", invalidToken, { connectionId: owner.owner.connectionId }))).status, 403);
++  assert.equal((await handler.fetch(request("poll", owner.owner.token, { connectionId: owner.owner.connectionId }))).status, 429);
++  const before = storage.transactions;
++  // Missing/malformed auth is rejected without storage and cannot consume
++  // reserved close budget.
++  assert.equal((await handler.fetch(request("close", null, { connectionId: owner.owner.connectionId }))).status, 403);
++  assert.equal((await handler.fetch(request("close", "bogus", { connectionId: owner.owner.connectionId }))).status, 403);
++  assert.equal(storage.transactions, before);
++  // Syntactically valid bogus close gets at most two expensive attempts.
++  assert.equal((await handler.fetch(request("close", invalidToken, { connectionId: owner.owner.connectionId }))).status, 403);
++  assert.equal((await handler.fetch(request("close", owner.owner.token, { connectionId: owner.owner.connectionId }))).status, 200);
++  const after = storage.transactions;
++  assert.equal((await handler.fetch(request("close", invalidToken, { connectionId: owner.owner.connectionId }))).status, 429);
++  assert.equal(storage.transactions, after);
++  assert.doesNotMatch(storage.inspect(), /ownerHash|guestHash/);
++  now += 10_000;
++  assert.equal((await handler.fetch(request("create", operator, {}))).status, 201);
++});
+diff --git a/src/tests/fixtures/fake-acp-agent.mjs b/src/tests/fixtures/fake-acp-agent.mjs
+index 46fa341..df9a51f 100644
+--- a/src/tests/fixtures/fake-acp-agent.mjs
++++ b/src/tests/fixtures/fake-acp-agent.mjs
+@@ -79,6 +79,20 @@ async function handle(message) {
+           : "permission rejected";
+     }
+ 
++    if (prompt === "wrong-session-update") {
++      send({
++        jsonrpc: "2.0",
++        method: "session/update",
++        params: {
++          sessionId: "unrelated-session",
++          update: {
++            sessionUpdate: "agent_message_chunk",
++            content: { type: "text", text: "misattributed message" },
++          },
++        },
++      });
++    }
++
+     send({
+       jsonrpc: "2.0",
+       method: "session/update",
+diff --git a/src/tests/fixtures/fake-mcp-server.mjs b/src/tests/fixtures/fake-mcp-server.mjs
+index 3dba01c..cc6a022 100644
+--- a/src/tests/fixtures/fake-mcp-server.mjs
++++ b/src/tests/fixtures/fake-mcp-server.mjs
+@@ -1,6 +1,8 @@
+ #!/usr/bin/env node
+ import { createInterface } from "node:readline";
++import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+ 
++let delayNextCatalog = false;
+ let tools = [
+   {
+     name: "echo",
+@@ -54,6 +56,18 @@ input.on("line", (line) => {
+   if (message.method === "notifications/initialized") return;
+ 
+   if (message.method === "tools/list" && message.id !== undefined) {
++    if (delayNextCatalog) {
++      delayNextCatalog = false;
++      writeFileSync("catalog-refresh.started", "started");
++      const stopAt = Date.now() + 5000;
++      const timer = setInterval(() => {
++        if (existsSync("catalog-refresh.release") || Date.now() >= stopAt) {
++          clearInterval(timer);
++          result(message.id, { tools });
++        }
++      }, 10);
++      return;
++    }
+     result(message.id, { tools });
+     return;
+   }
+@@ -62,6 +76,11 @@ input.on("line", (line) => {
+     const name = message.params?.name;
+     const args = message.params?.arguments ?? {};
+     if (name === "echo") {
++      // Test-only tool which deliberately receives but never responds.
++      if (args.text === "hold-open") {
++        appendFileSync("hold-open.started", "started\n");
++        return;
++      }
+       result(message.id, {
+         content: [{ type: "text", text: "echo: " + String(args.text ?? "") }]
+       });
+@@ -75,6 +94,7 @@ input.on("line", (line) => {
+       return;
+     }
+     if (name === "add-tool") {
++      if (args.delayCatalog === true) delayNextCatalog = true;
+       if (!tools.some((tool) => tool.name === "new-tool")) {
+         tools = [...tools, {
+           name: "new-tool",
+diff --git a/src/tests/local-identity-runtime.test.ts b/src/tests/local-identity-runtime.test.ts
+new file mode 100644
+index 0000000..ba15cbd
+--- /dev/null
++++ b/src/tests/local-identity-runtime.test.ts
+@@ -0,0 +1,250 @@
++import assert from "node:assert/strict";
++import { spawn, spawnSync, type ChildProcess } from "node:child_process";
++import { once } from "node:events";
++import { existsSync, mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { randomBytes } from "node:crypto";
++import { test } from "node:test";
++import { localBearerFingerprint } from "../platform/local-identity.js";
++
++const repo = fileURLToPath(new URL("../../", import.meta.url));
++const sourceEntry = ["--import", "tsx", join(repo, "src/server.ts")];
++type ProcRun = { child: ChildProcess; out: () => string; err: () => string; done: Promise<[number | null, NodeJS.Signals | null]> };
++
++// Ephemeral random tokens are never written to disk, output or command line.
++const owner = randomBytes(32).toString("base64url");
++const guest = randomBytes(32).toString("base64url");
++const unknown = randomBytes(32).toString("base64url");
++const config = JSON.stringify([
++  { actorId: "user_owner", sha256: localBearerFingerprint(owner) },
++  { actorId: "user_guest", sha256: localBearerFingerprint(guest) },
++]);
++function processEnv(directory: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
++  return {
++    PATH: process.env.PATH, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
++    TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP,
++    SystemRoot: process.env.SystemRoot,
++    NODE_ENV: "development", HOST: "127.0.0.1", PORT: "0",
++    UAP_DB_PATH: join(directory, "data", "identity.sqlite"),
++    UAP_WORKSPACE_ROOT: join(directory, "workspaces"),
++    UAP_LOCAL_AUTH_JSON: config,
++    ...extra,
++  };
++}
++function start(args: string[], env: NodeJS.ProcessEnv): ProcRun {
++  const child = spawn(process.execPath, args, { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
++  let stdout = "", stderr = "";
++  child.stdout.on("data", data => stdout += String(data));
++  child.stderr.on("data", data => stderr += String(data));
++  return { child, out: () => stdout, err: () => stderr, done: once(child, "exit") as ProcRun["done"] };
++}
++async function waitForPort(run: ProcRun) {
++  const deadline = Date.now() + 7_000;
++  while (Date.now() < deadline) {
++    const port = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(run.out())?.[1];
++    if (port) return port;
++    if (run.child.exitCode !== null || run.child.signalCode !== null) throw new Error("Identity runtime exited before listening.");
++    await new Promise(resolve => setTimeout(resolve, 25));
++  }
++  throw new Error("Identity runtime did not listen.");
++}
++async function stop(run: ProcRun) {
++  if (run.child.exitCode === null && run.child.signalCode === null) {
++    // On Windows this terminates the child directly; test does not assert shutdown semantics.
++    run.child.kill("SIGTERM");
++    const timeout = setTimeout(() => run.child.kill("SIGKILL"), 3_000);
++    timeout.unref();
++    try { await run.done; } finally { clearTimeout(timeout); }
++  }
++}
++async function verifyRuntime(args: string[]) {
++  const dir = mkdtempSync(join(tmpdir(), "uap-auth-runtime-"));
++  const run = start(args, processEnv(dir));
++  try {
++    const base = "http://127.0.0.1:" + await waitForPort(run);
++    async function api(path: string, expected: number, options: RequestInit = {}) {
++      const result = await fetch(base + path, { ...options, signal: AbortSignal.timeout(5_000) });
++      // Do not print token-bearing request headers on failure.
++      assert.equal(result.status, expected);
++      const body = await result.text();
++      return body ? JSON.parse(body) : undefined;
++    }
++    const auth = (token: string) => ({ Authorization: "Bearer " + token, "content-type": "application/json" });
++    await api("/api/workspaces", 401);
++    await api("/api/identity", 401);
++    assert.deepEqual(await api("/api/identity", 200, { headers: auth(owner) }), { actorId: "user_owner", mode: "local-bearer" });
++    assert.deepEqual(await api("/api/identity", 200, { headers: auth(guest) }), { actorId: "user_guest", mode: "local-bearer" });
++    await api("/api/workspaces", 401, { headers: auth(unknown) });
++    await api("/api/workspaces", 401, { headers: { "x-actor-user-id": "user_owner" } });
++    await api("/api/workspaces", 401, { headers: { ...auth(guest), "x-actor-user-id": "user_owner" } });
++    const ownerResult = await api("/api/workspaces", 200, { headers: auth(owner) });
++    assert.equal(ownerResult.workspaces[0].ownerUserId, "user_owner");
++    const guestResult = await api("/api/workspaces", 200, { headers: auth(guest) });
++    assert.equal(guestResult.workspaces.length, 0);
++    const created = await api("/api/workspaces", 201, {
++      method: "POST", headers: auth(guest), body: JSON.stringify({ name: "Guest workspace", workspaceId: "guest_workspace", ownerUserId: "user_owner" }),
++    });
++    assert.equal(created.workspace.ownerUserId, "user_guest");
++    await api("/api/workspaces/ws_default/rooms", 403, { headers: auth(guest) });
++    await api("/api/workspaces/guest_workspace/rooms", 403, { headers: auth(owner) });
++    await api("/api/workspaces/guest_workspace/rooms", 200, { headers: auth(guest) });
++    const resetBody = JSON.stringify({ adapterId: "chromium-cdp-browser", environmentId: "no-driver-needed" });
++    await api("/api/environment/context/reset", 403, { method: "POST", headers: auth(guest), body: resetBody });
++    assert.deepEqual(await api("/api/environment/context/reset", 200, {
++      method: "POST", headers: auth(owner), body: resetBody,
++    }), { reset: true, pendingObservation: false });
++    assert.ok(existsSync(join(dir, "data", "identity.sqlite")));
++  } finally {
++    await stop(run);
++    for (const token of [owner, guest, unknown]) {
++      assert.equal(run.out().includes(token), false, "credential printed to stdout");
++      assert.equal(run.err().includes(token), false, "credential printed to stderr");
++    }
++    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
++  }
++}
++test("source server enforces token identity and workspace isolation", { timeout: 20_000 }, async () => {
++  await verifyRuntime(sourceEntry);
++});
++test("compiled server enforces token identity and workspace isolation", { timeout: 30_000 }, async () => {
++  // Separate fresh output; works even when npm test runs before npm build.
++  const build = mkdtempSync(join(repo, ".identity-test-build-"));
++  try {
++    const compile = spawnSync(process.execPath, [join(repo, "node_modules/typescript/bin/tsc"), "--outDir", build], {
++      cwd: repo, encoding: "utf8", timeout: 20_000,
++    });
++    assert.equal(compile.status, 0, "isolated TypeScript compile failed");
++    await verifyRuntime([join(build, "server.js")]);
++  } finally {
++    rmSync(build, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
++  }
++});
++test("unsafe runtime configuration aborts before database and workspace creation", { timeout: 20_000 }, async () => {
++  for (const extra of [
++    { UAP_ENABLE_INSECURE_DEV_AUTH: "true" },
++    { HOST: "0.0.0.0" },
++    { UAP_LOCAL_AUTH_JSON: "" },
++    { NODE_ENV: "production" },
++  ]) {
++    const dir = mkdtempSync(join(tmpdir(), "uap-bad-auth-"));
++    const run = start(sourceEntry, processEnv(dir, extra));
++    try {
++      const kill = setTimeout(() => run.child.kill("SIGKILL"), 5_000);
++      kill.unref();
++      try {
++        const [code] = await run.done;
++        assert.ok(code !== null && code !== 0, "unsafe config did not reject startup");
++      } finally { clearTimeout(kill); }
++      assert.equal(run.out().includes("listening on"), false);
++      assert.equal(existsSync(join(dir, "data")), false);
++      assert.equal(existsSync(join(dir, "workspaces")), false);
++      assert.equal(run.err().includes(config), false, "configuration echoed in error");
++    } finally {
++      await stop(run);
++      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
++    }
++  }
++});
++
++test("dashboard token mode derives identity from real local API and rejects stale responses", { timeout: 20_000 }, async () => {
++  const dir = mkdtempSync(join(tmpdir(), "uap-auth-ui-"));
++  const run = start(sourceEntry, processEnv(dir));
++  try {
++    const base = "http://127.0.0.1:" + await waitForPort(run);
++    const html = await (await fetch(base + "/", { headers: { accept: "text/html" } })).text();
++    assert.match(html, /<input id="token" type="password"/);
++    assert.match(html, /<label for="auth-mode">/);
++    assert.match(html, /id="disconnect"/);
++    const script = await (await fetch(base + "/ui/dashboard.js")).text();
++    assert.doesNotMatch(script, /localStorage|sessionStorage|document\.cookie|innerHTML|console\./);
++    const { runInNewContext } = await import("node:vm");
++    class Element {
++      value = "";
++      textContent = "";
++      disabled = false;
++      hidden = false;
++      children: Element[] = [];
++      listeners = new Map<string, () => unknown>();
++      constructor(public readonly select = false) {}
++      addEventListener(name: string, listener: () => unknown) { this.listeners.set(name, listener); }
++      replaceChildren(...children: Element[]) { this.children = children; if (this.select) this.value = ""; }
++      add(child: Element) { this.children.push(child); if (this.children.length === 1) this.value = child.value; }
++      append(child: Element) { this.children.push(child); }
++      querySelectorAll() { return []; }
++      async fire(name: string) { await this.listeners.get(name)?.(); }
++    }
++    class Option extends Element {
++      constructor(label: string, value: string) { super(); this.textContent = label; this.value = value; }
++    }
++    const elements = new Map<string, Element>();
++    const get = (id: string) => {
++      if (!elements.has(id)) elements.set(id, new Element(["workspace", "room", "session", "recipient", "provider", "catalog-template"].includes(id)));
++      return elements.get(id)!;
++    };
++    get("auth-mode").value = "bearer";
++    get("actor").value = "spoofed_owner";
++    let calls = 0;
++    let hold = false;
++    let release: (() => void) | undefined;
++    let requested: (() => void) | undefined;
++    const requestedPromise = new Promise<void>(resolve => requested = resolve);
++    runInNewContext(script, {
++      document: { getElementById: get, createElement: () => new Element() },
++      Option,
++      fetch: async (url: string, options: RequestInit) => {
++        calls++;
++        assert.ok(url.startsWith("/api/"));
++        assert.equal(url.includes(owner) || url.includes(guest), false);
++        assert.equal(typeof options.body === "string" && (options.body.includes(owner) || options.body.includes(guest)), false);
++        assert.equal(new Headers(options.headers).has("x-actor-user-id"), false);
++        const response = await fetch(base + url, options);
++        if (hold && url === "/api/identity") {
++          requested?.();
++          await new Promise<void>(resolve => release = resolve);
++        }
++        return response;
++      }
++    });
++    assert.equal(calls, 0, "page must not authenticate automatically");
++    get("token").value = owner;
++    await get("connect").fire("click");
++    assert.equal(get("token").value, "");
++    assert.match(get("identity-detail").textContent, /user_owner/);
++    assert.equal(get("workspace").value, "ws_default");
++    assert.equal(get("actor").disabled, true);
++    await get("disconnect").fire("click");
++    assert.equal(get("workspace").value, "");
++    assert.equal(get("create-room").disabled, true);
++    assert.match(get("identity-detail").textContent, /Bağlı kimlik yok/);
++    get("token").value = guest;
++    await get("connect").fire("click");
++    assert.match(get("identity-detail").textContent, /user_guest/);
++    assert.equal(get("workspace").value, "");
++    await get("disconnect").fire("click");
++    get("token").value = unknown;
++    await get("connect").fire("click");
++    assert.match(get("status").textContent, /Bağlantı başarısız/);
++    assert.equal(get("token").value, "");
++    hold = true;
++    get("token").value = owner;
++    const late = get("connect").fire("click");
++    await requestedPromise;
++    get("auth-mode").value = "dev";
++    await get("auth-mode").fire("change");
++    release?.();
++    await late;
++    assert.equal(get("workspace").value, "");
++    assert.equal(get("token").value, "");
++    assert.match(get("identity-detail").textContent, /Bağlı kimlik yok/);
++    assert.match(get("status").textContent, /Kimlik modu değişti/);
++    for (const element of elements.values()) {
++      assert.equal(element.value.includes(owner) || element.value.includes(guest), false);
++      assert.equal(element.textContent.includes(owner) || element.textContent.includes(guest), false);
++    }
++  } finally {
++    await stop(run);
++    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
++  }
++});
+diff --git a/src/tests/local-identity.test.ts b/src/tests/local-identity.test.ts
+new file mode 100644
+index 0000000..d4df4a0
+--- /dev/null
++++ b/src/tests/local-identity.test.ts
+@@ -0,0 +1,107 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { createHash } from "node:crypto";
++import { loadLocalIdentity, localBearerFingerprint } from "../platform/local-identity.js";
++import { PlatformError } from "../platform/models.js";
++
++// Deterministic synthetic values used only in tests; never provision these.
++const owner = Buffer.alloc(32, 17).toString("base64url");
++const guest = Buffer.alloc(32, 231).toString("base64url");
++const other = Buffer.alloc(32, 87).toString("base64url");
++const entry = (actorId: string, token: string) => ({ actorId, sha256: localBearerFingerprint(token) });
++const env = (entries = [entry("user_owner", owner), entry("guest", guest)]) => ({
++  UAP_LOCAL_AUTH_JSON: JSON.stringify(entries),
++});
++const req = (rawHeaders: string[], remoteAddress = "127.0.0.1") => ({ rawHeaders, socket: { remoteAddress } });
++const tokenReq = (token: string, remoteAddress?: string) => req(["Authorization", `Bearer ${token}`], remoteAddress);
++const deny = (fn: () => void) => assert.throws(fn, (e: unknown) => e instanceof PlatformError && e.statusCode === 401 && e.message === "Local bearer authentication required.");
++
++test("secure local identity is opt-in and canonical hash interoperates", () => {
++  assert.equal(loadLocalIdentity({}), undefined);
++  assert.equal(localBearerFingerprint(owner), createHash("sha256").update(owner).digest("hex"));
++  assert.throws(() => localBearerFingerprint(owner + "="));
++  assert.throws(() => localBearerFingerprint("a".repeat(43))); // noncanonical final base64url bits
++});
++test("local credentials resolve only configured actors and supported loopback peers", () => {
++  const p = loadLocalIdentity(env())!;
++  assert.equal(p.resolve(tokenReq(owner)), "user_owner");
++  assert.equal(p.resolve(tokenReq(guest, "::1")), "guest");
++  assert.equal(p.resolve(tokenReq(guest, "::ffff:127.0.0.1")), "guest");
++  deny(() => p.resolve(tokenReq(other)));
++  deny(() => p.resolve(tokenReq(owner, "192.0.2.5")));
++  deny(() => p.resolve({ rawHeaders: ["Authorization", "Bearer " + owner], socket: {} }));
++});
++test("missing, malformed or conflicting bearer and spoofed identity fail closed", () => {
++  const p = loadLocalIdentity(env())!;
++  for (const headers of [
++    [], ["x-actor-user-id", "user_owner"],
++    ["Authorization", "Bearer " + owner, "x-actor-user-id", "guest"],
++    ["Authorization", "Bearer " + owner, "X-ACTOR-USER-ID", ""],
++    ["Authorization", "Bearer " + owner, "authorization", "Bearer " + guest],
++    ["Authorization", "Bearer " + owner + ", Bearer " + guest],
++    ["Authorization", "Basic " + owner],
++    ["Authorization", "Bearer " + owner + "="],
++    ["Authorization", "Bearer  " + owner],
++    ["Authorization", "Bearer " + owner + " "],
++    ["Authorization"],
++  ]) deny(() => p.resolve(req(headers)));
++});
++test("reject proxy hints even if transport is loopback", () => {
++  const p = loadLocalIdentity(env())!;
++  for (const name of ["Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Via"]) {
++    deny(() => p.resolve(req(["Authorization", "Bearer " + owner, name, "127.0.0.1"])));
++  }
++});
++test("invalid config, duplicate actor or fingerprint, unsafe combinations are fatal", () => {

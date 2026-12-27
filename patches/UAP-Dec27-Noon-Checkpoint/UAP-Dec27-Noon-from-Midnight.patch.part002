@@ -1,0 +1,863 @@
++    await create_timer(0.06,true).timeout
++    _rotated.queue_free()
++    await process_frame
++    await create_timer(0.06,true).timeout
++    _emit()
++    quit()
+--- /dev/null
++++ b/integrations/godot/project.godot
+@@ -0,0 +1,6 @@
++; Minimal independently runnable headless fixture, not a user's game.
++config_version=5
++[application]
++config/name="UAP Godot Read-Only Fixture"
++[rendering]
++renderer/rendering_method="gl_compatibility"
+--- /dev/null
++++ b/integrations/godot/uap_state_publisher.gd
+@@ -0,0 +1,92 @@
++extends RefCounted
++## Opt-in exporter: the game owner supplies specific Node2D references and local
++## rectangles. Never traverses the scene, invokes input, or opens a network port.
++const MAX_ENTITIES := 512
++const KINDS := ["entity_moved", "game_paused", "game_resumed", "collision_reported"]
++const ROLES := ["player", "npc", "obstacle", "object", "zone"]
++const PREFIX := "UAP_GAME_V1 "
++var _environment_id: String
++var _instance_id: String
++var _size: Vector2
++var _tick: int = -1
++var _entries: Dictionary = {}
++var _token := RegEx.new()
++
++func _init(environment_id: String, instance_id: String, world_size: Vector2) -> void:
++    _environment_id = environment_id
++    _instance_id = instance_id
++    _size = world_size
++    _token.compile("^[A-Za-z0-9:_-]{1,120}$")
++
++func _valid_id(value: String) -> bool:
++    return _token.search(value) != null
++
++func register_entity(opaque_id: String, role: String, node: Node2D, local_bounds: Rect2) -> bool:
++    if not _valid_id(opaque_id) or not role in ROLES or not is_instance_valid(node) or node.is_queued_for_deletion():
++        return false
++    if _entries.has(opaque_id) or _entries.size() >= MAX_ENTITIES:
++        return false
++    if not local_bounds.position.is_finite() or not local_bounds.size.is_finite() or local_bounds.size.x < 0 or local_bounds.size.y < 0:
++        return false
++    _entries[opaque_id] = {"node": weakref(node), "role": role, "bounds": local_bounds}
++    return true
++
++func unregister_entity(opaque_id: String) -> void:
++    _entries.erase(opaque_id)
++
++func _utc_now() -> String:
++    var seconds := Time.get_unix_time_from_system()
++    var whole := floori(seconds)
++    var ms := clampi(floori((seconds - whole) * 1000.0), 0, 999)
++    return Time.get_datetime_string_from_unix_time(whole) + ".%03dZ" % ms
++
++## Call on the main thread after physics/state updates. Each call is a new
++## observation tick, not necessarily the engine physics frame number.
++## Events are reported by the host, not independently inferred by the exporter.
++func sample(paused: bool, reported_events: Array[String] = []) -> Dictionary:
++    if not _valid_id(_environment_id) or not _valid_id(_instance_id) or not _size.is_finite() or _size.x <= 0 or _size.y <= 0:
++        return {}
++    if reported_events.size() > 128 or _tick >= 9007199254740990:
++        return {}
++    for kind in reported_events:
++        if not kind in KINDS:
++            return {}
++    var entities: Array[Dictionary] = []
++    var truncated := false
++    for opaque_id in _entries.keys():
++        var entry: Dictionary = _entries[opaque_id]
++        var node := entry.node.get_ref() as Node2D
++        if not is_instance_valid(node) or not node.is_inside_tree() or node.is_queued_for_deletion():
++            truncated = true
++            continue
++        var local: Rect2 = entry.bounds
++        # Transform all four corners. The exported bounds are the world AABB,
++        # not the raw local rectangle or a camera/screen projection.
++        var corners := PackedVector2Array([local.position, Vector2(local.end.x,local.position.y),local.end,Vector2(local.position.x,local.end.y)])
++        var low := node.to_global(corners[0])
++        var high := low
++        var valid := low.is_finite()
++        for corner in corners:
++            var world := node.to_global(corner)
++            if not world.is_finite():
++                valid = false
++                break
++            low = low.min(world)
++            high = high.max(world)
++        if not valid:
++            truncated = true
++            continue
++        entities.append({"id": opaque_id, "role": entry.role, "x": low.x, "y": low.y, "width": high.x-low.x, "height": high.y-low.y})
++    _tick += 1
++    var instant := _utc_now()
++    var events: Array[Dictionary] = []
++    for i in range(reported_events.size()):
++        events.append({"id":"event:%d:%d" % [_tick,i], "kind":reported_events[i], "tick":_tick, "occurredAt":instant})
++    return {"schemaVersion":1,"environmentId":_environment_id,"instanceId":_instance_id,"tick":_tick,"capturedAt":instant,
++        "width":_size.x,"height":_size.y,"paused":paused,"truncated":truncated,"entities":entities,"events":events}
++
++func encode_sample(paused: bool, reported_events: Array[String] = []) -> String:
++    var payload := sample(paused,reported_events)
++    if payload.is_empty():
++        return ""
++    return PREFIX + JSON.stringify(payload)
+--- a/public/dashboard.js
++++ b/public/dashboard.js
+@@ -16,6 +16,13 @@
+ const selected = () => sessions.find(item => item.sessionId === $("session").value);
+ const sessionPath = () => "/api/sessions/" + path($("session").value);
+ const acpPath = () => "/api/acp/sessions/" + path($("session").value);
++const workspaceRole = () => workspaces.find(item => item.workspaceId === $("workspace").value)?.selfRole;
++const roomRole = () => rooms.find(item => item.roomId === $("room").value)?.selfRole;
++const mayWrite = role => ["owner", "editor"].includes(role);
++const roleLabel = role => ({owner:"Sahip",editor:"Düzenleyici",viewer:"Görüntüleyici"})[role] || "Bilinmiyor";
++function requireWriteScope(role) {
++  if (dirtyIdentity() || !mayWrite(role)) throw new Error("Bu kapsamda düzenleme yetkiniz yok. Yetkileri yenileyin.");
++}
+ const catalogChoice = () => catalog.find(item => item.versionId === $("catalog-template").value);
+ const templateTitles = new Map([
+   ["software-development", "Yazılım geliştirme"], ["troubleshooting", "Sorun giderme"],
+@@ -69,19 +76,23 @@
+   $("disconnect").disabled = !actor && !token && !busy && !pending;
+   $("identity-detail").textContent = !dirty ? "Bağlı yerel kimlik: " + actor : "Bağlı kimlik yok.";
+   const s = selected(), own = !dirty && s?.ownerUserId === actor;
+-  const roomOwner = rooms.find(item => item.roomId === $("room").value)?.ownerUserId === actor;
++  const roomOwner = !dirty && roomRole() === "owner";
++  const roomWrite = !dirty && mayWrite(roomRole());
++  const workspaceWrite = !dirty && mayWrite(workspaceRole());
+   const active = s && ["ready", "busy"].includes(s.status);
+   $("navigation").disabled = busy || pending;
+   $("session-controls").disabled = busy || dirty || !$("room").value;
+   $("workspace").disabled = dirty || !actor;
+   $("room").disabled = dirty || !actor;
+   $("create-workspace").disabled = dirty || !actor;
+-  $("create-room").disabled = dirty || !$("workspace").value;
+-  $("template").disabled = dirty || !$("workspace").value;
++  $("refresh-scope").disabled = busy || pending || dirty;
++  $("scope-role").textContent = dirty ? "Alan veya oda seçilmedi." : "Alan: " + roleLabel(workspaceRole()) + " · Oda: " + roleLabel(roomRole()) + " (son okunan yetkiler)";
++  $("create-room").disabled = !workspaceWrite;
++  $("template").disabled = !workspaceWrite;
+   const workspaceReady = !busy && !pending && !dirty && Boolean(actor && $("workspace").value);
+   $("catalog-load").disabled = !workspaceReady;
+   $("catalog-template").disabled = !workspaceReady || !catalog.length;
+-  $("catalog-create").disabled = !workspaceReady || !catalogChoice();
++  $("catalog-create").disabled = !workspaceReady || !workspaceWrite || !catalogChoice();
+   $("recommend-input").disabled = !workspaceReady;
+   $("catalog-recommend").disabled = !workspaceReady;
+   const roomReady = workspaceReady && rooms.some(item => item.roomId === $("room").value);
+@@ -95,20 +106,20 @@
+   $("context-reset").disabled = $("context-observe").disabled;
+   $("session").disabled = pending;
+   $("refresh-sessions").disabled = pending;
+-  $("start").disabled = pending;
++  $("start").disabled = pending || !roomWrite;
+   $("stop").disabled = !s || s.status === "stopped" || (!own && !roomOwner);
+-  $("consent").disabled = !own || !active || pending;
++  $("consent").disabled = !own || !roomWrite || !active || pending;
+   $("events").disabled = !own;
+   $("history").disabled = !own;
+   $("recipient").disabled = !own || pending;
+-  $("send").disabled = !own || !active || !s.messagingEnabled || !$("recipient").value || pending;
+-  $("ask").disabled = busy || pending || !own || s.status !== "ready";
++  $("send").disabled = !own || !roomWrite || !active || !s.messagingEnabled || !$("recipient").value || pending;
++  $("ask").disabled = busy || pending || !own || !roomWrite || s.status !== "ready";
+   $("prompt").disabled = pending;
+-  $("permissions").disabled = busy || !own;
++  $("permissions").disabled = busy || !own || !roomWrite;
+   for (const id of ["audit", "grants", "mcp"]) $(id).disabled = busy || dirty || !$("room").value;
+   $("adapters").disabled = busy || dirty || !actor;
+   $("health").disabled = busy;
+-  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty;
++  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite;
+   $("session-detail").textContent = !dirty && s ? s.provider + " · " + s.status + " · " + s.ownerUserId +
+     " · mesajlaşma " + (s.messagingEnabled ? "açık" : "kapalı") : "Oturum seçilmedi.";
+   $("consent").textContent = s?.messagingEnabled ? "Mesajlaşmayı kapat" : "Mesajlaşmayı aç";
+@@ -368,6 +379,7 @@
+     lines.push("Yapısal farklar: " + delta.changes.length, "Kapsam: " + (delta.coverage === "adapter_reports_not_truncated" ? "adaptör kesilme bildirmedi" : "sınırlı veya bilinmiyor"));
+     if (delta.outputTruncated === true) lines.push("Fark çıktısı sınırlandı.");
+     if (delta.pageOriginChanged === true) lines.push("Sayfa kökeni değişti; eleman kimlikleri eşleştirilmedi.");
++    if (delta.worldBoundaryChanged === true) lines.push("Oyun dünyası değişti veya kimliği belirsiz; nesne kimlikleri eşleştirilmedi.");
+     if (delta.documentBoundaryChanged === true) lines.push("Belge değişti veya kimliği belirsiz; eleman kimlikleri eşleştirilmedi.");
+     lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).join(", ") || "yok"));
+     for (const item of delta.changes) {
+@@ -376,7 +388,7 @@
+     }
+   }
+   if (context.eventSummary !== undefined) {
+-    const e = context.eventSummary, kinds = new Set(["viewport_resized","page_loaded","document_updated","accessibility_updated","window_activated","window_visibility_changed"]);
++    const e = context.eventSummary, kinds = new Set(["viewport_resized","page_loaded","document_updated","accessibility_updated","window_activated","window_visibility_changed","entity_moved","game_paused","game_resumed","collision_reported"]);
+     if (!e || !["sample_only","unknown"].includes(e.coverage) || !Array.isArray(e.counts) || e.counts.length > 6 || !Number.isSafeInteger(context.sampleSequence) || context.sampleSequence < 1) throw new Error("Geçersiz olay özeti.");
+     lines.push("Örnek sıra: " + context.sampleSequence + "; olay kapsamı: " + (e.coverage === "sample_only" ? "yalnız gözlem aralığı" : "bilinmiyor"));
+     for (const row of e.counts) {
+@@ -441,7 +453,7 @@
+   if (preferred && sessions.some(s => s.sessionId === preferred)) $("session").value = preferred;
+   syncRecipients();
+ }
+-async function loadRooms(preferred) {
++async function loadRooms(preferred, preferredSession) {
+   clearScopePanels(); sessions = []; rooms = [];
+   fill("room", [], "roomId", r => r.name, "Oda yok");
+   fill("session", [], "sessionId", s => s.label, "Oturum yok");
+@@ -449,13 +461,13 @@
+   rooms = $("workspace").value ? (await api("GET", workspacePath() + "/rooms")).rooms : [];
+   fill("room", rooms, "roomId", r => r.name, "Oda yok");
+   if (preferred && rooms.some(r => r.roomId === preferred)) $("room").value = preferred;
+-  await loadSessions();
++  await loadSessions(preferredSession);
+ }
+-async function loadWorkspaces(preferred) {
++async function loadWorkspaces(preferred, preferredRoom, preferredSession) {
+   workspaces = (await api("GET", "/api/workspaces")).workspaces;
+   fill("workspace", workspaces, "workspaceId", w => w.name, "Çalışma alanı yok");
+   if (preferred && workspaces.some(w => w.workspaceId === preferred)) $("workspace").value = preferred;
+-  await loadRooms();
++  await loadRooms(preferredRoom, preferredSession);
+ }
+ async function run(action, message = "İşlem tamamlandı.") {
+   if (busy) return;
+@@ -526,11 +538,19 @@
+   const data = await api("POST", "/api/workspaces", { name: text("workspace-name") });
+   clearPrivate(); clearRecommendation(); await loadWorkspaces(data.workspace.workspaceId); $("workspace-name").value = ""; output(data);
+ }));
++on("refresh-scope", () => run(async () => {
++  const [ws,room,session] = [$("workspace").value,$("room").value,$("session").value];
++  clearPrivate(); clearRecommendation();
++  workspaces = []; rooms = []; sessions = [];
++  await loadWorkspaces(ws,room,session);
++}, "Alan ve oda yetkileri yenilendi."));
+ on("create-room", () => run(async () => {
++  requireWriteScope(workspaceRole());
+   const data = await api("POST", workspacePath() + "/rooms", { name: text("room-name") });
+   clearPrivate(); await loadRooms(data.room.roomId); $("room-name").value = ""; output(data);
+ }));
+ on("template", () => run(async () => {
++  requireWriteScope(workspaceRole());
+   const data = await api("POST", workspacePath() + "/room-templates/software-development/instantiate", {});
+   clearPrivate(); await loadRooms(data.rooms[0]?.roomId); output(data);
+ }));
+@@ -538,6 +558,7 @@
+ $("catalog-template").addEventListener("change", () => { showCatalogDetail(); controls(); });
+ on("catalog-create", () => run(async () => {
+   requireCatalogScope();
++  requireWriteScope(workspaceRole());
+   const choice = catalogChoice();
+   if (!choice) throw new Error("Katalogdan geçerli bir sürüm seçin.");
+   const data = await api("POST", workspacePath() + "/room-templates/" + path(choice.versionId) + "/instantiate", {});
+@@ -559,6 +580,7 @@
+   clearPrivate(); await loadSessions();
+ }));
+ on("start", () => run(async () => {
++  requireWriteScope(roomRole());
+   const data = await api("POST", "/api/acp/sessions", { roomId: $("room").value, provider: $("provider").value, label: text("session-label") });
+   clearPrivate(); await loadSessions(data.session.sessionId); output(data);
+ }));
+@@ -567,17 +589,19 @@
+   $("permission-list").replaceChildren(); await loadSessions(data.session.sessionId); output(data);
+ }));
+ on("consent", () => run(async () => {
++  requireWriteScope(roomRole());
+   const data = await api("PATCH", sessionPath() + "/messaging", { enabled: !selected().messagingEnabled });
+   await loadSessions(data.session.sessionId); output(data);
+ }));
+ on("send", () => run(async () => {
++  requireWriteScope(roomRole());
+   output(await api("POST", "/api/messages", { senderSessionId: $("session").value, recipientSessionId: $("recipient").value, body: text("message") }));
+   $("message").value = "";
+ }));
+ on("events", () => run(async () => output(await api("GET", acpPath() + "/events"))));
+ on("history", () => run(async () => output(await api("GET", sessionPath() + "/messages"))));
+ on("ask", async () => {
+-  if (pending || busy || dirtyIdentity()) return;
++  if (pending || busy || dirtyIdentity() || !mayWrite(roomRole())) return;
+   const started = generation;
+   let prompt;
+   try { prompt = text("prompt"); } catch (error) { $("prompt-status").textContent = error.message; return; }
+@@ -597,7 +621,11 @@
+   }
+ });
+ async function permissions() {
+-  const { requests } = await api("GET", acpPath() + "/permissions");
++  requireWriteScope(roomRole());
++  const scopedSession = $("session").value, scopedGeneration = generation;
++  const permissionPath = acpPath() + "/permissions";
++  const { requests } = await api("GET", permissionPath);
++  if (scopedGeneration !== generation || scopedSession !== $("session").value || !mayWrite(roomRole())) return;
+   const list = $("permission-list"); list.replaceChildren();
+   if (!requests.length) { list.textContent = "Bekleyen izin yok."; return; }
+   for (const request of requests) {
+@@ -607,7 +635,8 @@
+     for (const option of [...request.options.filter(o => ["allow_once", "reject_once"].includes(o.kind)), { optionId: null, name: "İptal" }]) {
+       const button = document.createElement("button"); button.type = "button"; button.textContent = option.name;
+       button.addEventListener("click", () => run(async () => {
+-        await api("POST", acpPath() + "/permissions/" + path(request.permissionId), { optionId: option.optionId });
++        if (scopedGeneration !== generation || scopedSession !== $("session").value || !mayWrite(roomRole())) throw new Error("İzin isteğinin kapsamı değişti.");
++        await api("POST", permissionPath + "/" + path(request.permissionId), { optionId: option.optionId });
+         await permissions();
+       }));
+       card.append(button);
+--- a/public/index.html
++++ b/public/index.html
+@@ -41,14 +41,16 @@
+       </fieldset>
+       <fieldset id="navigation">
+         <legend>Çalışma alanı kapsamı</legend>
++        <button id="refresh-scope" type="button">Alan ve oda yetkilerini yenile</button>
++        <p id="scope-role" class="hint" role="status" aria-live="polite">Alan veya oda seçilmedi.</p>
+         <div class="grid">
+           <div>
+             <label for="workspace">Çalışma alanı</label><select id="workspace"><option value="">Önce alanları yükleyin</option></select>
+-            <label for="workspace-name">Yeni çalışma alanı adı</label><div class="row"><input id="workspace-name" maxlength="120"><button type="button" id="create-workspace">Oluştur</button></div>
++            <label for="workspace-name">Yeni çalışma alanı adı</label><div class="row"><input id="workspace-name" maxlength="120"><button type="button" id="create-workspace">Alan oluştur</button></div>
+           </div>
+           <div>
+             <label for="room">Oda</label><select id="room"><option value="">Önce alan seçin</option></select>
+-            <label for="room-name">Yeni oda adı</label><div class="row"><input id="room-name" maxlength="120"><button type="button" id="create-room">Oluştur</button></div>
++            <label for="room-name">Yeni oda adı</label><div class="row"><input id="room-name" maxlength="120"><button type="button" id="create-room">Oda oluştur</button></div>
+             <button id="template" type="button">Yazılım geliştirme için 3 hazır oda oluştur</button>
+             <p class="hint">Hazır odalar hiçbir ajanı çalıştırmaz veya araç izni vermez.</p>
+           </div>
+--- /dev/null
++++ b/scripts/chromium-cdp-visual-smoke.mjs
+@@ -0,0 +1,51 @@
++/** Real structural CDP + same-document optional visual fallback against only
++ * a local synthetic page. No personal browser sessions or raw screenshot files. */
++import assert from "node:assert/strict";
++import {createServer} from "node:http";
++import {isAbsolute} from "node:path";
++import {pathToFileURL} from "node:url";
++import {ChromiumCdpBrowserAdapter} from "../dist/adapters/chromium-cdp.js";
++function path(key){const value=process.env[key];if(!value||!isAbsolute(value))throw new Error(key+" requires an absolute trusted module path");return pathToFileURL(value).href;}
++const {chromium}=await import(path("PLAYWRIGHT_MODULE"));
++const png=await import(path("PNGJS_MODULE")),PNG=png.PNG??png.default?.PNG;
++const executablePath=process.env.CHROMIUM_EXECUTABLE_PATH;
++if(executablePath&&!isAbsolute(executablePath))throw new Error("Browser executable must be absolute");
++const listen=async server=>{await new Promise((res,rej)=>{server.once("error",rej);server.listen(0,"127.0.0.1",res)});return server.address().port};
++const close=server=>new Promise(resolve=>server.close(resolve));
++const reservation=createServer(),debugPort=await listen(reservation);await close(reservation);
++const pageServer=createServer((req,res)=>{res.setHeader("content-type","text/html; charset=utf-8");res.end('<!doctype html><style>body{margin:0;background:#000;min-height:400px}#tile{width:16px;height:16px;background:#000}button{position:absolute;left:64px;top:64px;width:40px;height:30px}</style><div id="tile"></div><button>Fixture</button>');});
++const pagePort=await listen(pageServer),origin="http://127.0.0.1:"+pagePort;
++let browser;
++try{
++  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:executablePath||undefined,
++    args:["--remote-debugging-address=127.0.0.1","--remote-debugging-port="+debugPort]});
++  const page=await browser.newPage({viewport:{width:128,height:128},deviceScaleFactor:1});
++  await page.route("**/*",route=>route.request().url().startsWith(origin+"/")?route.continue():route.abort());
++  await page.goto(origin+"/");
++  const adapter=new ChromiumCdpBrowserAdapter({endpoint:"http://127.0.0.1:"+debugPort});
++  const target=(await adapter.listTargets()).find(t=>t.pageOrigin===origin);
++  assert.ok(target,"fixture target missing");
++  const observe=()=>adapter.observe({environmentId:target.environmentId,requestedBy:"owner",includeLabels:false});
++  let decodes=0;
++  const session=adapter.createVisualFallbackSession({environmentId:target.environmentId,ownerId:"owner",authorize:a=>a==="owner",
++    decodePng:bytes=>{decodes++;const img=PNG.sync.read(Buffer.from(bytes));return {width:img.width,height:img.height,rgba:img.data};}});
++  const initial=await observe();assert.ok(initial.elements.some(e=>e.role==="button"));assert.equal(initial.metadata.screenshotsCollected,false);
++  assert.ok(initial.metadata.documentIdentity);
++  const req=structural=>({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing-fixture-target",structural});
++  assert.equal((await session.sample(req(initial))).relation,"initial");
++  await page.evaluate(()=>{document.getElementById("tile").style.background="#f00";});
++  const second=await observe();
++  const change=await session.sample(req(second));assert.equal(change.relation,"comparable");assert.deepEqual(change.changedCells,[{column:0,row:0}]);
++  assert.doesNotMatch(JSON.stringify(change),/data:image|rgba|Fixture|127\.0\.0\.1/);
++  const beforeScroll=await observe();
++  await page.evaluate(()=>scrollTo(0,60));
++  await assert.rejects(()=>session.sample(req(beforeScroll)),/viewport changed before visual/);
++  await page.evaluate(()=>scrollTo(0,0));
++  const beforeReload=await observe();
++  await page.reload();
++  await assert.rejects(()=>session.sample(req(beforeReload)),/document changed before visual/);
++  assert.equal(decodes,2);
++  const fresh=await observe();assert.notEqual(fresh.metadata.documentIdentity,beforeReload.metadata.documentIdentity);
++  assert.equal((await session.sample(req(fresh))).relation,"surface_changed");
++  console.log("PASS real CDP AX/geometry, 3 bounded PNG visual fallbacks, correct tile change, stale scroll and same-origin reload rejected before capture, reset to new document; no raw image output");
++}finally{if(browser)await browser.close();await close(pageServer);}
+--- /dev/null
++++ b/scripts/cloudflare-local-runtime-smoke.mjs
+@@ -0,0 +1,82 @@
++/** Local Cloudflare workerd/Miniflare smoke. No Wrangler account, deployment,
++ * real domain, remote binding, external fetch, or retained storage. */
++import assert from "node:assert/strict";
++import {readFile} from "node:fs/promises";
++import {randomBytes} from "node:crypto";
++import {isAbsolute,resolve} from "node:path";
++import {fileURLToPath,pathToFileURL} from "node:url";
++import {HttpSignalingProvider} from "../dist/collaboration/http-signaling.js";
++
++export async function createLocalWorkerFixture() {
++  const modulePath=process.env.MINIFLARE_MODULE;
++  if(!modulePath || !isAbsolute(modulePath))throw new Error("MINIFLARE_MODULE must identify an installed trusted Miniflare module");
++  const mod=await import(pathToFileURL(modulePath).href);
++  const Miniflare=mod.Miniflare ?? mod.default?.Miniflare;
++  const operator=randomBytes(32).toString("base64url");
++  const origin="https://uap-fixture.invalid";
++  const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
++  const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
++  const worker=new Miniflare({
++    host:"127.0.0.1",port:0,telemetry:{enabled:false},enableDevRegistry:false,logRequests:false,cf:false,
++    workers:[{config:{
++      name:"uap-local-fixture",compatibilityDate:"2026-12-26",workersDev:false,previewUrls:false,
++      manifest:{mainModule:"cloudflare-signaling.js",modulesRoot:root,modules},
++      env:{
++        SIGNALING_OPERATOR_TOKEN:{type:"text",value:operator},
++        SIGNALING_ALLOWED_ORIGIN:{type:"text",value:"http://127.0.0.1:3000"},
++        SIGNALING_MAILBOX:{type:"durable-object",worker:"uap-local-fixture",exportName:"SignalMailboxDurableObject"},
++      },
++      exports:{SignalMailboxDurableObject:{type:"durable-object",storage:"sqlite",state:"created"}},
++    }}],
++  });
++  const bodies=[];
++  try { await worker.ready; }
++  catch(error){await worker.dispose();throw error;}
++  const fetcher=async (url,init)=>{
++    assert.ok(String(url).startsWith(origin+"/v1/signaling/"));
++    assert.equal(init?.method,"POST");
++    bodies.push(String(init.body));
++    // dispatchFetch routes internally to local workerd; it does not resolve
++    // this .invalid host. No TLS bypass or remote fetch is performed.
++    const result=await worker.dispatchFetch(String(url),{method:init.method,headers:init.headers,body:init.body});
++    const data=await result.arrayBuffer();
++    if (!result.ok) console.log("Local worker response status",result.status);
++    return new Response(data,{status:result.status,headers:result.headers});
++  };
++  const host=new HttpSignalingProvider({endpoint:origin,provisionToken:operator,fetcher});
++  const guest=new HttpSignalingProvider({endpoint:origin,fetcher});
++  return {worker,host,guest,bodies,operator,origin,dispose:()=>worker.dispose()};
++}
++function sdp(id,type="offer"){
++  return {type,sdp:[
++    "v=0","o=- 123456789 2 IN IP4 127.0.0.1","s=-","t=0 0","a=group:BUNDLE 0",
++    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel","c=IN IP4 0.0.0.0",
++    "a=ice-ufrag:"+id,"a=ice-pwd:"+"a".repeat(24),"a=ice-options:trickle",
++    "a=fingerprint:sha-256 "+Array.from({length:32},()=>"AA").join(":"),
++    "a=setup:"+(type==="offer"?"actpass":"active"),"a=mid:0","a=sctp-port:5000","",
++  ].join("\r\n")};
++}
++async function main(){
++  const f=await createLocalWorkerFixture();
++  try {
++    const {host,guest,worker,origin,operator,bodies}=f;
++    const provision=await host.create();
++    await host.publish(provision.owner,sdp("abcd"));
++    const joins=await Promise.allSettled([guest.join(provision.join),guest.join(provision.join)]);
++    assert.equal(joins.filter(r=>r.status==="fulfilled").length,1);
++    const ticket=joins.find(r=>r.status==="fulfilled").value;
++    assert.deepEqual(await guest.poll(ticket),sdp("abcd"));
++    await guest.publish(ticket,sdp("efgh","answer"));
++    assert.deepEqual(await host.poll(provision.owner),sdp("efgh","answer"));
++    const preflight=await worker.dispatchFetch(origin+"/v1/signaling/join",{method:"OPTIONS",headers:{
++      Origin:"http://127.0.0.1:3000","Access-Control-Request-Method":"POST","Access-Control-Request-Headers":"authorization, content-type"}});
++    assert.equal(preflight.status,204);
++    const bad=await worker.dispatchFetch(origin+"/v1/signaling/messages",{method:"POST",headers:{Authorization:"Bearer "+operator,"Content-Type":"application/json"},body:JSON.stringify({message:"must not relay"})});
++    assert.equal(bad.status,404);
++    for(const key of [operator,provision.owner.token,provision.join.ticket,ticket.token])assert.ok(!bodies.join("").includes(key));
++    await host.close(provision.owner);
++    await assert.rejects(guest.poll(ticket));
++    console.log("PASS real local workerd + SQLite Durable Object: create, one-use concurrent join, SDP two-way, exact CORS, no message route, close invalidates peer");
++  }finally{await f.dispose();}
++}
++if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))await main();
+--- /dev/null
++++ b/scripts/dashboard-browser-smoke.mjs
+@@ -0,0 +1,75 @@
++/** Real browser, real compiled API, disposable memory store. No provider process,
++ * account, external navigation or persistent browser profile. */
++import assert from "node:assert/strict";
++import {isAbsolute} from "node:path";
++import {pathToFileURL} from "node:url";
++const modulePath=process.env.PLAYWRIGHT_MODULE;
++const executablePath=process.env.CHROMIUM_EXECUTABLE_PATH;
++if (!modulePath || !isAbsolute(modulePath) || (executablePath && !isAbsolute(executablePath))) throw new Error("Absolute trusted Playwright/Chromium paths required");
++const {chromium}=await import(pathToFileURL(modulePath).href);
++process.env.NODE_ENV="test"; process.env.UAP_STORAGE="memory";
++const {app,store,acpManager,mcpManager}=await import("../dist/server.js");
++const {WorkspaceRole,RoomRole}=await import("../dist/platform/models.js");
++const server=app.listen(0,"127.0.0.1");
++await new Promise((resolve,reject)=>{server.once("listening",resolve);server.once("error",reject);});
++const origin="http://127.0.0.1:"+server.address().port;
++let browser;
++try {
++  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath});
++  const page=await browser.newPage({viewport:{width:320,height:900}});
++  const errors=[];page.on("pageerror",e=>errors.push(e.message));
++  const requests=[];page.on("request",r=>requests.push([r.method(),r.url()]));
++  await page.route("**/*",route=>route.request().url().startsWith(origin+"/")?route.continue():route.abort());
++  await page.goto(origin+"/");
++  await page.keyboard.press("Tab");
++  assert.equal(await page.evaluate(()=>document.activeElement.className),"skip-link");
++  await page.keyboard.press("Enter");
++  assert.equal(await page.evaluate(()=>document.activeElement.id),"main-content");
++  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320,"narrow screen must not overflow");
++  const unlabelled=await page.evaluate(()=>[...document.querySelectorAll("input,textarea,select")].filter(el=>!el.labels?.length).map(el=>el.id));
++  assert.deepEqual(unlabelled,[]);
++  const role=page.locator("#scope-role");
++  assert.equal(await role.getAttribute("aria-live"),"polite");
++  await page.locator("#actor").fill("browser_scope_owner");
++  await page.locator("#connect").click();
++  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
++  await page.locator("#workspace-name").fill("Browser fixture workspace");
++  await page.getByRole("button",{name:"Alan oluştur",exact:true}).click();
++  await page.waitForFunction(()=>document.querySelector("#scope-role").textContent.includes("Alan: Sahip"));
++  const ws=await page.locator("#workspace").inputValue();
++  await page.locator("#room-name").fill("Browser fixture room");
++  await page.getByRole("button",{name:"Oda oluştur",exact:true}).click();
++  await page.waitForFunction(()=>document.querySelector("#scope-role").textContent.includes("Oda: Sahip"));
++  const room=await page.locator("#room").inputValue();
++  assert.ok(await page.locator("#start").isEnabled());
++  store.addWorkspaceMember(ws,"browser_scope_owner","browser_scope_member",WorkspaceRole.EDITOR);
++  store.addRoomMember(room,"browser_scope_owner","browser_scope_member",RoomRole.EDITOR);
++  await page.locator("#disconnect").click();
++  await page.locator("#actor").fill("browser_scope_member");
++  await page.locator("#connect").click();
++  await page.waitForFunction(()=>document.querySelector("#scope-role").textContent.includes("Oda: Düzenleyici"));
++  assert.ok(await page.locator("#create-room").isEnabled());
++  assert.ok(await page.locator("#start").isEnabled());
++  store.addWorkspaceMember(ws,"browser_scope_owner","browser_scope_member",WorkspaceRole.VIEWER);
++  store.addRoomMember(room,"browser_scope_owner","browser_scope_member",RoomRole.VIEWER);
++  await page.locator("#refresh-scope").click();
++  await page.waitForFunction(()=>document.querySelector("#scope-role").textContent.includes("Oda: Görüntüleyici"));
++  assert.ok(await page.locator("#create-room").isDisabled());
++  assert.ok(await page.locator("#start").isDisabled());
++  assert.ok(await page.locator("#catalog-load").isEnabled());
++  await page.locator("#catalog-load").click();
++  await page.locator("#catalog-template").selectOption("research@1");
++  assert.ok(await page.locator("#catalog-create").isDisabled());
++  assert.equal(await page.locator("#room").inputValue(),room);
++  await page.locator("#disconnect").click();
++  assert.equal(await page.locator("#scope-role").textContent(),"Alan veya oda seçilmedi.");
++  assert.equal(await page.locator("#workspace").inputValue(),"");
++  assert.deepEqual(errors,[]);
++  assert.ok(requests.every(([,url])=>url.startsWith(origin+"/")));
++  assert.ok(!requests.some(([method,url])=>method==="POST" && url.endsWith("/acp/sessions")));
++  console.log("PASS real Chromium dashboard: 320px viewport, keyboard skip link, native labels, owner creates real local workspace/room, editor refresh then viewer lock, read-only catalog, disconnect clears scope; no agent or external request");
++} finally {
++  if(browser)await browser.close();
++  await Promise.allSettled([acpManager.stopAll(),mcpManager.stopAll()]);
++  await new Promise(resolve=>server.close(resolve));
++}
+--- /dev/null
++++ b/scripts/game-state-smoke.mjs
+@@ -0,0 +1,30 @@
++/** Standalone miniature 2D grid fixture. Not an engine, game client or external API. */
++import assert from "node:assert/strict";
++import {GameStateAdapter} from "../dist/adapters/game-state.js";
++import {StructuralContextSession} from "../dist/environment/context.js";
++let now=Date.now(),tick=0,x=0,paused=false,events=[];
++const environmentId="grid-fixture";
++function step(kind){
++  now+=10; tick++;
++  events=[];
++  if(kind==="pause"){paused=true;events.push("game_paused");}
++  else if(kind==="resume"){paused=false;events.push("game_resumed");}
++  else if(!paused){if(x+1===2) events.push("collision_reported");else {x++;events.push("entity_moved");}}
++}
++const adapter=new GameStateAdapter({environmentId,authorize:a=>a==="fixture-owner",now:()=>now,readState:async()=>({
++  schemaVersion:1,environmentId,instanceId:"fixture-run",tick,capturedAt:new Date(now).toISOString(),
++  width:5,height:5,paused,truncated:false,
++  entities:[{id:"player",role:"player",x,y:0,width:1,height:1},{id:"wall",role:"obstacle",x:2,y:0,width:1,height:1}],
++  events:events.map((kind,index)=>({id:`e:${tick}:${index}`,kind,tick,occurredAt:new Date(now).toISOString()}))
++})});
++const context=new StructuralContextSession({adapterId:adapter.descriptor.adapterId,environmentId});
++const sample=async()=>{const o=await adapter.observe({environmentId,requestedBy:"fixture-owner"});return {o,update:context.accept(o)}};
++await sample();step("move");const moved=await sample();
++assert.equal(moved.o.elements[0].bounds.x,1);
++assert.ok(moved.update.delta.changes.some(c=>c.fields.includes("bounds")));
++step("move");const collision=await sample();assert.equal(collision.o.elements[0].bounds.x,1);assert.deepEqual(collision.update.eventSummary.counts,[{kind:"collision_reported",count:1}]);
++step("pause");const pause=await sample();assert.equal(pause.o.metadata.gamePaused,true);
++step("move");const blocked=await sample();assert.equal(blocked.o.elements[0].bounds.x,1);assert.deepEqual(blocked.update.eventSummary.counts,[]);
++step("resume");const resume=await sample();assert.equal(resume.o.metadata.gamePaused,false);
++assert.throws(()=>resume.o.frames[0].toScreenPoint({x:1,y:0}));
++console.log("PASS local grid fixture: movement delta, collision report, pause/resume, no physical screen projection");
+--- /dev/null
++++ b/scripts/godot-state-smoke.mjs
+@@ -0,0 +1,57 @@
++/** Real local headless Godot engine + opt-in exporter + compiled UAP adapter.
++ * No external game, network, real inputs or user data. */
++import assert from "node:assert/strict";
++import {execFile} from "node:child_process";
++import {mkdtemp,rm} from "node:fs/promises";
++import {tmpdir} from "node:os";
++import {dirname,isAbsolute,join,resolve} from "node:path";
++import {fileURLToPath} from "node:url";
++import {promisify} from "node:util";
++import {GameStateAdapter} from "../dist/adapters/game-state.js";
++import {GODOT_STATE_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-state-line.js";
++import {StructuralContextSession} from "../dist/environment/context.js";
++
++const executable=process.env.GODOT_EXECUTABLE??"godot";
++if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
++const project=resolve(dirname(fileURLToPath(import.meta.url)),"../integrations/godot");
++const scratch=await mkdtemp(join(tmpdir(),"uap-godot-smoke-"));
++try{
++ const safeEnv=Object.fromEntries(["PATH","LANG","LC_ALL","SYSTEMROOT","SystemRoot","WINDIR","TEMP","TMP","LD_LIBRARY_PATH"].flatMap(key=>typeof process.env[key]==="string"?[[key,process.env[key]]]:[]));
++ const {stdout,stderr}=await promisify(execFile)(executable,["--headless","--path",project,"--script","res://demo/fixture.gd"],{
++   timeout:12000,maxBuffer:512*1024,cwd:project,windowsHide:true,
++   env:{...safeEnv,HOME:scratch,USERPROFILE:scratch,XDG_DATA_HOME:join(scratch,"data"),XDG_CACHE_HOME:join(scratch,"cache"),XDG_CONFIG_HOME:join(scratch,"config")}
++ });
++ assert.doesNotMatch(stderr,/SCRIPT ERROR|Parse Error|ERROR:/);
++ const lines=stdout.split(/\r?\n/).filter(line=>line.startsWith(GODOT_STATE_PREFIX));
++ assert.equal(lines.length,7);
++ let payload;
++ const adapter=new GameStateAdapter({environmentId:"godot-demo",readState:async()=>payload,authorize:actor=>actor==="fixture-owner"});
++ const context=new StructuralContextSession({adapterId:adapter.descriptor.adapterId,environmentId:"godot-demo"});
++ const samples=[];
++ for(const line of lines){
++   payload=parseGodotStateLine(line);
++   const sample=await adapter.observe({environmentId:"godot-demo",requestedBy:"fixture-owner"});
++   samples.push({sample,update:context.accept(sample)});
++ }
++ const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
++ const obj=samples[0].sample.elements.find(e=>e.role==="object");
++ const counts=(i)=>samples[i].update.eventSummary.counts;
++ assert.deepEqual(obj.bounds,{x:48,y:30,width:2,height:8});
++ assert.equal(player(0).bounds.x,8);
++ assert.equal(player(1).bounds.x,14);
++ assert.ok(samples[1].update.delta.changes.some(c=>c.id===player(1).elementId&&c.fields.includes("bounds")));
++ assert.deepEqual(counts(1),[{kind:"entity_moved",count:1}]);
++ assert.ok(player(2).bounds.x>player(1).bounds.x&&player(2).bounds.x+player(2).bounds.width<=28);
++ assert.deepEqual(counts(2),[{kind:"collision_reported",count:1}]);
++ assert.equal(samples[3].sample.metadata.gamePaused,true);
++ assert.deepEqual(counts(3),[{kind:"game_paused",count:1}]);
++ assert.deepEqual(player(3).bounds,player(4).bounds);
++ assert.equal(samples[5].sample.metadata.gamePaused,false);
++ assert.deepEqual(counts(5),[{kind:"game_resumed",count:1}]);
++ assert.equal(samples[6].sample.metadata.elementsTruncated,true);
++ assert.ok(samples[6].update.delta.changes.some(c=>c.id===obj.elementId&&c.kind==="no_longer_observed"));
++ assert.throws(()=>samples[0].sample.frames[0].toScreenPoint({x:8,y:8}));
++ assert.doesNotMatch(JSON.stringify(samples),/private_player_name_not_exported/);
++ console.log(stdout.split(/\r?\n/).find(line=>line.startsWith("Godot Engine"))??"Godot version unreported");
++ console.log("PASS 7 fresh real Godot samples: transformed AABB, movement, engine collision, pause/resume, removed-node incomplete coverage; context event counts and no screen projection");
++}finally{await rm(scratch,{recursive:true,force:true});}
+--- a/scripts/peer-browser-live-smoke.mjs
++++ b/scripts/peer-browser-live-smoke.mjs
+@@ -9,6 +9,8 @@
+ import { isAbsolute, resolve } from "node:path";
+ import { InMemorySignalingProvider } from "../dist/collaboration/signaling.js";
+ 
++const executablePath = process.env.CHROMIUM_EXECUTABLE_PATH;
++if (executablePath && !isAbsolute(executablePath)) throw new Error("CHROMIUM_EXECUTABLE_PATH must be absolute.");
+ const modulePath = process.env.PLAYWRIGHT_MODULE;
+ if (!modulePath || !isAbsolute(modulePath)) throw new Error("Set PLAYWRIGHT_MODULE to a trusted, installed Playwright module's absolute path.");
+ const { chromium } = await import(pathToFileURL(modulePath).href);
+@@ -23,30 +25,41 @@
+     res.writeHead(200,{"content-type":"text/javascript; charset=utf-8","cache-control":"no-store"}).end(await readFile(resolve(root,match[1])));
+   } catch {res.writeHead(500).end();}
+ });
+-const provider = new InMemorySignalingProvider();
++const workerFixture = process.env.UAP_LOCAL_WORKER === "1" ? await (await import("./cloudflare-local-runtime-smoke.mjs")).createLocalWorkerFixture() : null;
++const provider = workerFixture?.host ?? new InMemorySignalingProvider();
++const guestProvider = workerFixture?.guest ?? provider;
+ const published = [];
+ const closeCalls = [];
+ let ownerCapability;
+ let browser;
+ let ownerContext, guestContext;
+-async function signal(method,...args) {
++async function signal(asGuest,method,...args) {
++  const selected=asGuest?guestProvider:provider;
+   switch(method) {
+-    case "create": { const result=await provider.create();ownerCapability=result.owner;return result; }
+-    case "join": return provider.join(args[0]);
+-    case "publish": published.push(args[1]);return provider.publish(args[0],args[1]);
+-    case "poll": return provider.poll(args[0]);
+-    case "close": closeCalls.push(true);return provider.close(args[0]);
++    case "create": { if(asGuest)throw new Error("Guest cannot provision"); const result=await selected.create();ownerCapability=result.owner;return result; }
++    case "join": return selected.join(args[0]);
++    case "publish": published.push(args[1]);return selected.publish(args[0],args[1]);
++    case "poll": return selected.poll(args[0]);
++    case "close": closeCalls.push(true);return selected.close(args[0]);
+     default: throw new Error("Unknown signaling route.");
+   }
+ }
+ try {
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve)});
+   const addr=server.address();assert.ok(addr && typeof addr !== "string");
+-  browser=await chromium.launch({headless:true,chromiumSandbox:true});
+-  ownerContext=await browser.newContext();guestContext=await browser.newContext();
++  // Opt in only on isolated loopback-only CI. Fake media permission lets
++  // Chromium gather host candidates. No media stream is requested.
++  const loopback = process.env.UAP_RTC_LOOPBACK === "1";
++  browser=await chromium.launch({
++    headless:true, chromiumSandbox:true, executablePath:executablePath || undefined,
++    args:loopback ? ["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"] : []
++  });
++  const contextOptions = loopback ? {permissions:["microphone"]} : {};
++  ownerContext=await browser.newContext(contextOptions);
++  guestContext=await browser.newContext(contextOptions);
+   const owner=await ownerContext.newPage(),guest=await guestContext.newPage();
+   for(const page of [owner,guest]) {
+-    await page.exposeFunction("localSignal",signal);
++    await page.exposeFunction("localSignal",(method,...args)=>signal(page===guest,method,...args));
+     await page.goto(`http://127.0.0.1:${addr.port}/`);
+     await page.evaluate(async()=>{
+       globalThis.sdk=await import("/lib/peer-browser-room.js");
+@@ -67,13 +80,22 @@
+   assert.deepEqual(await owner.evaluate(()=>received),[{text:payloadB,sender:"guest"}]);
+   assert.deepEqual(await guest.evaluate(()=>received),[{text:payloadA,sender:"owner"}]);
+   assert.deepEqual(published.map(d=>d.type),["offer","answer"]);
++  if (loopback) {
++    for (const {sdp} of published) {
++      const hosts = [...sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm)].map(m=>m[1]);
++      assert.ok(hosts.length && hosts.every(h=>h==="127.0.0.1" || h==="::1"), "Expected only loopback ICE candidates");
++    }
++    console.log("PASS both descriptions contain only loopback ICE candidates");
++  }
+   assert.ok(!JSON.stringify(published).includes(payloadA) && !JSON.stringify(published).includes(payloadB) && !JSON.stringify(published).includes(invite.invitation));
++  if(workerFixture) for(const privateValue of [payloadA,payloadB,invite.invitation,workerFixture.operator]) assert.ok(!workerFixture.bodies.join("").includes(privateValue));
+   await owner.evaluate(()=>room.close());
+   await guest.waitForFunction(()=>room.state==="closed",null,{timeout:10000});
+   assert.ok(closeCalls.length>0);await assert.rejects(provider.poll(ownerCapability));
+-  console.log("PASS real local Chromium two-context RTC/WebCrypto, bidirectional messages, signaling-only SDP, owner closure");
++  console.log("PASS real local Chromium two-context RTC/WebCrypto, bidirectional messages, signaling-only SDP, owner closure"+(workerFixture?" through real local workerd/SQLite DO HTTP adapter":""));
+ } finally {
+   await Promise.allSettled([ownerContext?.close(),guestContext?.close()]);
+   await browser?.close();
+   server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
++  await workerFixture?.dispose();
+ }
+--- /dev/null
++++ b/scripts/peer-owner-group-live-smoke.mjs
+@@ -0,0 +1,93 @@
++/** Real four-Chromium-context test, isolated local signaling only.
++ * Explicit loopback-only test config, no personal profile or network traversal. */
++import assert from "node:assert/strict";
++import {createServer} from "node:http";
++import {readFile} from "node:fs/promises";
++import {fileURLToPath,pathToFileURL} from "node:url";
++import {isAbsolute,resolve} from "node:path";
++import {InMemorySignalingProvider} from "../dist/collaboration/signaling.js";
++const executablePath=process.env.CHROMIUM_EXECUTABLE_PATH;
++const modulePath=process.env.PLAYWRIGHT_MODULE;
++if(!modulePath||!isAbsolute(modulePath)||executablePath&&!isAbsolute(executablePath)||process.env.UAP_RTC_LOOPBACK!=="1")throw new Error("Isolated loopback opt-in and trusted absolute paths required");
++const {chromium}=await import(pathToFileURL(modulePath).href);
++const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
++const files=new Set(["peer-owner-group.js","peer-browser-room.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-sdp.js"]);
++const server=createServer(async(req,res)=>{
++ try{
++  if(req.method!=="GET"){res.writeHead(405).end();return;}
++  if(req.url==="/"){res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}).end("<!doctype html><title>Local owner group RTC test</title>");return;}
++  const match=/^\/lib\/([a-z-]+\.js)$/.exec(req.url??"");
++  if(!match||!files.has(match[1])){res.writeHead(404).end();return;}
++  res.writeHead(200,{"content-type":"text/javascript; charset=utf-8","cache-control":"no-store"}).end(await readFile(resolve(root,match[1])));
++ }catch{res.writeHead(500).end();}
++});
++const provider=new InMemorySignalingProvider(),published=[],ownerCapabilities=[];
++async function signal(method,...args){
++ switch(method){
++  case "create":{const result=await provider.create();ownerCapabilities.push(result.owner);return result;}
++  case "join":return provider.join(args[0]);
++  case "publish":published.push(args[1]);return provider.publish(args[0],args[1]);
++  case "poll":return provider.poll(args[0]);
++  case "close":return provider.close(args[0]);
++  default:throw Error("Unknown signaling method");
++ }
++}
++let browser;const contexts=[];
++try{
++ await new Promise((res,rej)=>{server.once("error",rej);server.listen(0,"127.0.0.1",res);});
++ const port=server.address().port;
++ browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:executablePath||undefined,
++  args:["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"]});
++ const pages=[];
++ for(let i=0;i<4;i++){
++  const context=await browser.newContext({permissions:["microphone"]});contexts.push(context);
++  const page=await context.newPage();pages.push(page);
++  await page.exposeFunction("localSignal",signal);
++  await page.goto("http://127.0.0.1:"+port+"/");
++  await page.evaluate(async()=>{
++   globalThis.sdk=await import("/lib/peer-browser-room.js");
++   globalThis.messages=[];
++   const call=method=>(...args)=>globalThis.localSignal(method,...args);
++   globalThis.signaling={create:call("create"),join:call("join"),publish:call("publish"),poll:call("poll"),close:call("close")};
++   globalThis.roomOptions={rtcConfig:{iceServers:[]},timeoutMs:15000,pollIntervalMs:100,disconnectGraceMs:2000};
++  });
++ }
++ const [owner,...guests]=pages;
++ await owner.evaluate(async()=>{
++   const {BrowserOwnerPeerGroup}=await import("/lib/peer-owner-group.js");
++   globalThis.group=new BrowserOwnerPeerGroup({maxMembers:3,roomOptions,onGuestMessage:m=>messages.push(m)});
++ });
++ const ids=["a","b","c"];
++ const invites=[];
++ for(let i=0;i<3;i++){
++   const invitation=await owner.evaluate(id=>group.invite(id,signaling),ids[i]);invites.push(invitation);
++   await guests[i].evaluate(inv=>{return sdk.joinBrowserGuestPeerRoom(inv,{...roomOptions,signaling,onMessage:m=>messages.push(m)}).then(r=>{globalThis.room=r;});},invitation.invite);
++ }
++ assert.equal(new Set(invites.map(i=>i.invite.connectionId)).size,3);
++ assert.equal(new Set(invites.map(i=>i.invite.invitation)).size,3);
++ await owner.waitForFunction(()=>group.list().length===3&&group.list().every(m=>m.state==="ready"),null,{timeout:18000});
++ await Promise.all(guests.map(p=>p.waitForFunction(()=>room.state==="ready",null,{timeout:18000})));
++ assert.deepEqual(await owner.evaluate(()=>group.send(["a","b","c"],"group-broadcast")),ids.map(memberId=>({memberId,status:"transport_accepted"})));
++ await Promise.all(guests.map(p=>p.waitForFunction(()=>messages.length===1,null,{timeout:10000})));
++ await guests[1].evaluate(()=>room.send("guest-b-private"));
++ await owner.waitForFunction(()=>messages.length===1,null,{timeout:10000});
++ assert.deepEqual(await owner.evaluate(()=>messages),[{memberId:"b",text:"guest-b-private"}]);
++ await owner.evaluate(()=>group.remove("b"));await guests[1].waitForFunction(()=>room.state==="closed",null,{timeout:10000});
++ assert.deepEqual(await owner.evaluate(()=>group.list().map(m=>m.memberId)),["a","c"]);
++ const next=await owner.evaluate(()=>group.send(["a","b","c"],"after-revoke"));
++ assert.deepEqual(next,[{memberId:"a",status:"transport_accepted"},{memberId:"b",status:"not_ready"},{memberId:"c",status:"transport_accepted"}]);
++ await Promise.all([guests[0],guests[2]].map(p=>p.waitForFunction(()=>messages.length===2,null,{timeout:10000})));
++ assert.deepEqual(await guests[1].evaluate(()=>messages),[{text:"group-broadcast",sender:"owner"}]);
++ for(const p of [guests[0],guests[2]])assert.deepEqual(await p.evaluate(()=>messages),[{text:"group-broadcast",sender:"owner"},{text:"after-revoke",sender:"owner"}]);
++ assert.equal(published.length,6);
++ for(const d of published){const hosts=[...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm)].map(m=>m[1]);assert.ok(hosts.length&&hosts.every(h=>h==="127.0.0.1"||h==="::1"));}
++ const wire=JSON.stringify(published);
++ for(const value of ["group-broadcast","after-revoke","guest-b-private",...invites.map(i=>i.invite.invitation)])assert.ok(!wire.includes(value));
++ await owner.evaluate(()=>group.close());
++ await Promise.all([guests[0],guests[2]].map(p=>p.waitForFunction(()=>room.state==="closed",null,{timeout:10000})));
++ for(const cap of ownerCapabilities)await assert.rejects(()=>provider.poll(cap));
++ assert.equal(ownerCapabilities.length,3);
++ console.log("PASS real local Chromium 4 contexts, 3 independent encrypted pairs, explicit owner fanout, private guest message, one-peer revoke and owner-all-close; signaling SDP only, loopback ICE");
++}finally{
++ await Promise.allSettled(contexts.map(c=>c.close()));await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
++}
+--- /dev/null
++++ b/scripts/verify-local.mjs
+@@ -0,0 +1,51 @@
++/** Explicit local fixture suite; never invokes real AI accounts, deployment,
++ * public websites, or browser profiles. Optional fixtures require separately
++ * installed trusted tools; the runner does not download anything. */
++import {spawnSync} from "node:child_process";
++import {isAbsolute} from "node:path";
++import {fileURLToPath} from "node:url";
++import {existsSync} from "node:fs";
++const args=process.argv.slice(2);
++if (process.platform!=="linux" || (args.length && (args.length!==1 || args[0]!=="--extended"))) {
++  console.error("Usage on Linux/WSL: node scripts/verify-local.mjs [--extended]"); process.exit(2);
++}
++const root=fileURLToPath(new URL("../",import.meta.url));
++const extended=args[0]==="--extended";
++const env={...process.env};
++// Do not inherit optional remote deployments or existing user credentials
++// into the exercise. Fixture scripts use ephemeral stores and fake providers.
++delete env.UAP_LOCAL_AUTH_JSON;
++delete env.UAP_RTC_LOOPBACK;
++delete env.UAP_LOCAL_WORKER;
++if(extended){
++  for(const key of ["PLAYWRIGHT_MODULE","CHROMIUM_EXECUTABLE_PATH","PNGJS_MODULE","MINIFLARE_MODULE"]){
++    if(!env[key] || !isAbsolute(env[key]) || !existsSync(env[key])){
++      console.error("Extended verification requires an existing absolute "+key);process.exit(2);
++    }
++  }
++}
++function run(label,cmd,params,extra={}){
++  console.log("\n=== "+label+" ===");
++  const result=spawnSync(cmd,params,{cwd:root,env:{...env,...extra},stdio:"inherit",timeout:180_000});
++  if(result.error || result.status!==0){console.error("FAILED "+label);process.exit(1);}
++}
++console.log("Local fixture verification on "+process.version+" "+process.platform+"/"+process.arch);
++// Node executable for all JavaScript checks; npm uses that Node on PATH.
++run("Typecheck","npm",["run","check"]);
++run("Node tests","npm",["test"]);
++run("Compile","npm",["run","build"]);
++const script=(label,name,params=[],extra={})=>run(label,process.execPath,["scripts/"+name,...params],extra);
++script("Offline compiled MVP","local-smoke.mjs");
++script("50 mock ACP processes","acp-load-smoke.mjs",["--sessions=50"]);
++if(extended){
++  script("Game state grid fixture","game-state-smoke.mjs");
++  script("Headless Godot real engine fixture","godot-state-smoke.mjs");

@@ -1,0 +1,8 @@
+# UAP önceki çalışmaların çapraz kontrolü — 27 Aralık 2026
+
+- GitHub ayrı kaynak dalı: dot/checkpoint-20261227, 5 tarihsel commit (56 →119 →123 →147 →157 kaynak). 76 →219 →242 →280 →293 test raporları; son çift Node ve 50 sahte ACP süreci. Her commit tree özeti yerel paket ile eşleştirildi.
+- Sol'un ayrı oyun snapshot'ı dot/sol-games-20261227: 189 kaynak, 299 proje ve 5 Bedrock fixture testi iki Node; gerçek Godot/Luanti, diğer engine'ler sınırlı fixture. Aktif birleşik geliştirmeye dokunulmaz.
+- Eski Codex kurulum raporu: Bun 1.5.0, lint/build, geliştirme ve derlenmiş API smoke başarılı olarak bildirilmiş. Son kodda Bun lock ve CI sabitlemesi mevcut.
+- Ayrı Codex düzeltme raporu: 4 regresyon/33 HTTP kontrolü, tanınmayan sağlayıcı, oturum id boşluğu, geçersiz adapter tarih/mesaj/koordinat, bozuk JSON 400 ve büyük JSON 413, 100000 karakter Türkçe prompt, port hatası. Gerçek model ve Playwright bağlantısı o sürümde doğrulanmadı. Orijinal çalışma ağacının gerçek diff/commit'i erişilebilir değil; yalnız rapor mevcut. Son paketinde sağlayıcı doğrulaması, koordinat/JSON testleri zaten var; tüm farklar aynı kod olarak doğrulanmadı.
+- Kullanıcının bildirdiği yerel entegrasyon b4eb39a ve 62431c3: Bun 1.5.0 sabitleme ve önerilen kimlik/oturum/gözlem/P2P sözleşmeleri, 50 test. GitHub'da bu iki commit bulunamadı. 53e4ce8 başlangıç commit'i uzakta mevcut. Yerel çalışma ağacı dışarı aktarılmadıkça eksik kodun aynısı yüklenemez. Bu rapor, o commit'leri yüklenmiş gibi sunmaz.
+- Önceki özel proje yönetim planı, kişisel sohbetler, ham test günlükleri ve alakasız proje dosyaları kamuya açık arşive kopyalanmadı. Ürün planının projeye yönelik özeti ayrı raporda saklandı.

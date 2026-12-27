@@ -1,0 +1,1169 @@
++    runtime: process.version, platform: platform(), arch: arch(), cpu: cpus()[0]?.model,
++    availableParallelism: availableParallelism(), fixture, measurements,
++  }, null, 2));
++}
+diff --git a/scripts/game-stream-engine-smoke.mjs b/scripts/game-stream-engine-smoke.mjs
+new file mode 100644
+index 0000000..6d0760a
+--- /dev/null
++++ b/scripts/game-stream-engine-smoke.mjs
+@@ -0,0 +1,123 @@
++import assert from "node:assert/strict";
++import { spawn } from "node:child_process";
++import { once } from "node:events";
++import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
++import { createSocket } from "node:dgram";
++import { tmpdir } from "node:os";
++import { isAbsolute, join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { readLocalGameLines } from "../dist/adapters/game-stream/engine-lines.js";
++import { createLocalGameStream } from "../dist/adapters/game-stream/local.js";
++import { createGamePublisher, godotGameSample, legacyGameSample } from "../dist/adapters/game-stream/publisher.js";
++import { StructuralContextSession } from "../dist/environment/context.js";
++
++const integrations = fileURLToPath(new URL("../integrations/", import.meta.url));
++const scratch = await mkdtemp(join(tmpdir(), "uap-game-engines-"));
++const safeEnv = Object.fromEntries(["PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "SYSTEMROOT", "WINDIR"]
++  .flatMap(key => typeof process.env[key] === "string" ? [[key, process.env[key]]] : []));
++const env = { ...safeEnv, HOME: scratch, USERPROFILE: scratch, XDG_DATA_HOME: join(scratch, "data"),
++  XDG_CACHE_HOME: join(scratch, "cache"), XDG_CONFIG_HOME: join(scratch, "config") };
++
++function approvedExecutable(variable, fallback) {
++  const value = process.env[variable] ?? fallback;
++  if (value !== fallback && !isAbsolute(value)) throw new Error(variable + " must be an absolute trusted path");
++  return value;
++}
++
++async function runSource(binary, args, scope, prefix, parse, processEnv = env, gameCwd = scratch) {
++  const child = spawn(binary, args, { cwd: gameCwd, env: processEnv, stdio: ["ignore", "pipe", "pipe"], timeout: 12_000 });
++  const completed = once(child, "close");
++  // Attach an early handler so spawn failures are surfaced by awaiting completed.
++  completed.catch(() => {});
++  let stderr = "";
++  child.stderr.on("data", chunk => {
++    if (stderr.length < 32_000) stderr += chunk.toString("utf8").slice(0, 32_000 - stderr.length);
++  });
++  const stream = createLocalGameStream({ scope, canPublish: () => true, canShareEntity: () => true,
++    canObserve: actor => actor === "fixture-agent" });
++  const publisher = createGamePublisher(scope, stream.attach());
++  const context = new StructuralContextSession({ environmentId: scope.environmentId, adapterId: stream.adapter.descriptor.adapterId });
++  const samples = [];
++  try {
++    for await (const line of readLocalGameLines(child.stdout, prefix)) {
++      assert.ok(samples.length < 16, "fixture emitted too many frames");
++      assert.doesNotMatch(line, /private_(player|input)|fixture-private/);
++      assert.ok(publisher.publish(parse(line, scope)));
++      const observation = await stream.adapter.observe({ environmentId: scope.environmentId, requestedBy: "fixture-agent" });
++      samples.push({ observation, update: context.accept(observation) });
++    }
++    const [code, signal] = await completed;
++    assert.equal(code, 0, `engine exit ${signal}: ${stderr}`);
++    assert.doesNotMatch(stderr, /SCRIPT ERROR|Parse Error|ERROR\[/);
++    return samples;
++  } finally {
++    stream.close();
++    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
++    await completed.catch(() => {});
++  }
++}
++
++async function godot() {
++  for (const three of [false, true]) {
++    const scope = {
++      environmentId: three ? "godot-3d-demo" : "godot-demo", instanceId: "world-1",
++      frame: three ? { id: "world-3d", basis: "right_handed_y_up", unit: "world" }
++        : { id: "world-2d", basis: "x_right_y_down", unit: "world", width: 100, height: 100 },
++    };
++    const project = join(integrations, "godot");
++    const samples = await runSource(approvedExecutable("GODOT_EXECUTABLE", "godot"),
++      ["--headless", "--path", project, "--script", three ? "res://demo/fixture_3d.gd" : "res://demo/fixture.gd"],
++      scope, three ? "UAP_GAME_V2 " : "UAP_GAME_V1 ", godotGameSample);
++    assert.equal(samples.length, 7);
++    for (const [index, kind] of [[1, "entity_moved"], [2, "collision_reported"], [3, "game_paused"], [5, "game_resumed"]]) {
++      assert.deepEqual(samples[index].update.eventSummary.counts, [{ kind, count: 1 }]);
++    }
++    assert.equal(samples[0].observation.frames.length, three ? 0 : 1);
++    const player = observation => observation.elements.find(element => element.role === "player");
++    const geometry = sample => three ? player(sample.observation).worldGeometry3D.bounds.z : player(sample.observation).bounds.x;
++    assert.ok(geometry(samples[1]) > geometry(samples[0]));
++    assert.ok(samples[6].update.delta.changes.some(change => change.kind === "no_longer_observed"));
++    console.log(`PASS real Godot ${three ? "3D" : "2D"}: 7 samples, process pipe, permissions, geometry, movement, collision, pause/resume and removed-node coverage`);
++  }
++}
++
++async function luanti() {
++  const portReservation = createSocket("udp4");
++  portReservation.bind(0, "127.0.0.1");
++  await once(portReservation, "listening");
++  const port = portReservation.address().port;
++  await new Promise(resolve => portReservation.close(resolve));
++  const game = join(scratch, "games", "uap_fixture");
++  const config = join(scratch, "luanti.conf");
++  await cp(join(integrations, "luanti", "fixture"), game, { recursive: true });
++  await cp(join(integrations, "luanti", "publisher.lua"), join(game, "mods", "uap_fixture", "publisher.lua"));
++  await writeFile(config, "bind_address = 127.0.0.1\nserver_announce = false\nenable_ipv6 = false\nmg_name = singlenode\n");
++  const scope = {
++    environmentId: "luanti-demo", instanceId: "fixture-world",
++    frame: { id: "luanti-world", basis: "right_handed_y_up", unit: "node" },
++  };
++  const prefix = "UAP_LUANTI_V1 ";
++  const samples = await runSource(approvedExecutable("LUANTI_EXECUTABLE", "luantiserver"),
++    ["--gameid", "uap_fixture", "--world", join(scratch, "world"), "--config", config,
++      "--port", String(port), "--logfile", "", "--color", "never"],
++    scope, prefix, (line, binding) => legacyGameSample(JSON.parse(line.slice(prefix.length)), binding),
++    { ...env, MINETEST_GAME_PATH: join(scratch, "games"), MINETEST_USER_PATH: scratch },
++    process.env.LUANTI_SHARED_CWD ?? scratch);
++  assert.equal(samples.length, 3);
++  const bounds = index => samples[index].observation.elements[0].worldGeometry3D.bounds;
++  assert.deepEqual(bounds(0), { x: 1.5, y: 3, z: -6.75, width: 1, height: 2, depth: 1 });
++  assert.equal(bounds(1).z, -9.75);
++  assert.deepEqual(samples[1].update.eventSummary.counts, [{ kind: "entity_moved", count: 1 }]);
++  assert.equal(samples[2].observation.elements.length, 0);
++  assert.ok(samples[2].update.delta.changes.some(change => change.kind === "no_longer_observed"));
++  console.log("PASS real Luanti: 3 samples, reflected collision box, movement, private entity excluded and removed-object coverage");
++}
++
++try {
++  const choices = process.argv.slice(2);
++  if (choices.some(name => name !== "godot" && name !== "luanti")) throw new Error("Expected godot and/or luanti");
++  if (!choices.length || choices.includes("godot")) await godot();
++  if (!choices.length || choices.includes("luanti")) await luanti();
++} finally {
++  await rm(scratch, { recursive: true, force: true });
++}
+diff --git a/scripts/game-stream-example.mjs b/scripts/game-stream-example.mjs
+new file mode 100644
+index 0000000..791ea9e
+--- /dev/null
++++ b/scripts/game-stream-example.mjs
+@@ -0,0 +1,37 @@
++import { createLocalGameStream } from "../dist/adapters/game-stream/local.js";
++import { createGamePublisher } from "../dist/adapters/game-stream/publisher.js";
++import { StructuralContextSession } from "../dist/environment/context.js";
++
++const scope = {
++  environmentId: "example-room", instanceId: "example-world",
++  frame: { id: "main", basis: "right_handed_y_up", unit: "world" },
++};
++const allowed = new Set(["demo-player", "demo-obstacle"]);
++const stream = createLocalGameStream({
++  scope,
++  canPublish: () => true, // Only this in-process fixture owns the port.
++  canObserve: actor => actor === "demo-agent",
++  canShareEntity: id => allowed.has(id),
++});
++const publisher = createGamePublisher(scope, stream.attach());
++const context = new StructuralContextSession({ environmentId: scope.environmentId,
++  adapterId: stream.adapter.descriptor.adapterId });
++try {
++  const captured = Date.now();
++  for (const tick of [1, 2]) {
++    const capturedAt = new Date(tick === 1 ? captured : Math.max(Date.now(), captured + 1)).toISOString();
++    const entities = [
++      { id: "demo-player", role: "player", x: tick, y: 0, z: 0, width: 1, height: 2, depth: 1 },
++      { id: "demo-obstacle", role: "obstacle", x: 12, y: 0, z: 0, width: 2, height: 2, depth: 2 },
++    ];
++    const sample = { tick, capturedAt, entities, truncated: false, paused: false,
++      events: tick === 1 ? [] : [{ kind: "entity_moved", tick, occurredAt: capturedAt }] };
++    if (!publisher.publish(sample)) throw new Error("Unexpected demo backpressure");
++    const observation = await stream.adapter.observe({ environmentId: scope.environmentId, requestedBy: "demo-agent" });
++    const update = context.accept(observation);
++    console.log(JSON.stringify({ tick, count: observation.elements.length, events: update.eventSummary.counts,
++      changed: update.delta?.changes.length ?? 0 }));
++  }
++} finally {
++  stream.close();
++}
+diff --git a/scripts/game-stream-wire-fixture.mjs b/scripts/game-stream-wire-fixture.mjs
+new file mode 100644
+index 0000000..e2cde23
+--- /dev/null
++++ b/scripts/game-stream-wire-fixture.mjs
+@@ -0,0 +1,40 @@
++// Use with the deterministic Java and C# fixtures. Only reads a trusted local pipe.
++import assert from "node:assert/strict";
++import { readLocalGameLines } from "../dist/adapters/game-stream/engine-lines.js";
++import { createLocalGameStream } from "../dist/adapters/game-stream/local.js";
++import { createGamePublisher, legacyGameSample } from "../dist/adapters/game-stream/publisher.js";
++import { StructuralContextSession } from "../dist/environment/context.js";
++
++const profile = process.argv[2];
++assert.ok(profile === "java" || profile === "unity");
++const prefix = profile === "java" ? "UAP_MINECRAFT_JAVA_V1 " : "UAP_UNITY_V1 ";
++const scope = { environmentId: "fixture-room", instanceId: "fixture-world",
++  frame: { id: "main", basis: "right_handed_y_up", unit: profile === "java" ? "block" : "world" } };
++const expects = profile === "java" ? [2, 4] : [-8, -9, null];
++const actor = { requestedBy: "fixture-agent", environmentId: scope.environmentId };
++let now = Date.parse("2026-12-27T00:00:00.000Z");
++const stream = createLocalGameStream({ scope, canPublish: () => true,
++  canShareEntity: id => id === (profile === "java" ? "fixture-box" : "opaque-1"),
++  canObserve: id => id === actor.requestedBy, now: () => now });
++const publisher = createGamePublisher(scope, stream.attach());
++const context = new StructuralContextSession({ environmentId: scope.environmentId,
++  adapterId: stream.adapter.descriptor.adapterId });
++let count = 0;
++try {
++  for await (const line of readLocalGameLines(process.stdin, prefix)) {
++    const value = legacyGameSample(JSON.parse(line.slice(prefix.length)), scope);
++    now = Date.parse(value.capturedAt);
++    assert.ok(count < expects.length && publisher.publish(value));
++    const observation = await stream.adapter.observe(actor);
++    const box = observation.elements[0]?.worldGeometry3D.bounds;
++    const coordinate = profile === "java" ? box?.x : box?.z;
++    assert.equal(coordinate ?? null, expects[count]);
++    const update = context.accept(observation);
++    if (count === 1) assert.deepEqual(update.eventSummary.counts, [{ kind: "entity_moved", count: 1 }]);
++    count++;
++  }
++  assert.equal(count, expects.length);
++  console.log(`PASS ${profile} fixture pipe -> V2 validation -> UAP stream and structural context (${count} samples)`);
++} finally {
++  stream.close();
++}
+diff --git a/integrations/luanti/fixture/game.conf b/integrations/luanti/fixture/game.conf
+new file mode 100644
+index 0000000..24745b9
+--- /dev/null
++++ b/integrations/luanti/fixture/game.conf
+@@ -0,0 +1,3 @@
++title = UAP Luanti Adapter Test
++name = UAP Luanti Adapter Test
++allowed_mapgens = singlenode
+diff --git a/integrations/luanti/fixture/mods/uap_fixture/init.lua b/integrations/luanti/fixture/mods/uap_fixture/init.lua
+new file mode 100644
+index 0000000..e864eff
+--- /dev/null
++++ b/integrations/luanti/fixture/mods/uap_fixture/init.lua
+@@ -0,0 +1,34 @@
++local publisher = dofile(core.get_modpath("uap_fixture") .. "/publisher.lua")
++local permitted
++local sample = publisher.new(core, "luanti-demo", "fixture-world", function(object)
++    return object == permitted
++end)
++
++core.register_entity("uap_fixture:object", {
++    initial_properties = {
++        physical = false,
++        pointable = false,
++        visual = "cube",
++        collisionbox = { -0.5, -1, -0.25, 0.5, 1, 0.75 },
++        static_save = false,
++    }
++})
++
++core.after(0, function()
++    permitted = assert(core.add_entity({ x = 2, y = 4, z = 6 }, "uap_fixture:object"))
++    local hidden = assert(core.add_entity({ x = 0, y = 2, z = 0 }, "uap_fixture:object"))
++    local entries = {
++        { id = "fixture-object", role = "object", object = permitted },
++        { id = "fixture-private", role = "npc", object = hidden },
++    }
++    print(sample(1, entries, false))
++    core.after(1.15, function()
++        permitted:move_to({ x = 2, y = 4, z = 9 }, false)
++        print(sample(2, entries, false))
++        core.after(1.15, function()
++            permitted:remove()
++            print(sample(3, entries, false))
++            core.request_shutdown("Fixture complete", false, 0)
++        end)
++    end)
++end)
+diff --git a/integrations/luanti/fixture/mods/uap_fixture/mod.conf b/integrations/luanti/fixture/mods/uap_fixture/mod.conf
+new file mode 100644
+index 0000000..a7755d0
+--- /dev/null
++++ b/integrations/luanti/fixture/mods/uap_fixture/mod.conf
+@@ -0,0 +1,2 @@
++name = uap_fixture
++description = Isolated real-engine adapter fixture
+diff --git a/integrations/luanti/publisher.lua b/integrations/luanti/publisher.lua
+new file mode 100644
+index 0000000..33070e7
+--- /dev/null
++++ b/integrations/luanti/publisher.lua
+@@ -0,0 +1,86 @@
++-- Opt-in server-side Luanti publisher. Holds no filesystem or network capability.
++local M = {}
++
++local roles = { player = true, npc = true, object = true, obstacle = true, zone = true }
++local function valid_id(value)
++    return type(value) == "string" and #value <= 120 and value:match("^[A-Za-z0-9:_%-]+$") ~= nil
++end
++
++local function bounded(value)
++    return type(value) == "number" and value == value and math.abs(value) <= 1e9
++end
++
++local function geometry(object)
++    local position = object:get_pos()
++    local properties = object:get_properties()
++    local box = properties and properties.collisionbox
++    if not position or type(box) ~= "table" then return nil end
++    if not bounded(position.x) or not bounded(position.y) or not bounded(position.z) then return nil end
++    for i = 1, 6 do
++        if not bounded(box[i]) then return nil end
++    end
++    if box[1] > box[4] or box[2] > box[5] or box[3] > box[6] then return nil end
++    -- Luanti is left-handed. Reflect Z and use the reflected minimum corner.
++    local x, y, z = position.x + box[1], position.y + box[2], -(position.z + box[6])
++    local width, height, depth = box[4] - box[1], box[5] - box[2], box[6] - box[3]
++    if not (bounded(x) and bounded(y) and bounded(z) and bounded(width) and bounded(height) and bounded(depth)) then
++        return nil
++    end
++    return { x = x, y = y, z = z, width = width, height = height, depth = depth }
++end
++
++function M.new(api, environment_id, instance_id, can_share, utc_now)
++    assert(valid_id(environment_id) and valid_id(instance_id) and type(can_share) == "function")
++    utc_now = utc_now or function() return os.date("!%Y-%m-%dT%H:%M:%S.000Z", os.time()) end
++    local previous = {}
++    local last_tick = -1
++    local last_timestamp = ""
++
++    return function(tick, entries, paused)
++        assert(type(tick) == "number" and tick % 1 == 0 and tick > last_tick and tick <= 9007199254740991)
++        assert(type(entries) == "table" and type(paused) == "boolean")
++        local timestamp = utc_now()
++        assert(type(timestamp) == "string" and timestamp > last_timestamp)
++        local entities, events, current, seen = {}, {}, {}, {}
++        local truncated = #entries > 512
++        for i = 1, math.min(512, #entries) do
++            local entry = entries[i]
++            assert(valid_id(entry.id) and roles[entry.role] and not seen[entry.id] and entry.object)
++            seen[entry.id] = true
++            local box
++            if can_share(entry.object) == true then box = geometry(entry.object) end
++            if box then
++                box.id, box.role = entry.id, entry.role
++                entities[#entities + 1] = box
++                current[entry.id] = { object = entry.object, box = box }
++                local prior = previous[entry.id]
++                if prior and prior.object == entry.object and
++                    (box.x ~= prior.box.x or box.y ~= prior.box.y or box.z ~= prior.box.z) then
++                    if #events < 128 then
++                        events[#events + 1] = { kind = "entity_moved", tick = tick,
++                            occurredAt = timestamp, id = "move-" .. tick .. "-" .. #events }
++                    else
++                        truncated = true
++                    end
++                end
++            else
++                truncated = true
++            end
++        end
++        -- Some supported Luanti JSON writers encode an empty Lua table as null.
++        -- Keep the V2 array contract without interpreting or changing object payloads.
++        local entity_json = #entities > 0 and api.write_json(entities) or "[]"
++        local event_json = #events > 0 and api.write_json(events) or "[]"
++        local payload = assert(api.write_json({
++            schemaVersion = 2, basis = "right_handed_y_up", environmentId = environment_id,
++            instanceId = instance_id, tick = tick, capturedAt = timestamp,
++            paused = paused, truncated = truncated,
++        }))
++        local result = payload:sub(1, -2) .. ',"entities":' .. assert(entity_json) .. ',"events":' .. assert(event_json) .. '}'
++        assert(#result <= 256 * 1024)
++        previous, last_tick, last_timestamp = current, tick, timestamp
++        return "UAP_LUANTI_V1 " .. result
++    end
++end
++
++return M
+diff --git a/integrations/minecraft-java/pom.xml b/integrations/minecraft-java/pom.xml
+new file mode 100644
+index 0000000..fcca6dc
+--- /dev/null
++++ b/integrations/minecraft-java/pom.xml
+@@ -0,0 +1,45 @@
++<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
++         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
++  <modelVersion>4.0.0</modelVersion>
++  <groupId>org.uap.game</groupId>
++  <artifactId>uap-minecraft-java</artifactId>
++  <version>0.1.0</version>
++  <properties>
++    <maven.compiler.release>21</maven.compiler.release>
++    <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
++  </properties>
++  <repositories>
++    <repository>
++      <id>papermc</id>
++      <url>https://repo.papermc.io/repository/maven-public/</url>
++    </repository>
++  </repositories>
++  <dependencies>
++    <dependency>
++      <groupId>io.papermc.paper</groupId>
++      <artifactId>paper-api</artifactId>
++      <version>1.21.4-R0.1-20250925.065901-231</version>
++      <scope>provided</scope>
++    </dependency>
++    <dependency>
++      <groupId>org.junit.jupiter</groupId>
++      <artifactId>junit-jupiter</artifactId>
++      <version>5.11.4</version>
++      <scope>test</scope>
++    </dependency>
++  </dependencies>
++  <build>
++    <plugins>
++      <plugin>
++        <groupId>org.apache.maven.plugins</groupId>
++        <artifactId>maven-compiler-plugin</artifactId>
++        <version>3.14.1</version>
++      </plugin>
++      <plugin>
++        <groupId>org.apache.maven.plugins</groupId>
++        <artifactId>maven-surefire-plugin</artifactId>
++        <version>3.5.4</version>
++      </plugin>
++    </plugins>
++  </build>
++</project>
+diff --git a/integrations/minecraft-java/src/main/java/org/uap/game/GameSample.java b/integrations/minecraft-java/src/main/java/org/uap/game/GameSample.java
+new file mode 100644
+index 0000000..bdb1a2a
+--- /dev/null
++++ b/integrations/minecraft-java/src/main/java/org/uap/game/GameSample.java
+@@ -0,0 +1,63 @@
++package org.uap.game;
++
++import com.google.gson.Gson;
++import org.bukkit.util.BoundingBox;
++import java.nio.charset.StandardCharsets;
++import java.time.Instant;
++import java.time.format.DateTimeFormatter;
++import java.time.format.DateTimeFormatterBuilder;
++import java.util.List;
++import java.util.Set;
++import java.util.regex.Pattern;
++
++final class GameSample {
++    static final int MAX_ENTITIES = 512;
++    static final int MAX_EVENTS = 128;
++    private static final int MAX_LINE_BYTES = 256 * 1024;
++    private static final Pattern ID = Pattern.compile("[A-Za-z0-9:_-]{1,120}");
++    private static final Set<String> ROLES = Set.of("player", "npc", "obstacle", "object", "zone");
++    private static final DateTimeFormatter UTC_MILLIS = new DateTimeFormatterBuilder().appendInstant(3).toFormatter();
++    private static final Gson JSON = new Gson();
++
++    record EntityBox(String id, String role, double x, double y, double z, double width, double height, double depth) { }
++    private record Event(String id, String kind, long tick, String occurredAt) { }
++    private record Frame(int schemaVersion, String basis, String environmentId, String instanceId, long tick,
++                         String capturedAt, boolean paused, boolean truncated, List<EntityBox> entities, List<Event> events) { }
++
++    static String id(String value) {
++        if (value == null || !ID.matcher(value).matches()) throw new IllegalArgumentException("Invalid opaque game ID");
++        return value;
++    }
++
++    static String role(String value) {
++        if (value == null || !ROLES.contains(value)) throw new IllegalArgumentException("Unsupported game role");
++        return value;
++    }
++
++    static EntityBox fromBounds(String id, String role, BoundingBox bounds) {
++        return new EntityBox(id(id), role(role),
++            coordinate(bounds.getMinX()), coordinate(bounds.getMinY()), coordinate(bounds.getMinZ()),
++            coordinate(bounds.getWidthX()), coordinate(bounds.getHeight()), coordinate(bounds.getWidthZ()));
++    }
++
++    static String encode(String environment, String instance, long tick, Instant captured, boolean truncated,
++                         List<EntityBox> entities, int movementCount) {
++        if (tick < 0 || entities.size() > MAX_ENTITIES || movementCount < 0 || movementCount > MAX_EVENTS) {
++            throw new IllegalArgumentException("Invalid Java game sample bounds");
++        }
++        String time = UTC_MILLIS.format(captured);
++        List<Event> events = java.util.stream.IntStream.range(0, movementCount)
++            .mapToObj(index -> new Event("move-" + tick + "-" + index, "entity_moved", tick, time)).toList();
++        String line = "UAP_MINECRAFT_JAVA_V1 " + JSON.toJson(new Frame(2, "right_handed_y_up",
++            id(environment), id(instance), tick, time, false, truncated, entities, events));
++        if (line.getBytes(StandardCharsets.UTF_8).length > MAX_LINE_BYTES) {
++            throw new IllegalArgumentException("Java game sample too large");
++        }
++        return line;
++    }
++
++    private static double coordinate(double value) {
++        if (!Double.isFinite(value) || Math.abs(value) > 1e9) throw new IllegalArgumentException("Invalid world coordinate");
++        return value;
++    }
++}
+diff --git a/integrations/minecraft-java/src/main/java/org/uap/game/ObservationPlugin.java b/integrations/minecraft-java/src/main/java/org/uap/game/ObservationPlugin.java
+new file mode 100644
+index 0000000..2511bd5
+--- /dev/null
++++ b/integrations/minecraft-java/src/main/java/org/uap/game/ObservationPlugin.java
+@@ -0,0 +1,120 @@
++package org.uap.game;
++
++import org.bukkit.Bukkit;
++import org.bukkit.World;
++import org.bukkit.configuration.ConfigurationSection;
++import org.bukkit.entity.Entity;
++import org.bukkit.plugin.ServicePriority;
++import org.bukkit.plugin.java.JavaPlugin;
++
++import java.time.Instant;
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Optional;
++import java.util.UUID;
++
++public final class ObservationPlugin extends JavaPlugin {
++    private record Entry(String alias, UUID entity, String role) { }
++    private record Position(double x, double y, double z) { }
++    private record Scope(String environment, String instance, UUID world, List<Entry> entries) { }
++
++    @Override
++    public void onEnable() {
++        saveDefaultConfig();
++        if (!getConfig().getBoolean("enabled")) return;
++        try {
++            Scope scope = readScope();
++            var source = new ApprovedSource(scope);
++            Bukkit.getServicesManager().register(SnapshotSource.class, source, this, ServicePriority.Normal);
++        } catch (IllegalArgumentException failure) {
++            getLogger().warning("Invalid UAP observation configuration. Sampling is disabled.");
++        }
++    }
++
++    @Override
++    public void onDisable() {
++        Bukkit.getServicesManager().unregisterAll(this);
++    }
++
++    private Scope readScope() {
++        String environment = GameSample.id(getConfig().getString("environment"));
++        String instance = GameSample.id(getConfig().getString("instance"));
++        UUID world = UUID.fromString(getConfig().getString("world-uuid", ""));
++        ConfigurationSection configured = getConfig().getConfigurationSection("entities");
++        if (configured == null || configured.getKeys(false).size() > GameSample.MAX_ENTITIES) {
++            throw new IllegalArgumentException("Invalid configured entity count");
++        }
++        var entries = new ArrayList<Entry>();
++        var seen = new HashSet<UUID>();
++        for (String alias : configured.getKeys(false)) {
++            UUID entity = UUID.fromString(configured.getString(alias + ".uuid", ""));
++            if (!seen.add(entity)) throw new IllegalArgumentException("Duplicate entity mapping");
++            entries.add(new Entry(GameSample.id(alias), entity, GameSample.role(configured.getString(alias + ".role"))));
++        }
++        return new Scope(environment, instance, world, List.copyOf(entries));
++    }
++
++    private final class ApprovedSource implements SnapshotSource {
++        private final Scope scope;
++        private Map<String, Position> previous = Map.of();
++        private World observedWorld;
++        private int lastTick = -1;
++        private Instant lastTime = Instant.EPOCH;
++
++        ApprovedSource(Scope scope) { this.scope = scope; }
++
++        @Override
++        public Optional<String> sample() {
++            if (!Bukkit.isPrimaryThread()) throw new IllegalStateException("Observation requires the primary server thread");
++            if (!isEnabled() || !getConfig().getBoolean("enabled")) return Optional.empty();
++            World world = Bukkit.getWorld(scope.world());
++            int tick = Bukkit.getCurrentTick();
++            Instant time = Instant.ofEpochMilli(System.currentTimeMillis());
++            if (world == null || (observedWorld != null && observedWorld != world) ||
++                tick <= lastTick || !time.isAfter(lastTime) ||
++                !scope.world().toString().equalsIgnoreCase(getConfig().getString("world-uuid", "")) ||
++                !scope.environment().equals(getConfig().getString("environment")) ||
++                !scope.instance().equals(getConfig().getString("instance"))) return Optional.empty();
++
++            var boxes = new ArrayList<GameSample.EntityBox>();
++            var current = new HashMap<String, Position>();
++            int moves = 0;
++            boolean incomplete = false;
++            for (Entry entry : scope.entries()) {
++                String key = "entities." + entry.alias();
++                if (!entry.entity().toString().equalsIgnoreCase(getConfig().getString(key + ".uuid", "")) ||
++                    !entry.role().equals(getConfig().getString(key + ".role"))) {
++                    incomplete = true;
++                    continue;
++                }
++                Entity entity = Bukkit.getEntity(entry.entity());
++                if (entity == null || !entity.isValid() || entity.getWorld() != world) {
++                    incomplete = true;
++                    continue;
++                }
++                try {
++                    boxes.add(GameSample.fromBounds(entry.alias(), entry.role(), entity.getBoundingBox()));
++                } catch (IllegalArgumentException invalid) {
++                    incomplete = true;
++                    continue;
++                }
++                var location = entity.getLocation();
++                var position = new Position(location.getX(), location.getY(), location.getZ());
++                current.put(entry.alias(), position);
++                Position prior = previous.get(entry.alias());
++                if (prior != null && !prior.equals(position)) moves++;
++            }
++            incomplete |= moves > GameSample.MAX_EVENTS;
++            String frame = GameSample.encode(scope.environment(), scope.instance(), tick, time, incomplete,
++                boxes, Math.min(moves, GameSample.MAX_EVENTS));
++            observedWorld = world;
++            previous = current;
++            lastTick = tick;
++            lastTime = time;
++            return Optional.of(frame);
++        }
++    }
++}
+diff --git a/integrations/minecraft-java/src/main/java/org/uap/game/SnapshotSource.java b/integrations/minecraft-java/src/main/java/org/uap/game/SnapshotSource.java
+new file mode 100644
+index 0000000..a7549b0
+--- /dev/null
++++ b/integrations/minecraft-java/src/main/java/org/uap/game/SnapshotSource.java
+@@ -0,0 +1,9 @@
++package org.uap.game;
++
++import java.util.Optional;
++
++/** Trusted, cooperating server plugin API. Invoke during a server tick on the primary thread. */
++public interface SnapshotSource {
++    /** One V2 line or empty if no fresh sample is available. No file or network I/O. */
++    Optional<String> sample();
++}
+diff --git a/integrations/minecraft-java/src/main/resources/config.yml b/integrations/minecraft-java/src/main/resources/config.yml
+new file mode 100644
+index 0000000..a1d30b9
+--- /dev/null
++++ b/integrations/minecraft-java/src/main/resources/config.yml
+@@ -0,0 +1,6 @@
++enabled: false
++environment: local-java-demo
++instance: replace-on-world-reload
++world-uuid: ""
++# Opaque alias -> {uuid, role}. UUIDs remain in server-side configuration.
++entities: {}
+diff --git a/integrations/minecraft-java/src/main/resources/plugin.yml b/integrations/minecraft-java/src/main/resources/plugin.yml
+new file mode 100644
+index 0000000..9775a38
+--- /dev/null
++++ b/integrations/minecraft-java/src/main/resources/plugin.yml
+@@ -0,0 +1,4 @@
++name: UAPGameObservation
++version: 0.1.0
++main: org.uap.game.ObservationPlugin
++api-version: '1.21.4'
+diff --git a/integrations/minecraft-java/src/test/java/org/uap/game/FixtureExport.java b/integrations/minecraft-java/src/test/java/org/uap/game/FixtureExport.java
+new file mode 100644
+index 0000000..7928fc5
+--- /dev/null
++++ b/integrations/minecraft-java/src/test/java/org/uap/game/FixtureExport.java
+@@ -0,0 +1,18 @@
++package org.uap.game;
++
++import org.bukkit.util.BoundingBox;
++import java.time.Instant;
++import java.util.List;
++
++/** Emits deterministic test data using the shipped Java codec and Paper API BoundingBox. */
++public final class FixtureExport {
++    public static void main(String[] args) {
++        var time = Instant.parse("2026-12-27T00:00:00.000Z");
++        for (int tick = 1; tick <= 2; tick++) {
++            int x = tick * 2;
++            var entity = GameSample.fromBounds("fixture-box", "object", new BoundingBox(x, 1, 3, x + 1, 3, 8));
++            System.out.println(GameSample.encode("fixture-room", "fixture-world", tick,
++                time.plusMillis(20L * tick), false, List.of(entity), tick - 1));
++        }
++    }
++}
+diff --git a/integrations/minecraft-java/src/test/java/org/uap/game/GameSampleTest.java b/integrations/minecraft-java/src/test/java/org/uap/game/GameSampleTest.java
+new file mode 100644
+index 0000000..a964add
+--- /dev/null
++++ b/integrations/minecraft-java/src/test/java/org/uap/game/GameSampleTest.java
+@@ -0,0 +1,38 @@
++package org.uap.game;
++
++import com.google.gson.JsonParser;
++import org.bukkit.util.BoundingBox;
++import org.junit.jupiter.api.Test;
++import java.time.Instant;
++import java.util.List;
++
++import static org.junit.jupiter.api.Assertions.*;
++
++class GameSampleTest {
++    @Test
++    void serializesNativeBoundingBoxAndPayloadFreeEvents() {
++        var box = GameSample.fromBounds("opaque", "object", new BoundingBox(-2, 1, 3, 2, 3, 8));
++        String line = GameSample.encode("room", "world", 2, Instant.parse("2026-12-27T00:00:00.000Z"),
++            false, List.of(box), 1);
++        String prefix = "UAP_MINECRAFT_JAVA_V1 ";
++        assertTrue(line.startsWith(prefix));
++        var json = JsonParser.parseString(line.substring(prefix.length())).getAsJsonObject();
++        var entity = json.getAsJsonArray("entities").get(0).getAsJsonObject();
++        assertEquals(-2, entity.get("x").getAsDouble());
++        assertEquals(5, entity.get("depth").getAsDouble());
++        var event = json.getAsJsonArray("events").get(0).getAsJsonObject();
++        assertEquals("entity_moved", event.get("kind").getAsString());
++        assertFalse(event.has("payload"));
++        assertFalse(entity.has("uuid"));
++    }
++
++    @Test
++    void rejectsUnsupportedAndOversizedInput() {
++        assertThrows(IllegalArgumentException.class,
++            () -> GameSample.fromBounds("has space", "object", new BoundingBox()));
++        assertThrows(IllegalArgumentException.class,
++            () -> GameSample.fromBounds("valid", "unexpected", new BoundingBox()));
++        assertThrows(IllegalArgumentException.class,
++            () -> GameSample.encode("room", "world", 1, Instant.EPOCH, true, List.of(), 129));
++    }
++}
+diff --git a/integrations/roblox/Publisher.luau b/integrations/roblox/Publisher.luau
+new file mode 100644
+index 0000000..4285682
+--- /dev/null
++++ b/integrations/roblox/Publisher.luau
+@@ -0,0 +1,82 @@
++-- Server ModuleScript. Call from a trusted game script with explicitly shared parts.
++local Publisher = {}
++
++local ROLES = { player = true, npc = true, object = true, obstacle = true, zone = true }
++local function isId(value)
++    return type(value) == "string" and #value <= 120 and value:match("^[A-Za-z0-9:_%-]+$") ~= nil
++end
++
++local function finite(value)
++    return type(value) == "number" and value == value and math.abs(value) <= 1e9
++end
++
++local function bounds(part, makeVector)
++    local transform, size = part.CFrame, part.Size
++    local minX, minY, minZ = math.huge, math.huge, math.huge
++    local maxX, maxY, maxZ = -math.huge, -math.huge, -math.huge
++    for _, x in ipairs({ -0.5, 0.5 }) do
++        for _, y in ipairs({ -0.5, 0.5 }) do
++            for _, z in ipairs({ -0.5, 0.5 }) do
++                local corner = transform:PointToWorldSpace(makeVector(size.X * x, size.Y * y, size.Z * z))
++                -- Roblox world forward is -Z; +X right and +Y up, already right-handed.
++                if not finite(corner.X) or not finite(corner.Y) or not finite(corner.Z) then return nil end
++                minX, maxX = math.min(minX, corner.X), math.max(maxX, corner.X)
++                minY, maxY = math.min(minY, corner.Y), math.max(maxY, corner.Y)
++                minZ, maxZ = math.min(minZ, corner.Z), math.max(maxZ, corner.Z)
++            end
++        end
++    end
++    local width, height, depth = maxX - minX, maxY - minY, maxZ - minZ
++    if not finite(width) or not finite(height) or not finite(depth) then return nil end
++    return { x = minX, y = minY, z = minZ, width = width, height = height, depth = depth }
++end
++
++function Publisher.new(environmentId, instanceId, root, canShare, makeVector)
++    assert(isId(environmentId) and isId(instanceId) and root and type(canShare) == "function")
++    makeVector = makeVector or Vector3.new
++    local previous, lastTick, lastTimestamp = {}, -1, ""
++    return function(tick, timestamp, entries, paused)
++        assert(type(tick) == "number" and tick % 1 == 0 and tick > lastTick and tick <= 9007199254740991)
++        assert(type(timestamp) == "string" and #timestamp == 24 and timestamp > lastTimestamp)
++        assert(type(entries) == "table" and type(paused) == "boolean")
++        local seen, current, entities, events = {}, {}, {}, {}
++        local truncated = #entries > 512
++        for i = 1, math.min(#entries, 512) do
++            local entry = entries[i]
++            assert(isId(entry.id) and ROLES[entry.role] and not seen[entry.id])
++            seen[entry.id] = true
++            local part = entry.part
++            local geometry
++            if part and part:IsA("BasePart") and part:IsDescendantOf(root) and canShare(part) == true then
++                geometry = bounds(part, makeVector)
++            end
++            if geometry then
++                local center = part.Position
++                local prior = previous[entry.id]
++                current[entry.id] = { part = part, x = center.X, y = center.Y, z = center.Z }
++                entities[#entities + 1] = {
++                    id = entry.id, role = entry.role, x = geometry.x, y = geometry.y, z = geometry.z,
++                    width = geometry.width, height = geometry.height, depth = geometry.depth,
++                }
++                if prior and prior.part == part and (prior.x ~= center.X or prior.y ~= center.Y or prior.z ~= center.Z) then
++                    if #events < 128 then
++                        events[#events + 1] = {
++                            id = "move-" .. tick .. "-" .. #events, kind = "entity_moved", tick = tick, occurredAt = timestamp,
++                        }
++                    else
++                        truncated = true
++                    end
++                end
++            else
++                truncated = true
++            end
++        end
++        previous, lastTick, lastTimestamp = current, tick, timestamp
++        return {
++            schemaVersion = 2, basis = "right_handed_y_up", environmentId = environmentId, instanceId = instanceId,
++            tick = tick, capturedAt = timestamp, paused = paused, truncated = truncated, entities = entities, events = events,
++        }
++    end
++end
++
++return Publisher
+diff --git a/integrations/roblox/fixture.luau b/integrations/roblox/fixture.luau
+new file mode 100644
+index 0000000..075ce7e
+--- /dev/null
++++ b/integrations/roblox/fixture.luau
+@@ -0,0 +1,45 @@
++local Publisher = require("./Publisher")
++local root = {}
++local reads = 0
++local function part(shared, ancestor)
++    local source = {
++        shared = shared,
++        Position = { X = 1, Y = 2, Z = 3 },
++        Size = { X = 2, Y = 2, Z = 1 },
++        IsA = function(_, kind) return kind == "BasePart" end,
++        IsDescendantOf = function(_, target) return target == ancestor end,
++    }
++    source.CFrame = {
++        PointToWorldSpace = function(_, corner)
++            assert(source.shared and ancestor == root, "read unapproved bounds")
++            reads += 1
++            return { X = source.Position.X + corner.Z, Y = source.Position.Y + corner.Y,
++                Z = source.Position.Z - corner.X }
++        end,
++    }
++    return source
++end
++local approved = part(true, root)
++local withheld = part(false, root)
++local unrelated = part(true, {})
++local sample = Publisher.new("fixture-room", "world", root, function(source)
++    return source.shared
++end, function(x, y, z)
++    return { X = x, Y = y, Z = z }
++end)
++local entries = {
++    { id = "allowed", role = "object", part = approved },
++    { id = "withheld", role = "npc", part = withheld },
++    { id = "out-of-root", role = "npc", part = unrelated },
++}
++local initial = sample(1, "2026-12-27T00:00:00.000Z", entries, false)
++assert(initial.truncated and #initial.entities == 1 and reads == 8)
++assert(initial.entities[1].x == 0.5 and #initial.events == 0 and initial.entities[1].depth == 2)
++approved.Position.X = 7
++local moved = sample(2, "2026-12-27T00:00:00.020Z", entries, false)
++assert(moved.entities[1].x == 6.5 and moved.events[1].kind == "entity_moved")
++approved.shared = false
++local revoked = sample(3, "2026-12-27T00:00:00.040Z", entries, false)
++assert(revoked.truncated and #revoked.entities == 0 and #revoked.events == 0)
++assert(not pcall(sample, 3, "2026-12-27T00:00:00.050Z", entries, false))
++print("PASS real Luau VM, simulated Studio parts: opt-in reads, root isolation, movement, revocation and replay")
+diff --git a/integrations/unity/GameStatePublisher.cs b/integrations/unity/GameStatePublisher.cs
+new file mode 100644
+index 0000000..34be8c9
+--- /dev/null
++++ b/integrations/unity/GameStatePublisher.cs
+@@ -0,0 +1,168 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Text;
++using System.Text.RegularExpressions;
++using UnityEngine;
++
++namespace Uap.Game
++{
++    /// <summary>Call on the Unity main thread with only explicitly selected Collider references.</summary>
++    public sealed class GameStatePublisher
++    {
++        private static readonly Regex OpaqueId = new Regex(@"\A[A-Za-z0-9:_-]{1,120}\z", RegexOptions.CultureInvariant);
++        private const int MaximumEntities = 512;
++        private const int MaximumEvents = 128;
++        private const int MaximumLineBytes = 256 * 1024;
++        private const string Prefix = "UAP_UNITY_V1 ";
++        private readonly string environmentId;
++        private readonly string instanceId;
++        private readonly Transform root;
++        private readonly Func<Collider, bool> canShare;
++        private readonly Func<DateTimeOffset> utcNow;
++        private Dictionary<string, Sampled> previous = new Dictionary<string, Sampled>();
++        private long lastTick = -1;
++        private long lastTimestamp = long.MinValue;
++
++        public sealed class Entry
++        {
++            public readonly string Id;
++            public readonly string Role;
++            public readonly Collider Collider;
++
++            public Entry(string id, string role, Collider collider)
++            {
++                Id = id;
++                Role = role;
++                Collider = collider;
++            }
++        }
++
++        private sealed class Sampled
++        {
++            public Collider Collider;
++            public Vector3 Position;
++        }
++
++        [Serializable]
++        private sealed class EntityBox
++        {
++            public string id;
++            public string role;
++            public float x, y, z, width, height, depth;
++        }
++
++        [Serializable]
++        private sealed class GameEvent
++        {
++            public string id;
++            public string kind;
++            public long tick;
++            public string occurredAt;
++        }
++
++        [Serializable]
++        private sealed class Frame
++        {
++            public int schemaVersion = 2;
++            public string basis = "right_handed_y_up";
++            public string environmentId;
++            public string instanceId;
++            public long tick;
++            public string capturedAt;
++            public bool paused, truncated;
++            public EntityBox[] entities;
++            public GameEvent[] events;
++        }
++
++        public GameStatePublisher(string environmentId, string instanceId, Transform root,
++            Func<Collider, bool> canShare, Func<DateTimeOffset> utcNow = null)
++        {
++            this.environmentId = ValidateId(environmentId);
++            this.instanceId = ValidateId(instanceId);
++            this.root = root ? root : throw new ArgumentException("Missing shared Unity root.", nameof(root));
++            this.canShare = canShare ?? throw new ArgumentNullException(nameof(canShare));
++            this.utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
++        }
++
++        public string Capture(long tick, bool paused, IReadOnlyList<Entry> entries)
++        {
++            if (entries == null) throw new ArgumentNullException(nameof(entries));
++            var time = utcNow().ToUniversalTime();
++            var stamp = time.ToUnixTimeMilliseconds();
++            if (tick <= lastTick || tick > 9007199254740991L || stamp <= lastTimestamp)
++                throw new ArgumentException("Unity sample tick or UTC clock did not advance.");
++
++            var captured = time.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
++            var boxes = new List<EntityBox>();
++            var events = new List<GameEvent>();
++            var current = new Dictionary<string, Sampled>();
++            var seen = new HashSet<string>();
++            var seenColliders = new HashSet<Collider>();
++            var truncated = entries.Count > MaximumEntities;
++            for (var index = 0; index < Math.Min(entries.Count, MaximumEntities); index++)
++            {
++                var entry = entries[index] ?? throw new ArgumentException("Null Unity entry.");
++                var collider = entry.Collider;
++                if (!seen.Add(ValidateId(entry.Id)) || !ValidRole(entry.Role) || (collider && !seenColliders.Add(collider)))
++                    throw new ArgumentException("Duplicate Unity entry or invalid role.");
++                if (!root || !collider || !collider.transform.IsChildOf(root) || !canShare(collider) ||
++                    !collider.enabled || !collider.gameObject.activeInHierarchy)
++                {
++                    truncated = true;
++                    continue;
++                }
++                var box = collider.bounds;
++                var minimum = box.min;
++                var size = box.size;
++                var z = -box.max.z;
++                var position = collider.transform.position;
++                if (!Bounded(minimum.x) || !Bounded(minimum.y) || !Bounded(z) ||
++                    !Extent(size.x) || !Extent(size.y) || !Extent(size.z) ||
++                    !Bounded(position.x) || !Bounded(position.y) || !Bounded(position.z))
++                {
++                    truncated = true;
++                    continue;
++                }
++                boxes.Add(new EntityBox
++                {
++                    id = entry.Id, role = entry.Role,
++                    x = minimum.x, y = minimum.y, z = z, width = size.x, height = size.y, depth = size.z
++                });
++                current.Add(entry.Id, new Sampled { Collider = collider, Position = position });
++                if (previous.TryGetValue(entry.Id, out var prior) && prior.Collider == collider &&
++                    !prior.Position.Equals(position))
++                {
++                    if (events.Count < MaximumEvents)
++                        events.Add(new GameEvent { id = "move-" + tick + "-" + events.Count,
++                            kind = "entity_moved", tick = tick, occurredAt = captured });
++                    else
++                        truncated = true;
++                }
++            }
++            var frame = new Frame
++            {
++                environmentId = environmentId, instanceId = instanceId, tick = tick, capturedAt = captured,
++                paused = paused, truncated = truncated, entities = boxes.ToArray(), events = events.ToArray()
++            };
++            var line = Prefix + JsonUtility.ToJson(frame);
++            if (Encoding.UTF8.GetByteCount(line) > MaximumLineBytes)
++                throw new InvalidOperationException("Unity observation exceeds the local frame limit.");
++            previous = current;
++            lastTick = tick;
++            lastTimestamp = stamp;
++            return line;
++        }
++
++        private static string ValidateId(string value)
++        {
++            if (value == null || !OpaqueId.IsMatch(value)) throw new ArgumentException("Invalid opaque game identifier.");
++            return value;
++        }
++
++        private static bool ValidRole(string role) =>
++            role == "player" || role == "npc" || role == "object" || role == "obstacle" || role == "zone";
++        private static bool Bounded(float value) => value >= -1e9f && value <= 1e9f;
++        private static bool Extent(float value) => value >= 0 && value <= 1e9f;
++    }
++}
+diff --git a/integrations/unity/fixture/Program.cs b/integrations/unity/fixture/Program.cs
+new file mode 100644
+index 0000000..220af37
+--- /dev/null
++++ b/integrations/unity/fixture/Program.cs
+@@ -0,0 +1,54 @@
++using System;
++using System.Text.Json;
++using Uap.Game;
++using UnityEngine;
++
++var emitWire = Array.IndexOf(args, "--wire") >= 0;
++var root = new Transform();
++var collider = new Collider();
++collider.transform.Parent = root;
++collider.Box = new Bounds {
++    min = new Vector3(-2, 3, 4), max = new Vector3(2, 5, 8), size = new Vector3(4, 2, 4)
++};
++var hidden = new Collider();
++hidden.transform.Parent = root;
++var entries = new[] {
++    new GameStatePublisher.Entry("opaque-1", "object", collider),
++    new GameStatePublisher.Entry("opaque-hidden", "player", hidden)
++};
++var timestamp = DateTimeOffset.Parse("2026-12-27T00:00:00.000Z");
++var share = true;
++var publisher = new GameStatePublisher("fixture-room", "fixture-world", root,
++    value => share && value == collider, () => timestamp);
++
++var initial = Capture(1);
++var box = initial.GetProperty("entities")[0];
++Expect(box.GetProperty("z").GetSingle() == -8 && box.GetProperty("depth").GetSingle() == 4);
++Expect(initial.GetProperty("truncated").GetBoolean() && hidden.Reads == 0);
++timestamp = timestamp.AddMilliseconds(20);
++collider.transform.position = new Vector3(0, 0, 1);
++collider.Box = new Bounds {
++    min = new Vector3(-2, 3, 5), max = new Vector3(2, 5, 9), size = new Vector3(4, 2, 4)
++};
++var moved = Capture(2);
++Expect(moved.GetProperty("entities")[0].GetProperty("z").GetSingle() == -9);
++Expect(moved.GetProperty("events")[0].GetProperty("kind").GetString() == "entity_moved");
++timestamp = timestamp.AddMilliseconds(20);
++share = false;
++Expect(Capture(3).GetProperty("entities").GetArrayLength() == 0 && collider.Reads == 2);
++if (!emitWire) Console.WriteLine("PASS compiled C# publisher using simulated Unity types: basis reflection, engine bounds interface, movement and consent revocation.");
++
++JsonElement Capture(long tick)
++{
++    const string prefix = "UAP_UNITY_V1 ";
++    var line = publisher.Capture(tick, false, entries);
++    Expect(line.StartsWith(prefix, StringComparison.Ordinal));
++    if (emitWire) Console.WriteLine(line);
++    using var payload = JsonDocument.Parse(line.Substring(prefix.Length));
++    return payload.RootElement.Clone();
++}
++
++static void Expect(bool condition)
++{
++    if (!condition) throw new Exception("Unity publisher fixture assertion failed.");
++}
+diff --git a/integrations/unity/fixture/UnityAdapterFixture.csproj b/integrations/unity/fixture/UnityAdapterFixture.csproj
+new file mode 100644
+index 0000000..d361453
+--- /dev/null
++++ b/integrations/unity/fixture/UnityAdapterFixture.csproj
+@@ -0,0 +1,11 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <OutputType>Exe</OutputType>
++    <TargetFramework>net8.0</TargetFramework>
++    <LangVersion>9.0</LangVersion>
++    <ImplicitUsings>disable</ImplicitUsings>
++  </PropertyGroup>
++  <ItemGroup>
++    <Compile Include="../GameStatePublisher.cs" Link="GameStatePublisher.cs" />
++  </ItemGroup>
++</Project>
+diff --git a/integrations/unity/fixture/UnityStubs.cs b/integrations/unity/fixture/UnityStubs.cs
+new file mode 100644
+index 0000000..f11c97d
+--- /dev/null
++++ b/integrations/unity/fixture/UnityStubs.cs
+@@ -0,0 +1,51 @@
++// Narrow API fixture. Uses no Unity assemblies and makes no engine claims.
++using System.Text.Json;
++
++namespace UnityEngine
++{
++    public sealed class Transform
++    {
++        public Transform Parent;
++        public Vector3 position;
++        public static implicit operator bool(Transform value) => value != null;
++
++        public bool IsChildOf(Transform root)
++        {
++            for (Transform current = this; current != null; current = current.Parent)
++                if (current == root) return true;
++            return false;
++        }
++    }
++
++    public struct Vector3
++    {
++        public float x, y, z;
++        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
++    }
++
++    public struct Bounds
++    {
++        public Vector3 min, max, size;
++    }
++
++    public sealed class GameObject
++    {
++        public bool activeInHierarchy = true;
++    }
++
++    public sealed class Collider
++    {
++        public bool enabled = true;
++        public Transform transform = new Transform();
++        public GameObject gameObject = new GameObject();
++        public Bounds Box;
++        public int Reads;
++        public Bounds bounds { get { Reads++; return Box; } }
++        public static implicit operator bool(Collider value) => value != null;
++    }
++
++    public static class JsonUtility
++    {
++        public static string ToJson(object value) => JsonSerializer.Serialize(value, new JsonSerializerOptions { IncludeFields = true });
++    }
++}

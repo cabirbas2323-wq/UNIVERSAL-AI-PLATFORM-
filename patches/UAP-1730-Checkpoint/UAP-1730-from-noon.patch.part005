@@ -1,0 +1,1193 @@
++      this.#resolved = resolve;
++      this.#rejected = () => reject(new Error("Peer room unavailable, expired or unauthorized."));
++    });
++    void this.#ready.catch(() => {});
++  }
++  get state(): PeerSessionState { return this.#closed ? "closed" : this.#session?.state ?? "connecting"; }
++  attach(channel: RTCDataChannel, invitation: string): void {
++    if (this.#closed || this.#session) fail();
++    this.#session = new BrowserPeerDataSession({ invitation, role: this.role, transport: channel,
++      crypto: this.#options.crypto, now: this.#options.now, handshakeTimeoutMs: this.#options.handshakeTimeoutMs,
++      onMessage: this.#options.onMessage,
++      onState: (state, reason) => {
++        if (state === "ready") this.#resolved();
++        if (state === "closed") {
++          this.#closed = true; this.#rejected();
++          void this.#transportClose?.().catch(() => {});
++        }
++        try { this.#options.onState?.(state, reason); } catch {}
++      } });
++    this.#session.start();
++  }
++  setTransportClose(close: () => Promise<void>): void {
++    this.#transportClose = close;
++    if (this.#closed) void close().catch(() => {});
++  }
++  async transportClosed(): Promise<void> {
++    if (this.#closed) return;
++    if (this.#session) await this.#session.close();
++    else {
++      this.#closed = true; this.#rejected();
++      try { this.#options.onState?.("closed", "transport"); } catch {}
++    }
++  }
++  async send(text: string): Promise<void> {
++    if (this.state !== "ready" || !this.#session) fail();
++    await this.#session.send(text);
++  }
++  async close(): Promise<void> {
++    await this.transportClosed();
++    await this.#transportClose?.();
++  }
++  api(): BrowserPeerRoom {
++    const self = this;
++    return { role: self.role, get state() { return self.state; }, ready: self.#ready,
++      send: text => self.send(text), close: () => self.close() };
++  }
++}
++export async function createBrowserOwnerPeerRoom(options: BrowserRoomOptions): Promise<BrowserOwnerPeerRoom> {
++  const room = new BrowserRoomLifecycle("owner", options);
++  let invitation = "";
++  const owner = await prepareOwnerNegotiation({ ...options,
++    onChannel: (channel, context) => {
++      invitation = createBrowserPeerInvitation(context.connectionId, (options.now ?? Date.now)(), options.crypto ?? globalThis.crypto);
++      room.attach(channel, invitation);
++    },
++    onClosed: () => { void room.transportClosed(); },
++  });
++  room.setTransportClose(() => owner.close());
++  void owner.ready.catch(() => room.transportClosed());
++  try {
++    const invite = validate({ v: 1, ...owner.join, invitation }, (options.now ?? Date.now)());
++    return { ...room.api(), get state() { return room.state; }, invite, signalingExpiresAt: owner.expiresAt };
++  } catch { await room.close(); fail(); }
++}
++export async function joinBrowserGuestPeerRoom(input: unknown, options: BrowserRoomOptions): Promise<BrowserPeerRoom> {
++  const { connectionId, ticket, invitation } = validate(input, (options.now ?? Date.now)());
++  const room = new BrowserRoomLifecycle("guest", options);
++  const endpoint = await joinGuestNegotiation({ connectionId, ticket }, {
++    ...options,
++    onChannel: (channel, context) => {
++      if (context.connectionId !== connectionId) fail();
++      room.attach(channel, invitation);
++    },
++    onClosed: () => { void room.transportClosed(); },
++  });
++  room.setTransportClose(() => endpoint.close());
++  return room.api();
++}
+diff --git a/src/collaboration/peer-browser-session.ts b/src/collaboration/peer-browser-session.ts
+new file mode 100644
+index 0000000..0066154
+--- /dev/null
++++ b/src/collaboration/peer-browser-session.ts
+@@ -0,0 +1,209 @@
++/** Browser-native encrypted session. Wire-compatible with PeerDataSession's
++ * hello/frame envelopes and existing v1 protocol. No Node runtime imports.
++ */
++import { BrowserPeerHandshake, type BrowserPeerMessageChannel } from "./peer-webcrypto.js";
++import type { PeerDataTransport, PeerSessionState, PeerCloseReason } from "./peer-data-channel.js";
++import type { PeerRole } from "./peer-messages.js";
++
++const LABEL = "uap-peer-v1";
++const MAX_FRAME = 34_000;
++const MAX_QUEUE_BYTES = 256 * 1024;
++const MAX_QUEUE_FRAMES = 32;
++const MAX_CONNECTION_TIMEOUT = 5 * 60_000;
++const MAX_HANDSHAKE_TIMEOUT = 60_000;
++const encoder = new TextEncoder();
++export interface BrowserPeerSessionOptions {
++  invitation: string;
++  role: PeerRole;
++  transport: PeerDataTransport;
++  onMessage: (message: Readonly<{ text: string; sender: PeerRole }>) => void;
++  onState?: (state: PeerSessionState, reason?: PeerCloseReason) => void;
++  crypto?: Crypto;
++  now?: () => number;
++  connectionTimeoutMs?: number;
++  handshakeTimeoutMs?: number;
++}
++function fail(): never { throw new Error("Peer transport unavailable or invalid."); }
++function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
++  return typeof value === "object" && value !== null && !Array.isArray(value) &&
++    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
++}
++
++export class BrowserPeerDataSession {
++  readonly #options: BrowserPeerSessionOptions;
++  readonly #handshake: BrowserPeerHandshake;
++  readonly #connectionTimeout: number;
++  readonly #handshakeTimeout: number;
++  #channel?: BrowserPeerMessageChannel;
++  #timer?: ReturnType<typeof setTimeout>;
++  #state: PeerSessionState = "connecting";
++  #started = false;
++  #closing = false;
++  #closePromise?: Promise<void>;
++  #sending = false;
++  #helloSent?: Promise<void>;
++  #queue: Promise<void> = Promise.resolve();
++  #queuedCount = 0;
++  #queuedBytes = 0;
++  readonly #onOpen: EventListener = () => this.#opened();
++  readonly #onMessage: EventListener = event => this.#enqueue((event as MessageEvent).data);
++  readonly #onClose: EventListener = () => this.#finish("transport");
++  readonly #onError: EventListener = () => this.#finish("transport");
++  constructor(options: BrowserPeerSessionOptions) {
++    const { transport: t } = options;
++    const connectionTimeout = options.connectionTimeoutMs ?? MAX_CONNECTION_TIMEOUT;
++    const handshakeTimeout = options.handshakeTimeoutMs ?? 10_000;
++    if (!Number.isInteger(connectionTimeout) || connectionTimeout < 1 || connectionTimeout > MAX_CONNECTION_TIMEOUT ||
++      !Number.isInteger(handshakeTimeout) || handshakeTimeout < 1 || handshakeTimeout > MAX_HANDSHAKE_TIMEOUT ||
++      t.label !== LABEL || t.protocol !== LABEL || t.ordered !== true ||
++      t.maxRetransmits !== null || t.maxPacketLifeTime !== null) fail();
++    this.#options = { ...options, invitation: "" };
++    this.#connectionTimeout = connectionTimeout; this.#handshakeTimeout = handshakeTimeout;
++    this.#handshake = new BrowserPeerHandshake(options.invitation, options.role, this.#now(), options.crypto ?? globalThis.crypto);
++  }
++  get state(): PeerSessionState { return this.#closing ? "closed" : this.#state; }
++  #isClosed(): boolean { return this.state === "closed"; }
++  #now(): number { return (this.#options.now ?? Date.now)(); }
++  #notify(state: PeerSessionState, reason?: PeerCloseReason): void {
++    try { this.#options.onState?.(state, reason); } catch {}
++  }
++  start(): void {
++    if (this.#started || this.state === "closed") fail();
++    this.#started = true;
++    const t = this.#options.transport;
++    t.addEventListener("open", this.#onOpen);
++    t.addEventListener("message", this.#onMessage);
++    t.addEventListener("close", this.#onClose);
++    t.addEventListener("error", this.#onError);
++    this.#timer = setTimeout(() => this.#finish("timeout"), this.#connectionTimeout);
++    if (t.readyState === "open") this.#opened();
++    else if (t.readyState !== "connecting") this.#finish("transport");
++  }
++  #opened(): void {
++    if (this.#state !== "connecting" || this.#closing) return;
++    this.#state = "negotiating";
++    clearTimeout(this.#timer);
++    this.#timer = setTimeout(() => this.#finish("timeout"), this.#handshakeTimeout);
++    this.#helloSent = (async () => {
++      try {
++        const hello = await this.#handshake.hello();
++        if (this.state === "closed") return;
++        this.#write({ type: "hello", value: hello });
++      } catch { this.#finish("transport"); }
++    })();
++    this.#notify("negotiating");
++  }
++  #capacity(): void {
++    const t = this.#options.transport;
++    if (t.readyState !== "open" || !Number.isSafeInteger(t.bufferedAmount) ||
++      t.bufferedAmount < 0 || t.bufferedAmount > MAX_QUEUE_BYTES - MAX_FRAME) fail();
++  }
++  #write(envelope: unknown): void {
++    if (this.#state === "closed") fail();
++    this.#capacity();
++    const text = JSON.stringify(envelope);
++    if (encoder.encode(text).byteLength > MAX_FRAME) fail();
++    this.#options.transport.send(text);
++  }
++  #enqueue(raw: unknown): void {
++    if (this.state === "closed") return;
++    if (typeof raw !== "string" || raw.length > MAX_FRAME ||
++      (this.#state !== "negotiating" && this.#state !== "ready")) { this.#finish("protocol"); return; }
++    const size = encoder.encode(raw).byteLength;
++    if (size > MAX_FRAME || this.#queuedCount >= MAX_QUEUE_FRAMES ||
++      this.#queuedBytes > MAX_QUEUE_BYTES - size) { this.#finish("protocol"); return; }
++    this.#queuedCount++; this.#queuedBytes += size;
++    // The crypto APIs yield, so serialize inbound records and bound pending
++    // work. A synchronous EventTarget burst cannot consume unbounded memory.
++    this.#queue = this.#queue.then(async () => {
++      try {
++        await this.#helloSent;
++        if (this.state !== "closed") await this.#receive(raw);
++      } catch { this.#finish("protocol"); }
++      finally { this.#queuedCount--; this.#queuedBytes -= size; }
++    });
++  }
++  async #receive(raw: string): Promise<void> {
++    const envelope: unknown = JSON.parse(raw);
++    if (!exact(envelope, ["type", "value"])) fail();
++    if (!this.#channel) {
++      if (this.#state !== "negotiating" || envelope.type !== "hello") fail();
++      const channel = await this.#handshake.complete(envelope.value, this.#now());
++      if (this.state === "closed") { channel.close(); return; }
++      this.#channel = channel;
++      const frame = await channel.sealControl("confirm");
++      if (!this.#isClosed()) this.#write({ type: "frame", value: frame });
++      return;
++    }
++    if (envelope.type !== "frame") fail();
++    const packet = await this.#channel.openPacket(envelope.value);
++    if (this.state === "closed") return;
++    if (packet.kind === "control" && packet.operation === "close") {
++      this.#finish("remote"); return;
++    }
++    if (this.#state === "negotiating") {
++      if (packet.kind !== "control" || packet.operation !== "confirm") fail();
++      clearTimeout(this.#timer);
++      this.#state = "ready";
++      this.#notify("ready");
++      return;
++    }
++    if (packet.kind !== "message") fail();
++    this.#options.onMessage({ text: packet.text, sender: this.#options.role === "owner" ? "guest" : "owner" });
++  }
++  async send(text: string): Promise<void> {
++    if (this.state !== "ready" || !this.#channel || this.#sending) fail();
++    this.#capacity();
++    this.#sending = true;
++    try {
++      const frame = await this.#channel.seal(text);
++      if (this.state !== "ready") fail();
++      try { this.#write({ type: "frame", value: frame }); }
++      catch { this.#finish("transport"); fail(); }
++    } catch {
++      if (this.#channel?.closed) this.#finish("transport");
++      fail();
++    } finally { this.#sending = false; }
++  }
++  close(): Promise<void> {
++    if (this.#closePromise) return this.#closePromise;
++    if (this.state === "closed") return Promise.resolve();
++    this.#closing = true;
++    this.#closePromise = this.#doClose();
++    return this.#closePromise;
++  }
++  async #doClose(): Promise<void> {
++    // While an application encryption is pending, retire the session instead
++    // of racing for its nonce. Peer transport closure still closes the room.
++    if (this.#state !== "ready" || this.#sending || !this.#channel) {
++      this.#finish("local"); return;
++    }
++    // Best-effort authenticated close, with bounded local cleanup even if a
++    // browser crypto provider becomes stalled. Never wait for remote receipt.
++    let timer: ReturnType<typeof setTimeout> | undefined;
++    const timeout = new Promise<void>(resolve => { timer = setTimeout(resolve, 1000); });
++    const sendClose = (async () => {
++      try {
++        const frame = await this.#channel!.sealControl("close");
++        if (this.#state !== "closed") this.#write({ type: "frame", value: frame });
++      } catch {}
++    })();
++    try { await Promise.race([sendClose, timeout]); }
++    finally { clearTimeout(timer); this.#finish("local"); }
++  }
++  #finish(reason: PeerCloseReason): void {
++    if (this.#state === "closed") return;
++    this.#state = "closed";
++    clearTimeout(this.#timer);
++    this.#handshake.abort();
++    this.#channel?.close();
++    this.#channel = undefined;
++    const t = this.#options.transport;
++    t.removeEventListener("open", this.#onOpen);
++    t.removeEventListener("message", this.#onMessage);
++    t.removeEventListener("close", this.#onClose);
++    t.removeEventListener("error", this.#onError);
++    try { t.close(); } catch {}
++    this.#notify("closed", reason);
++  }
++}
+diff --git a/src/collaboration/peer-data-channel.ts b/src/collaboration/peer-data-channel.ts
+new file mode 100644
+index 0000000..f7e3379
+--- /dev/null
++++ b/src/collaboration/peer-data-channel.ts
+@@ -0,0 +1,188 @@
++/**
++ * Local host adapter for a reliable ordered RTCDataChannel-compatible endpoint.
++ * The Node crypto module in PeerHandshake intentionally stays local. A browser
++ * renderer must provide a safe local transport bridge or WebCrypto port.
++ * Does not create peer connections, signaling or a remote command interface.
++ */
++import { PeerHandshake, type PeerMessageChannel, type PeerRole } from "./peer-messages.js";
++
++export const PEER_DATA_CHANNEL_LABEL = "uap-peer-v1";
++export const PEER_DATA_CHANNEL_PROTOCOL = "uap-peer-v1";
++const MAX_FRAME_BYTES = 34_000;
++const MAX_BUFFERED_BYTES = 256 * 1024;
++const DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000;
++const MAX_HANDSHAKE_TIMEOUT_MS = 60_000;
++const CONNECTION_TIMEOUT_MS = 5 * 60_000;
++
++type ChannelEvent = "open" | "message" | "close" | "error";
++/** The structural subset implemented by RTCDataChannel and injectable local transports. */
++export interface PeerDataTransport {
++  readonly label: string;
++  readonly protocol: string;
++  readonly ordered: boolean;
++  readonly maxPacketLifeTime: number | null;
++  readonly maxRetransmits: number | null;
++  readonly readyState: "connecting" | "open" | "closing" | "closed";
++  readonly bufferedAmount: number;
++  addEventListener(type: ChannelEvent, listener: EventListener): void;
++  removeEventListener(type: ChannelEvent, listener: EventListener): void;
++  send(data: string): void;
++  close(): void;
++}
++export type PeerSessionState = "connecting" | "negotiating" | "ready" | "closed";
++export type PeerCloseReason = "local" | "remote" | "transport" | "protocol" | "timeout";
++export interface PeerSessionOptions {
++  invitation: string;
++  role: PeerRole;
++  transport: PeerDataTransport;
++  onMessage: (message: Readonly<{ text: string; sender: PeerRole }>) => void;
++  onState?: (state: PeerSessionState, reason?: PeerCloseReason) => void;
++  handshakeTimeoutMs?: number;
++  connectionTimeoutMs?: number;
++  now?: () => number;
++}
++function exact(input: unknown, keys: string[]): input is Record<string, unknown> {
++  return typeof input === "object" && input !== null && !Array.isArray(input) &&
++    Object.keys(input).length === keys.length && keys.every(k => Object.hasOwn(input, k));
++}
++function reject(): never { throw new Error("Peer transport unavailable or invalid."); }
++
++/**
++ * One-shot, fail-closed session. Construct then start; send is permitted only
++ * after both a role-authenticated hello and encrypted key confirmation.
++ * No queues, message persistence, retries/reconnections or account identity.
++ */
++export class PeerDataSession {
++  readonly #options: PeerSessionOptions;
++  readonly #handshake: PeerHandshake;
++  readonly #timeoutMs: number;
++  readonly #connectionTimeoutMs: number;
++  #timer?: ReturnType<typeof setTimeout>;
++  #channel?: PeerMessageChannel;
++  #state: PeerSessionState = "connecting";
++  #started = false;
++  readonly #onOpen: EventListener = () => this.#opened();
++  readonly #onMessage: EventListener = event => this.#receive((event as MessageEvent).data);
++  readonly #onClose: EventListener = () => this.#finish("transport");
++  readonly #onError: EventListener = () => this.#finish("transport");
++  constructor(options: PeerSessionOptions) {
++    const { transport: t } = options;
++    const timeout = options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS;
++    const connectionTimeout = options.connectionTimeoutMs ?? CONNECTION_TIMEOUT_MS;
++    if (!Number.isInteger(timeout) || timeout < 1 || timeout > MAX_HANDSHAKE_TIMEOUT_MS ||
++      !Number.isInteger(connectionTimeout) || connectionTimeout < 1 || connectionTimeout > CONNECTION_TIMEOUT_MS ||
++      t.label !== PEER_DATA_CHANNEL_LABEL || t.protocol !== PEER_DATA_CHANNEL_PROTOCOL ||
++      t.ordered !== true || t.maxPacketLifeTime !== null || t.maxRetransmits !== null) reject();
++    this.#options = { ...options };
++    this.#timeoutMs = timeout;
++    this.#connectionTimeoutMs = connectionTimeout;
++    this.#handshake = new PeerHandshake(options.invitation, options.role, this.#now());
++    // Avoid retaining the original invitation string after parsing.
++    this.#options.invitation = "";
++  }
++  get state(): PeerSessionState { return this.#state; }
++  #now(): number { return (this.#options.now ?? Date.now)(); }
++  #notify(state: PeerSessionState, reason?: PeerCloseReason): void {
++    try { this.#options.onState?.(state, reason); } catch { /* consumer cannot break cleanup */ }
++  }
++  start(): void {
++    if (this.#started || this.#state === "closed") reject();
++    this.#started = true;
++    const t = this.#options.transport;
++    t.addEventListener("open", this.#onOpen);
++    t.addEventListener("message", this.#onMessage);
++    t.addEventListener("close", this.#onClose);
++    t.addEventListener("error", this.#onError);
++    this.#timer = setTimeout(() => this.#finish("timeout"), this.#connectionTimeoutMs);
++    this.#timer.unref?.();
++    if (t.readyState === "open") this.#opened();
++    else if (t.readyState !== "connecting") this.#finish("transport");
++  }
++  #opened(): void {
++    if (this.#state !== "connecting") return;
++    this.#state = "negotiating";
++    clearTimeout(this.#timer);
++    this.#timer = setTimeout(() => this.#finish("timeout"), this.#timeoutMs);
++    this.#timer.unref?.();
++    try {
++      this.#write({ type: "hello", value: this.#handshake.hello() });
++      this.#notify("negotiating");
++    } catch { this.#finish("transport"); }
++  }
++  #capacity(): void {
++    const t = this.#options.transport;
++    if (t.readyState !== "open" || !Number.isSafeInteger(t.bufferedAmount) ||
++      t.bufferedAmount < 0 || t.bufferedAmount > MAX_BUFFERED_BYTES - MAX_FRAME_BYTES) reject();
++  }
++  #write(envelope: unknown): void {
++    this.#capacity();
++    const serialized = JSON.stringify(envelope);
++    if (Buffer.byteLength(serialized, "utf8") > MAX_FRAME_BYTES) reject();
++    this.#options.transport.send(serialized);
++  }
++  #receive(raw: unknown): void {
++    if (this.#state === "closed") return;
++    try {
++      if (this.#state !== "negotiating" && this.#state !== "ready") reject();
++      if (typeof raw !== "string" || raw.length > MAX_FRAME_BYTES ||
++        Buffer.byteLength(raw, "utf8") > MAX_FRAME_BYTES) reject();
++      const envelope: unknown = JSON.parse(raw);
++      if (!exact(envelope, ["type", "value"])) reject();
++      if (!this.#channel) {
++        if (this.#state !== "negotiating" || envelope.type !== "hello") reject();
++        this.#channel = this.#handshake.complete(envelope.value, this.#now());
++        this.#write({ type: "frame", value: this.#channel.sealControl("confirm") });
++        return;
++      }
++      if (envelope.type !== "frame") reject();
++      const packet = this.#channel.openPacket(envelope.value);
++      if (packet.kind === "control" && packet.operation === "close") {
++        this.#finish("remote");
++        return;
++      }
++      if (this.#state === "negotiating") {
++        if (packet.kind !== "control" || packet.operation !== "confirm") reject();
++        clearTimeout(this.#timer);
++        this.#state = "ready";
++        this.#notify("ready");
++        return;
++      }
++      if (packet.kind !== "message") reject();
++      // This is inert plain text; consumers must render it as text, not HTML.
++      this.#options.onMessage({ text: packet.text, sender: this.#options.role === "owner" ? "guest" : "owner" });
++    } catch { this.#finish("protocol"); }
++  }
++  send(text: string): void {
++    if (this.#state !== "ready" || !this.#channel) reject();
++    this.#capacity(); // A full transport queue does not consume a sequence number.
++    const frame = this.#channel.seal(text);
++    try { this.#write({ type: "frame", value: frame }); }
++    catch { this.#finish("transport"); reject(); }
++  }
++  close(): void {
++    if (this.#state === "closed") return;
++    // Best effort authenticated close; a transport close/error also terminates
++    // the remote room. Neither side may reopen this single-connection session.
++    try {
++      if (this.#state === "ready" && this.#channel) {
++        this.#write({ type: "frame", value: this.#channel.sealControl("close") });
++      }
++    } catch { /* close locally even on backpressure */ }
++    this.#finish("local");
++  }
++  #finish(reason: PeerCloseReason): void {
++    if (this.#state === "closed") return;
++    this.#state = "closed";
++    clearTimeout(this.#timer);
++    this.#handshake.abort();
++    this.#channel?.close();
++    this.#channel = undefined;
++    const t = this.#options.transport;
++    t.removeEventListener("open", this.#onOpen);
++    t.removeEventListener("message", this.#onMessage);
++    t.removeEventListener("close", this.#onClose);
++    t.removeEventListener("error", this.#onError);
++    try { t.close(); } catch { /* keys and local state already closed */ }
++    this.#notify("closed", reason);
++  }
++}
+diff --git a/src/collaboration/peer-messages.ts b/src/collaboration/peer-messages.ts
+index c0a2e91..34fea13 100644
+--- a/src/collaboration/peer-messages.ts
++++ b/src/collaboration/peer-messages.ts
+@@ -11,6 +11,7 @@ import {
+ export type PeerRole = "owner" | "guest";
+ type Invite = { v: 1; roomId: string; secret: string; expiresAt: number };
+ export type PeerHello = { v: 1; roomId: string; role: PeerRole; nonce: string; proof: string };
++export type PeerPacket = { kind: "message"; text: string } | { kind: "control"; operation: "confirm" | "close" };
+ export type PeerFrame = {
+   v: 1; roomId: string; sender: PeerRole; seq: number; ciphertext: string; tag: string;
+ };
+@@ -64,6 +65,12 @@ function parseInvite(code: string, now: number): Invite {
+   return record as Invite;
+ }
+ 
++/** Check the private invitation belongs to the selected signaling connection,
++ * without exposing the secret to callers or a signaling provider. */
++export function matchesPeerInvitationRoom(code: string, roomId: string, now = Date.now()): boolean {
++  try { return parseInvite(code, now).roomId === roomId; } catch { return false; }
++}
++
+ /** Share this high-entropy invitation privately, never with a signaling service. */
+ export function createPeerInvitation(roomId: string, now = Date.now()): string {
+   if (!room(roomId) || !Number.isSafeInteger(now) || !Number.isSafeInteger(now + MAX_INVITE_TTL)) fail();
+@@ -108,6 +115,11 @@ export class PeerHandshake {
+       proof: proof(this.#secret, roomId, this.#role, this.#nonce, expiresAt).toString("base64url"),
+     };
+   }
++  abort(): void {
++    this.#used = true;
++    this.#secret.fill(0);
++    this.#invite.secret = "";
++  }
+   complete(input: unknown, now = Date.now()): PeerMessageChannel {
+     const { roomId, expiresAt } = this.#invite;
+     if (this.#used || !Number.isFinite(now) || now >= expiresAt ||
+@@ -123,9 +135,7 @@ export class PeerHandshake {
+     const derive = (sender: PeerRole) => Buffer.from(hkdfSync("sha256", this.#secret, salt,
+       bytes([DOMAIN, "key", sender]), 32));
+     const channel = new PeerMessageChannel(CHANNEL_CONSTRUCTOR, roomId, this.#role, derive(this.#role), derive(other(this.#role)));
+-    this.#used = true;
+-    this.#secret.fill(0);
+-    this.#invite.secret = "";
++    this.abort();
+     return channel;
+   }
+ }
+@@ -151,9 +161,18 @@ export class PeerMessageChannel {
+     this.#receiveKey = Buffer.from(receiveKey);
+   }
+   seal(text: string): PeerFrame {
+-    if (this.#closed || !messageText(text) || this.#sendSeq >= MAX_SEQUENCE) fail();
++    if (!messageText(text)) fail();
++    return this.#seal({ kind: "message", text });
++  }
++  /** Authenticated session lifecycle only; no tools or remote commands. */
++  sealControl(operation: "confirm" | "close"): PeerFrame {
++    if (operation !== "confirm" && operation !== "close") fail();
++    return this.#seal({ kind: "control", operation });
++  }
++  #seal(packet: PeerPacket): PeerFrame {
++    if (this.#closed || this.#sendSeq >= MAX_SEQUENCE) fail();
+     const seq = this.#sendSeq + 1;
+-    const payload = Buffer.from(JSON.stringify({ kind: "message", text }), "utf8");
++    const payload = Buffer.from(JSON.stringify(packet), "utf8");
+     if (payload.length > MAX_CIPHERTEXT_BYTES) fail();
+     const cipher = createCipheriv("aes-256-gcm", this.#sendKey, nonceFor(seq));
+     cipher.setAAD(aad(this.#roomId, this.#role, seq));
+@@ -163,6 +182,12 @@ export class PeerMessageChannel {
+       ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
+   }
+   open(input: unknown): { kind: "message"; text: string } {
++    const packet = this.#open(input, false);
++    if (packet.kind !== "message") fail();
++    return packet;
++  }
++  openPacket(input: unknown): PeerPacket { return this.#open(input, true); }
++  #open(input: unknown, allowControl: boolean): PeerPacket {
+     if (this.#closed || !exact(input, ["v", "roomId", "sender", "seq", "ciphertext", "tag"]) ||
+       input.v !== 1 || input.roomId !== this.#roomId || input.sender !== other(this.#role) ||
+       typeof input.seq !== "number" || !Number.isSafeInteger(input.seq) ||
+@@ -177,9 +202,16 @@ export class PeerMessageChannel {
+       const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+       payload = JSON.parse(plaintext.toString("utf8"));
+     } catch { fail(); }
+-    if (!exact(payload, ["kind", "text"]) || payload.kind !== "message" || !messageText(payload.text)) fail();
+-    this.#receiveSeq = input.seq;
+-    return { kind: "message", text: payload.text };
++    if (exact(payload, ["kind", "text"]) && payload.kind === "message" && messageText(payload.text)) {
++      this.#receiveSeq = input.seq;
++      return { kind: "message", text: payload.text };
++    }
++    if (allowControl && exact(payload, ["kind", "operation"]) && payload.kind === "control" &&
++      (payload.operation === "confirm" || payload.operation === "close")) {
++      this.#receiveSeq = input.seq;
++      return { kind: "control", operation: payload.operation };
++    }
++    fail();
+   }
+   close(): void {
+     this.#closed = true;
+diff --git a/src/collaboration/peer-negotiation.ts b/src/collaboration/peer-negotiation.ts
+new file mode 100644
+index 0000000..c1de0c0
+--- /dev/null
++++ b/src/collaboration/peer-negotiation.ts
+@@ -0,0 +1,261 @@
++/**
++ * Browser/host WebRTC negotiation adapter. Does not import Node crypto or
++ * persist messages. Inject a signaling provider; no default STUN/TURN servers,
++ * URLs, account credentials, or network signaling service.
++ */
++import type { SignalingProvider, SignalingCapability, SignalingJoin, SignalDescription } from "./signaling.js";
++import { cleanDataChannelSignal } from "./peer-sdp.js";
++
++const LABEL = "uap-peer-v1";
++const MAX_TIMEOUT = 5 * 60_000;
++const DEFAULT_POLL_MS = 750;
++
++export interface NegotiationOptions {
++  signaling: SignalingProvider;
++  /** Called synchronously before normal message delivery (owner creation / guest datachannel event).
++   * Attach the local encrypted session here; do not send unencrypted data. */
++  onChannel: (channel: RTCDataChannel, context: Readonly<{ connectionId: string }>) => void;
++  /** Explicit opt-in ICE configuration; omitted means host candidates only. */
++  rtcConfig?: RTCConfiguration;
++  rtcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
++  timeoutMs?: number;
++  pollIntervalMs?: number;
++  signal?: AbortSignal;
++  onClosed?: () => void;
++}
++export interface NegotiatedEndpoint {
++  readonly connection: RTCPeerConnection;
++  readonly channel: RTCDataChannel;
++  close(): Promise<void>;
++}
++export interface OwnerNegotiation {
++  readonly join: SignalingJoin;
++  readonly expiresAt: number;
++  /** Begin receiving the guest answer immediately; this promise is one-shot. */
++  readonly ready: Promise<NegotiatedEndpoint>;
++  close(): Promise<void>;
++}
++
++function fail(): never { throw new Error("Peer negotiation failed, closed or timed out."); }
++function validOptions(options: NegotiationOptions) {
++  const timeoutMs = options.timeoutMs ?? MAX_TIMEOUT;
++  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
++  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT ||
++    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000) fail();
++  return { timeoutMs, pollIntervalMs };
++}
++function checkSignal(description: SignalDescription, expected: "offer" | "answer"): SignalDescription {
++  const clean = cleanDataChannelSignal(description);
++  if (clean.type !== expected) fail();
++  return clean;
++}
++function config(options: NegotiationOptions): RTCConfiguration {
++  // Explicitly disable use of a prebuilt ICE candidate pool.
++  return { ...(options.rtcConfig ?? {}), iceCandidatePoolSize: 0 };
++}
++
++class NegotiationScope {
++  readonly pc: RTCPeerConnection;
++  readonly options: NegotiationOptions;
++  readonly pollMs: number;
++  readonly #controller = new AbortController();
++  readonly #timers = new Set<ReturnType<typeof setTimeout>>();
++  readonly #detach = new Set<() => void>();
++  #deadline?: ReturnType<typeof setTimeout>;
++  #capability?: SignalingCapability;
++  #channel?: RTCDataChannel;
++  #closed = false;
++  #cleanup?: Promise<void>;
++  #resolved = false;
++  readonly #channelPromise: Promise<RTCDataChannel>;
++  #resolveChannel!: (value: RTCDataChannel) => void;
++  constructor(options: NegotiationOptions) {
++    const validated = validOptions(options);
++    this.options = options; this.pollMs = validated.pollIntervalMs;
++    if (options.signal?.aborted) fail();
++    this.pc = (options.rtcFactory ?? (c => new RTCPeerConnection(c)))(config(options));
++    this.#channelPromise = new Promise(resolve => { this.#resolveChannel = resolve; });
++    this.#deadline = setTimeout(() => { void this.close(); }, validated.timeoutMs);
++    const external = () => { void this.close(); };
++    options.signal?.addEventListener("abort", external, { once: true });
++    this.#detach.add(() => options.signal?.removeEventListener("abort", external));
++    const state = () => {
++      if (this.pc.connectionState === "failed" || this.pc.connectionState === "closed") void this.close();
++      // Disconnected is provisional; an RTC implementation may recover before failed.
++    };
++    this.pc.addEventListener("connectionstatechange", state);
++    this.#detach.add(() => this.pc.removeEventListener("connectionstatechange", state));
++  }
++  check(): void { if (this.#closed) fail(); }
++  setCapability(capability: SignalingCapability): void {
++    if (this.#closed) {
++      // A slow provider may resolve after timeout. Best-effort revoke its
++      // newly acquired capability; TTL is the final mailbox safeguard.
++      void Promise.resolve().then(() => this.options.signaling.close(capability)).catch(() => {});
++      fail();
++    }
++    this.#capability = capability;
++  }
++  wait<T>(work: Promise<T>): Promise<T> {
++    // Attach rejection handling even if abort has already occurred.
++    return new Promise<T>((resolve, reject) => {
++      const signal = this.#controller.signal;
++      const abort = () => { cleanup(); reject(new Error("Peer negotiation failed, closed or timed out.")); };
++      const cleanup = () => signal.removeEventListener("abort", abort);
++      signal.addEventListener("abort", abort, { once: true });
++      work.then(v => {
++        cleanup();
++        if (signal.aborted) reject(new Error("Peer negotiation failed, closed or timed out."));
++        else resolve(v);
++      }, () => { cleanup(); reject(new Error("Peer negotiation failed, closed or timed out.")); });
++      if (signal.aborted) abort();
++    });
++  }
++  sleep(ms: number): Promise<void> {
++    let timer: ReturnType<typeof setTimeout>;
++    const delay = new Promise<void>(resolve => {
++      timer = setTimeout(() => { this.#timers.delete(timer); resolve(); }, ms);
++      this.#timers.add(timer);
++    });
++    return this.wait(delay).finally(() => { clearTimeout(timer); this.#timers.delete(timer); });
++  }
++  accept(channel: RTCDataChannel): void {
++    if (this.#closed || this.#channel || channel.label !== LABEL || channel.protocol !== LABEL ||
++      !channel.ordered || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null) {
++      try { channel.close(); } catch {}
++      void this.close();
++      return;
++    }
++    this.#channel = channel;
++    const closed = () => { void this.close(); };
++    channel.addEventListener("close", closed);
++    channel.addEventListener("error", closed);
++    this.#detach.add(() => {
++      channel.removeEventListener("close", closed);
++      channel.removeEventListener("error", closed);
++    });
++    try {
++      if (!this.#capability) fail();
++      this.options.onChannel(channel, { connectionId: this.#capability.connectionId });
++    }
++    catch { void this.close(); return; }
++    if (channel.readyState === "closed" || channel.readyState === "closing") {
++      void this.close(); return;
++    }
++    this.#resolveChannel(channel);
++  }
++  async local(type: "offer" | "answer"): Promise<SignalDescription> {
++    this.check();
++    const description = await this.wait(type === "offer" ? this.pc.createOffer() : this.pc.createAnswer());
++    await this.wait(this.pc.setLocalDescription(description));
++    // Non-trickle: one completed description per role.
++    await this.eventUntil(this.pc, "icegatheringstatechange", () => this.pc.iceGatheringState === "complete");
++    const sdp = this.pc.localDescription;
++    if (!sdp) fail();
++    return checkSignal({ type, sdp: sdp.sdp }, type);
++  }
++  async poll(type: "offer" | "answer"): Promise<SignalDescription> {
++    const capability = this.#capability;
++    if (!capability) fail();
++    while (true) {
++      this.check();
++      const description = await this.wait(this.options.signaling.poll(capability));
++      if (description !== null) return checkSignal(description, type);
++      await this.sleep(this.pollMs);
++    }
++  }
++  async eventUntil(target: EventTarget, event: string, condition: () => boolean): Promise<void> {
++    if (condition()) return;
++    let check = () => {};
++    const promise = new Promise<void>(resolve => {
++      check = () => { if (condition()) resolve(); };
++      target.addEventListener(event, check);
++      check();
++    });
++    try { await this.wait(promise); }
++    finally { target.removeEventListener(event, check); }
++  }
++  listenForChannels(): void {
++    const receive = (event: RTCDataChannelEvent) => this.accept(event.channel);
++    this.pc.addEventListener("datachannel", receive);
++    this.#detach.add(() => this.pc.removeEventListener("datachannel", receive));
++  }
++  async endpoint(): Promise<NegotiatedEndpoint> {
++    const channel = await this.wait(this.#channelPromise);
++    await this.eventUntil(channel, "open", () => channel.readyState === "open");
++    this.check();
++    if (this.#resolved) fail();
++    this.#resolved = true;
++    clearTimeout(this.#deadline);
++    return { connection: this.pc, channel, close: () => this.close() };
++  }
++  close(): Promise<void> {
++    if (this.#closed) return this.#cleanup ?? Promise.resolve();
++    this.#closed = true;
++    clearTimeout(this.#deadline);
++    this.#controller.abort();
++    for (const timer of this.#timers) clearTimeout(timer);
++    this.#timers.clear();
++    for (const remove of this.#detach) remove();
++    this.#detach.clear();
++    try { this.#channel?.close(); } catch {}
++    try { this.pc.close(); } catch {}
++    try { this.options.onClosed?.(); } catch {}
++    const cap = this.#capability;
++    // Cleanup of the ephemeral signaling mailbox is best effort only. The
++    // transport has already closed, and a compliant provider enforces TTL.
++    this.#cleanup = cap ? new Promise<void>(resolve => {
++      const timer = setTimeout(resolve, 3000);
++      Promise.resolve().then(() => this.options.signaling.close(cap)).then(
++        () => { clearTimeout(timer); resolve(); },
++        () => { clearTimeout(timer); resolve(); });
++    }) : Promise.resolve();
++    return this.#cleanup;
++  }
++}
++
++/** Allocate an owner-only signaling slot and publish a completed data-channel offer.
++ * The returned join ticket is distinct from the private end-to-end invitation.
++ * ready resolves to an open transport, NOT an authenticated PeerDataSession.
++ */
++export async function prepareOwnerNegotiation(options: NegotiationOptions): Promise<OwnerNegotiation> {
++  const scope = new NegotiationScope(options);
++  try {
++    const created = await scope.wait(options.signaling.create().then(c => {
++      scope.setCapability(c.owner); return c;
++    }));
++    scope.listenForChannels();
++    const channel = scope.pc.createDataChannel(LABEL, { ordered: true, protocol: LABEL });
++    scope.accept(channel);
++    scope.check();
++    await scope.wait(options.signaling.publish(created.owner, await scope.local("offer")));
++    const ready = (async () => {
++      try {
++        const answer = await scope.poll("answer");
++        await scope.wait(scope.pc.setRemoteDescription(answer));
++        return await scope.endpoint();
++      } catch { await scope.close(); fail(); }
++    })();
++    // The caller may first have to display/send the join ticket. Avoid
++    // unhandled rejections while they are waiting; preserve the promise result.
++    void ready.catch(() => {});
++    return { join: { ...created.join }, expiresAt: created.expiresAt, ready, close: () => scope.close() };
++  } catch { await scope.close(); fail(); }
++}
++
++/** Consume the one-time guest ticket and exchange the answer; attach the local
++ * encrypted adapter via onChannel. No chat payload reaches signaling.
++ */
++export async function joinGuestNegotiation(join: SignalingJoin, options: NegotiationOptions): Promise<NegotiatedEndpoint> {
++  const scope = new NegotiationScope(options);
++  try {
++    const capability = await scope.wait(options.signaling.join(join).then(cap => {
++      scope.setCapability(cap); return cap;
++    }));
++    scope.listenForChannels();
++    const offer = await scope.poll("offer");
++    await scope.wait(scope.pc.setRemoteDescription(offer));
++    await scope.wait(options.signaling.publish(capability, await scope.local("answer")));
++    return await scope.endpoint();
++  } catch { await scope.close(); fail(); }
++}
+diff --git a/src/collaboration/peer-room-controller.ts b/src/collaboration/peer-room-controller.ts
+new file mode 100644
+index 0000000..f050dc6
+--- /dev/null
++++ b/src/collaboration/peer-room-controller.ts
+@@ -0,0 +1,197 @@
++/** In-memory UI coordinator for the experimental message-only browser room.
++ * No DOM, storage, clipboard, network or SDK imports at runtime. Inject them.
++ */
++import type { SignalingProvider } from "./signaling.js";
++import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "./peer-browser-room.js";
++
++const MAX_TEXT = 4000;
++const MAX_TRANSCRIPT_COUNT = 100;
++const MAX_TRANSCRIPT_CHARS = 100_000;
++const MAX_INVITE = 2048;
++const PROVISION_TOKEN = /^[A-Za-z0-9_-]{43}$/;
++export type RoomView = Readonly<{
++  state: "idle" | "connecting" | "ready" | "closed";
++  role: "owner" | "guest" | null;
++  invite: string;
++  transcript: readonly Readonly<{ sender: "owner" | "guest"; text: string }>[];
++  sending: boolean;
++  error: string;
++}>;
++export interface PeerRoomDependencies {
++  provider: (endpoint: string, provisionToken?: string) => SignalingProvider;
++  createOwner: (options: BrowserRoomOptions) => Promise<BrowserOwnerPeerRoom>;
++  joinGuest: (invite: unknown, options: BrowserRoomOptions) => Promise<BrowserPeerRoom>;
++  render: (view: RoomView) => void;
++}
++type Transcript = { sender: "owner" | "guest"; text: string };
++const genericError = "Bağlantı kurulamadı veya kapandı. Yeni bir davetle tekrar deneyin.";
++function endpoint(value: string): string {
++  let url: URL;
++  try { url = new URL(value.trim()); } catch { throw new Error("Geçerli bir HTTPS sinyal adresi girin."); }
++  if (value.length > 2048 || /[?#]/.test(value) || url.protocol !== "https:" || url.username || url.password ||
++    url.pathname !== "/" || url.search || url.hash) throw new Error("Yalnızca HTTPS origin girin (yol, sorgu veya kullanıcı bilgisi olmadan).");
++  return url.origin;
++}
++function validateText(value: unknown): value is string {
++  return typeof value === "string" && value.length <= MAX_TEXT && value.trim().length > 0;
++}
++export class PeerRoomController {
++  readonly #deps: PeerRoomDependencies;
++  #state: RoomView["state"] = "idle";
++  #role: RoomView["role"] = null;
++  #invite = "";
++  #transcript: Transcript[] = [];
++  #error = "";
++  #sending = false;
++  #generation = 0;
++  #abort?: AbortController;
++  #room?: BrowserPeerRoom;
++  constructor(deps: PeerRoomDependencies) {
++    this.#deps = deps;
++    this.#render();
++  }
++  get view(): RoomView {
++    return { state: this.#state, role: this.#role, invite: this.#invite, sending: this.#sending,
++      error: this.#error, transcript: this.#transcript.map(m => ({ ...m })) };
++  }
++  #render(): void { try { this.#deps.render(this.view); } catch {} }
++  #live(generation: number): boolean { return generation === this.#generation && !this.#abort?.signal.aborted; }
++  #clear(state: RoomView["state"], error = ""): void {
++    this.#state = state; this.#role = null; this.#invite = ""; this.#transcript = [];
++    this.#sending = false; this.#error = error;
++  }
++  #retire(state: RoomView["state"], error = ""): void {
++    const room = this.#room;
++    this.#generation++;
++    this.#abort?.abort();
++    this.#abort = undefined;
++    this.#room = undefined;
++    this.#clear(state, error);
++    if (room) void room.close().catch(() => {});
++    this.#render();
++  }
++  close(): void { this.#retire("closed"); }
++  #begin(role: "owner" | "guest"): number {
++    this.#retire("idle");
++    this.#abort = new AbortController();
++    this.#state = "connecting"; this.#role = role; this.#render();
++    return this.#generation;
++  }
++  #append(message: Transcript): void {
++    if (!validateText(message.text) || (message.sender !== "owner" && message.sender !== "guest")) return;
++    this.#transcript.push({ ...message });
++    let total = this.#transcript.reduce((sum, item) => sum + item.text.length, 0);
++    while (this.#transcript.length > MAX_TRANSCRIPT_COUNT || total > MAX_TRANSCRIPT_CHARS) {
++      total -= this.#transcript.shift()!.text.length;
++    }
++    this.#render();
++  }
++  #options(generation: number, provider: SignalingProvider): BrowserRoomOptions {
++    return {
++      signaling: provider, signal: this.#abort!.signal,
++      onMessage: message => {
++        if (this.#live(generation) && this.#state === "ready" && message.sender !== this.#role) this.#append({ ...message });
++      },
++      onState: state => {
++        if (!this.#live(generation)) return;
++        if (state === "closed") this.#retire("closed", genericError);
++        // Only the room.ready promise authorizes the UI ready state. An early
++        // transport-open or stale SDK callback cannot enable sending.
++      },
++    };
++  }
++  async #adopt(generation: number, pending: Promise<BrowserPeerRoom>, origin: string): Promise<void> {
++    try {
++      const room = await pending;
++      if (!this.#live(generation)) { await room.close(); return; }
++      this.#room = room;
++      if (room.role !== this.#role) { this.#retire("closed", genericError); return; }
++      if (room.role === "owner") {
++        const invitation = JSON.stringify({ v: 1, origin, invite: (room as BrowserOwnerPeerRoom).invite });
++        if (!invitation || invitation.length > MAX_INVITE) { this.#retire("closed", genericError); return; }
++        this.#invite = invitation;
++        this.#render();
++      }
++      await room.ready;
++      if (!this.#live(generation)) { await room.close(); return; }
++      if (room.state !== "ready") { this.#retire("closed", genericError); return; }
++      this.#state = "ready"; this.#invite = ""; this.#error = ""; this.#render();
++    } catch {
++      if (this.#live(generation)) this.#retire("closed", genericError);
++    }
++  }
++  async create(origin: string, token: string): Promise<void> {
++    let url: string;
++    try { url = endpoint(origin); } catch (e) { this.#retire("idle", (e as Error).message); return; }
++    if (!PROVISION_TOKEN.test(token)) { this.#retire("idle", "Operatörün verdiği geçerli kurulum anahtarı gerekli."); return; }
++    const generation = this.#begin("owner");
++    // Keep only a tokenless provider for repeated requests. The provisioning
++    // provider and secret are released after the one create call; no storage.
++    const { provider } = this.#deps;
++    let oneTimeToken: string | undefined = token;
++    token = "";
++    this.#abort!.signal.addEventListener("abort", () => { oneTimeToken = undefined; }, { once: true });
++    try {
++      const ordinary = provider(url);
++      const provisioning: SignalingProvider = {
++        create: async () => {
++          const secret = oneTimeToken;
++          oneTimeToken = undefined;
++          if (!secret || !this.#live(generation)) throw new Error("Provisioning unavailable.");
++          return provider(url, secret).create();
++        },
++        join: req => ordinary.join(req),
++        publish: (cap, description) => ordinary.publish(cap, description),
++        poll: cap => ordinary.poll(cap),
++        close: cap => ordinary.close(cap),
++      };
++      await this.#adopt(generation, this.#deps.createOwner(this.#options(generation, provisioning)), url);
++    } catch {
++      if (this.#live(generation)) this.#retire("closed", genericError);
++    } finally { oneTimeToken = undefined; }
++  }
++  async join(origin: string, rawInvite: string): Promise<void> {
++    let url: string, invitation: unknown;
++    try {
++      url = endpoint(origin);
++      if (!rawInvite.length || rawInvite.length > MAX_INVITE) throw new Error("Davet kodu geçersiz veya çok uzun.");
++      try {
++        const parsed: unknown = JSON.parse(rawInvite);
++        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error();
++        const envelope = parsed as Record<string, unknown>;
++        if (Object.keys(envelope).length !== 3 || envelope.v !== 1 ||
++          !Object.hasOwn(envelope, "origin") || !Object.hasOwn(envelope, "invite") ||
++          typeof envelope.origin !== "string" || endpoint(envelope.origin) !== envelope.origin ||
++          typeof envelope.invite !== "object" || envelope.invite === null || Array.isArray(envelope.invite)) throw new Error();
++        if (envelope.origin !== url) throw new Error("Davetin sinyal adresi girilen HTTPS adresiyle eşleşmiyor.");
++        invitation = envelope.invite;
++      } catch (error) {
++        if (error instanceof Error && error.message === "Davetin sinyal adresi girilen HTTPS adresiyle eşleşmiyor.") throw error;
++        throw new Error("Davet kodu geçersiz. Bu sayfa adres içeren UI davetini bekler.");
++      }
++    } catch (e) { this.#retire("idle", (e as Error).message); return; }
++    rawInvite = "";
++    const generation = this.#begin("guest");
++    try { await this.#adopt(generation, this.#deps.joinGuest(invitation, this.#options(generation, this.#deps.provider(url))), url); }
++    catch { if (this.#live(generation)) this.#retire("closed", genericError); }
++  }
++  async send(text: string): Promise<boolean> {
++    if (!validateText(text) || this.#state !== "ready" || !this.#room || !this.#role || this.#sending) return false;
++    const room = this.#room, generation = this.#generation, role = this.#role;
++    this.#sending = true; this.#error = ""; this.#render();
++    try {
++      await room.send(text);
++      if (!this.#live(generation) || this.#state !== "ready") return false;
++      this.#append({ sender: role, text });
++      return true;
++    } catch {
++      if (this.#live(generation)) {
++        this.#error = "Mesaj gönderilemedi. Bağlantıyı veya tampon sınırını kontrol edin.";
++        this.#render();
++      }
++      return false;
++    } finally {
++      if (this.#live(generation)) { this.#sending = false; this.#render(); }
++    }
++  }
++}
+diff --git a/src/collaboration/peer-room.ts b/src/collaboration/peer-room.ts
+new file mode 100644
+index 0000000..e505f80
+--- /dev/null
++++ b/src/collaboration/peer-room.ts
+@@ -0,0 +1,155 @@
++/**
++ * One-owner, one-guest host API. Composes signaling-only negotiation and the
++ * encrypted local transport; the owner gives the private invite out of band.
++ * No account identity, platform-wide room membership, or browser-native Node
++ * bridge is implemented.
++ */
++import { createPeerInvitation, matchesPeerInvitationRoom, type PeerRole } from "./peer-messages.js";
++import { prepareOwnerNegotiation, joinGuestNegotiation, type NegotiationOptions } from "./peer-negotiation.js";
++import { PeerDataSession, type PeerSessionState, type PeerCloseReason } from "./peer-data-channel.js";
++
++export type PrivateRoomInvite = Readonly<{
++  v: 1;
++  connectionId: string;
++  ticket: string;
++  invitation: string;
++}>;
++export interface RoomOptions extends Omit<NegotiationOptions, "onChannel" | "onClosed"> {
++  onMessage: (message: Readonly<{ text: string; sender: PeerRole }>) => void;
++  onState?: (state: PeerSessionState, reason?: PeerCloseReason) => void;
++  now?: () => number;
++  handshakeTimeoutMs?: number;
++}
++export interface PeerRoom {
++  readonly role: PeerRole;
++  readonly state: PeerSessionState;
++  /** Only resolves after encrypted key confirmation. */
++  readonly ready: Promise<void>;
++  send(text: string): void;
++  close(): Promise<void>;
++}
++export interface OwnerPeerRoom extends PeerRoom {
++  readonly invite: PrivateRoomInvite;
++  readonly signalingExpiresAt: number;
++}
++
++function fail(): never { throw new Error("Peer room unavailable, expired or unauthorized."); }
++function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
++  return typeof value === "object" && value !== null && !Array.isArray(value) &&
++    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
++}
++function validateInvite(value: unknown, now: number): PrivateRoomInvite {
++  if (!exact(value, ["v", "connectionId", "ticket", "invitation"]) || value.v !== 1 ||
++    typeof value.connectionId !== "string" || !/^[a-f0-9]{32}$/.test(value.connectionId) ||
++    typeof value.ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(value.ticket) ||
++    typeof value.invitation !== "string" ||
++    !matchesPeerInvitationRoom(value.invitation, value.connectionId, now)) fail();
++  return { v: 1, connectionId: value.connectionId, ticket: value.ticket, invitation: value.invitation };
++}
++class RoomLifecycle {
++  readonly role: PeerRole;
++  readonly #options: RoomOptions;
++  readonly #ready: Promise<void>;
++  #resolve!: () => void;
++  #reject!: () => void;
++  #session?: PeerDataSession;
++  #transportClose?: () => Promise<void>;
++  #closed = false;
++  constructor(role: PeerRole, options: RoomOptions) {
++    this.role = role; this.#options = options;
++    this.#ready = new Promise((resolve, reject) => {
++      this.#resolve = resolve;
++      this.#reject = () => reject(new Error("Peer room unavailable, expired or unauthorized."));
++    });
++    void this.#ready.catch(() => {});
++  }
++  get state(): PeerSessionState { return this.#closed ? "closed" : this.#session?.state ?? "connecting"; }
++  get ready(): Promise<void> { return this.#ready; }
++  attach(channel: RTCDataChannel, invitation: string): void {
++    if (this.#closed || this.#session) fail();
++    this.#session = new PeerDataSession({ invitation, role: this.role, transport: channel,
++      now: this.#options.now, handshakeTimeoutMs: this.#options.handshakeTimeoutMs,
++      onMessage: this.#options.onMessage,
++      onState: (state, reason) => {
++        if (state === "ready") this.#resolve();
++        if (state === "closed") {
++          this.#closed = true; this.#reject();
++          void this.#transportClose?.().catch(() => {});
++        }
++        try { this.#options.onState?.(state, reason); } catch {}
++      } });
++    this.#session.start();
++  }
++  setTransportClose(close: () => Promise<void>): void {
++    this.#transportClose = close;
++    if (this.#closed) void close().catch(() => {});
++  }
++  transportClosed(): void {
++    if (this.#closed) return;
++    if (this.#session) {
++      this.#session.close();
++    } else {
++      this.#closed = true; this.#reject();
++      try { this.#options.onState?.("closed", "transport"); } catch {}
++    }
++  }
++  send(text: string): void {
++    if (this.state !== "ready" || !this.#session) fail();
++    this.#session.send(text);
++  }
++  async close(): Promise<void> {
++    this.transportClosed();
++    await this.#transportClose?.();
++  }
++  api(): PeerRoom {
++    const self = this;
++    return {
++      role: self.role,
++      get state() { return self.state; },
++      ready: self.ready,
++      send: text => self.send(text),
++      close: () => self.close(),
++    };
++  }
++}
++
++/** Prepare a room. Only the owner receives the signaling capability internally;
++ * the guest bundle contains a one-use guest ticket plus a private peer secret.
++ * Share the bundle privately (for example through an invitation-code UI). */
++export async function createOwnerPeerRoom(options: RoomOptions): Promise<OwnerPeerRoom> {
++  const room = new RoomLifecycle("owner", options);
++  let invitation = "";
++  const owner = await prepareOwnerNegotiation({ ...options,
++    onChannel: (channel, context) => {
++      invitation = createPeerInvitation(context.connectionId, (options.now ?? Date.now)());
++      room.attach(channel, invitation);
++    },
++    onClosed: () => room.transportClosed(),
++  });

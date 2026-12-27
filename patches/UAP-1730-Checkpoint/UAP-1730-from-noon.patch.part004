@@ -1,0 +1,1142 @@
++      <textarea id="message" rows="3" maxlength="4000" required autocomplete="off" disabled></textarea>
++      <button id="send" type="submit" disabled>Gönder</button>
++    </form>
++  </section>
++</main>
++</body>
++</html>
+diff --git a/scripts/acp-load-smoke.mjs b/scripts/acp-load-smoke.mjs
+new file mode 100644
+index 0000000..64226ec
+--- /dev/null
++++ b/scripts/acp-load-smoke.mjs
+@@ -0,0 +1,311 @@
++/**
++ * Opt-in, bounded Linux-only fake ACP integration/load smoke. Build first.
++ * No account credentials, no real provider executable, no external network.
++ * This validates simultaneous process/session lifecycle, not AI throughput.
++ */
++import assert from "node:assert/strict";
++import { spawn } from "node:child_process";
++import {
++  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
++  rmSync, symlinkSync, writeFileSync,
++} from "node:fs";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++import { performance } from "node:perf_hooks";
++
++const allowed = new Set([4, 12, 25, 50]);
++const arg = process.argv.slice(2);
++const requested = arg.length === 0 ? 12 : arg.length === 1 && /^--sessions=\d+$/.test(arg[0]) ? Number(arg[0].slice(11)) : NaN;
++if (!allowed.has(requested)) {
++  console.error("Usage: node scripts/acp-load-smoke.mjs [--sessions=4|12|25|50]");
++  process.exit(2);
++}
++if (process.platform !== "linux") {
++  console.error("This load smoke requires Linux /proc and POSIX fixture execution; native Windows/macOS unverified.");
++  process.exit(2);
++}
++const root = fileURLToPath(new URL("../", import.meta.url));
++const compiled = resolve(root, "dist/server.js");
++if (!existsSync(compiled)) {
++  console.error("Run npm run build first.");
++  process.exit(2);
++}
++const temp = mkdtempSync(join(tmpdir(), "uap-load-smoke-"));
++const bin = join(temp, "bin"), home = join(temp, "home");
++const paths = ["gemini", "codex-acp", "claude-agent-acp"].map(name => join(bin, name));
++const pidDir = join(temp, "fixture-pids");
++let runtime;
++const sessions = [];
++const measurements = { requested, livePeak: 0, promptCount: 0, stoppedCount: 0, timingsMs: {}, memory: {},
++  perRoomCapDenied: false, totalCapDenied: false, orphanCount: null, success: false };
++const batches = 4;
++const roomCap = Math.min(6, requested);
++const started = performance.now();
++let signalName;
++for (const signal of ["SIGTERM", "SIGINT"]) {
++  process.once(signal, () => {
++    signalName = signal;
++    if (runtime && !runtime.outcome) runtime.child.kill("SIGTERM");
++  });
++}
++const stopIfInterrupted = () => {
++  if (signalName) throw new Error("Interrupted: " + signalName);
++};
++
++function mib(kb) { return Math.round(kb / 1024 * 10) / 10; }
++function readKB(path, name) {
++  try {
++    const match = new RegExp("^" + name + ":\\s+(\\d+) kB$", "m").exec(readFileSync(path, "utf8"));
++    return match ? Number(match[1]) : null;
++  } catch { return null; }
++}
++function rss(pid) { return readKB("/proc/" + pid + "/status", "VmRSS"); }
++function memory() {
++  const available = readKB("/proc/meminfo", "MemAvailable");
++  let cgroupRemaining = null;
++  try {
++    const max = readFileSync("/sys/fs/cgroup/memory.max", "utf8").trim();
++    const current = Number(readFileSync("/sys/fs/cgroup/memory.current", "utf8").trim());
++    if (max !== "max" && Number.isSafeInteger(Number(max)) && Number.isSafeInteger(current)) {
++      cgroupRemaining = Math.max(0, Number(max) - current) / 1024;
++    }
++  } catch { /* cgroup v2 memory controller may not be mounted */ }
++  return { available, cgroupRemaining };
++}
++function ensureCapacity() {
++  stopIfInterrupted();
++  const { available, cgroupRemaining } = memory();
++  // Deliberately conservative. Do not start another batch if memory cannot
++  // be checked or less than 1.5 GiB remains.
++  const minKB = 1.5 * 1024 * 1024;
++  if (available === null || available < minKB ||
++      (cgroupRemaining !== null && cgroupRemaining < minKB)) {
++    throw new Error("Stopped before next batch: available memory below 1.5 GiB or unavailable.");
++  }
++}
++function isKnownFixture(pid) {
++  try {
++    const command = readFileSync("/proc/" + pid + "/cmdline", "utf8").split("\0");
++    return paths.some(path => command.includes(path));
++  } catch { return false; }
++}
++function isAlive(pid) {
++  try { process.kill(pid, 0); return true; }
++  catch (error) { if (error.code === "ESRCH") return false; throw error; }
++}
++function fixturePids() {
++  // Only our instrumented fixture wrappers register PIDs; never enumerate
++  // unrelated processes. Validate the recorded PID still runs our unique path.
++  if (!existsSync(pidDir)) return [];
++  return readdirSync(pidDir).filter(name => /^\d+$/.test(name)).map(Number)
++    .filter(pid => isKnownFixture(pid));
++}
++async function until(check, description, timeout = 8000) {
++  const end = Date.now() + timeout;
++  while (Date.now() < end) {
++    if (check()) return true;
++    await new Promise(resolve => setTimeout(resolve, 25));
++  }
++  throw new Error("Timed out: " + description);
++}
++async function startRuntime() {
++  const child = spawn(process.execPath, [compiled], {
++    cwd: root,
++    env: {
++      PATH: bin, HOME: home, TMPDIR: temp,
++      NODE_ENV: "development", HOST: "127.0.0.1", PORT: "0",
++      UAP_ENABLE_INSECURE_DEV_AUTH: "true",
++      UAP_DB_PATH: join(temp, "smoke.sqlite"), UAP_WORKSPACE_ROOT: join(temp, "workspaces"),
++      // The 12-session total and 6-per-room defaults are exercised unchanged.
++      ...(requested !== 12 ? { UAP_ACP_MAX_SESSIONS: String(requested) } : {}),
++    },
++    stdio: ["ignore", "pipe", "pipe"],
++  });
++  let stdout = "", stderr = "", outcome;
++  const ended = new Promise(resolve => {
++    child.once("error", error => { outcome = { error }; resolve(outcome); });
++    child.once("exit", (code, signal) => { outcome = { code, signal }; resolve(outcome); });
++  });
++  child.stdout.on("data", chunk => { if (stdout.length < 65536) stdout += String(chunk); });
++  child.stderr.on("data", chunk => { if (stderr.length < 65536) stderr += String(chunk); });
++  runtime = { child, ended, get outcome() { return outcome; } };
++  let port;
++  await until(() => {
++    stopIfInterrupted();
++    if (outcome) throw new Error("Server exited before startup.");
++    port = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(stdout)?.[1];
++    return Boolean(port);
++  }, "compiled server startup");
++  return "http://127.0.0.1:" + port;
++}
++async function stopRuntime() {
++  if (!runtime) return;
++  if (!runtime.outcome) runtime.child.kill("SIGTERM");
++  let timer;
++  try {
++    const result = await Promise.race([runtime.ended, new Promise((_, reject) => {
++      timer = setTimeout(() => reject(new Error("Server failed clean shutdown.")), 8000);
++    })]);
++    assert.equal(result.code, 0, "Compiled server did not exit cleanly");
++  } finally {
++    clearTimeout(timer);
++    if (!runtime.outcome) {
++      runtime.child.kill("SIGKILL");
++      await runtime.ended;
++    }
++    runtime = undefined;
++  }
++}
++function client(base, actor) {
++  return async (method, path, body, expected = 200) => {
++    stopIfInterrupted();
++    const response = await fetch(base + "/api" + path, {
++      method, headers: { "x-actor-user-id": actor, "content-type": "application/json" },
++      body: body === undefined ? undefined : JSON.stringify(body),
++      redirect: "error", signal: AbortSignal.timeout(10000),
++    });
++    const data = await response.json();
++    assert.equal(response.status, expected, method + " " + path);
++    return data;
++  };
++}
++async function batch(items, fn) {
++  for (let i = 0; i < items.length; i += batches) {
++    ensureCapacity();
++    const results = await Promise.allSettled(items.slice(i, i + batches).map(fn));
++    const failed = results.find(result => result.status === "rejected");
++    // Wait for all in-flight starts before unwinding so cleanup knows what ran.
++    if (failed) throw failed.reason;
++  }
++}
++const elapsed = start => Math.round((performance.now() - start) * 10) / 10;
++
++try {
++  ensureCapacity();
++  const initialMemory = memory();
++  measurements.memory.initialAvailableMiB = mib(initialMemory.available);
++  mkdirSync(bin); mkdirSync(home); mkdirSync(pidDir);
++  writeFileSync(join(bin, "package.json"), '{"type":"module"}');
++  // PATH includes only fixture names and exact current Node executable.
++  symlinkSync(process.execPath, join(bin, "node"));
++  copyFileSync(join(root, "src/tests/fixtures/fake-acp-agent.mjs"), join(bin, "fake-acp-agent.mjs"));
++  for (const file of paths) {
++    // A tiny local wrapper registers the PID then imports the unchanged mock.
++    // This allows cleanup even if an HTTP start fails before returning its PID.
++    writeFileSync(file, [
++      "#!/usr/bin/env node",
++      'import { writeFileSync } from "node:fs";',
++      'import { join } from "node:path";',
++      "writeFileSync(join(" + JSON.stringify(pidDir) + ', String(process.pid)), "", { mode: 0o600 });',
++      'await import("./fake-acp-agent.mjs");',
++      "",
++    ].join("\n"), { mode: 0o700 });
++    chmodSync(file, 0o700);
++  }
++  const base = await startRuntime();
++  const api = client(base, "load-smoke-owner");
++  const { workspace } = await api("POST", "/workspaces", { name: "Disposable fake ACP load" }, 201);
++  const rooms = [];
++  // Extra empty room allows global-cap denial independently of per-room cap.
++  for (let i = 0; i <= Math.ceil(requested / roomCap); i++) {
++    const { room } = await api("POST", "/workspaces/" + workspace.workspaceId + "/rooms", { name: "Fake load room " + i }, 201);
++    rooms.push(room.roomId);
++  }
++  const providers = ["gemini", "codex", "claude"];
++  const schedule = Array.from({ length: requested }, (_, i) => i);
++  const beginStarts = performance.now();
++  async function startOne(i) {
++    const provider = providers[i % providers.length];
++    const roomId = rooms[Math.floor(i / roomCap)];
++    const result = await api("POST", "/acp/sessions", { roomId, provider, label: "Synthetic load session " + i }, 201);
++    assert.equal(result.session.status, "ready");
++    assert.equal(result.simulated, false); // Real stdio subprocess, but fixture only.
++    assert.equal(result.provider, provider);
++    assert.ok(Number.isInteger(result.processId) && isKnownFixture(result.processId));
++    assert.ok(!sessions.some(s => s.processId === result.processId || s.id === result.session.sessionId ||
++      s.acpSessionId === result.acpSessionId), "Shared process/session identity");
++    sessions.push({ index: i, id: result.session.sessionId, processId: result.processId,
++      acpSessionId: result.acpSessionId, roomId });
++    measurements.livePeak = Math.max(measurements.livePeak, sessions.length);
++  }
++  await batch(schedule.slice(0, roomCap), startOne);
++  if (requested > roomCap) {
++    const denial = await api("POST", "/acp/sessions", { roomId: rooms[0], provider: "gemini", label: "Room cap probe" }, 429);
++    assert.match(denial.error, /room ACP session limit/);
++    measurements.perRoomCapDenied = true;
++  }
++  await batch(schedule.slice(roomCap), startOne);
++  measurements.timingsMs.startAll = elapsed(beginStarts);
++  assert.equal(sessions.length, requested);
++  let live = 0;
++  for (const roomId of rooms) {
++    const result = await api("GET", "/rooms/" + roomId + "/sessions");
++    live += result.sessions.filter(session => session.status === "ready").length;
++  }
++  assert.equal(live, requested);
++  for (const session of sessions) assert.ok(isAlive(session.processId) && isKnownFixture(session.processId));
++  measurements.livePeak = live;
++  const observed = fixturePids();
++  assert.equal(observed.length, requested);
++  console.log("PASS simultaneously live independent mock processes/sessions: " + live);
++  const rssValues = sessions.map(s => rss(s.processId));
++  measurements.memory.providerRssSumMiB = rssValues.every(n => n !== null) ? mib(rssValues.reduce((a, b) => a + b, 0)) : null;
++  const serverRss = rss(runtime.child.pid);
++  measurements.memory.serverRssMiB = serverRss === null ? null : mib(serverRss);
++  const loadedMemory = memory();
++  measurements.memory.loadedAvailableMiB = loadedMemory.available === null ? null : mib(loadedMemory.available);
++  if (loadedMemory.cgroupRemaining !== null) measurements.memory.loadedCgroupRemainingMiB = mib(loadedMemory.cgroupRemaining);
++  const globalDenial = await api("POST", "/acp/sessions", { roomId: rooms.at(-1), provider: "gemini", label: "Global cap probe" }, 429);
++  assert.match(globalDenial.error, /local ACP session limit/);
++  measurements.totalCapDenied = true;
++  const promptBegin = performance.now();
++  await batch(sessions, async session => {
++    const text = "synthetic round trip " + session.index;
++    const result = await api("POST", "/acp/sessions/" + session.id + "/prompt", { text });
++    assert.equal(result.response, "fake reply: " + text);
++    measurements.promptCount++;
++  });
++  measurements.timingsMs.promptAll = elapsed(promptBegin);
++  const stopBegin = performance.now();
++  await batch(sessions, async session => {
++    const result = await api("POST", "/acp/sessions/" + session.id + "/stop", {});
++    assert.equal(result.session.status, "stopped");
++    await until(() => !isAlive(session.processId), "fixture exit");
++    measurements.stoppedCount++;
++  });
++  measurements.timingsMs.stopAll = elapsed(stopBegin);
++  await stopRuntime();
++  assert.ok(sessions.every(session => !isAlive(session.processId)), "Known PID did not exit");
++  assert.equal(fixturePids().length, 0);
++  measurements.success = true;
++} catch (error) {
++  console.error("ACP load smoke failed:", error.message);
++  process.exitCode = 1;
++} finally {
++  try { await stopRuntime(); } catch (error) {
++    console.error("Runtime shutdown failed:", error.message);
++    process.exitCode = 1;
++    measurements.success = false;
++  }
++  const orphans = fixturePids();
++  measurements.orphanCount = orphans.length;
++  if (orphans.length) {
++    // Only kill an executable path belonging to our unique temp directory.
++    measurements.success = false;
++    process.exitCode = 1;
++    for (const pid of orphans) if (isKnownFixture(pid)) {
++      try { process.kill(pid, "SIGTERM"); } catch (error) { if (error.code !== "ESRCH") throw error; }
++    }
++    try { await until(() => fixturePids().length === 0, "orphan fallback cleanup", 2000); }
++    catch {
++      for (const pid of fixturePids()) if (isKnownFixture(pid)) {
++        try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
++      }
++    }
++    measurements.remainingOrphanCount = fixturePids().length;
++  }
++  measurements.timingsMs.total = elapsed(started);
++  console.log(JSON.stringify(measurements, null, 2));
++  rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
++}
+diff --git a/scripts/sqlite-snapshot.mjs b/scripts/sqlite-snapshot.mjs
+new file mode 100644
+index 0000000..fed7552
+--- /dev/null
++++ b/scripts/sqlite-snapshot.mjs
+@@ -0,0 +1,19 @@
++/** Explicit offline local snapshot CLI. npm run build first. */
++import { createLocalSQLiteSnapshot, restoreLocalSQLiteSnapshot, validateLocalSQLiteSnapshot, SQLiteSnapshotError } from "../dist/platform/sqlite-snapshot.js";
++const [command, source, destination, ...extra] = process.argv.slice(2);
++try {
++  if (extra.length || !source || (command === "validate" ? destination !== undefined :
++      !["backup", "restore"].includes(command) || !destination)) {
++    console.error("Usage: node scripts/sqlite-snapshot.mjs validate <source> | backup <source> <new-destination> | restore <backup> <new-destination>");
++    process.exitCode = 2;
++  } else {
++    const result = command === "validate" ? validateLocalSQLiteSnapshot(source) :
++      command === "backup" ? createLocalSQLiteSnapshot(source, destination) :
++      restoreLocalSQLiteSnapshot(source, destination);
++    console.log(JSON.stringify(result));
++  }
++} catch (error) {
++  // Do not echo arguments, paths, SQL values or raw errors.
++  console.error(error instanceof SQLiteSnapshotError ? error.message : "SQLite snapshot operation failed.");
++  process.exitCode = 1;
++}
+diff --git a/src/adapters/mcp-stdio.ts b/src/adapters/mcp-stdio.ts
+index a339ec2..d1f3c95 100644
+--- a/src/adapters/mcp-stdio.ts
++++ b/src/adapters/mcp-stdio.ts
+@@ -98,19 +98,24 @@ export interface McpServerInput {
+   readonly envKeys?: string[];
+ }
+ 
+-export interface McpServerSummary {
++/** Safe catalog selection data shared with authorized room members. */
++export interface McpServerPublicSummary {
+   readonly serverId: string;
+   readonly roomId: string;
+   readonly name: string;
++  readonly state: "connecting" | "connected" | "failed" | "stopped";
++  readonly protocolVersion?: string;
++  readonly toolCount: number;
++  readonly createdAt: string;
++}
++
++/** Local launch configuration; only the room owner may receive these fields. */
++export interface McpServerSummary extends McpServerPublicSummary {
+   readonly command: string;
+   readonly args: string[];
+   readonly workingDirectory: string;
+   readonly envKeys: string[];
+-  readonly state: "connecting" | "connected" | "failed" | "stopped";
+-  readonly protocolVersion?: string;
+   readonly serverInfo?: { readonly name: string; readonly version: string };
+-  readonly toolCount: number;
+-  readonly createdAt: string;
+ }
+ 
+ export class McpToolExecutionError extends PlatformError {
+@@ -638,11 +643,11 @@ export class McpPlatformManager {
+     }
+   }
+ 
+-  listServers(roomId: string, actorUserId: string): McpServerSummary[] {
+-    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
++  listServers(roomId: string, actorUserId: string): (McpServerPublicSummary | McpServerSummary)[] {
++    const role = this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
+     return Array.from(this.servers.values())
+       .filter((item) => item.roomId === roomId)
+-      .map((item) => this.summary(item));
++      .map((item) => role === RoomRole.OWNER ? this.summary(item) : this.publicSummary(item));
+   }
+ 
+   async listTools(roomId: string, serverId: string, actorUserId: string): Promise<McpToolDefinition[]> {
+@@ -811,20 +816,28 @@ export class McpPlatformManager {
+     return actual;
+   }
+ 
+-  private summary(item: ManagedMcpServer): McpServerSummary {
++  private publicSummary(item: ManagedMcpServer): McpServerPublicSummary {
++    // Explicit allowlist: avoid accidental exposure of process args, paths,
++    // environment variable names or server-provided opaque metadata.
+     return {
+       serverId: item.serverId,
+       roomId: item.roomId,
+       name: item.name,
+-      command: item.command,
+-      args: [...item.args],
+-      workingDirectory: item.workingDirectory,
+-      envKeys: [...item.envKeys],
+       state: item.state,
+       ...(item.protocolVersion ? { protocolVersion: item.protocolVersion } : {}),
+-      ...(item.serverInfo ? { serverInfo: item.serverInfo } : {}),
+       toolCount: item.tools.length,
+       createdAt: item.createdAt,
+     };
+   }
++
++  private summary(item: ManagedMcpServer): McpServerSummary {
++    return {
++      ...this.publicSummary(item),
++      command: item.command,
++      args: [...item.args],
++      workingDirectory: item.workingDirectory,
++      envKeys: [...item.envKeys],
++      ...(item.serverInfo ? { serverInfo: { ...item.serverInfo } } : {}),
++    };
++  }
+ }
+diff --git a/src/collaboration/cloudflare-signaling.ts b/src/collaboration/cloudflare-signaling.ts
+new file mode 100644
+index 0000000..2438c53
+--- /dev/null
++++ b/src/collaboration/cloudflare-signaling.ts
+@@ -0,0 +1,388 @@
++/**
++ * EXPERIMENTAL Cloudflare signaling-only reference. No cloud deployment or
++ * accounts are configured. Web standards only; no Node crypto dependency.
++ * One bounded singleton Durable Object coordinates small installations.
++ */
++import {
++  SIGNALING_TTL_MS, routeFrom, isAllowedTransport, exactKeys, validCapabilityToken,
++  validConnectionId, cleanHttpSignal, readBoundedJson, WireError,
++} from "./http-signaling-protocol.js";
++import type { DataChannelDescription } from "./peer-sdp.js";
++
++export interface SignalingTransaction {
++  get<T>(key: string): Promise<T | undefined>;
++  put(key: string, value: unknown): Promise<void>;
++  delete(key: string): Promise<unknown>;
++}
++export interface AtomicSignalingStorage {
++  /** Must serialize/retry atomically; never expose a partial write. */
++  transaction<T>(closure: (tx: SignalingTransaction) => Promise<T>): Promise<T>;
++  getAlarm(): Promise<number | null>;
++  setAlarm(time: number): Promise<void>;
++  deleteAlarm(): Promise<void>;
++}
++type Mailbox = {
++  id: string;
++  expiresAt: number;
++  ownerHash: string;
++  ticketHash: string | null;
++  guestHash: string | null;
++  offer: DataChannelDescription | null;
++  answer: DataChannelDescription | null;
++  rateMinute: number;
++  rateCount: number;
++};
++type State = {
++  schemaVersion: 1;
++  rooms: Mailbox[];
++  createMinute: number;
++  createCount: number;
++};
++export interface SignalingHandlerOptions {
++  storage: AtomicSignalingStorage;
++  /** Trusted operator-provisioned random 32-byte base64url secret. */
++  operatorToken?: string;
++  /** Exactly one explicit Origin; never "*", no credentials. */
++  allowedOrigin?: string;
++  /** Tests only: deployed worker always requires HTTPS. */
++  allowLoopbackHttp?: boolean;
++  now?: () => number;
++  maxConnections?: number;
++  maxRoomRequestsPerMinute?: number;
++  maxCreatesPerMinute?: number;
++  maxRequestsPerTenSeconds?: number;
++  /** Separately bounded close admission lane; not a DDoS defense. */
++  maxCloseRequestsPerTenSeconds?: number;
++}
++const KEY = "signaling-mailboxes-v1";
++const HARD_CONNECTION_CAP = 16;
++const MAX_REGULAR_PARALLEL = 12;
++const MAX_CLOSE_PARALLEL = 4;
++const SHA256 = /^[a-f0-9]{64}$/;
++function deny(status = 403): never { throw new WireError(status); }
++function numberLimit(n: number | undefined, fallback: number, max: number): number {
++  const value = n ?? fallback;
++  if (!Number.isSafeInteger(value) || value < 1 || value > max) deny(503);
++  return value;
++}
++function hex(bytes: Uint8Array): string {
++  return [...bytes].map(b => b.toString(16).padStart(2, "0")).join("");
++}
++function randomId(): string { return hex(globalThis.crypto.getRandomValues(new Uint8Array(16))); }
++function randomToken(): string {
++  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
++  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
++}
++async function hash(value: string): Promise<string> {
++  return hex(new Uint8Array(await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))));
++}
++function equalHash(a: string, b: string | null): boolean {
++  if (!b || a.length !== b.length) return false;
++  let diff = 0;
++  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
++  return diff === 0;
++}
++function readAuth(request: Request): string {
++  const authorization = request.headers.get("authorization") ?? "";
++  const match = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization);
++  if (!match || !validCapabilityToken(match[1])) deny();
++  return match[1];
++}
++function acceptedOrigin(value: string | undefined): string | null {
++  if (value === undefined) return null;
++  try {
++    const url = new URL(value);
++    // Explicit localhost desktop origins may be configured, but the public
++    // signaling service itself must still be HTTPS.
++    if (url.origin !== value || !isAllowedTransport(url, true)) deny(503);
++    return value;
++  } catch { return deny(503); }
++}
++function headers(origin?: string | null): Headers {
++  const response = new Headers({
++    "Content-Type": "application/json; charset=utf-8",
++    "Cache-Control": "no-store",
++    "Referrer-Policy": "no-referrer",
++    "X-Content-Type-Options": "nosniff",
++    "Vary": "Origin",
++  });
++  if (origin) {
++    response.set("Access-Control-Allow-Origin", origin);
++    response.set("Access-Control-Allow-Methods", "POST, OPTIONS");
++    response.set("Access-Control-Allow-Headers", "authorization, content-type");
++    response.set("Access-Control-Max-Age", "60");
++  }
++  return response;
++}
++function response(value: unknown, status = 200, origin?: string | null): Response {
++  return new Response(JSON.stringify(value), { status, headers: headers(origin) });
++}
++function genericError(error: unknown, origin?: string | null): Response {
++  return response({ error: "Signaling request rejected." }, error instanceof WireError ? error.status : 503, origin);
++}
++function validHash(value: unknown, nullable = false): boolean {
++  return (nullable && value === null) || (typeof value === "string" && SHA256.test(value));
++}
++function count(value: unknown): value is number {
++  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
++}
++function validateState(raw: State | undefined, minute: number): State {
++  if (raw === undefined) return { schemaVersion: 1, rooms: [], createMinute: minute, createCount: 0 };
++  if (!exactKeys(raw, ["schemaVersion", "rooms", "createMinute", "createCount"]) || raw.schemaVersion !== 1 ||
++      !Array.isArray(raw.rooms) || raw.rooms.length > HARD_CONNECTION_CAP || !count(raw.createMinute) || !count(raw.createCount)) deny(503);
++  const seen = new Set<string>();
++  for (const room of raw.rooms) {
++    if (!exactKeys(room, ["id", "expiresAt", "ownerHash", "ticketHash", "guestHash", "offer", "answer", "rateMinute", "rateCount"]) ||
++      !validConnectionId(room.id) || seen.has(room.id) || !count(room.expiresAt) ||
++      !validHash(room.ownerHash) || !validHash(room.ticketHash, true) || !validHash(room.guestHash, true) ||
++      !count(room.rateMinute) || !count(room.rateCount) ||
++      (room.offer !== null && (!exactKeys(room.offer, ["type", "sdp"]) || room.offer.type !== "offer" ||
++        typeof room.offer.sdp !== "string" || room.offer.sdp.length > 16 * 1024)) ||
++      (room.answer !== null && (!exactKeys(room.answer, ["type", "sdp"]) || room.answer.type !== "answer" ||
++        typeof room.answer.sdp !== "string" || room.answer.sdp.length > 16 * 1024)) ||
++      (room.ticketHash === null) === (room.guestHash === null) ||
++      (room.answer !== null && (room.offer === null || room.guestHash === null))) deny(503);
++    seen.add(room.id);
++  }
++  return raw;
++}
++function currentMinute(now: number): number { return Math.floor(now / 60_000); }
++function checkedTime(clock: () => number): number {
++  const now = clock();
++  if (!count(now) || !Number.isSafeInteger(now + SIGNALING_TTL_MS)) deny(503);
++  return now;
++}
++
++export function createSignalingHandler(options: SignalingHandlerOptions) {
++  const clock = options.now ?? Date.now;
++  const cap = numberLimit(options.maxConnections, 8, HARD_CONNECTION_CAP);
++  const roomLimit = numberLimit(options.maxRoomRequestsPerMinute, 200, 600);
++  const createLimit = numberLimit(options.maxCreatesPerMinute, 8, 32);
++  const globalLimit = numberLimit(options.maxRequestsPerTenSeconds, 200, 600);
++  let tail: Promise<unknown> = Promise.resolve();
++  const closeLimit = numberLimit(options.maxCloseRequestsPerTenSeconds, 40, 100);
++  let regularParallel = 0, closeParallel = 0;
++  let requestWindow = -1;
++  let requestCount = 0, closeCount = 0;
++  const storage = options.storage;
++  const serial = <T>(work: () => Promise<T>): Promise<T> => {
++    const result = tail.then(work, work);
++    tail = result.then(() => undefined, () => undefined);
++    return result;
++  };
++  async function armBeforeWrite(expiry: number): Promise<void> {
++    // Schedule before a new record commits. A crash after alarm, before write,
++    // may cause a harmless early wake but not an unarmed mailbox.
++    const alarm = await storage.getAlarm();
++    if (alarm === null || alarm > expiry) await storage.setAlarm(expiry);
++  }
++  async function cleanup() {
++    await serial(async () => {
++      const now = checkedTime(clock);
++      const next = await storage.transaction(async tx => {
++        const raw = await tx.get<State>(KEY);
++        const state = validateState(raw, currentMinute(now));
++        const active = state.rooms.filter(room => room.expiresAt > now);
++        state.rooms = active;
++        if (active.length === 0 && state.createMinute < currentMinute(now)) {
++          if (raw !== undefined) await tx.delete(KEY);
++          return null;
++        }
++        if (raw === undefined) return null;
++        await tx.put(KEY, state);
++        const times = active.map(room => room.expiresAt);
++        if (state.createMinute === currentMinute(now)) times.push((state.createMinute + 1) * 60_000);
++        return times.length ? Math.min(...times) : null;
++      });
++      if (next === null) await storage.deleteAlarm();
++      else await storage.setAlarm(next);
++    });
++  }
++
++  return {
++    async fetch(request: Request): Promise<Response> {
++      let origin: string | null = null;
++      let admitted: "regular" | "close" | null = null;
++      try {
++        // Entire service fails closed without explicit provision credentials.
++        const configured = options.operatorToken;
++        if (!validCapabilityToken(configured)) deny(503);
++        const allowed = acceptedOrigin(options.allowedOrigin);
++        const incoming = request.headers.get("origin");
++        if (incoming !== null) {
++          if (incoming !== allowed) deny();
++          origin = incoming;
++        }
++        const url = new URL(request.url);
++        if (!isAllowedTransport(url, options.allowLoopbackHttp === true)) deny();
++        if (request.headers.has("upgrade")) deny(405);
++        const route = routeFrom(url);
++        if (!route) deny(404);
++        if (request.method === "OPTIONS") {
++          if (!origin || request.headers.get("access-control-request-method") !== "POST") deny();
++          const requestedHeaders = (request.headers.get("access-control-request-headers") ?? "")
++            .split(",").map(v => v.trim().toLowerCase()).filter(Boolean);
++          if (requestedHeaders.some(h => h !== "content-type" && h !== "authorization")) deny();
++          return new Response(null, { status: 204, headers: headers(origin) });
++        }
++        if (request.method !== "POST") deny(405);
++        // Cheap syntax rejection before admission: no body read, crypto or
++        // storage on missing/malformed bearer. A syntactically valid bogus
++        // bearer still consumes its lane budget to limit expensive work.
++        const auth = readAuth(request);
++        // Separate bounded close admission keeps ordinary polling/create flood
++        // from monopolizing all admission slots. FIFO storage remains shared;
++        // an attacker flooding close itself or hung storage can still deny it.
++        // This is best-effort per-instance protection, NOT a public WAF quota.
++        const now = checkedTime(clock);
++        const window = Math.floor(now / 10_000);
++        if (requestWindow !== window) { requestWindow = window; requestCount = 0; closeCount = 0; }
++        if (route === "close") {
++          if (closeParallel >= MAX_CLOSE_PARALLEL || closeCount >= closeLimit) deny(429);
++          closeParallel++; closeCount++; admitted = "close";
++        } else {
++          if (regularParallel >= MAX_REGULAR_PARALLEL || requestCount >= globalLimit) deny(429);
++          regularParallel++; requestCount++; admitted = "regular";
++        }
++        const body = await readBoundedJson(request);
++        const expected = route === "create" ? [] :
++          route === "publish" ? ["connectionId", "description"] : ["connectionId"];
++        if (!exactKeys(body, expected)) deny(400);
++        const digest = await hash(auth);
++        if (route === "create") {
++          if (!equalHash(digest, await hash(configured))) deny();
++          // Precompute randomness outside transaction callback (which may retry).
++          const id = randomId(), token = randomToken(), ticket = randomToken();
++          const ownerHash = await hash(token), ticketHash = await hash(ticket);
++          const created = await serial(async () => {
++            const time = checkedTime(clock), expiresAt = time + SIGNALING_TTL_MS;
++            await armBeforeWrite(expiresAt);
++            return storage.transaction(async tx => {
++              const state = validateState(await tx.get<State>(KEY), currentMinute(time));
++              state.rooms = state.rooms.filter(room => room.expiresAt > time);
++              if (state.rooms.length >= cap || state.rooms.some(room => room.id === id)) deny(429);
++              const minute = currentMinute(time);
++              if (state.createMinute !== minute) { state.createMinute = minute; state.createCount = 0; }
++              if (state.createCount >= createLimit) deny(429);
++              state.createCount++;
++              state.rooms.push({ id, expiresAt, ownerHash, ticketHash, guestHash: null,
++                offer: null, answer: null, rateMinute: minute, rateCount: 0 });
++              await tx.put(KEY, state);
++              return { owner: { connectionId: id, token }, join: { connectionId: id, ticket }, expiresAt };
++            });
++          });
++          return response(created, 201, origin);
++        }
++        const connectionId = body.connectionId;
++        if (!validConnectionId(connectionId)) deny(400);
++        const signal = route === "publish" ? cleanHttpSignal(body.description) : null;
++        const guestToken = route === "join" ? randomToken() : null;
++        const guestHash = guestToken ? await hash(guestToken) : null;
++        const result = await serial(() => storage.transaction(async tx => {
++          const time = checkedTime(clock);
++          const state = validateState(await tx.get<State>(KEY), currentMinute(time));
++          state.rooms = state.rooms.filter(room => room.expiresAt > time);
++          const entry = state.rooms.find(room => room.id === connectionId);
++          if (!entry) deny();
++          const owner = equalHash(digest, entry.ownerHash);
++          const guest = equalHash(digest, entry.guestHash);
++          if (route === "join") {
++            if (!equalHash(digest, entry.ticketHash) || entry.guestHash !== null) deny();
++          } else if (!owner && !guest) deny();
++          // Close must remain available to an authorized peer at its room
++          // rate limit. Its own bounded close admission lane still applies.
++          if (route === "close") {
++            state.rooms = state.rooms.filter(room => room.id !== connectionId);
++            await tx.put(KEY, state);
++            return { ok: true };
++          }
++          const minute = currentMinute(time);
++          if (entry.rateMinute !== minute) { entry.rateMinute = minute; entry.rateCount = 0; }
++          if (entry.rateCount >= roomLimit) deny(429);
++          entry.rateCount++;
++          let output: unknown;
++          if (route === "join") {
++            entry.guestHash = guestHash!;
++            entry.ticketHash = null;
++            output = { connectionId, token: guestToken! };
++          } else if (route === "publish") {
++            if (!signal) deny(400);
++            if (owner) {
++              if (signal.type !== "offer" || (entry.offer && entry.offer.sdp !== signal.sdp)) deny();
++              entry.offer ??= signal;
++            } else {
++              if (signal.type !== "answer" || !entry.offer || (entry.answer && entry.answer.sdp !== signal.sdp)) deny();
++              entry.answer ??= signal;
++            }
++            output = { ok: true };
++          } else {
++            const description = owner ? entry.answer : entry.offer;
++            output = { description: description ? cleanHttpSignal(description) : null };
++          }
++          await tx.put(KEY, state);
++          return output;
++        }));
++        return response(result, 200, origin);
++      } catch (error) {
++        return genericError(error, origin);
++      } finally {
++        if (admitted === "close") closeParallel--;
++        else if (admitted === "regular") regularParallel--;
++      }
++    },
++    /** Idempotent; invocation by real Cloudflare alarm is not locally verified. */
++    alarm: cleanup,
++  };
++}
++
++/** Minimal shape of SQLite-backed DO asynchronous KV and alarm API. In this
++ * backend, operations on ctx.storage inside transaction() participate in it.
++ * See Cloudflare SQLite storage docs; no runtime types/package are imported. */
++interface CloudflareSqliteStorage extends SignalingTransaction {
++  transaction<T>(closure: () => Promise<T>): Promise<T>;
++  getAlarm(): Promise<number | null>;
++  setAlarm(time: number): Promise<void>;
++  deleteAlarm(): Promise<void>;
++}
++export interface CloudflareSignalingEnv {
++  SIGNALING_OPERATOR_TOKEN?: string;
++  SIGNALING_ALLOWED_ORIGIN?: string;
++  SIGNALING_MAILBOX?: {
++    idFromName(name: string): unknown;
++    get(id: unknown): { fetch(request: Request): Promise<Response> };
++  };
++}
++export class SignalMailboxDurableObject {
++  private readonly handler;
++  constructor(ctx: { storage: CloudflareSqliteStorage }, env: CloudflareSignalingEnv) {
++    const s = ctx.storage;
++    this.handler = createSignalingHandler({
++      storage: {
++        transaction: closure => s.transaction(() => closure(s)),
++        getAlarm: () => s.getAlarm(),
++        setAlarm: time => s.setAlarm(time),
++        deleteAlarm: () => s.deleteAlarm(),
++      },
++      operatorToken: env.SIGNALING_OPERATOR_TOKEN,
++      allowedOrigin: env.SIGNALING_ALLOWED_ORIGIN,
++    });
++  }
++  fetch(request: Request): Promise<Response> { return this.handler.fetch(request); }
++  alarm(): Promise<void> { return this.handler.alarm(); }
++}
++
++/** Public Worker entry forwards only exact signaling routes to one private
++ * named Durable Object; no WebSocket upgrade or arbitrary relay destination. */
++export default {
++  async fetch(request: Request, env: CloudflareSignalingEnv): Promise<Response> {
++    try {
++      const url = new URL(request.url);
++      if (!isAllowedTransport(url, false)) deny();
++      if (!routeFrom(url)) deny(404);
++      if (request.headers.has("upgrade")) deny(405);
++      if (request.method !== "POST" && request.method !== "OPTIONS") deny(405);
++      if (!validCapabilityToken(env.SIGNALING_OPERATOR_TOKEN) || !env.SIGNALING_MAILBOX) deny(503);
++      return await env.SIGNALING_MAILBOX.get(env.SIGNALING_MAILBOX.idFromName("uap-signaling-v1")).fetch(request);
++    } catch (error) { return genericError(error); }
++  },
++};
+diff --git a/src/collaboration/http-signaling-protocol.ts b/src/collaboration/http-signaling-protocol.ts
+new file mode 100644
+index 0000000..75add3a
+--- /dev/null
++++ b/src/collaboration/http-signaling-protocol.ts
+@@ -0,0 +1,141 @@
++/** Browser/Worker-compatible wire validation. No Node runtime imports. */
++import { cleanDataChannelSignal, type DataChannelDescription } from "./peer-sdp.js";
++export const SIGNALING_BASE_PATH = "/v1/signaling";
++export const SIGNALING_ROUTES = ["create", "join", "publish", "poll", "close"] as const;
++export type SignalingRoute = typeof SIGNALING_ROUTES[number];
++export const MAX_SIGNALING_JSON_BYTES = 40 * 1024;
++export const SIGNALING_TTL_MS = 5 * 60_000;
++
++export function validConnectionId(value: unknown): value is string {
++  return typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
++}
++export function validCapabilityToken(value: unknown): value is string {
++  // 32 bytes = 43 base64url characters, with the final two bits necessarily 0.
++  return typeof value === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
++}
++export function exactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
++  return typeof value === "object" && value !== null && !Array.isArray(value) &&
++    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
++}
++export function routeFrom(url: URL): SignalingRoute | null {
++  if (url.search || url.hash) return null;
++  return SIGNALING_ROUTES.find(r => url.pathname === SIGNALING_BASE_PATH + "/" + r) ?? null;
++}
++export function isLocalHttp(url: URL): boolean {
++  return url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
++}
++export function isAllowedTransport(url: URL, allowLoopbackHttp: boolean): boolean {
++  return !url.username && !url.password &&
++    (url.protocol === "https:" || (allowLoopbackHttp && isLocalHttp(url)));
++}
++export class WireError extends Error {
++  constructor(readonly status: number) { super("Signaling request rejected."); }
++}
++function invalid(): never { throw new WireError(400); }
++const ip = "(?:[0-9]{1,3}(?:\\.[0-9]{1,3}){3}|[A-Fa-f0-9:]{2,45})";
++const originLine = new RegExp("^o=- [0-9]{1,20} [0-9]{1,20} IN IP[46] " + ip + "$");
++const connectionLine = new RegExp("^c=IN IP[46] " + ip + "$");
++const boundedUnsigned = (value: string, max: number) =>
++  /^[0-9]{1,10}$/.test(value) && Number(value) <= max;
++function safeCandidateExtensions(line: string): boolean {
++  // Base field syntax was already validated by the shared peer parser.
++  const fields = line.slice("a=candidate:".length).split(" ");
++  const host = fields[4];
++  if (!(new RegExp("^" + ip + "$").test(host) ||
++      /^[a-f0-9-]{8,63}\.local$/i.test(host))) return false;
++  for (let i = 8; i < fields.length; i += 2) {
++    const [key, value] = [fields[i], fields[i + 1]];
++    if (key === "raddr") {
++      if (!new RegExp("^" + ip + "$").test(value)) return false;
++    } else if (key === "rport") {
++      if (!boundedUnsigned(value, 65535)) return false;
++    } else if (["generation", "network-id", "network-cost"].includes(key)) {
++      if (!boundedUnsigned(value, 0xffffffff)) return false;
++    } else if (key === "tcptype") {
++      if (!/^(active|passive|so)$/.test(value)) return false;
++    } else if (key === "ufrag") {
++      if (!/^[A-Za-z0-9+/]{4,256}$/.test(value)) return false;
++    } else return false;
++  }
++  return true;
++}
++/** More restrictive network boundary than local SDP parser. It accepts a
++ * known browser data-channel subset and rejects arbitrary attribute names,
++ * media, and data fields. It is NOT a complete SDP validator or DLP: ICE
++ * credential/fingerprint/candidate fields remain an inherent covert channel. */
++export function cleanHttpSignal(value: unknown): DataChannelDescription {
++  let description: DataChannelDescription;
++  try { description = cleanDataChannelSignal(value); } catch { return invalid(); }
++  const lines = description.sdp.split(/\r?\n/).filter(Boolean);
++  const singleton = new Set<string>();
++  function onlyOnce(name: string): boolean {
++    if (singleton.has(name)) return false;
++    singleton.add(name); return true;
++  }
++  for (const line of lines) {
++    if (line.startsWith("a=candidate:")) {
++      if (!safeCandidateExtensions(line)) invalid();
++      continue;
++    }
++    const rules: Array<[string, boolean]> = [
++      ["v", line === "v=0"], ["o", originLine.test(line)], ["s", line === "s=-"], ["t", line === "t=0 0"],
++      ["m", /^m=application [1-9][0-9]{0,4} UDP\/DTLS\/SCTP webrtc-datachannel$/.test(line)],
++      ["c", connectionLine.test(line)],
++      ["group", /^a=group:BUNDLE [0-9]{1,4}$/.test(line)],
++      ["msid-semantic", /^a=msid-semantic: ?WMS ?$/.test(line)],
++      ["ufrag", /^a=ice-ufrag:[A-Za-z0-9+/]{4,256}$/.test(line)],
++      ["pwd", /^a=ice-pwd:[A-Za-z0-9+/]{22,256}$/.test(line)],
++      ["options", /^a=ice-options:trickle(?: renomination)?$/.test(line)],
++      ["fingerprint", /^a=fingerprint:sha-256 (?:[A-Fa-f0-9]{2}:){31}[A-Fa-f0-9]{2}$/.test(line)],
++      ["setup", /^a=setup:(actpass|active|passive)$/.test(line)],
++      ["mid", /^a=mid:[0-9]{1,4}$/.test(line)],
++      ["sctp-port", /^a=sctp-port:[1-9][0-9]{0,4}$/.test(line)],
++      ["max-message-size", line.startsWith("a=max-message-size:") &&
++        boundedUnsigned(line.slice("a=max-message-size:".length), 0xffffffff)],
++      ["end", line === "a=end-of-candidates"], ["ice-lite", line === "a=ice-lite"],
++    ];
++    const match = rules.find(([, ok]) => ok);
++    if (!match || !onlyOnce(match[0])) invalid();
++  }
++  if (!["v", "o", "s", "t", "m", "c", "ufrag", "pwd", "fingerprint", "sctp-port"].every(k => singleton.has(k))) invalid();
++  return description;
++}
++export async function readBoundedJson(message: Request | Response): Promise<unknown> {
++  const length = message.headers.get("content-length");
++  if (length !== null && (!/^\d{1,10}$/.test(length) || Number(length) > MAX_SIGNALING_JSON_BYTES)) {
++    throw new WireError(413);
++  }
++  if (!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(message.headers.get("content-type") ?? "")) {
++    throw new WireError(415);
++  }
++  const encoding = message.headers.get("content-encoding");
++  if (encoding && encoding !== "identity") throw new WireError(415);
++  if (!message.body) invalid();
++  const reader = message.body.getReader();
++  const chunks: Uint8Array[] = [];
++  let size = 0;
++  let timeout: ReturnType<typeof setTimeout> | undefined;
++  const deadline = new Promise<never>((_resolve, reject) => {
++    timeout = setTimeout(() => {
++      reject(new WireError(408));
++      void reader.cancel().catch(() => undefined);
++    }, 10_000);
++  });
++  try {
++    for (;;) {
++      const next = await Promise.race([reader.read(), deadline]);
++      if (next.done) break;
++      size += next.value.byteLength;
++      if (size > MAX_SIGNALING_JSON_BYTES) { void reader.cancel().catch(() => undefined); throw new WireError(413); }
++      chunks.push(next.value);
++    }
++  } finally {
++    if (timeout) clearTimeout(timeout);
++    reader.releaseLock();
++  }
++  const bytes = new Uint8Array(size);
++  let offset = 0;
++  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
++  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; }
++  catch { return invalid(); }
++}
+diff --git a/src/collaboration/http-signaling.ts b/src/collaboration/http-signaling.ts
+new file mode 100644
+index 0000000..90a2331
+--- /dev/null
++++ b/src/collaboration/http-signaling.ts
+@@ -0,0 +1,104 @@
++/** Experimental HTTPS signaling provider; browser/host compatible. No default
++ * endpoint or operator secret, no messages/data channel frames sent here. */
++import type { SignalingProvider, SignalingCapability, SignalingJoin, SignalDescription } from "./signaling.js";
++import {
++  SIGNALING_BASE_PATH, SIGNALING_TTL_MS, validCapabilityToken, validConnectionId, exactKeys,
++  isAllowedTransport, cleanHttpSignal, readBoundedJson, type SignalingRoute,
++} from "./http-signaling-protocol.js";
++
++export interface HttpSignalingOptions {
++  /** Explicit HTTPS origin; no path, query, credentials or fallback. */
++  endpoint: string;
++  /** Optional operator secret required only to provision a connection.
++   * Keep this in a trusted owner host, never ship it in a public browser bundle. */
++  provisionToken?: string;
++  /** Explicit test/local mode only. */
++  allowLoopbackHttp?: boolean;
++  timeoutMs?: number;
++  fetcher?: typeof fetch;
++  now?: () => number;
++}
++function fail(): never { throw new Error("HTTP signaling request rejected or unavailable."); }
++function validCapability(value: unknown): value is SignalingCapability {
++  return exactKeys(value, ["connectionId", "token"]) &&
++    validConnectionId(value.connectionId) && validCapabilityToken(value.token);
++}
++function validJoin(value: unknown): value is SignalingJoin {
++  return exactKeys(value, ["connectionId", "ticket"]) &&
++    validConnectionId(value.connectionId) && validCapabilityToken(value.ticket);
++}
++
++export class HttpSignalingProvider implements SignalingProvider {
++  readonly #origin: string;
++  readonly #provisionToken: string | undefined;
++  readonly #fetcher: typeof fetch;
++  readonly #timeoutMs: number;
++  readonly #now: () => number;
++  constructor(options: HttpSignalingOptions) {
++    let url: URL;
++    try { url = new URL(options.endpoint); } catch { fail(); }
++    if (!isAllowedTransport(url, options.allowLoopbackHttp === true) ||
++        url.pathname !== "/" || url.search || url.hash) fail();
++    if (options.provisionToken !== undefined && !validCapabilityToken(options.provisionToken)) fail();
++    const timeout = options.timeoutMs ?? 10_000;
++    if (!Number.isInteger(timeout) || timeout < 1 || timeout > 30_000) fail();
++    this.#origin = url.origin;
++    this.#provisionToken = options.provisionToken;
++    this.#fetcher = options.fetcher ?? globalThis.fetch.bind(globalThis);
++    this.#timeoutMs = timeout;
++    this.#now = options.now ?? Date.now;
++  }
++  async #request(route: SignalingRoute, token: string, body: Record<string, unknown>, expectedStatus = 200): Promise<unknown> {
++    if (!validCapabilityToken(token)) return fail();
++    const url = this.#origin + SIGNALING_BASE_PATH + "/" + route;
++    try {
++      const response = await this.#fetcher(url, {
++        method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
++        body: JSON.stringify(body), credentials: "omit", redirect: "error", cache: "no-store",
++        referrerPolicy: "no-referrer", signal: AbortSignal.timeout(this.#timeoutMs),
++      });
++      if (response.status !== expectedStatus || response.redirected || (response.url && response.url !== url)) {
++        await response.body?.cancel();
++        return fail();
++      }
++      return await readBoundedJson(response);
++    } catch { return fail(); }
++  }
++  async create() {
++    if (this.#provisionToken === undefined) return fail();
++    const result = await this.#request("create", this.#provisionToken, {}, 201);
++    if (!exactKeys(result, ["owner", "join", "expiresAt"]) || !validCapability(result.owner) ||
++      !validJoin(result.join) || result.owner.connectionId !== result.join.connectionId ||
++      result.owner.token === result.join.ticket || typeof result.expiresAt !== "number" ||
++      !Number.isSafeInteger(result.expiresAt)) return fail();
++    const now = this.#now();
++    // The service has at most a five-minute TTL; permit two minutes of
++    // client/server clock drift rather than trust an unbounded remote expiry.
++    if (!Number.isSafeInteger(now) || result.expiresAt <= now ||
++      result.expiresAt > now + SIGNALING_TTL_MS + 120_000) return fail();
++    return { owner: { ...result.owner }, join: { ...result.join }, expiresAt: result.expiresAt };
++  }
++  async join(request: SignalingJoin): Promise<SignalingCapability> {
++    if (!validJoin(request)) return fail();
++    const result = await this.#request("join", request.ticket, { connectionId: request.connectionId });
++    if (!validCapability(result) || result.connectionId !== request.connectionId || result.token === request.ticket) return fail();
++    return { ...result };
++  }
++  async publish(capability: SignalingCapability, description: SignalDescription): Promise<void> {
++    if (!validCapability(capability)) return fail();
++    const clean = cleanHttpSignal(description);
++    const result = await this.#request("publish", capability.token, { connectionId: capability.connectionId, description: clean });
++    if (!exactKeys(result, ["ok"]) || result.ok !== true) fail();
++  }
++  async poll(capability: SignalingCapability): Promise<SignalDescription | null> {
++    if (!validCapability(capability)) return fail();
++    const result = await this.#request("poll", capability.token, { connectionId: capability.connectionId });
++    if (!exactKeys(result, ["description"])) return fail();
++    return result.description === null ? null : cleanHttpSignal(result.description);
++  }
++  async close(capability: SignalingCapability): Promise<void> {
++    if (!validCapability(capability)) return fail();
++    const result = await this.#request("close", capability.token, { connectionId: capability.connectionId });
++    if (!exactKeys(result, ["ok"]) || result.ok !== true) fail();
++  }
++}
+diff --git a/src/collaboration/peer-browser-room.ts b/src/collaboration/peer-browser-room.ts
+new file mode 100644
+index 0000000..6026471
+--- /dev/null
++++ b/src/collaboration/peer-browser-room.ts
+@@ -0,0 +1,130 @@
++/** Browser-native composition: non-trickle signaling + ordered RTCDataChannel
++ * + v1 Web Crypto session. No Node runtime imports and no default remote ICE or
++ * signaling service. A SignalingProvider implementation is still required.
++ */
++import { createBrowserPeerInvitation, matchesBrowserPeerInvitationRoom } from "./peer-webcrypto.js";
++import { BrowserPeerDataSession } from "./peer-browser-session.js";
++import { prepareOwnerNegotiation, joinGuestNegotiation, type NegotiationOptions } from "./peer-negotiation.js";
++import type { PeerRole } from "./peer-messages.js";
++import type { PeerSessionState, PeerCloseReason } from "./peer-data-channel.js";
++import type { PrivateRoomInvite } from "./peer-room.js";
++
++export interface BrowserRoomOptions extends Omit<NegotiationOptions, "onChannel" | "onClosed"> {
++  onMessage: (message: Readonly<{ text: string; sender: PeerRole }>) => void;
++  onState?: (state: PeerSessionState, reason?: PeerCloseReason) => void;
++  now?: () => number;
++  crypto?: Crypto;
++  handshakeTimeoutMs?: number;
++}
++export interface BrowserPeerRoom {
++  readonly role: PeerRole;
++  readonly state: PeerSessionState;
++  readonly ready: Promise<void>;
++  /** Rejects concurrent sends; callers must await each send. */
++  send(text: string): Promise<void>;
++  close(): Promise<void>;
++}
++export interface BrowserOwnerPeerRoom extends BrowserPeerRoom {
++  readonly invite: PrivateRoomInvite;
++  readonly signalingExpiresAt: number;
++}
++function fail(): never { throw new Error("Peer room unavailable, expired or unauthorized."); }
++function validate(value: unknown, now: number): PrivateRoomInvite {
++  if (typeof value !== "object" || value === null || Array.isArray(value)) fail();
++  const record = value as Record<string, unknown>;
++  if (Object.keys(record).length !== 4 || !["v", "connectionId", "ticket", "invitation"].every(k => Object.hasOwn(record, k)) ||
++    record.v !== 1 || typeof record.connectionId !== "string" || !/^[a-f0-9]{32}$/.test(record.connectionId) ||
++    typeof record.ticket !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(record.ticket) ||
++    typeof record.invitation !== "string" || !matchesBrowserPeerInvitationRoom(record.invitation, record.connectionId, now)) fail();
++  return { v: 1, connectionId: record.connectionId, ticket: record.ticket, invitation: record.invitation };
++}
++class BrowserRoomLifecycle {
++  readonly role: PeerRole;
++  readonly #options: BrowserRoomOptions;
++  readonly #ready: Promise<void>;
++  #resolved!: () => void;
++  #rejected!: () => void;
++  #session?: BrowserPeerDataSession;
++  #transportClose?: () => Promise<void>;
++  #closed = false;
++  constructor(role: PeerRole, options: BrowserRoomOptions) {
++    this.role = role; this.#options = options;
++    this.#ready = new Promise((resolve, reject) => {

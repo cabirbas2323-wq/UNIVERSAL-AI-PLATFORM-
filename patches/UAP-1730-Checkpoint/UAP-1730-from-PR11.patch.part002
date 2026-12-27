@@ -1,0 +1,650 @@
++Ham araç adları, açıklamaları, şemaları, sunucu ek metadata alanları, kimlik bilgileri veya ham MCP hata mesajları dönülmez. Sınıflandırılmamış araçlar `unclassifiedToolCount` ile sayılır; tanınmayan açık yetenek etiketleri `unknownDeclaredCapabilities` alanında gösterilir. `toolsExecuted`, `permissionsGranted`, `roomsCreated`, `resourcesBound`, `agentSessionsCreated` daima `false` olur. Öneri puanı güven yüzdesi değildir.
++
++Öneri sonucunda oda veya izin oluşturulmaz; mevcut ayrı oda yaratma/izin uç noktaları kullanılmalıdır. Gerçek eklenti yeteneklerinin doğrulanması, uzak HTTP MCP, üretim kimlik doğrulaması ve UI üzerinden bu yeni kayıtlı-sunucu uç noktasının otomatik kullanımı henüz gösterilmemiştir.
++
++## Test kapsamı
++
++Yardımcının gerçek yerel Express sunucusuna kaydı, fake MCP subprocess katalog okuması, anonim/oda dışı/yabancı sunucu engeli, yanlış gövde, kayıtlı katalogdan aday üretimi, üyeliğin katalog okuması sırasında iptali ve ham verilerin gizlenmesi test edildi. Araç çağrısı yapılırsa fixture testinde hata üretir. Bu testler gerçek eklenti hesabı veya gerçek sağlayıcı araçları test etmez.
+diff --git a/docs/MCP_ROOM_CLASSIFICATION_TR.md b/docs/MCP_ROOM_CLASSIFICATION_TR.md
+new file mode 100644
+index 0000000..3c4f71f
+--- /dev/null
++++ b/docs/MCP_ROOM_CLASSIFICATION_TR.md
+@@ -0,0 +1,46 @@
++# MCP araç kataloğundan hazır oda önerisine köprü
++
++`src/platform/mcp-room-classification.ts` mevcut MCP `tools/list` sonuçlarını, oda öneri motorunun kabul ettiği yapılandırılmış yetenek adaylarına çevirir. Ayrı, salt-okunur bir SDK işlemi olarak kullanılabilir. Sunucu yönetimi, araç çalıştırma veya izin verme işlevi değildir; yeni HTTP rotası ya da panel düğmesi eklenmemiştir.
++
++## Örnek
++
++Mevcut `McpPlatformManager.listTools(roomId, serverId, actorUserId)` metodu çağıranın oda erişimini kontrol eder ve kayıtlı sunucunun araç kataloğunu döndürür. Bu adım mevcut MCP bağlantısına katalog isteği gönderebilir; sınıflandırıcı ise yalnız geri dönen veriyi işler:
++
++```ts
++import { classifyMcpToolCatalog } from "./platform/mcp-room-classification.js";
++import { recommendRoomTemplates } from "./platform/room-recommendations.js";
++
++// manager, actorUserId, roomId ve serverId uygulamanın mevcut bağlamından gelir.
++const tools = await manager.listTools(roomId, serverId, actorUserId);
++const classified = classifyMcpToolCatalog({
++  serverId,
++  tools,
++  // İsteğe bağlı: kullanıcı/bağlı AI tarafından beyan edilen aday eşleşmeler.
++  // toolName katalogda gerçekten yer almalı; aşağıdaki örnekte "custom-editor"
++  // adının katalogda bulunduğu varsayılmıştır.
++  declarations: [{ toolName: "custom-editor", capabilities: ["video.edit"] }],
++  resources: ["editing-brief"],
++});
++const recommendations = recommendRoomTemplates(classified.recommendationInput);
++```
++
++Aday ve öneri sonuçları her zaman `verified: false` durumundadır. Öneri girdileri mevcut yerel oda önerisi API'sine de gönderilebilir. Aday kayıtları, hangi MCP sunucusunun hangi beyan edilen araç adıyla hangi yetenek ipucunu ilişkilendirdiğini belirtir. Öneri kanıtlarındaki `toolId` bu kayıt ile ilişkilendirilebilir; yalnız öneri için kullanılan, sunucu ve araç adına dayanan kararlı bir hash kimliğidir. **MCP çağrı veya izin kaynak kimliği değildir.**
++
++## Sürüm 1 kuralları
++
++1. Tam katalog yetenek etiketi ile aynı araç adı: ör. `video.edit` → `video.edit` (`exact-canonical-name`).
++2. Küçük sabit bir eşanlamlı araç adı listesi: ör. `render_video` → `video.render`, `search_web` → `web.search`, `run_tests` → `test.run` (`exact-known-alias`). Eşleşme yalnız tam ve büyük/küçük harfe duyarlıdır.
++3. Kullanıcının veya bağlı AI'nın açık yapılandırılmış beyanı: katalogdaki benzersiz araç adı + noktalı yetenek etiketi (`caller-declaration`). Birden fazla kaynak aynı ipucunu önerirse kökenleri ayrı kayıt olarak korunur; oda önerisinde aynı ipucu tek sayılır.
++
++Doğal dil açıklaması, şema içeriği, serbest metin ve araç açıklamalarına gömülü izin veya yetenek iddiaları **yorumlanmaz**. MCP ek metadata alanları otomatik beyan olarak kabul edilmez. Örnek olarak `render_video_now`, `Video.Edit` ve `edit_video_backup` tahminle eşleştirilmez.
++
++- Katalogda 200 aracın üstü, yinelenen veya geçersiz araç adları reddedilir.
++- Oda önerisi için en fazla 128 eşleşen araç, araç başına 32 benzersiz yetenek ve en fazla 64 kaynak beyanı kabul edilir. Daha geniş bir eşleşme kümesi sessizce kırpılmaz; çağıran daha küçük katalog alt kümesi seçebilir.
++- Eşleşmesi olmayan araç adları `unclassifiedToolNames` içinde; açık beyan edilmiş fakat oda kataloğunda tanınmayan yetenekler `unknownDeclaredCapabilities` içinde gösterilir.
++- Aday sırası ve kimlikleri kararlıdır; aynı araç farklı MCP sunucusuna aitse farklı kimlik elde eder.
++
++## Güvenlik ve sınırlamalar
++
++Bir sunucunun araç adı veya beyan edilen yeteneği gerçek yetenek, güvenilirlik veya erişim izni kanıtı değildir. Bu nedenle örtük veya otomatik kayıt kabul edilmez; öneri aracın komutunu çağırmaz, yeni sunucu bağlamaz, yeni oda/ajan oluşturmaz, kaynaklara erişmez ve izin vermez. Öneri sonucu sonradan açık seçim ile kullanılmalı; mevcut oda üyeliği ve araç başına izin kontrolleri ayrıca geçerlidir.
++
++Doğal dilden gerçek ve güvenilir yetenek çıkarımı, gerçek eklenti hesapları, uzak MCP bağlantısı, canlı kullanıcı eklentileri, üretim kimlik doğrulaması ve UI üzerinden otomatik katalog köprüsü uygulanmamıştır. Testler gerçek yerel fixture MCP `tools/list` akışını ve doğrudan sentetik metadata sınıflandırmasını kapsar; fixture araçları sınıflandırma testinde çalıştırılmaz.
+diff --git a/docs/MCP_SETUP.md b/docs/MCP_SETUP.md
+index bbc35ba..07508bf 100644
+--- a/docs/MCP_SETUP.md
++++ b/docs/MCP_SETUP.md
+@@ -117,6 +117,7 @@ The platform's existing deny-by-default action policy applies. A grant for one t
+ $callBody = @{
+   sessionId = $sessionId
+   arguments = @{ query = "MCP example" }
++  idempotencyKey = "demo-search-001"
+ } | ConvertTo-Json -Depth 10
+ 
+ $call = Invoke-RestMethod -Method Post `
+@@ -127,9 +128,9 @@ $call.action
+ $call.result
+ ~~~
+ 
+-Every call creates an action and audit record. A result without isError = true is marked **unverified**, not succeeded: a successful tool response alone does not prove that an external side effect was completed or that the requested state now exists. The platform does not mark MCP actions verified. If the request times out or its response is lost after invocation, the platform sends a best-effort notifications/cancelled message and marks the outcome **unverified** because the server may already have performed the operation. Verify the external state before retrying; cancellation is not a rollback guarantee.
++Each new call creates an action and audit record before dispatch. Supply and retain a unique idempotencyKey (up to 128 characters) for each intended operation; the same room/key returns HTTP 409 and does not invoke the tool again, even if the prior request is still running or returned an error. A same-key request with different arguments is not a new operation. If omitted, the server generates a key, so resubmitting without one can dispatch a new call. A result without isError = true is marked **unverified**, not succeeded: a successful tool response alone does not prove that an external side effect was completed or that the requested state now exists. The platform does not mark MCP actions verified. If the request times out or its response is lost after invocation, the platform sends a best-effort notifications/cancelled message and marks the outcome **unverified** because the server may already have performed the operation. Verify the external state before retrying; cancellation is not a rollback guarantee.
+ 
+-Without a matching session grant, the call is denied and the MCP server is not invoked.
++Without a matching session grant, the call is denied and the MCP server is not invoked. The runtime checks again immediately before dispatch (after any asynchronous catalog lookup); revocation before dispatch cancels the action, but revocation after dispatch cannot undo a tool effect. A denied key remains consumed; after an explicit new grant, use a new key only for a consciously new operation. Do not retry unknown effects with a fresh key until external state is checked. The generic action begin/finish API cannot create or finalize MCP tool actions; only the runtime may do so.
+ 
+ ## 7. Stop and remove the server
+ 
+diff --git a/docs/PEER_BROWSER_SDK_TR.md b/docs/PEER_BROWSER_SDK_TR.md
+new file mode 100644
+index 0000000..7c9c29e
+--- /dev/null
++++ b/docs/PEER_BROWSER_SDK_TR.md
+@@ -0,0 +1,57 @@
++# Tarayıcı uyumlu P2P SDK — deneysel v1
++
++Bu yeni SDK, `PEER_ROOM_HOST_API_TR.md` belgesindeki Node köprüsü/WebCrypto portu eksikliğinin **WebCrypto portu** bölümünü tamamlar. Node tabanlı API ayrıca kullanılabilir. Gerçek tarayıcı veya internet bağlantısı henüz test edilmiş değildir; HTTP/Cloudflare sinyal sağlayıcısının canlı dağıtımı yapılmamıştır.
++
++## Neler var?
++
++- `peer-webcrypto.ts`: Node v1 ile aynı davet (`uap1.`), HMAC-SHA256 hello kanıtı, HKDF-SHA256 yön anahtarı, 12 bayt GCM nonce (artan sıra numarası), AES-256-GCM, şifreli mesaj/kontrol çerçevesi. Yalnız standart Web Crypto API'sini kullanır; çalışma zamanında Node modülü içermez. Anahtarlar extractable değil. Tarayıcı ve Node uçları iki rolde de karşılıklı uyumluluk testinden geçmiştir.
++- `peer-browser-session.ts`: asenkron Web Crypto ile güvenilir, sıralı `RTCDataChannel` uyumlu mesaj oturumu. Hello ve şifreli key-confirmation olmadan `ready` olmaz. Gelen kayıtları sıralı işler, en çok 32 kayıt/256 KiB bekleyen iş sınırı ve 34 KB wire frame sınırı vardır. Gönderici aynı anda iki şifreleme başlatamaz; alıcı aynı anda iki çözme yapamaz. GCM şifreleme hatası anahtarı emekliye ayırır; nonce tekrar kullanılmaz. Backpressure nedeniyle başlamamış gönderim numara tüketmez. Kapanma devam eden mesaj işlemlerini geçersiz kılar, yeni mesajı reddeder, transport ve anahtar referanslarını temizler.
++- `peer-browser-room.ts`: tarayıcı host'u için `createBrowserOwnerPeerRoom` ve `joinBrowserGuestPeerRoom`. Mevcut `peer-negotiation.ts` ile sinyal sağlayıcısı ve RTC bağlantısı oluşturur. Her özel davet sinyal bağlantı kimliğine bağlıdır; tek kullanımlık konuk bileti durumunda yalnız `connectionId` ve `ticket` sinyal servisine iletilir. Özel davet sırrı veya kullanıcı mesajı servise verilmez.
++
++## Host kullanım sözleşmesi
++
++Tarayıcı ortamı güvenli bağlamda standart `crypto.subtle` ve `RTCPeerConnection` sunmalıdır. Sinyal sağlayıcısının bir browser uyumlu gerçekleştirimini host verir. Aşağıdaki örnek API kullanımını gösterir; gerçek ağ üzerinde çalıştırılmış demo değildir.
++
++```ts
++import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "./collaboration/peer-browser-room.js";
++import type { SignalingProvider } from "./collaboration/signaling.js";
++
++declare const signaling: SignalingProvider;
++declare const renderAsText: (text: string) => void;
++
++// Owner cihazında:
++const owner = await createBrowserOwnerPeerRoom({
++  signaling, onMessage: m => renderAsText(m.text),
++  // Varsayılan rtcFactory gerçek tarayıcı RTCPeerConnection kullanır.
++  // Varsayılan harici STUN/TURN sunucusu yoktur.
++});
++// owner.invite paketini özel olarak (örneğin davet kodu UI'sıyla) paylaş.
++// Odaya ait AI hesabını/anahtarını ya da davet paketini loglama.
++
++// Guest cihazında (owner.invite özel kanaldan alınır):
++const guest = await joinBrowserGuestPeerRoom(owner.invite, {
++  signaling, onMessage: m => renderAsText(m.text),
++});
++await owner.ready;
++await guest.ready;
++await owner.send("Merhaba"); // her send işlemini await et
++await guest.send("Selam");
++await owner.close(); // diğer uç da bağlantı kapanınca kapanır
++```
++
++`ready` yalnızca başlangıçtaki kriptografik onay anını ifade eder, canlılık garantisi değildir. Gönderim sırasında `state` kontrol edilir. Gelen içerik görüntülenen inert metindir; HTML, araç komutu, dosya isteği veya AI yetkilendirmesi olarak değerlendirilmez. Kapanmış odada yeniden bağlantı için yeni davet gerekir. İki uçtan biri kapanınca bağlantı/oda kapanır; ağ kopmasında uzak tespit gecikebilir.
++
++## Doğrulama ve sınırlamalar
++
++```sh
++npm run check
++npm run build
++node --import tsx --test src/tests/peer-webcrypto.test.ts src/tests/peer-browser-session.test.ts src/tests/peer-browser-room.test.ts
++node --import tsx --test src/tests/*.test.ts
++```
++
++14 tarayıcı SDK testi: Node'un gerçek standarda uygun WebCrypto API'si ile gerçek Node kripto v1 karşılıklı uyumluluk; iki rol ve iki davet üreticisi; şifreli kontrol/metin ayrımı; bozuk/tekrar/sırasız paket, aynı yönde yarışlar, kapatma sırasında asenkron işlem; bounded queue ve backpressure; EventTarget tabanlı sahte RTCDataChannel ve RTCPeerConnection ile oda açma, mesaj ve kapanma. Sinyal sağlayıcısı gerçek yerel bellek içi referanstır, ağ servisi veya Cloudflare değildir.
++
++Gerçek Chromium/Playwright browser binary'si ortamda yoktu; browser üzerinde gerçek Web Crypto ve ICE/DTLS/SCTP bağlantı testi yapılmadı. Derlenmiş browser modüllerindeki Node importları type-only olduğundan çalışma zamanında yerel Node kripto köprüsüne ihtiyaç yoktur, ancak gerçek tarayıcı güvenli bağlamı, CORS ve dağıtım testi açık kalır.
++
++Bu hâlâ iki eşli PSK prototipi; davet sırrının sızması rol taklidine izin verebilir. Gerçek hesap kimliği, üretim kimlik doğrulama/yetkilendirme, ileri gizlilik, grup üyeliği, davet iptali, ağ kötüye kullanım koruması, gerçek cihaz/TURN testi ve bağımsız güvenlik incelemesi yapılmamıştır. Oda/dashboard'a entegrasyon yoktur. Sinyal servisi mesaj gövdesini ve sonucu asla saklamamalıdır.
+diff --git a/docs/PEER_MESSAGES.md b/docs/PEER_MESSAGES.md
+new file mode 100644
+index 0000000..ec86a6a
+--- /dev/null
++++ b/docs/PEER_MESSAGES.md
+@@ -0,0 +1,37 @@
++# Experimental message-only peer protocol
++
++**Status:** Node.js proof of concept only. It is not plugged into the local dashboard, ACP, MCP, platform membership, or HTTP server. It opens no network listeners and creates no cloud resources. There is no working WebRTC connection, deployed signaling service, account authentication, or multi-user room yet. A separate in-process signaling contract/reference mailbox is available for offline tests. Do not use in production.
++
++## Implemented
++
++- A local owner generates a high-entropy, room-scoped invitation (256-bit random secret, 15-minute validity on the local clock). Share it privately out of band, never send the full invitation to a signaling service.
++- Owner and guest exchange bounded hello records containing only the room identifier, roles, fresh random nonces and HMAC-SHA256 proofs of invitation possession. The invitation itself is not transmitted in these records. Both endpoints derive fresh directional keys via HKDF-SHA256, binding the room and pair of nonces.
++- Plain message text is encrypted/authenticated using AES-256-GCM. Strict version, room, role, packet schema, size and ordered sequence validation reject unauthenticated, reflected, replayed, wrong-room or out-of-order frames. Failed checks do not advance receive state. A fresh handshake prevents replay of earlier-connection frames.
++- The decrypted result is exactly a display-message record. No RPC, attachment, prompt forwarding, device access, or action execution exists. Command-looking strings remain inert message text.
++- Tests use real Node MessageChannel ports (ordered, in-process transport) for encrypted round trips and exercise invite expiry, wrong secret, malformed packets, replay and limits.
++
++## Offline signaling-provider reference
++
++`src/collaboration/signaling.ts` defines asynchronous create/join/publish/poll/close operations usable as a future adapter boundary. The in-memory implementation issues an opaque connection ID, a random owner capability and **separate one-use join ticket**. Claiming the join ticket returns a distinct guest capability. Capabilities are scoped to their connection and derived role; owner can publish one offer and guest one answer (identical retries only). Only the opposite endpoint reads the other description. The mailbox stores capability hashes and at most two bounded SDP records for five minutes, with a 64-connection cap; expiry is enforced on access and close removes the connection. Expired entries are pruned on access, not by a background service.
++
++It accepts only a narrow non-trickle, data-channel-only SDP offer/answer subset with structural/size checks; encrypted chat frames, arbitrary message objects and extra secret/credential fields are rejected. The SDP itself is untrusted text and could hide arbitrary information; this is **not** a comprehensive SDP parser or data-loss prevention system. No message payload or encryption invite is intentionally sent to this adapter. No external listeners or accounts are used.
++
++## Future integration (not implemented)
++
++1. Keep production local API access separate. A real room owner must explicitly create/revoke invitations and authorize peers; the local development actor header is not identity proof.
++2. Implement a network signaling adapter to the tested provider contract. A Cloudflare Worker plus an atomic per-connection state coordinator may later exchange only temporary WebRTC negotiation metadata, not the room message bodies, invite secret, AI credentials or private file contents. No account/project is created by the prototype.
++3. Add a WebRTC ordered/reliable DataChannel transport implementation. Use fresh handshake nonces per connection; confirm a peer by a valid encrypted frame before declaring it live. Keep keys on the endpoint. A signaling service must not be trusted as a peer identity provider. TURN relay may be necessary when direct connection fails.
++4. Integrate incoming messages as **display-only** data, with explicit human consent before anything is forwarded to an AI. Never interpret a peer message as authority to call a tool, read a file or act on the device.
++5. Add participant-specific identity, invitation consumption/revocation, secure group membership and key rotation, resource limits and diagnostics. Test real two-computer direct/TURN connectivity and abuse cases. Obtain security review before release.
++
++## Limitations
++
++Signaling capability possession is also not account authentication. A network adapter needs an actual authentication/authorization layer, rate limits, distributed atomicity, strict negotiation validation, and secure transport. An invitation proves possession of a shared secret, not the identity of an individual user or even exclusive owner/guest roles. A leaked invite lets another holder impersonate either role until a real identity/invitation lifecycle is implemented. Local clock expiry is checked at handshake only; invitations may be reused before expiry, and an established channel has no automatic timer. An attacker can replay hello messages or drop/disrupt packets; a fresh local nonce prevents recreating a prior channel, but liveness is not proved until authenticated message traffic arrives. This is a two-peer protocol, not a group key agreement. It has not been independently audited; JavaScript memory erasure is best-effort. The test transport does not exercise WebRTC, TURN, reconnect, network performance, or internet exposure.
++
++## Run the tests
++
++```sh
++node --import tsx --test src/tests/peer-messages.test.ts src/tests/signaling.test.ts
++```
++
++The tests do not use real accounts, external servers or private data.
+diff --git a/docs/PEER_ROOM_HOST_API_TR.md b/docs/PEER_ROOM_HOST_API_TR.md
+new file mode 100644
+index 0000000..d9055e5
+--- /dev/null
++++ b/docs/PEER_ROOM_HOST_API_TR.md
+@@ -0,0 +1,66 @@
++# İki eşli oda — yerel host API (deneysel)
++
++Bu belge önceki `PEER_MESSAGES.md` prototipindeki **gelecek iş** olarak listelenen host/transport katmanının bir bölümünü tamamlar. Üretime hazır değildir. Cloudflare, TURN, gerçek cihazlar arası bağlantı, kullanıcı hesabı kimliği, dashboard ve ana platform oda sistemi entegrasyonu henüz yoktur.
++
++## Mimari ve sınırlar
++
++- `signaling.ts`: bellekteki, en çok 64 bağlantı ve 5 dakikalık TTL ile sınırlandırılmış yerel sinyalleşme referansı. Odayı oluşturanın yetki anahtarı host içinde kalır; misafir tek kullanımlık ayrı bir bilet alır. Yalnız bir tamamlanmış teklif/yanıt (SDP) ile değişim yapılır. Mesaj, sonuç, AI hesabı/anahtarı, dosya ya da şifreleme davet sırrı bu servise verilmez.
++- `peer-sdp.ts`: browser ve Node için ortak, veri kanalı dışındaki medya bölümlerini reddeden sınırlı SDP denetimi. 16 KiB toplam, 256 satır, 1 KiB/satır, 32 ICE adayı; aday sayı/port/component/transport ve kimlik doğrulama öznitelik denetimleri. Tam SDP ayrıştırıcısı veya veri sızıntısı önleme (DLP) değildir: izin verilen SDP alanlarına kötü niyetli veri yine gizlenebilir.
++- `peer-negotiation.ts`: host'un sağladığı bir `RTCPeerConnection` fabrikası veya tarayıcının yerleşik API'si üzerinden owner/guest, non-trickle teklif/yanıt oluşturur. ICE toplamanın tamamlanmasını bekler; konuk bileti yalnız bir kez kullanılır. İkinci/veri dışı kanal kabul edilmez. İptal, zaman aşımı ve kapanış yerel peer connection ile geçici sinyal yetkisini temizler. STUN/TURN varsayılan olarak kullanılmaz; gerekiyorsa host açıkça ICE yapılandırması sağlar. **Açık bir RTCDataChannel tek başına güvenilir kimlik veya şifreli mesaj oturumu anlamına gelmez.**
++- `peer-data-channel.ts`: güvenilir, sıralı, kayıpsız `RTCDataChannel` uyumlu host transport adaptörü. Davet HMAC kanıtı + yeni nonce'lardan türetilmiş AES-GCM anahtarları + şifreli çift yönlü key-confirmation sonrasında *ready* durumuna geçer. Tek yönlü/replay edilmiş hello oturumu hazır göstermez. Metin ve iki sınırlı dahili yaşam döngüsü kaydı (`confirm`, `close`) şifreli ve kimlik doğrulamalıdır. Kontrol kaydı araç çalıştırmaz, prompt veya işlem çağrısı taşımaz. 34 KB wire frame ve 256 KiB tampon sınırı; aşırı büyük, ikili, sırasız, hatalı veya tekrarlı veri oturumu kapatır. Başarısız gönderim tekrar kullanılamayacak şekilde kapatır; backpressure nedeniyle başlamamış gönderim sıra numarası tüketmez.
++- `peer-room.ts`: yukarıdaki katmanları birleştiren host API'si. Davet sırrı sinyal bağlantı kimliğine bağlıdır. Misafir davet paketi içindeki yalnızca `{connectionId,ticket}` bilgisi sinyal servisine gönderilir. Oda **ready** ancak şifreli key-confirmation'dan sonra açılır. Owner veya guest ayrıldığında iki eşli oda kapanır; tekrar bağlanmak için yeni davet gerekir. Kapanma/transport hatası/timeout anahtarları en iyi çaba ile sıfırlar ve geçici sinyal yuvasını kapatır. Uzakta kapanma kaydının ulaştırılamadığı durumda transport kapanışı veya arıza olayı gerekir; ağ kesintisinde algılama anlık olmayabilir.
++
++## Host'tan kullanım
++
++Node kriptografi modülü kullanıldığı için `PeerDataSession` doğrudan sıradan browser sayfasında çalışmaz. Bu API, güvenli Node/desktop host'ta uygun RTCDataChannel implementasyonu veya dikkatlice yetkilendirilmiş bir yerel köprü ile kullanılmak içindir. Bu Node host yolunun tarayıcıya taşınması için köprü hâlâ yoktur; daha sonraki saf WebCrypto/browser SDK uyarlaması ayrı olarak [PEER_BROWSER_SDK_TR.md](PEER_BROWSER_SDK_TR.md) ve yerel [P2P arayüzünde](PEER_ROOM_UI_TR.md) açıklanır. Aşağıdaki örnek host sözleşmesini gösterir, gerçek iki cihaz bağlantı demosu değildir:
++
++```ts
++import { createOwnerPeerRoom, joinGuestPeerRoom } from "./collaboration/peer-room.js";
++import type { SignalingProvider } from "./collaboration/signaling.js";
++
++// Ayrı host'lar için bu sağlayıcılar aynı geçici mailbox'ı erişilebilir
++// kılmalıdır. Bellekteki referans yalnız aynı süreçteki testlere uygundur.
++declare const ownerSignaling: SignalingProvider;
++declare const guestSignaling: SignalingProvider;
++declare const ownerRtcFactory: (config: RTCConfiguration) => RTCPeerConnection;
++declare const guestRtcFactory: (config: RTCConfiguration) => RTCPeerConnection;
++
++const owner = await createOwnerPeerRoom({
++  signaling: ownerSignaling,
++  rtcFactory: ownerRtcFactory,
++  onMessage: ({text}) => showAsText(text), // HTML olarak yorumlama
++});
++
++// owner.invite paketini (guest bileti + özel davet sırrı) özel bir
++// kanal üzerinden misafire ver; loglama / URL'ye koyma / sunucuya yazma.
++const guest = await joinGuestPeerRoom(owner.invite, {
++  signaling: guestSignaling,
++  rtcFactory: guestRtcFactory,
++  onMessage: ({text}) => showAsText(text),
++});
++await Promise.all([owner.ready, guest.ready]);
++owner.send("Merhaba");
++guest.send("Sonuç yalnız bu eşe ulaştı.");
++await owner.close(); // guest odası da kapanır
++```
++
++`ready` tek kullanımlık hazır olma anını ifade eder; sonraki işlemler için `state` kontrol edilir. OnMessage callback'i uzak metni yalnız kullanıcı arayüzünde gösterir; metni otomatik olarak AI'ya iletmek veya araç çağrısı olarak işlemek yasaktır.
++
++## Doğrulama
++
++```sh
++npm run check
++npm run build
++node --import tsx --test src/tests/peer*.test.ts src/tests/signaling.test.ts
++node --import tsx --test src/tests/*.test.ts
++```
++
++Testler: sıralı EventTarget tabanlı RTCDataChannel ve RTCPeerConnection doubles, gerçek Node kriptografi ve in-process MessagePort, gerçek bellek içi sinyal mailbox'ı. Tamamlanan ICE toplamadan önce yayın yapılmadığını, yalnız SDP geldiğini, davet biletinin rol ayrımını, private invite bağını, şifreli hazır olmayı, mesajların inert kaldığını, owner kapanışını, kötü SDP ve ekstra kanal reddini, timeout/abort ve hata temizliğini sınar. Chrome/Chromium çalıştırılabilir dosyası mevcut değil (wrapper var, gerçek binary yok); Playwright browser dosyaları, Node RTCPeerConnection/wrtc ve Python aiortc da mevcut değil. Gerçek ICE/DTLS/SCTP ağ testi yapılamadı. mDNS, TCP, IPv6 ve gizlilik amaçlı ilişkili port 0 içeren temsili modern SDP fixture sentetiktir, canlı tarayıcı kaydı değildir.
++
++## Kalan işler / riskler
++
++1. Gerçek WebRTC host köprüsü veya test edilmiş WebCrypto adaptasyonu; iki farklı cihaz ve NAT/TURN testi.
++2. Cloudflare'ı yalnız kısa ömürlü sinyalleşmeye bağlayan atomik, rate-limit'li, kimlik/yetki doğrulamalı ağ servisi; gerçek quota/maliyet ve gizlilik incelemesi.
++3. Gerçek kullanıcı hesabı kimliği ve güvenilir oda sahibi doğrulaması, davet revocation, kötüye kullanım koruması ve çoklu katılımcı üyeliği. Mevcut özel davet yalnız sırrın elde bulunduğunu kanıtlar; sızarsa diğer sahipleri de rol taklidi yapabilir. Şifreleme PSK prototipidir ve ileri gizlilik/üretim güvenliği iddiası yoktur.
++4. Ana room/dashboard entegrasyonu, açık insan onayı ile AI'ya mesaj iletme, gerçek kullanıcılar ve ağ yük testi.
++5. Sunucu mesaj/sonuç saklamayacak; TURN gerekiyorsa yalnız şifreli trafik relay'i olacaktır. Ağ sinyal sağlayıcısı ayrıca SDP'ye gizlenmiş veri riskine karşı bağımsız inceleme gerektirir.
+diff --git a/docs/PEER_ROOM_UI_TR.md b/docs/PEER_ROOM_UI_TR.md
+new file mode 100644
+index 0000000..e908840
+--- /dev/null
++++ b/docs/PEER_ROOM_UI_TR.md
+@@ -0,0 +1,51 @@
++# Standalone P2P oda prototipi (yerel UI)
++
++Bu deneysel sayfa ana dashboard veya ajan yönetimiyle birleşmez; yalnızca iki eş arasında yerel metin gösterir. Ağ servisi yoksa çalışmaz. Gerçek Cloudflare deployment yapılmamış, iki gerçek cihaz/Chrome/TURN doğrulanmamıştır.
++
++## Kullanım
++
++1. Operatör, daha sonra dağıtılacak HTTPS sinyalleşme servisinin güvenilir origin'ini ve oda açma anahtarını sağlar. Bu anahtar AI hesabı parolası/API anahtarı değildir.
++2. Her iki kişi aynı HTTPS sinyal origin'ini girer. Oda sahibi yalnız oda açarken geçici operatör anahtarını girer. Misafir bu anahtara ihtiyaç duymaz.
++3. Oda sahibi oluşturulan özel daveti, güvendiği misafire ayrı güvenli kanaldan iletir. Davet tek kullanımlık bilet ve şifreleme sırrını içerir. Mesaj servisine tam davet yollanmaz. UI daveti kanonik HTTPS origin + ham v1 özel davet zarfı taşır; kullanıcı misafir tarafında origin'i ayrıca açıkça girer, eşleşmezse provider çağrısı yapılmaz. Ham SDK davetleri UI tarafından kabul edilmez. SDK wire formatı değişmez.
++4. Misafir daveti yapıştırır. Durum yalnız kriptografik key-confirmation ile **Şifreli oturum hazır** olur. Metin dışında eylem, dosya erişimi veya AI komutu yoktur.
++5. Oda sahibi/guest ayrılırsa oda kapanır; yerel geçmiş, form içeriği ve davet temizlenir. Sistem clipboard'una kullanıcının açık tıklamasıyla kopyalanan davetin ayrıca kullanıcı tarafından temizlenmesi gerekir.
++
++Operatör anahtarı JS paketinde gömülü değildir; parola alanı submit anında temizlenir. Controller yalnız create için geçici token'lı provider oluşturur ve token referansını ilk kullanım/iptal anında bırakır. Sonraki işlemler token'sız provider üzerinden hesap kapsamı olmayan ilgili owner/guest sinyal capability ile gider. Geçici anahtarın JS veya ağ kütüphanesi belleğinde mutlak sıfırlanması garanti değildir. Sadece güvendiğiniz operatör ve origin ile kullanın.
++
++## Dosyalar
++
++- public/peer-room.html, peer-room.css, peer-room-ui.js: bağımsız sayfa, responsive ve klavye/etiket destekli. DOM insert yalnız textContent; hiçbir mesaj HTML/komut olarak işlenmez.
++- src/collaboration/peer-room-controller.ts: DOM'suz dependency-injected controller. SDK, provider ve render callbacks inject edilir. Abort + generation guard eski async sonuçları yok sayıp kapatır. Gönderim çakışması engellenir; transcript en fazla 100 kayıt/100.000 UTF-16 karakter, mesaj başına en fazla 4000 karakter. Bellek dışında storage/cookie/IndexedDB/URL/log kullanılmaz.
++- src/tests/peer-room-controller.test.ts: sahte SDK/provider ile owner/guest, token tek kullanım, kapatma/temizleme, hazır olma koşulu, stale callback/sonuç, send çakışması, sınırlar, hata mesajı gizliliği doğrulanır.
++
++## Entegrasyon planı (root/server)
++
++Sayfa mevcut loopback-only dev sunucuda GET /peer-room (kaynak ve derlenmiş entry point) rotasına bağlandı. npm run build sonrasında aşağıdaki **tam dosya allowlist'i** /peer-sdk/<dosya> yolundan sunulur; tüm dist ağacı açılmaz. Başka dosya adları, query, slash, traversal ve cross-origin erişimi reddedilir. Dev tsx akışı için de önce build gerekli; SDK modülleri yoksa 503 döner.
++
++- public/peer-room.html (örn. GET /peer-room), public/peer-room.css, public/peer-room-ui.js
++- dist/collaboration/peer-room-controller.js
++- dist/collaboration/peer-browser-room.js
++- dist/collaboration/peer-browser-session.js
++- dist/collaboration/peer-webcrypto.js
++- dist/collaboration/peer-negotiation.js
++- dist/collaboration/peer-sdp.js
++- dist/collaboration/http-signaling.js
++- dist/collaboration/http-signaling-protocol.js
++
++UI'nın runtime importları ilk iki SDK modülü ve HTTP sağlayıcıdır. Diğerleri transitive closure. Node crypto, hesap yönetimi, sqlite, ACP/MCP, server dosyaları bu rotada yayınlanmamalı. HTTP sağlayıcı birleştirildi; HttpSignalingProvider({endpoint, provisionToken}) ve tam browser ESM import closure kaynak/derlenmiş server HTTP testlerinde doğrulandı. Sayfanın served JS başlangıç aşaması DOM contract harness'ta hiçbir fetch başlatmadı.
++
++HTML yanıtı için önerilen CSP:
++
++    default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://<izinli-sinyal-origin>; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'
++
++Operatör origin'i önceden sabitse yalnız o connect-src origin'ini açın. Geliştirme sırasında UI'da kullanıcıya serbest HTTPS origin girdirmek gerekiyorsa daha geniş connect-src https: gerekir; bunu üretime açmayın. HTTPS fetch ve cross-origin CORS preflight izinleri sinyal servisi tarafında açıkça ayarlanmalıdır. WebRTC ICE ağ erişimini yalnız CSP ile kontrol ettiğinizi varsaymayın. Diğer öneriler: Cache-Control: no-store, Referrer-Policy: no-referrer, X-Content-Type-Options: nosniff, Permissions-Policy: camera=(), microphone=(), geolocation=(). Inline script/stil veya harici CDN gerekmez. Mevcut Host/Origin, loopback ve yerel auth kısıtları gevşetilmemelidir.
++
++## Doğrulama / kalan işler
++
++    npm run check
++    npm run build
++    node --check public/peer-room-ui.js
++    node --import tsx --test src/tests/peer-room-controller.test.ts
++    node --import tsx --test src/tests/*.test.ts
++
++Controller testleri gerçek browser DOM/screen reader veya canlı WebRTC testi değildir. Önceki SDK testleri gerçek Node WebCrypto ve RTC doubles kullanır. UI'nın gerçek tarayıcı smoke testi, canlı HTTP provider bağlantısı, gerçek Cloudflare deployment ve NAT/TURN doğrulaması açık kalır. Server rota allowlist/CSP ve cross-origin reddi iki entry point için doğrulandı. Gerçek kullanıcı/hesap kimliği, doğrulanmış oda sahibinin kimliği, güvenlik denetimi ve ana dashboard entegrasyonu yapılmamıştır.
+diff --git a/docs/PROJECT_VISION_TR.md b/docs/PROJECT_VISION_TR.md
+new file mode 100644
+index 0000000..1b97862
+--- /dev/null
++++ b/docs/PROJECT_VISION_TR.md
+@@ -0,0 +1,306 @@
++# Universal AI Platform — kullanıcı tarafından belirlenen nihai proje hedefi
++
++> Burak'ın 26 Aralık 2026 tarihinde verdiği proje tanımı. Bu metin hedefleri belirler; mevcut kodun tümünü gerçekleştirdiği anlamına gelmez. Cloudflare ücretsiz kota ve maliyet ifadeleri kullanıcının planlama varsayımlarıdır, dağıtımdan önce güncel resmi şartlar doğrulanmalıdır.
++
++---
++
++PROJE: UNIVERSAL AI PLATFORM
++
++Açık kaynaklı, modüler AI ajan iş birliği, oda yönetimi ve evrensel ortam farkındalığı platformu.
++
++1. Projenin Amacı
++
++Farklı AI modellerini ve ajanlarını tek bir platformda birleştirmek; insanların ve AI ajanlarının ortak çalışma alanlarında buluşmasını, birlikte çalışmasını, görevleri organize etmesini ve dijital ortamları anlayabilmesini sağlamak.
++
++Yeni bir AI modeli geliştirilmeyecek. Claude, Codex, Gemini ve desteklenen diğer AI sistemleri platforma bağlanarak mevcut yeteneklerini daha geniş araçlar, kaynaklar, çalışma ortamları ve iş birliği imkânlarıyla kullanabilecek.
++
++Platformun üç temel bölümü vardır:
++
++- İnsanların bir araya gelip çalışabileceği ortak çalışma alanları.
++- AI ajanlarının, hazır odaların ve araçların yönetildiği çalışma sistemi.
++- AI ajanlarının tarayıcıları, masaüstü uygulamalarını, oyunları ve diğer dijital ortamları kod üzerinden anlayabilmesini sağlayan evrensel ortam farkındalığı sistemi.
++
++Platformun kendi görev planlayan AI ajanı olmayacak. Planlama ve koordinasyon kararlarını kullanıcının bağladığı AI yapacak. Platform ise gerekli altyapıyı ve yetenekleri sağlayacak.
++
++2. İnsanlar, AI Ajanları ve Çoklu Oturum Yönetimi
++
++Platformda farklı insanlar bir araya gelip ortak projelerde çalışabilir. Her kullanıcı kendi AI ajanlarını bağlayabilir. İzin verilmesi durumunda farklı kullanıcıların AI ajanları da aynı çalışma alanında buluşup birlikte çalışabilir.
++
++Desteklenmesi hedeflenen özellikler:
++
++- Claude, Codex, Gemini ve diğer AI sistemlerini bağlayabilmek.
++- Aynı AI modelinden birden fazla bağımsız oturum çalıştırabilmek.
++- Örneğin üç farklı Codex oturumunu tek platformdan yönetebilmek.
++- Farklı kullanıcıların AI ajanlarını ortak projelerde buluşturabilmek.
++- Ajanların görev ve sonuç aktarabilmesi.
++- Ajanların birbirlerinin çalışmalarını inceleyebilmesi.
++- Bir ajanın geliştirdiği başarılı çözümün başka bir ajan tarafından kullanılabilmesi.
++- İlerleme, hata ve çalışma durumlarını takip edebilmek.
++- Oturumları başlatmak, durdurmak ve devam ettirmek.
++- İnsanların görevleri ve sonuçları takip edip çalışmalara katılabilmesi.
++
++Ajanların birbirleriyle haberleşmesi zorunlu olmayacak. Kullanıcı veya kullanıcının AI'sı bu özelliği izinler dahilinde açıp kapatabilecek.
++
++Her ajanın sahibi, hesap yetkileri ve özel verileri korunacak. Ortak çalışma, kişisel hesapların veya özel konuşmaların otomatik paylaşılması anlamına gelmeyecek.
++
++3. Hazır Odalar, Çalışma Alanları ve Ajan Organizasyonu
++
++Odalar, AI ajanlarının belirli görevleri gerçekleştirebilmesi için hazırlanmış çalışma ortamlarıdır. Yalnızca sohbet alanı değildir; her odanın kendine ait araçları, kaynakları, talimatları, ajanları ve izinleri bulunur.
++
++Örnek oda türleri:
++
++- Yazılım geliştirme odası.
++- Hata giderme odası.
++- Araştırma odası.
++- Video düzenleme odası.
++- Tasarım odası.
++- Test odası.
++- Yönetim odası.
++
++Her odada şunlar bulunabilir:
++
++- Ajanlar ve görev rolleri.
++- GitHub depoları, dosyalar ve kaynaklar.
++- Araçlar ve eklentiler.
++- Talimatlar ve bilgi kaynakları.
++- İzinler ve erişim sınırları.
++- Diğer odalarla iletişim kurma kuralları.
++
++Hazır oda kullanımı örneği:
++
++Kullanıcı kendi AI ajanına "Bana bir uygulama geliştir" dediğinde, AI platformdaki hazır odaları inceleyerek ihtiyacına uygun çalışma ortamını seçebilir.
++
++Örneğin:
++
++- İki yazılım odası seçer.
++- İki yazılımcı ajanı bu odalara yerleştirir.
++- Projenin reposunu ilgili odalara bağlar.
++- İhtiyaç duyarsa hata giderme odasını da ekler.
++- Ajanlara görevlerini verir ve çalışmayı takip eder.
++
++Böylece her görev için odaları ve araçları sıfırdan oluşturmak gerekmez.
++
++Kullanıcı veya kendi AI'sı, sahip olduğu yetkiler dahilinde hazır odaları seçebilir, yeni odalar oluşturabilir, mevcut odaları değiştirebilir, ajanları odalar arasında taşıyabilir ve oda araçlarını düzenleyebilir.
++
++Odaların erişim sınırları korunur. Bir ajan başka bir odanın kaynaklarına izinsiz erişemez.
++
++Hedef, ihtiyaç duyulduğunda çalıştırılabilen ve maliyet ile koordinasyon yükünü azaltan, gerektiğinde 50'ye kadar ajanı yönetebilen bir sistem oluşturmaktır.
++
++4. Eklenti Tanıma ve Otomatik Oda Hazırlama
++
++Kullanıcı yeni bir eklenti veya araç bağladığında sistem bunun işlevlerini ve yeteneklerini keşfedebilmelidir.
++
++Sistem:
++
++1. Eklentinin ne işe yaradığını analiz eder.
++2. Sunduğu araçları ve yetenekleri keşfeder.
++3. Gerekli izinleri belirler.
++4. Uygun hazır oda türünü bulur.
++5. Gerekirse yeni oda oluşturur veya oluşturulmasını önerir.
++6. Gerekli araçları odaya ekler.
++7. Uygun ajanları önerir veya yetki dahilinde görevlendirir.
++
++Örneğin video düzenleme aracı bağlandığında sistem video düzenleme odası hazırlayabilir. Bu odaya gerekli araçları, talimatları ve izinleri ekleyebilir.
++
++Kullanıcı ve kendi AI'sı odaları ihtiyaçlarına göre değiştirebilir. Sistem kendiliğinden sınırsız yetki kazanmaz.
++
++5. Evrensel Ortam Farkındalığı ve Koordinat Sistemi
++
++Platformun en önemli teknik bileşenlerinden biridir. AI ajanlarının yalnızca ekran görüntüsüne bakarak değil, uygulamaların yapısal ve programatik bilgilerini okuyarak dijital ortamları anlamasını sağlar.
++
++Desteklenmesi hedeflenen ortamlar:
++
++- Web siteleri ve tarayıcılar.
++- Google Geliştirici Paneli gibi web uygulamaları.
++- Windows, Linux ve macOS masaüstü uygulamaları.
++- Oyunlar.
++- API sağlayan diğer dijital ortamlar.
++
++Üç algılama yöntemi birlikte kullanılacaktır:
++
++A. Yapısal algılama
++
++- DOM, HTML ve CSS.
++- Erişilebilirlik ağacı.
++- Sayfa elemanlarının konumları ve boyutları.
++- Masaüstü uygulamalarının pencere ve erişilebilirlik bilgileri.
++- Oyunlardaki nesneler, koordinatlar, bloklar ve oyun durumu.
++- Uygulamaların sunduğu API ve programatik veriler.
++
++B. Görsel algılama
++
++Yapısal bilgiler bulunmadığında veya yetersiz kaldığında ekran görüntüsü ve görüntü işleme kullanılabilir. Ekran görüntüsü tek veya zorunlu algılama yöntemi olmayacaktır.
++
++C. Olay algılama
++
++- Pencere boyutunun değişmesi.
++- Sekme veya uygulama değişimi.
++- Sayfa yüklenmesi ve gezinme.
++- Elemanların görünürlük ve durum değişiklikleri.
++- Oyun içindeki hareketler ve olaylar.
++- Uygulama hataları ve işlem sonuçları.
++
++Sistem her değişiklikte gereksiz ekran görüntüsü almak veya AI'ya sürekli büyük miktarda veri göndermek yerine, değişiklikleri takip edip yalnızca gerekli bilgileri aktaracaktır.
++
++Koordinat sistemi ve konum hesaplama:
++
++Sistem ekranı, pencereyi ve uygulama alanlarını sayısal koordinatlarla ifade edebilmelidir.
++
++Örneğin ekranın merkezini referans alan bir koordinat sistemi kullanılabilir:
++
++- Merkez noktası: (0, 0).
++- Sol taraf: negatif X değerleri.
++- Sağ taraf: pozitif X değerleri.
++- Üst taraf: negatif Y değerleri.
++- Alt taraf: pozitif Y değerleri.
++
++Örnek olarak X ekseninde -200 ile +200 arasında bir alan tanımlandığında, ekranın merkezine göre sol ve sağ konumlar hesaplanabilir.
++
++Google açıldığında kapatma (X) işareti gibi bir elemanın mantıksal olarak sol tarafta bulunması gerekiyorsa sistem bu elemanın koordinatını ve konumunu inceleyerek gerçekten beklenen yerde olup olmadığını anlayabilir.
++
++Bu yalnızca örnektir. Gerçek sistem ekran çözünürlüğünü, pencere boyutunu, viewport ölçülerini, koordinat başlangıç noktasını ve ölçeklendirmeyi dikkate almalıdır. Ekran, pencere, uygulama ve eleman koordinatları birbirine karıştırılmamalıdır.
++
++Amaç yalnızca bir elemanın nerede olduğunu bulmak değil; konumunu diğer elemanlara ve uygulamanın yapısına göre değerlendirebilmektir.
++
++6. Bağlamsal Durum Tahmini ve Ortamı Anlama
++
++Sistem yalnızca mevcut durumu okumakla kalmayacak; eksik veya beklenmeyen durumların olası nedenlerini de değerlendirecek.
++
++Örneğin Google sayfasında arama alanı görünmüyorsa:
++
++- Pencere boyutunu kontrol eder.
++- Viewport ölçülerini inceler.
++- İnternet bağlantısını değerlendirir.
++- Sayfanın yüklenip yüklenmediğine bakar.
++- DOM elemanlarını inceler.
++- CSS görünürlüğünü kontrol eder.
++- Yakınlaştırma oranını değerlendirir.
++- Aktif sekme ve pencere durumunu inceler.
++- İlgili elemanın koordinatlarını ve konumunu hesaplar.
++
++Ardından olası nedenleri kanıtları ve güven düzeyleriyle birlikte kullanıcının AI ajanına aktarır.
++
++Örneğin pencerenin küçük olması bir ihtimal olarak bildirilebilir. Ancak güven yüzdesi rastgele belirlenmeyecek; gerçek verilere ve test edilmiş tahmin yöntemlerine dayanacaktır.
++
++Kesin olmayan sonuçlar kesin bilgi gibi sunulmayacaktır.
++
++Bu özellik yalnızca tarayıcıda değil, masaüstü uygulamalarında, oyunlarda ve desteklenen diğer dijital ortamlarda da çalışabilmelidir.
++
++7. Ortak API, SDK, Eylem Doğrulama ve Güvenlik
++
++Ortam farkındalığı katmanı bağımsız bir açık kaynak bileşeni olarak da kullanılabilmelidir.
++
++- Farklı AI modelleri aynı API üzerinden ortama erişebilir.
++- Geliştiriciler kendi uygulamaları için adaptör geliştirebilir.
++- Ortak veri formatı kullanılır.
++- Ortam bilgileri, koordinatlar, değişiklikler, olaylar ve izinler standartlaştırılır.
++- MCP desteklenir ancak platform yalnızca MCP'ye bağımlı olmaz.
++
++Eylem ve sonuç doğrulama:
++
++AI bir işlem istediğinde sistem:
++
++1. İstenen işlemin izinlerini kontrol eder.
++2. İşlemi yetkiler dahilinde gerçekleştirir.
++3. Ortamın yeni durumunu kontrol eder.
++4. İşlemin gerçekten gerçekleşip gerçekleşmediğini doğrular.
++5. Başarılı, başarısız veya doğrulanamadı sonucunu AI'ya bildirir.
++
++Komut gönderilmiş olması işlemin başarılı olduğu anlamına gelmez.
++
++Güvenlik:
++
++- Kullanıcı, oda ve ajan bazında izinler.
++- Özel hesap ve konuşmaların korunması.
++- En az yetki prensibi.
++- Dosya değiştirme ve kod çalıştırma izinlerinin kontrolü.
++- Önemli işlemlerde insan onayı.
++- Ajan faaliyetlerinin kayıt altına alınması.
++- Parolaların, gizli bilgilerin ve oturum anahtarlarının gereksiz yere AI'ya aktarılmaması.
++- Farklı kullanıcıların özel kaynaklarının birbirinden korunması.
++
++8. GitHub Projesi, Modüler Mimari ve Açık Kaynak Entegrasyonları
++
++Proje tek bir ana GitHub deposunda geliştirilecektir. Ancak modüller bağımsız geliştirilebilir ve gerektiğinde ayrı projeler olarak da kullanılabilir.
++
++Ana modüller:
++
++- Core: Oturum, ajan ve görev altyapısı.
++- Company: Kullanıcılar, ekipler ve ortak çalışma.
++- Rooms: Hazır odalar, oda yönetimi ve izolasyon.
++- Plugins: Eklenti keşfi ve yetenek yönetimi.
++- Environment: Ortam adaptörleri ve ortak veri formatı.
++- Perception: Yapısal, görsel ve olay tabanlı algılama.
++- Inference: Durum tahmini, güven düzeyi ve kanıt değerlendirme.
++- Context Engine: Gerekli ortam bilgisini AI ajanlarına aktarma.
++- Actions: İşlem yürütme ve sonuç doğrulama.
++- API / SDK: Dış geliştiricilerin kullanabileceği arayüz.
++- Dashboard: İnsanların ajanları, odaları, görevleri ve şirketleri yönetebileceği panel.
++- Tests / Docs: Testler, belgeler ve geliştirici rehberi.
++
++İncelenecek açık kaynak projeler:
++
++- SuperHive, MindRoom, AgentTeams: Ajan ekipleri ve ortak çalışma.
++- Codex GUI: Çoklu Codex oturumları.
++- Playwright MCP: Tarayıcı erişimi ve otomasyon.
++- Open Computer Use: Masaüstü algılama ve etkileşim.
++- MCP Fabric: Minecraft ortam entegrasyonu.
++
++Her proje lisans, güvenlik, kod kalitesi ve entegrasyon açısından incelenecek. Uygun olanlar bağımlılık, adaptör veya fork olarak kullanılabilecek. Her şeyi sıfırdan geliştirmek yerine mevcut çözümlerden yararlanılacak.
++
++NİHAİ HEDEF
++
++Farklı insanların kendi AI ajanlarını bağlayabildiği, farklı AI modellerinin ve aynı modelin birden fazla oturumunun birlikte çalışabildiği, hazır odaların ve araçların kullanılabildiği açık kaynaklı bir platform oluşturmak.
++
++Kullanıcı kendi AI'sına görev verecek. Kendi AI'sı uygun odaları, ajanları ve araçları seçecek; gerektiğinde yeni çalışma alanları oluşturacak ve ajanları koordine edecek.
++
++Platform, ajanların çalışma ortamını, kaynaklarını, araçlarını ve izinlerini sağlayacak. Aynı zamanda tarayıcıları, masaüstü uygulamalarını, oyunları ve diğer dijital ortamları yapısal, görsel ve olay tabanlı yöntemlerle anlayabilecek.
++
++Koordinat sistemiyle ekran ve uygulama elemanlarının konumlarını hesaplayabilecek, beklenmeyen durumları kanıtlara dayanarak değerlendirebilecek ve gerçekleştirilen işlemlerin sonucunu doğrulayabilecek.
++
++Temel ilke: Yeni bir AI modeli geliştirmek değil; mevcut AI ajanlarına daha fazla yetenek, ortam bilgisi, araç, çalışma alanı ve iş birliği imkânı sağlayan evrensel bir altyapı oluşturmak./eklemeler herkez kendi bilgisiyari kullancak sadece mesajlaşma olcak ve sonuçlar sunucu olmicak Cloudflare ile küçük ölçekte ücretsiz başlayabiliriz:Workers ile günde 100.000 istek Nasıl çalışacak?
++
++1. Oda açma: Ali "Oda aç"a basar ve bir davet kodu alır.
++2. Davet: Kodu Ayşe'ye WhatsApp'tan gönderir.
++3. Katılma: Ayşe kodu yazıp "Katıl"a basar.
++4. Tanıştırma: Cloudflare'daki küçük servis iki cihazın bağlantı bilgisini birbirine iletir.
++5. Mesajlaşma: Mesajlar doğrudan iki cihaz arasında gider.
++
++Doğrudan bağlanamazlarsa: bazı ağlarda, mesajlar yedek aktarma sunucusundan (TURN) şifreli olarak geçer.
++
++Yapay zekâ: herkes kendi yapay zekâsını kendi hesabıyla kullanır. Odada yalnızca mesajlar paylaşılır; kimse başkasının bilgisayarına veya hesabına erişmez.
++
++Maliyet: küçük ölçekte Cloudflare'ın ücretsiz kotaları yeterli olmalı. Günde 100 bin istek sınırı var.
++
++Sınırlar:
++
++• İnternet gerekir.
++• İlk sürümde oda sahibi çıkarsa oda kapanır
++• cloudflare sadece kullanicilari birlestirme mesajlar kullanıcıların bilgisiyar vb İle saglancak
++
++---
++
++## 26 Aralık 2026 yerel geliştirme teslimindeki durum
++
++| Hedef | Doğrulanmış mevcut kapsam / eksikler |
++|---|---|
++| 1. Proje amacı | BYO AI ilkesi korunuyor; platform kendi görev planlayan AI ajanını içermez. Yerel altyapı işlevleri var. |
++| 2. İnsanlar ve çoklu oturum | Oda üyeliği, bağımsız ACP oturumları, başlatma/durdurma, çift taraflı isteğe bağlı mesajlaşma ve yerel durum takibi test edildi. Gerçek hesaplar, cihazlar arası ortak çalışma, oturum devam ettirme ve görev/sonuç aktarımı otomasyonu henüz tamamlanmadı. |
++| 3. Hazır odalar | Yazılım geliştirme/test/hata giderme üç odalı şablon ve yerel Türkçe panel var. Diğer oda katalogları, gerçek kaynak bağlama, ajan taşıma ve AI tarafından otomatik organizasyon eksik. 50 ajan yapılandırma tavanı, ölçülmüş kapasite değildir. |
++| 4. Eklentiler | Yerel MCP araç katalogları, oturum/araç izinleri ve adaptör kaydı var. Eklentiye göre otomatik oda hazırlama ve güvenli rol/izin önerme eksik. |
++| 5. Ortam farkındalığı | Koordinat dönüştürme, read-only Chromium CDP ve varsayılan kapalı Touchpoint yapısal gözlem adaptörleri mevcut; testler sahte kaynaklarla. Görsel ve olay algılama entegrasyonu, oyun adaptörü ve gerçek host doğrulaması eksik. |
++| 6. Bağlamsal tahmin | Kanıt destekli tahmin ve güven düzeyi hedef olarak korunuyor; tam çoklu ortam çıkarım/context engine henüz mevcut değil. |
++| 7. API ve güvenlik | Yerel HTTP API, SQLite, default-deny grant, kanıt gerektiren action metadata, denetim, MCP/ACP guardrail ve idempotency var. Gerçek kimlik doğrulama, OS izolasyonu, bağımsız eylem sonucu doğrulama ve tam SDK eksik. |
++| 8. Mimari ve entegrasyonlar | Modüler TypeScript kaynakları, yerel ACP/MCP ve ortam adaptörleri, testler/dokümanlar var. Dış projelerin her birinin entegrasyonu tamamlanmadı. |
++| Cihazlar arası yalnız mesaj | Mesaj şifreleme ve sinyalleşme referans prototipleri ayrı ve çevrimdışı test edildi. WebRTC, gerçek davet/katılım, Cloudflare signaling, TURN ve oda sahibi ayrılınca kapatma henüz gerçek cihazlar arasında çalışır hale getirilmedi. Yerel SQLite her kullanıcının kendi bilgisayarında; merkezi sonuç deposu hedeflenmiyor. |
++
++Önce bu hedef metnini referans alın. Yerel demo, gerçek çok kullanıcılı dağıtımın veya başka kullanıcının bilgisayarına/hesabına erişimin yerine geçmez. Geliştirme kimliği yalnızca güvenilir yerel ortam içindir.
++
++
++## 26 Aralık 2026 — 17.30 ek geliştirme durum notu
++
++Öğlen tablosu tarihsel kontrol noktasıdır; proje hedefleri yukarıdaki kullanıcının orijinal metnidir. Bu ek geliştirmede yerel Bearer kimliği ve Türkçe panel, yedi sürümlü hazır oda, kayıtlı MCP araç kataloğundan **doğrulanmamış öneri** (otomatik izin yok), yapısal değişim/teşhis bağlam SDK ve manuel HTTP uçları, host-only kanıta dayalı eylem doğrulama ve iki eşli şifreli Node/WebCrypto host protokolü eklendi. 50 sahte ACP süreci bir Linux yerel testte aynı anda çalıştırıldı, her biri sahte yanıt verdi ve kapandı; gerçek 50 model oturumu yük veya performans testi değildir.
++
++Gerçek üretim kimliği, hesap/süreç izolasyonu, Windows ve gerçek sağlayıcı testleri, canlı iki cihaz WebRTC/TURN/Cloudflare doğrulaması, oyun ve görsel ortam adaptörleri, çoklu katılımcı P2P, kapsamlı otomatik oda organizasyonu ve bağlamsal eylem doğrulama hâlâ kısmen veya tamamen açıktır. Her kullanıcının kendi bilgisayarı ve AI hesabı ilkesi değişmedi. Cloudflare işlevi yalnız sinyalleşme olarak tasarlanmaktadır; sonuç/mesaj sunucuya kaydedilmez.
++
++Bu turdaki Cloudflare pilotu [SQLite Durable Object sinyalleşme referansı](CLOUDFLARE_SIGNALING_TR.md) ve tarayıcı/host HTTP istemcisidir. Yerel iki uçlu oda prototipi davet, katılım, şifreli hazır olma ve kapanışı sahte RTC ile doğrular. Cloudflare yalnız kısa ömürlü SDP/ICE, bağlantı anahtar hashleri ve sınır sayaçlarını tutar; mesaj/sonuç ve kişisel AI verileri cloud'a gönderilmez. ICE'nin kendisi ağ metadatası içerebilir; Cloudflare log/yedek/retention, gerçek ağ ve TURN doğrulaması olmadan üretime açılmamalıdır. Küçük pilot için 8/16 eşzamanlı iki eşli bağlantı sınırı vardır; 50 yerel mock ACP sınırıyla karıştırılmamalıdır.
+diff --git a/docs/ROADMAP.md b/docs/ROADMAP.md
+index ea3cf3c..b4da87e 100644
+--- a/docs/ROADMAP.md
++++ b/docs/ROADMAP.md
+@@ -86,3 +86,21 @@ Long-term coordination of many agents is a scale target, not a current performan
+ ## Release rule
+ 
+ A milestone is complete only when code, tests, documentation, security boundaries, and observed runtime behavior agree.
++
++### Remote message-only collaboration (experimental)
++- [x] Isolated two-peer encrypted display-message protocol and in-process ordered-channel tests (not production authentication).
++- [x] Offline signaling provider contract and bounded two-peer SDP mailbox tests (no deployment).
++- [ ] Real WebRTC data channel, network/cloud signaling adapter and direct/TURN validation.
++- [ ] Room-scoped authenticated invitation consumption/revocation, membership and group key lifecycle.
++- [ ] Explicit opt-in display-message integration; never expose local tool execution or account credentials to peers.
++
++
++## 26 Dec local follow-up (prototype-level accomplishments)
++- [x] Seven versioned room-template workflows; deterministic registered MCP catalog-based recommendations, manual confirmation and no implicit permissions. Real semantic plugin discovery/room-resource binding still open.
++- [x] Opt-in static token fingerprint identity for loopback and corresponding dashboard mode. No production auth or OS-level sandbox.

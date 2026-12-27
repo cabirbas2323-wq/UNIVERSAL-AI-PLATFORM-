@@ -1,0 +1,531 @@
+--- a/README.md
++++ b/README.md
+@@ -6,7 +6,7 @@
+ 
+ The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
+ 
+-> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is an explicit insecure development identity mode or an opt-in loopback-only local Bearer identity provider; neither is production account authentication. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. There is no OS-level process sandbox, production action runner, game adapter, or public dashboard yet. An optional Touchpoint-based native desktop observer is now present but disabled by default; its live UI Automation smoke test remains outstanding. A room-scoped local MCP stdio client is also available for legacy MCP servers, with owner registration and per-session/per-tool grants; remote transport and modern 2026-era discovery are not yet implemented.
++> **Status: early local prototype / not production-ready (27 Dec checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. A headless Godot 2D fixture supplies real structural/event samples. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK is experimental, not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows remain unverified.
+ 
+ ## Current source layout
+ 
+@@ -38,7 +38,7 @@
+ - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
+ - Room-scoped permission grants, action lifecycle records, and audit events.
+ - File-backed SQLite persistence for the records above, including restore after server restart.
+-- A versioned Software Development room template that atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
++- Seven versioned room templates; Software Development atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
+ - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
+ - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
+ - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
+@@ -47,7 +47,7 @@
+ - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
+ - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
+ - Adapter registration and capability discovery; discovery does not grant permission.
+-- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and legacy tools/list_changed handling.
++- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and revision-aware legacy tools/list_changed handling (discard stale catalogs; bounded retry; reject duplicate identifiers).
+ - MCP server registration/removal restricted to room owners; child processes launched without a shell, with a workspace-root-constrained working directory and explicitly selected inherited environment-variable names.
+ - MCP tool calls require an exact per-session/per-tool room grant, create audit/action records, and remain unverified until a separate evidence-backed verification mechanism exists.
+ - Optional read-only native desktop observation via the MIT-licensed Touchpoint 0.3.0 Python sidecar (Windows UIA, macOS Accessibility, Linux AT-SPI2); disabled by default, labels opt-in, no values/actions/screenshots.
+@@ -61,13 +61,13 @@
+ - SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets.
+ - The implementation uses Node's built-in node:sqlite module. It is still experimental in Node.js 22 and a release candidate in current Node.js 24 documentation; review this stability status before production use.
+ - The ACP runtime is implemented, but provider smoke tests require the corresponding CLI to be installed and authenticated on the host. GitHub CI exercises the protocol with a fake ACP subprocess, not paid provider accounts.
+-- Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions or run arbitrary JavaScript, and does not support Firefox/WebKit. CI exercises a fake CDP transport; run the documented local Chrome smoke test before relying on a real browser connection.
++- Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions or run arbitrary JavaScript, and does not support Firefox/WebKit. CI exercises a fake CDP transport; opt-in local Chromium smoke also succeeded against synthetic pages. Verify your own browser/profile before relying on the observer.
+ - Native desktop observation is an optional, read-only Touchpoint sidecar. It is disabled by default and has not been smoke-tested on the user's Windows host. It exposes only window discovery and bounded accessibility roles/states/geometry; no text values, screenshots, or actions are returned. Touchpoint is Alpha, so app-specific UIA behavior may vary.
+ - Child processes still run under the platform server's operating-system account. A working-directory boundary and provider-specific environment allowlist are not an OS sandbox; do not expose this local-development runtime to untrusted users.
+ - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
+ - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
+ - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
+-- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, game adapter, production action executor, or production dashboard. A local dashboard and privacy-bounded structural context prototype are available.
++- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, general game adapter, production action executor, or production dashboard. A local dashboard, privacy-bounded structural context prototype and opt-in Godot 2D fixture are available.
+ 
+ ## Requirements
+ 
+@@ -83,13 +83,13 @@
+ npm run build
+ ~~~
+ 
+-GitHub Actions runs Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux.
++The included GitHub Actions configuration targets Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux. These local checkpoint changes have not been pushed or run in GitHub Actions.
+ 
+ ## Offline smoke test (Linux or WSL)
+ 
+ Run `npm run smoke` after installing the locked dependencies. The command compiles the server and checks an isolated, loopback-only process using temporary SQLite and bundled fake Gemini, Codex, Claude and MCP fixtures. It does not use real provider accounts, existing project data, or external services. It validates room templates, isolated sessions, consent, permissioned tool calls, replay prevention and restart persistence. Temporary test data is removed at exit. Native Windows execution of this smoke script is not yet supported; the regular unit/integration tests remain available.
+ 
+-See [Türkçe yerel demo](docs/LOCAL_SMOKE_TR.md) for steps and expected results.
++See [Türkçe yerel demo](docs/LOCAL_SMOKE_TR.md) for steps and expected results; [local verification runner](docs/LOCAL_VERIFICATION_TR.md) explains the reproducible core and optional extended checks.
+ 
+ ## Run a local development demo
+ 
+@@ -143,14 +143,14 @@
+ 
+ ## Experimental peer messaging
+ 
+-The experimental peer SDK is isolated from local agent/tool execution. It uses private out-of-band invitations, HMAC/HKDF, AES-GCM, role-separated one-use signaling tickets, bounded SDP/ICE exchange, encrypted readiness and owner/guest close. The Node host and browser Web Crypto implementations interoperate in tests using real cryptography and fake ordered RTC transport; native browser ICE/DTLS/SCTP, multi-device connectivity, Cloudflare deployment and TURN remain unverified. Signaling never receives room display messages or AI results. See [peer message protocol](docs/PEER_MESSAGES.md), [host room SDK](docs/PEER_ROOM_HOST_API_TR.md) and [browser SDK](docs/PEER_BROWSER_SDK_TR.md).
++The experimental peer SDK is isolated from local agent/tool execution. It uses private out-of-band invitations, HMAC/HKDF, AES-GCM, role-separated one-use signaling tickets, bounded SDP/ICE exchange, encrypted readiness and owner/guest close. The Node host and browser Web Crypto implementations interoperate in protocol tests; separate local Chromium contexts also exercise actual ICE/DTLS/SCTP and WebCrypto on loopback. Multi-device connectivity, live Cloudflare deployment and TURN remain unverified. Signaling never receives room display messages or AI results. See [peer message protocol](docs/PEER_MESSAGES.md), [host room SDK](docs/PEER_ROOM_HOST_API_TR.md) and [browser SDK](docs/PEER_BROWSER_SDK_TR.md).
+ 
+ 
+ ## 26 Aralık yerel geliştirme ekleri (Türkçe)
+ 
+ - [Hazır oda kataloğu](docs/ROOM_CATALOG_TR.md) ve [yerel panel](docs/ROOM_CATALOG_UI_TR.md): yazılım, sorun giderme, araştırma, video düzenleme, tasarım, test ve yönetim için yedi sürümlü şablon. Öneriler yalnız metadata ve beyanlara dayanır; otomatik oda/ajan/izin/araç yürütme yoktur.
+ - [MCP katalog sınıflandırması](docs/MCP_ROOM_CLASSIFICATION_TR.md) ve [MCP öneri API'si](docs/MCP_ROOM_API_TR.md): yalnız yetkili kayıtlı MCP sunucusunun sınırlı kataloğunu kullanır, araç çağırmaz.
+-- [Yapısal bağlam SDK](docs/STRUCTURAL_CONTEXT_TR.md) ve [manuel HTTP uçları](docs/STRUCTURAL_CONTEXT_API_TR.md): daraltılmış veri, viewport/geometri farkları ve kanıta dayalı teşhis; canlı host testi, otomatik tarama, görsel veya oyun adaptörü değildir.
++- [Yapısal bağlam SDK](docs/STRUCTURAL_CONTEXT_TR.md) ve [manuel HTTP uçları](docs/STRUCTURAL_CONTEXT_API_TR.md): daraltılmış veri, viewport/geometri farkları ve kanıta dayalı teşhis; manuel HTTP yapısal gözlemdir. Ayrı opt-in görsel ve Godot prototipleri aşağıdadır.
+ - [Eylem doğrulama SDK](docs/STRUCTURAL_ACTION_VERIFICATION_TR.md) ve [host-only doğrulama akışı](docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md): gerçek kanıt yoksa doğrulanamadı; yapısal gözlem ve yetki kontrollü mock executor testidir. Native işlem çalıştırma uç noktası yoktur.
+ - [Yerel Bearer kimliği](docs/LOCAL_BEARER_IDENTITY_TR.md): üretim dışı, localhost, token hash yapılandırması; OS sandbox ve gerçek hesap kimliği yerine geçmez.
+ - [Sahte ACP süreç yük testi](docs/ACP_LOAD_TR.md): 4/12/25/50 eşzamanlı canlı fake süreç; gerçek sağlayıcı maliyeti, yanıt hızı veya donanım kapasitesi garantisi değildir.
+@@ -161,3 +161,12 @@
+ 
+ ## Night development checkpoint (26 Dec 2026)
+ Independent local prototype continued from the 17:30 checkpoint. CDP document identity avoids stale IDs across reloads; bounded event samples contain only recognized notification kinds. P2P transport stops accepting new messages during disconnection and closes on persistent failure. Room viewer demotion withdraws consent and the HTTP runtime stops affected ACP sessions; messages are owner-only and paged. Local ACP/MCP RPC envelope handling rejects malformed data without crashing sibling sessions. Cloudflare is a signaling-only pilot; real device pairs, TURN, Cloudflare deployment, actual provider accounts and native Windows were not validated. See `docs/SECURITY.md`, `docs/STRUCTURAL_CONTEXT_API_TR.md`, `docs/PEER_BROWSER_SDK_TR.md` and `docs/PROJECT_VISION_TR.md`.
++
++- Deneysel yerel 2B oyun geliştirici SDK'sı: [Game State gözlem sözleşmesi](docs/GAME_STATE_SDK_TR.md). Harici oyun motoru veya ekran kontrolü değildir; açık host okuyucusu ve kullanıcı izni gerekir.
++- Godot 4.x için açık opt-in 2B node exporter ve gerçek motor fixture: [Godot SDK ayrıntıları](docs/GAME_STATE_SDK_TR.md#godot-4x-örnek-entegrasyonu-gerçek-motor-fixture).
++- İsteğe bağlı yerel [görsel fallback SDK](docs/VISUAL_FALLBACK_TR.md): yapısal veri yetersizliğinde kaba görüntü değişimi, ham piksel aktarımı yok.
++- Deneysel [owner-local çoklu eş SDK](docs/PEER_OWNER_GROUP_TR.md): ayrı ikili şifreli bağlantılar ve açık hedefli fanout; misafir mesajı otomatik paylaşılmaz, tam grup mesh henüz yok.
++
++- [Yerel dashboard rol görünürlüğü ve gerçek tarayıcı testi](docs/DASHBOARD_ROLES_TR.md): alan/oda yetkileri bağımsız ve son okunan kapsam olarak gösterilir; düzenleme işlemleri sunucuda ayrıca denetlenir.
++
++- Cloudflare pilotunun [gerçek yerel workerd + Chromium testi](docs/CLOUDFLARE_SIGNALING_TR.md) başarılı: SQLite Durable Object üzerinden SDP, gerçek loopback RTC/WebCrypto üzerinden iki yönlü mesaj. Buluta dağıtım veya WAN/TURN testi değildir.
+--- a/docs/BROWSER_OBSERVATION_SETUP.md
++++ b/docs/BROWSER_OBSERVATION_SETUP.md
+@@ -111,3 +111,6 @@
+ 
+ ### Sınırlı olay örneklemesi
+ Yalnız açık, yetkilendirilmiş ve read-only CDP örnek bağlantısı sırasında dört tanınmış Page/DOM/AX bildiriminin türü kaydedilir. Ham parametreler saklanmaz, 256 olay sınırı ve `eventsTruncated` vardır. WebSocket kapandığında toplama biter; uzun süreli event stream, iframe ve Windows kapsamı henüz yok.
++
++### Host SDK: ayrı isteğe bağlı görsel fallback
++Yapısal `observe()` çağrısına screenshot özelliği eklenmedi. Sahibi ve sekmeyi açıkça izinli tutan ayrı `createVisualFallbackSession` yalnız yapısal sonuç yetersiz ve çağıran görsel opt-in verdiğinde sınırlı CDP PNG capture yapabilir. Belge kimliği ile viewport scroll/ölçek değişimi kapalı başarısızlığa yol açar; ham görüntü SDK sonucuna konmaz. Geliştirici sözleşmesi ve gerçek yerel test için [VISUAL_FALLBACK_TR.md](VISUAL_FALLBACK_TR.md).
+--- a/docs/CLOUDFLARE_SIGNALING_TR.md
++++ b/docs/CLOUDFLARE_SIGNALING_TR.md
+@@ -1,6 +1,6 @@
+ # Cloudflare sinyalleşme referansı (pilot, deneysel)
+ 
+-**Henüz Cloudflare'a kurulmadı, gerçek cihazlar arasında doğrulanmadı.** Bu üç bağımsız modül bir sunucu-sinyalleşme referansı ve HTTP istemcisidir; kullanıcıların AI hesapları, dosyaları, çalışma alanları, iş sonuçları ve sohbet mesajlarını barındıran bir sunucu değildir.
++**Henüz Cloudflare'a kurulmadı, farklı fiziksel cihazlar arasında doğrulanmadı.** Yerel workerd/SQLite Durable Object ve iki gerçek Chromium bağlamı ile sinyalleşme + şifreli data channel testi yapıldı (aşağıda). Bu üç bağımsız modül bir sunucu-sinyalleşme referansı ve HTTP istemcisidir; kullanıcıların AI hesapları, dosyaları, çalışma alanları, iş sonuçları ve sohbet mesajlarını barındıran bir sunucu değildir.
+ 
+ - src/collaboration/http-signaling-protocol.ts: ortak, sınırlı veri-kanalı SDP ve HTTP wire doğrulaması.
+ - src/collaboration/cloudflare-signaling.ts: Cloudflare Workers HTTPS girişi ve bir tane özel SQLite-backed Durable Object için web-standard referans handler.
+@@ -11,7 +11,7 @@
+ 1. Oda sahibi pilot provisioning yetkisiyle geçici bir bağlantı açar. Sunucu rastgele 128-bit bağlantı kimliği, 256-bit sahip capability ve tek kullanımlık 256-bit misafir bileti üretir.
+ 2. Kullanıcının cihazı misafire davet kodunu güvenli bir kanal üzerinden iletir. Cloudflare bileti ayrı, uygulama seviyesinde şifreleme daveti ayrı tutulur. **Misafirin Cloudflare hesabına veya operatör secret'ına ihtiyacı yoktur.**
+ 3. İki uç, sadece birer WebRTC data-channel SDP offer/answer ve içindeki ICE bağlantı bilgilerini HTTPS üzerinden değiştirir.
+-4. Mevcut yerel WebRTC negotiation ile mesaj şifreleme/room lifecycle katmanları veri kanalını kullanır. Mesajlar Cloudflare signaling HTTP rotalarından geçmez. Direct WebRTC'nin gerçekten kurulması, gerekli STUN/TURN sunucularının güvenli seçimi, gerçek NAT geçişi ve uçtan uca şifreli entegrasyon ayrı doğrulama gerektirir.
++4. Mevcut yerel WebRTC negotiation ile mesaj şifreleme/room lifecycle katmanları veri kanalını kullanır. Mesajlar Cloudflare signaling HTTP rotalarından geçmez. Gerçek yerel Chromium WebRTC ve WebCrypto, yerel workerd HTTP adaptörü ile doğrulandı; fiziksel cihazlar arası NAT, güvenli STUN/TURN seçimi ve canlı Cloudflare hâlâ ayrı doğrulama gerektirir.
+ 5. Oda sahibi çıkarsa mevcut yerel oda/peer lifecycle'i bağlantıyı kapatır; signaling capability ile kapatma da mailbox'ı siler. Cloudflare heartbeat veya bulut oda sunucusu yoktur. Misafir cihazının fiziki ağ ayrılışı, signaling API'si tarafından canlı oda durumu olarak izlenmez.
+ 
+ Pilot'ta **public, anonim create kapalıdır**. Proje operatörü ayrı random secret sağlayabilir; Cloudflare hesap parolası veya API token'ı kullanılmaz. Bu bir genel kullanıma açık kullanıcı hesabı ve provisioning sistemi değildir. Gerçek bir ürün açılışında herkesin oda açabilmesi için rate-limit edilmiş, scoped/kısa süreli create yetkisi aktarımı veya başka bir onaylı provisioning akışı gerekir; sahibi uzun ömürlü operatör secret'ını herkese dağıtmamalıdır. Son kullanıcıların kendi Cloudflare hesabı açması hedeflenmez.
+@@ -43,7 +43,7 @@
+ | poll | sahip/misafir capability | {connectionId} | {description: {...} veya null} |
+ | close | sahip/misafir capability | {connectionId} | {ok:true} |
+ 
+-Diğer yollar, query parametreleri, keyfi gövde alanları, WebSocket/Upgrade, ses/video medya SDP, text/JSON oda mesajları ve relay istekleri yoktur. HTTP gövdesi stream halinde 40 KiB ve 10 saniyelik okuma süresiyle sınırlanır; SDP ayrı 16 KiB ve 32 aday sınırı taşır. Ağ parser'ı bilinen data-channel SDP alanlarını ve aday uzantılarını allowlist eder. Bu **tam SDP parser veya DLP sistemi değildir**; geçerli ICE alanına keyfi veri saklama olasılığı bütünüyle önlenemez. Gerçek RTCPeerConnection son doğrulamayı yapmalıdır. Yeni tarayıcı SDP varyasyonlarında yanlış ret mümkün; gerçek tarayıcılar test edilmeden genel kullanım yok.
++Diğer yollar, query parametreleri, keyfi gövde alanları, WebSocket/Upgrade, ses/video medya SDP, text/JSON oda mesajları ve relay istekleri yoktur. HTTP gövdesi stream halinde 40 KiB ve 10 saniyelik okuma süresiyle sınırlanır; SDP ayrı 16 KiB ve 32 aday sınırı taşır. Ağ parser'ı bilinen data-channel SDP alanlarını ve aday uzantılarını allowlist eder. Bu **tam SDP parser veya DLP sistemi değildir**; geçerli ICE alanına keyfi veri saklama olasılığı bütünüyle önlenemez. Gerçek RTCPeerConnection son doğrulamayı yapmalıdır. Yeni tarayıcı SDP varyasyonlarında yanlış ret mümkün; Chromium 158 yerel testinde görülen `a=extmap-allow-mixed` yalnız çıplak, tekil flag olarak desteklenir. Diğer tarayıcılar doğrulanmadan genel kullanım yok.
+ 
+ ## Cloudflare bağlama örneği (çalıştırılmadı)
+ 
+@@ -90,6 +90,38 @@
+ 2. node --import tsx --test src/tests/cloudflare-signaling.test.ts çalıştır. Bu testler fake SQLite storage ve HTTPS Request/Response handler'ı, gerçek loopback HTTP wire ve sahte RTC çiftini kullanır. Test ortamında sahte provisioning değerleri üretilir; gerçek secret gerekmez.
+ 3. 13 signaling smoke/test senaryosunun başarılı çıkmasını bekle (sürüm değişirse güncel test sayısına bak). Bu, Wrangler dev veya Cloudflare runtime smoke değildir.
+ 
+-Daha sonra ayrı onaylı, **yalnız yerel** Wrangler testinde örnek config'i elle seçmek gerekir; config dev.ip 127.0.0.1 ve local_protocol https, hiçbir remote binding/route açmaz. Config'te gerçek secret yoktur; test özel, geçici bir local secret ile yapılmalıdır. Gerçek TLS/certificate zinciri doğrulamasını atlama. Uzak ortam değişiklikleri veya kaynak provisioning ancak kullanıcının ayrı onayı ve erişim/maliyet/retention incelemesinden sonra düşünülmelidir. Bu teslimde Wrangler kurulmadı, çalıştırılmadı ve deployment komutu yürütülmedi.
++Daha sonra ayrı onaylı, **yalnız yerel** Wrangler testinde örnek config'i elle seçmek gerekir; config dev.ip 127.0.0.1 ve local_protocol https, hiçbir remote binding/route açmaz. Config'te gerçek secret yoktur; test özel, geçici bir local secret ile yapılmalıdır. Gerçek TLS/certificate zinciri doğrulamasını atlama. Uzak ortam değişiklikleri veya kaynak provisioning ancak kullanıcının ayrı onayı ve erişim/maliyet/retention incelemesinden sonra düşünülmelidir. Wrangler kurulmadı, çalıştırılmadı ve deployment komutu yürütülmedi. Aşağıdaki ayrı Miniflare/workerd fixture gerçek yerel runtime testidir, Wrangler config-schema doğrulaması değildir.
+ 
+-Gerçek Cloudflare worker, gerçek WebRTC peer bağlantısı, canlı STUN/TURN, farklı WAN ağları, kullanıcı hesabı ve Windows/browser live doğrulanmadı. Pilot çalışma bir üretim hizmeti değildir; bu daldan deployment veya harcama yapılmadı.
++Canlı Cloudflare, farklı fiziksel cihazlar/WAN ağları, STUN/TURN, kullanıcı hesabı ve Windows doğrulanmadı. Pilot çalışma bir üretim hizmeti değildir; bu daldan deployment veya harcama yapılmadı.
++
++
++## Yerel gerçek workerd + Chromium entegrasyon testi (27 Aralık)
++
++Miniflare 5.20261217.1 (MIT; workerd 1.20261217.1) ayrı geçici test bağımlılığı
++olarak kuruldu. Platformun normal lockfile'ı ve üretim bağımlılıkları değişmedi.
++Miniflare v5 manifest konfigürasyonu derlenmiş üç Worker modülünü doğrudan yükler
++ve gerçek SQLite Durable Object çalıştırır. Testte rastgele operatör capability
++kullanılır. Telemetry kapalı, local loopback port, .invalid sentetik origin;
++dispatchFetch iç yönlendirmedir (canlı TLS sunucusu veya gerçek DNS testi değil).
++Test fixture dışında hiçbir hesap, remote binding veya Cloudflare deploy yoktur.
++
++```sh
++npm run build
++MINIFLARE_MODULE=/absolute/path/to/miniflare/dist/src/index.js \
++node scripts/cloudflare-local-runtime-smoke.mjs
++
++MINIFLARE_MODULE=/absolute/path/to/miniflare/dist/src/index.js \
++PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
++CHROMIUM_EXECUTABLE_PATH=/absolute/path/to/chromium \
++UAP_RTC_LOOPBACK=1 UAP_LOCAL_WORKER=1 node scripts/peer-browser-live-smoke.mjs
++```
++
++Testler gerçek SQLite DO transaction ile tek kullanımlık biletin eşzamanlı
++tüketimini, offer/answer alışverişini, exact CORS, mesaj rotası reddini ve
++kapatma ile capability geçersizliğini doğrular. İkinci test gerçek iki Chromium
++bağlamı, RTCDataChannel ve WebCrypto üzerinden çift yönlü şifreli mesajlaşır.
++Host'taki HttpSignalingProvider yalnız local workerd'e SDP aktarır; mesaj,
++uygulama daveti ve operatör secret'ı signaling JSON gövdesine girmez. İlk gerçek
++tarayıcı testinin bulduğu `extmap-allow-mixed` uyumsuzluğu exact allowlist ile
++düzeltildi. Gerçek Cloudflare alarm teslimi, live HTTPS, NAT/TURN, ücretsiz kota,
++operatör provisioning ve üretim güvenliği ayrıca doğrulanmalıdır.
+--- /dev/null
++++ b/docs/DASHBOARD_ROLES_TR.md
+@@ -0,0 +1,34 @@
++# Yerel gösterge panelinde yetki kapsamı
++
++- Çalışma alanı ve oda listeleri yalnız çağıran kişinin `selfRole` değerini
++  döndürür (sahip, düzenleyici, görüntüleyici). Diğer üyelerin rolleri ya da
++  hesap bilgileri eklenmez. Bu listeler önbelleğe alınmamalıdır.
++- Alan ve oda rolleri bağımsızdır. Görüntüleyici katalog önerilerini okuyabilir
++  ancak ilgili kapsamdaki oluşturma, ajan başlatma, mesaj gönderme ve izin
++  işlemleri kullanılamaz. Bir alan düzenleyicisinin oda üzerinde otomatik
++  düzenleme yetkisi yoktur.
++- “Alan ve oda yetkilerini yenile” seçili kapsamı mümkünse koruyarak sunucudan
++  yeni rol bilgisini okur, önceki özel panelleri temizler. Yetki bilgisi son
++  okunan anı temsil eder; canlı izin garantisi değildir. Sunucu her istekte
++  kendi yetki kontrolünü yapar; değişiklikten sonra eski buton görünse bile
++  yetkisiz işlem reddedilir.
++- Yerel kimliği kesmek seçili çalışma alanını, odayı ve sonuçları temizler;
++  başka bir hesabın bilgisayarına veya özel sonuçlarına erişim sağlamaz.
++
++## Gerçek tarayıcı testi
++
++Linux üzerinde yerel, ayrı, sandbox etkin Chromium ve Playwright kullanarak
++derlenmiş API'yi geçici RAM deposu ile test edin. Gerçek AI sağlayıcısı
++başlatılmaz; tarayıcı dış isteklere kapalıdır.
++
++```sh
++npm run build
++PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
++CHROMIUM_EXECUTABLE_PATH=/absolute/path/to/chromium \
++node scripts/dashboard-browser-smoke.mjs
++```
++
++320 piksel genişlikte yatay taşma, klavye atlama bağlantısı, yerel etiketler,
++gerçek API ile alan/oda oluşturma, iki bağımsız rol, rol düşürülmesi ve kimlik
++temizliği sınanır. Bu tam WCAG denetimi değildir; gerçek ekran okuyucu,
++Windows ve üretim kimlik doğrulaması ayrıca doğrulanmalıdır.
+--- a/docs/DESKTOP_TOUCHPOINT_SETUP.md
++++ b/docs/DESKTOP_TOUCHPOINT_SETUP.md
+@@ -103,3 +103,6 @@
+ - malformed sidecar response rejection.
+ 
+ CI also syntax-checks the Python helper and runs the TypeScript test suite on Linux and Windows. This does **not** prove live Windows UI Automation works on the user's computer. A real smoke test still requires installing Touchpoint and observing a harmless app such as Notepad locally.
++
++### Geometri ve görünürlük güven sınırı
++Yardımcı aynı pencere veya eleman kimliğini birden fazla kez döndürürse örnek reddedilir; negatif boyutlar ve taşan sayılar sıfıra sıkıştırılmaz. `visible/showing` ve `offscreen` aynı anda bildirilirse görünürlük bilinmiyor olarak kalır. Adaptörün 120 eleman sınırı uygulanırsa eksik örnek işaretlenir. Bu kurallar sentetik yardımcı yanıtlarıyla test edilmiştir; gerçek Windows/macOS/Linux erişilebilirlik ağacının doğrulandığı anlamına gelmez.
+--- /dev/null
++++ b/docs/GAME_STATE_SDK_TR.md
+@@ -0,0 +1,54 @@
++# 2B oyun ortamı: açık, yerel gözlem adaptörü (deneysel)
++
++`GameStateAdapter` (`src/adapters/game-state.ts`) oyun geliştiricisinin kendi denetimindeki 2B uygulamada programatik dünya durumunu UAP gözlem modeline dönüştürmesi için SDK bileşenidir. Varsayılan HTTP sunucusuna kaydedilmez: host açıkça bir güvenilir yerel okuyucu ve izin kontrolü sağlamalıdır. Her oyuncu/izin kapsamı için ayrı adapter örneği oluşturun. Bu adaptör hiçbir uygulamaya/hesaba kendiliğinden bağlanmaz; oyuna komut göndermez, ekran yakalamaz ve başka oyuncunun bilgisayarına erişmez.
++
++## Sözleşme
++
++Host, `new GameStateAdapter({environmentId,readState,authorize})` yapar. `readState` çağrıldığında atomik olarak alınan yeni örneği döndürür; `authorize(actor,environmentId)` yalnız sahibin açık izninde true döndürür. İşlem öncesinde/sonrasında kontrol edilir. Örnek:
++
++```json
++{
++  "schemaVersion": 1,
++  "environmentId": "local-demo",
++  "instanceId": "world-1",
++  "tick": 42,
++  "capturedAt": "2026-12-27T00:00:00.000Z",
++  "width": 100,
++  "height": 100,
++  "paused": false,
++  "truncated": false,
++  "entities": [
++    {"id":"player","role":"player","x":10,"y":20,"width":1,"height":1}
++  ],
++  "events": [
++    {"id":"move-42","kind":"entity_moved","tick":42,"occurredAt":"2026-12-27T00:00:00.000Z"}
++  ]
++}
++```
++
++Tarih yalnız gösterim içindir; gerçek örnekte güncel UTC zamanı kullanılır. 512 nesne/128 olay sınırı, 5 saniye azami örnek/olay yaşı, 1 saniye gelecek toleransı. Id'ler sınırlı opak kimlik; nesne türleri player, npc, obstacle, object, zone; olay türleri entity_moved, game_paused, game_resumed, collision_reported. Olaylar host bildirimi; çarpışma varlığını adaptör kendisi kanıtlamaz. Ham oyuncu adı, nesne özellikleri, gizli alanlar ve olay payload'ı geçirilmez. Olay ve nesne kimlikleri dünya örneğine bağlı hash ile takma adlandırılır (tahmin edilebilir kimliklerde anonimlik garantisi değil). Dünya değiştiğinde nesne eşleşmesi durur. Geri tarih/tick, tekrar kullanılan dünya örneği ve aynı tick'te değişen durum reddedilir. Eski instance'lar sınırı dolarsa yeni izinli adaptör oluşturulur.
++
++Konumlar dünya birimindedir, ekran pikseli değil; kamera projeksiyonu olmadığı için ekran koordinatına dönüşüm reddedilir. Görünürlük, tıklanabilirlik veya başarı varsayılmaz. Event bağlamı olay türlerini sayar; payload aktarmaz. Oyun durumu/paused alanı SDK gözleminden okunabilir. Görsel kamera, z ekseni, gerçek Roblox/Minecraft/Godot/Unity köprüleri veya ağ bağlantısı kapsam dışıdır.
++
++## Yerel doğrulama
++```sh
++npm run build
++node scripts/game-state-smoke.mjs
++```
++Küçük bağımsız ızgara fixture'ı kendi hareket/çarpışma/duraklatma kuralını yürütür; UAP değişimi ve olayları okur. Bu gerçek harici oyun motoru testi değildir.
++
++## Godot 4.x örnek entegrasyonu (gerçek motor fixture)
++
++`integrations/godot/uap_state_publisher.gd` opt-in GDScript yardımcı sınıfıdır. Oyun geliştirici yalnız paylaşmak istediği Node2D referanslarını, opak kimliklerini, rollerini ve **yerel** Rect2 sınırını kaydeder. Sınıf sahneyi taramaz, hiçbir input/aksiyon çalıştırmaz ve ağ açmaz. Dört köşenin gerçek Godot `to_global` dönüşümünden dünya AABB'si hesaplanır; kamera/ekran projeksiyonu değildir. Ölü/geçersiz bir node atlanırsa kapsam eksik işaretlenir. Olaylar oyunun açıkça bildirdiği olaylardır; fixture çarpışma örneğinde gerçek CharacterBody2D.move_and_collide sonucunu kullanır.
++
++Host ana thread'de güncel durumdan `publisher.encode_sample(get_tree().paused, reported_events)` üretir. Bu `UAP_GAME_V1 ` önekli tek JSON satırı, yerel güvenilir host transport'unun `parseGodotStateLine` + `GameStateAdapter` zincirine verilebilir. Okuyucu yerel ve izinli olmalı; bu örnekte dışa açık HTTP, uzağa mesaj veya otomatik başka oyun erişimi yok. Kullanıcıların kişisel oyunlarına otomatik bağlanmaz.
++
++Örnek proje ayrı ve bağımsız (`integrations/godot/project.godot`). Yalnız kullanıcı tarafından kurulmuş güvenilir Godot 4.x binary:
++
++```sh
++npm run build
++node scripts/godot-state-smoke.mjs
++# Gerekirse: GODOT_EXECUTABLE=/mutlak/guvenilir/godot node scripts/godot-state-smoke.mjs
++```
++
++27 Aralık Linux Godot 4.8 ile tamamlanan gerçek motor testi yedi taze örneği Node SDK'ya aktarır: hareket, fizik çarpışması, döndürülmüş/ölçeklenmiş node AABB, pause/resume bilgisi, pause sırasında değişmeyen ölçülen konum ve silinmiş node için eksik kapsam. Bu küçük fixture motor entegrasyonunu doğrular; oynanabilir üretim oyunu, başka motorlar, gerçek Windows, 3B/kamera, sürekli güvenli IPC veya AI eylem yürütme doğrulanmadı.
+--- /dev/null
++++ b/docs/LOCAL_VERIFICATION_TR.md
+@@ -0,0 +1,36 @@
++# Yerel doğrulama (Linux/WSL)
++
++Bu komutlar kullanıcı bilgisayarına, gerçek AI hesabına, canlı Cloudflare
++servisine veya başka bir sisteme bağlanmayan bağımsız fixture'ları çalıştırır.
++Önce kilitli bağımlılıkları kurun; Node 22.13+ veya 24 kullanın.
++
++```sh
++bun install --frozen-lockfile
++node scripts/verify-local.mjs
++```
++
++Temel doğrulama TypeScript kontrolü, Node testleri, derleme, derlenmiş yerel
++SQLite MVP ve 50 sahte ACP sürecinin açılması/yanıtlanması/kapatılmasını
++çalıştırır. 50 gerçek AI hesabı anlamına gelmez.
++
++İsteğe bağlı genişletilmiş doğrulama, önceden kurulmuş güvenilir Playwright,
++Chromium, pngjs, Miniflare ve Godot 4.8 ile yürütülür. Standart ürün
++bağımlılıklarına eklenmez, runner otomatik araç indirmez. Miniflare 5.20261217.1,
++workerd 1.20261217.1, Chromium 158, Playwright 1.62.1 ve pngjs 7.0.0 test edildi.
++Sentetik yerel tarayıcı/oyun fixture'ları ve local workerd/SQLite DO kullanır.
++Mutlak module yollarını gerçek kurulumunuza göre verin:
++
++```sh
++PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
++CHROMIUM_EXECUTABLE_PATH=/absolute/path/to/chromium \
++PNGJS_MODULE=/absolute/path/to/pngjs/lib/png.js \
++MINIFLARE_MODULE=/absolute/path/to/miniflare/dist/src/index.js \
++node scripts/verify-local.mjs --extended
++```
++
++Genişletilmiş koşu gerçek loopback WebRTC/WebCrypto, sahip+3 misafir,
++yerel workerd sinyalleşme, gerçek Chromium CDP yapısal/görsel fallback,
++Türkçe arayüz ve Godot 2D motor örneğini kapsar. Kendi gerçek kaynaklarınızı
++seçmez; gerçek sunucu, TLS, WAN/NAT/TURN, Windows, üretim kimliği ve gerçek
++sağlayıcı hesapları için sonuç değildir. Ayrı bağımlılıkların lisansları
++korunmalıdır.
+--- a/docs/MCP_SETUP.md
++++ b/docs/MCP_SETUP.md
+@@ -152,3 +152,21 @@
+ - A room can register at most 12 local MCP servers; the platform-wide limit is 64. Requests time out after 15 seconds. There is no independent CPU/memory quota or OS/container sandbox.
+ - Windows .cmd / .bat launchers are not executed. Use native .exe commands with explicit arguments.
+ - A fake MCP subprocess is used in CI. A third-party MCP server and its real credentials must be smoke-tested locally before relying on it.
++
++### Catalog consistency (local stdio)
++
++A tool catalog is advisory discovery, not proof of authorization or execution.
++The manager tracks each `notifications/tools/list_changed` revision. If a
++notification arrives during any page of discovery, the entire result is
++discarded and discovery restarts (at most three full attempts per refresh).
++Unstable catalogs fail closed with HTTP 503; no tool call is dispatched from
++the obsolete listing. The manager rechecks the room and live server after
++awaiting discovery, rejects duplicate names across pages and ambiguous
++whitespace/control characters, and returns copies of the catalog so a local
++SDK caller cannot mutate the manager's cache.
++
++This does not guarantee a remote provider cannot silently change behavior
++without a notification. An exact named-tool grant and authorization at
++dispatch remain required; a catalog listing is not a grant. The local server
++must be trusted; subprocess launch is not an OS sandbox. Registrations are
++still in memory, and modern remote MCP transports are not yet implemented.
+--- a/docs/PEER_BROWSER_SDK_TR.md
++++ b/docs/PEER_BROWSER_SDK_TR.md
+@@ -60,3 +60,18 @@
+ `disconnectGraceMs` varsayılanı 10 saniye (1–60.000 ms). Peer veya ICE `disconnected` durumu bildirdiğinde yeni uygulama mesajları reddedilir, kuyruklanmaz. Aynı bağlantı süre dolmadan gerçekten toparlanırsa yeniden gönderilebilir. Tekrarlanan disconnected/checking durumu süreyi uzatmaz; `failed`/`closed` anında, kalıcı kopukluk süre sonunda yerel oda, data channel ve sinyal yetkisini kapatır. Tarayıcı async şifreleme sırasında bağlantı kesilirse nonce/sequence atlamamak için oturum kapatılır. `onTransportAvailability` yalnız yerel boolean olay sağlar; bağlantı onarımı yeni oda/yeniden davet olmadan sunucuya sonuç taşımaz. Ağ kopuşunun saptanması tarayıcının ICE durumuna bağlıdır; bu bir heartbeat veya fiziksel cihazlar arası garanti değildir.
+ 
+ Opsiyonel gerçek tarayıcı testi (Linux/Windows geliştirici ortamında kurulu güvenilir Playwright ve Chromium gerekir; repo bağımlılığına eklenmedi): önce `npm run build`; `PLAYWRIGHT_MODULE` değişkeninde kurulu Playwright `index.mjs` tam yolu ile `node scripts/peer-browser-live-smoke.mjs`. İki ayrı tarayıcı bağlamı ve loopback HTTP, varsayılan uzak ICE yok, gerçek RTC/WebCrypto, iki yön mesaj ve owner close doğrulaması hedeflenir. Tarayıcı sandbox açık tutulur. Bu gece ortamında Chromium binary eksik ve resmi Playwright indirmesi HTTP 403/400 ağ engeli verdi; script syntax geçti, canlı senaryo henüz çalışmadı.
++
++### İzole Linux CI'de gerçek WebRTC smoke (isteğe bağlı)
++
++`scripts/peer-browser-live-smoke.mjs` ile iki bağımsız Chromium bağlamı arasında gerçek RTCDataChannel ve WebCrypto testi yapılabilir. Bu senaryo internet veya gerçek cihazlar arası bağlantı testi değildir. Güvenilir yerel Playwright modülünün mutlak yolunu `PLAYWRIGHT_MODULE` değişkenine verin. Varsayılan Chromium yerine güvenilir kurulu yürütülebilir dosyayı kullanmak için mutlak `CHROMIUM_EXECUTABLE_PATH` belirtilebilir.
++
++27 Aralık 2026 doğrulamasında Playwright 1.62.1 ve npm'deki MIT lisanslı `@sparticuz/chromium@158.0.1` dağıtımı (Chromium 158.0.8127.0) ayrı geçici dizine kuruldu; normal proje bağımlılıklarına eklenmedi. Chromium sandbox açık tutuldu. Yalnız loopback ağı olan izole test makinesinde `UAP_RTC_LOOPBACK=1` kullanılarak sentetik medya aygıtı ile geçici test bağlamlarının mikrofon izni tanımlanır; medya akışı istenmez, gerçek mikrofon/hesap kullanılmaz. Bu mod iki SDP'de yalnız loopback ICE adayları olduğunu da doğrular, üretimde açılmamalıdır.
++
++```sh
++npm run build
++PLAYWRIGHT_MODULE=/mutlak/yol/playwright/index.mjs \
++CHROMIUM_EXECUTABLE_PATH=/mutlak/yol/chromium \
++UAP_RTC_LOOPBACK=1 node scripts/peer-browser-live-smoke.mjs
++```
++
++Başarılı senaryo: iki yönlü şifreli sentetik mesajlar, yalnız offer/answer sinyalleşmesi, davet ve test metninin sinyalleşme payload'ında bulunmaması, oda sahibi kapanınca misafirin bağlantısının kapanması. İki cihaz, NAT, uzak STUN/TURN, Cloudflare dağıtımı ve üretim güvenlik denetimi hâlâ gerçek ortamda doğrulanmalıdır.
+--- /dev/null
++++ b/docs/PEER_OWNER_GROUP_TR.md
+@@ -0,0 +1,36 @@
++# Çoklu eş: deneysel owner-local SDK
++
++`BrowserOwnerPeerGroup` (`src/collaboration/peer-owner-group.ts`) v1 iki kişilik WebRTC/WebCrypto oda sözleşmesini değiştirmeden aynı oda sahibinin birbirinden **bağımsız ve ayrı davet sırlı** 1–8 eş bağlantısını yönetir. Bu sınır insan cihazı bağlantıları içindir, 50 yerel ajan kapasitesiyle aynı metrik değildir. Her eş kendi cihazı ve AI hesabını kullanır. Sinyalleşme sağlayıcısı sadece görüşmeyi kurar/kapatır; mesaj ve sonuçlar sinyalleşme servisine gitmez.
++
++Bu aşama tam ortak grup iletişimi/mesh değildir. Sahip, açıkça seçtiği birden çok hazır eşe kendi mesajını ayrı şifreli kanallardan gönderebilir. Misafirin mesajı yalnız bağlı sahibine gelir; otomatik misafir-misafir relay veya diğer misafirlere hesap, özel konuşma ya da mesaj açılması yok. Misafir kimliği owner-local eş bağlantısının opak adıyla bağlanır; mesajdaki iddia kimliği değiştirmez. Gerçek kullanıcı kimliği/kimlik doğrulama ve ileri gizlilik için ayrı inceleme gerekir.
++
++## Kullanım (host tarafı)
++```ts
++const group = new BrowserOwnerPeerGroup({
++  maxMembers: 3,
++  roomOptions: { rtcConfig: { iceServers: [] } },
++  onGuestMessage: ({memberId, text}) => {
++    // Sadece yerel sahibin izinli ekranına iletin; otomatik relay yok.
++  }
++});
++const invite = await group.invite("local-peer-a", signalingForPeerA);
++// Daveti yalnız seçilmiş kişiye verin. group.list() gizli davetleri içermez.
++// Her peer için yeni tek seferlik signaling create/provision çağrısı gerekir.
++// Hazır üye için:
++const results = await group.send(["local-peer-a"], "Merhaba");
++// Yetki kaldırma:
++await group.remove("local-peer-a");
++// Sahip ayrılınca:
++await group.close();
++```
++
++Her gönderim çağrısı açık, tekil hedef listesi ister; durumlar: transport_accepted (yerel taşıma kabulü, uzak teslim kanıtı değil), not_ready, busy, failed, closed. Kısmi sonucu saklamaz veya otomatik tekrar göndermez. Aynı eşte paralel şifreleme yoktur. Ayrılma/iptal yalnız seçilen eşin transport/mailbox'ını kapatır; sahip kapanınca tüm eşler geçersiz kılınır, gecikmiş davet sonuçları kapanır. Close hatası olursa yerel grup kapanmış kalır ve doğrulanamayan cleanup hatası döner. Kapalı veya bağlanmamış eşten yeni mesaj aktarılmaz.
++
++## Gerçek yerel test (opsiyonel)
++```sh
++npm run build
++PLAYWRIGHT_MODULE=/mutlak/playwright/index.mjs \
++CHROMIUM_EXECUTABLE_PATH=/mutlak/chromium \
++UAP_RTC_LOOPBACK=1 node scripts/peer-owner-group-live-smoke.mjs
++```
++Sadece izole loopback test ortamında, güvenilir Chromium (sandbox açık) ve sentetik medya aygıtıyla (gerçek medya yok): 4 ayrı tarayıcı bağlamı, 3 bağımsız RTCDataChannel/WebCrypto çifti, owner fanout, guest-private mesaj, tek eş yetki kaldırma, sahibin tamamını kapatması, yalnız SDP sinyalleşmesi. WAN, NAT, TURN, ayrı fiziksel cihazlar, Cloudflare canlı deployment, grup mesh/üyelik kriptosu ve dashboard yönetimi henüz doğrulanmadı. Normal proje bağımlılığına Chromium eklenmedi.
+--- a/docs/PROJECT_VISION_TR.md
++++ b/docs/PROJECT_VISION_TR.md
+@@ -304,3 +304,22 @@
+ Gerçek üretim kimliği, hesap/süreç izolasyonu, Windows ve gerçek sağlayıcı testleri, canlı iki cihaz WebRTC/TURN/Cloudflare doğrulaması, oyun ve görsel ortam adaptörleri, çoklu katılımcı P2P, kapsamlı otomatik oda organizasyonu ve bağlamsal eylem doğrulama hâlâ kısmen veya tamamen açıktır. Her kullanıcının kendi bilgisayarı ve AI hesabı ilkesi değişmedi. Cloudflare işlevi yalnız sinyalleşme olarak tasarlanmaktadır; sonuç/mesaj sunucuya kaydedilmez.
+ 
+ Bu turdaki Cloudflare pilotu [SQLite Durable Object sinyalleşme referansı](CLOUDFLARE_SIGNALING_TR.md) ve tarayıcı/host HTTP istemcisidir. Yerel iki uçlu oda prototipi davet, katılım, şifreli hazır olma ve kapanışı sahte RTC ile doğrular. Cloudflare yalnız kısa ömürlü SDP/ICE, bağlantı anahtar hashleri ve sınır sayaçlarını tutar; mesaj/sonuç ve kişisel AI verileri cloud'a gönderilmez. ICE'nin kendisi ağ metadatası içerebilir; Cloudflare log/yedek/retention, gerçek ağ ve TURN doğrulaması olmadan üretime açılmamalıdır. Küçük pilot için 8/16 eşzamanlı iki eşli bağlantı sınırı vardır; 50 yerel mock ACP sınırıyla karıştırılmamalıdır.
++
++## 27 Aralık 2026 — güncel yerel checkpoint (10.00)
++
++Önceki durum tabloları tarihsel kayıttır. Projenin yukarıdaki orijinal
++hedefi ve Cloudflare'ın yalnız tanıştırma/sinyalleşme yapması değişmemiştir.
++
++| Bölüm | Şu anki doğrulama | Açık kalan |
++|---|---|---|
++| Core / çoklu oturum | Yerel, bağımsız ACP işlemleri; 50 sahte süreç iki Node sürümünde çalıştırıldı, yanıt verdi ve kapandı. | Gerçek 50 AI oturumu, sağlayıcı hesabı, sürdürülebilir gerçek oturum devamı ve kaynak tüketimi. |
++| Company / odalar | Üyelik, bağımsız alan ve oda rolleri, yedi sürümlü şablon, gerçek yerel Chromium dashboard. | Çok cihazlı şirket/ortak kaynak, ajan taşıma, canlı yetki değişikliği. |
++| Plugins | Yerel stdio MCP keşfi, sınırlı revision refresh, aday oda önerileri, exact grant. | Remote MCP, genel plugin manifestleri, onaylı otomatik kaynak/oda kurma. |
++| Environment / Perception | Gerçek Chromium AX, geometri ve izinli görsel fallback; Godot 4.8 gerçek 2B örnek ve olaylar. | Windows/macOS/Linux masaüstü canlı kapsamı, diğer oyunlar/3B, OCR, genel görsel algılama. |
++| Inference / Context | Yapısal farklar, kanıt ve sınırlar, stale koordinat/belge reddi; kaba görsel değişim. | Kanıtla kalibre edilmiş çok ortamlı durum tahmini, gerçek uygulama kapsamı. |
++| Actions / API | Varsayılan ret, kayıt, bağımsız kanıt sözleşmesi, host-only doğrulama prototipi. | Güvenli genel eylem yürütücüsü, gerçek uygulama sonuçları, üretim auth ve OS sandbox. |
++| P2P | Yerel workerd/SQLite DO yalnız SDP; iki gerçek Chromium bağlamı arasında şifreli WebRTC, sahibi + 3 misafir bağımsız çiftleri. | Gerçek fiziksel cihazlar/WAN, TURN, gerçek Cloudflare dağıtımı, üretimde güvenli oda açma, grup mesh/UI. |
++| Tests / Docs | 280/280 test hem Node 22.13 hem 24.24 Linux; yerel smoke, 50 mock load, ayrı genişletilmiş fixture runner. | Native Windows, canlı dış hizmet, bağımsız güvenlik ve üretim doğrulaması. |
++
++Bu paket yerel geliştirme kopyasıdır, GitHub ana dalında yayınlanmadı. Test
++artışı, ürünün tamamlanma yüzdesi değildir.
+--- a/docs/STRUCTURAL_CONTEXT_TR.md
++++ b/docs/STRUCTURAL_CONTEXT_TR.md
+@@ -53,3 +53,6 @@
+ Mevcut kod bu SDK'yı otomatik polling, CDP event dinleyicisi, HTTP endpoint, Dashboard, oyuna özel adaptör veya eylem yürütücüye henüz bağlamıyor. Bu bir saf fonksiyon katmanıdır; canlı platform, Windows UIA ve oyun sınaması yapılmamıştır. Ancak gerçek Chromium CDP adaptörünün kodu, sahte CDP taşıma katmanı üzerinden iki örnek üreterek viewport daralması ve elemanın çerçeve dışına çıkması senaryosu ile entegre test edilmiştir. Bir üst olay/bağlam motoru, aynı kapsamda yetkilendirilmiş gözlemleri gerektiğinde alarak bu farkı kullanabilir. Sürekli gözlem ve sonuç iletimi ayrıca yetki, veri minimizasyonu ve iptal kurallarını uygulamalıdır.
+ 
+ Test: `node --import tsx --test src/tests/structural-context.test.ts`.
++
++### Koordinat dönüşüm sözleşmesi
++`/api/coordinates/convert` bağımsız bir geometrik dönüşümdür. Ekran dışındaki çerçevelerde gerçek ekran ofseti bilinmiyorsa otomatik (0,0) varsayılmaz; iki ofseti birlikte açıkça verin. Bilinmeyen ofset ve oyun dünya koordinatları fiziksel piksele dönüştürülemez. Geçersiz eksen, birim, başlangıç noktası, boş öğe ve sayısal taşma 400 hatası üretir. Merkez tabanlı ters eksenler ile negatif ekran/ofset değerleri desteklenir; oyun dünyası için ayrı kamera projeksiyonu gerekir.
+--- /dev/null
++++ b/docs/VISUAL_FALLBACK_TR.md
+@@ -0,0 +1,30 @@
++# Yerel görsel fallback SDK (deneysel)
++
++`VisualFallbackSession` (`src/environment/visual-fallback.ts`) yapısal gözlemin bir hedef için yetersiz kaldığı durumda yerel host kontrolünde **isteğe bağlı** kaba görsel değişim kanıtı üretir. Her gözlemde ekran görüntüsü almaz. Kullanıcının izni ve `includeVisualEvidence:true` şarttır; aynı sahip, ortam ve yapısal adaptör kapsamı gerekir. Yapısal olarak görünürlüğü açıklanmış veya yeterli hedef için yakalama yapılmaz. Erişim iptali/reset sırasında geç kalan yakalama sonucu reddedilir; her oturumda tek in-flight capture.
++
++Host tarafından sağlanan izinli `capture({actor,environmentId})` çağrısı opak bir yüzey kimliği, taze UTC tarih, genişlik/yükseklik ve byte dizisi (RGBA8 row-major) döndürür. 8x8–4096x4096 ve en fazla 8.388.608 piksel (32 MiB); saydam örnek noktaları kabul edilmez, host gerekirse önceden kompozit yapmalı. Kaynak güvenilir ve yerel olmalı, bu SDK ekran erişimini otomatik açmaz. Varsayılan HTTP API'ye kayıt edilmez.
++
++8x8 hücrede 4x4 örnek noktasından RGB ortalamaları hesaplanır. Yalnız önceki özet kısa süreli bellekte saklanır; piksel dizisi, görüntü dosyası, renk ortalamaları veya yüzey kimliği yanıtlanmaz. Aynı yüzey/boyut ve 120 saniyeden yeni baseline için kanallardan en az biri 24 birim değiştiyse hücre `changedCells` içinde verilir. İlk örnek, değişen yüzey/ölçü, eski baseline veya reset fark iddiası üretmez. Kesin fark veya nesne bulunamadığı anlamına gelmez; küçük değişimler örnek noktaları arasında kalabilir. Bu bir olasılık/güven yüzdesi, OCR, nesne tanıma, eylem başarısı veya tıklama konumu değildir. Host görüntü yakalama uygulamasının kendi timeout'ını, izin kontrollerini ve kaynak kısıtlarını da uygulamalıdır.
++
++## Gerçek görüntü smoke
++İsteğe bağlı `scripts/visual-fallback-browser-smoke.mjs` sabit sentetik 128x128 HTML üretir; dış ağ istekleri kapalı. Gerçek Chromium sandbox aktif, PNG bellekte decode, yalnız tek hücre renk değişimini doğrular. Yapısal veri fixture olarak verilir; gerçek CDP/desktop permission zincirine otomatik bağlanmaz. Güvenilir kurulu Playwright ve pngjs modüllerinin mutlak yolları, tercihen kurulu Chromium binary:
++
++```sh
++npm run build
++PLAYWRIGHT_MODULE=/mutlak/playwright/index.mjs \
++PNGJS_MODULE=/mutlak/pngjs/lib/png.js \
++CHROMIUM_EXECUTABLE_PATH=/mutlak/chromium \
++node scripts/visual-fallback-browser-smoke.mjs
++```
++
++Bu test gerçek tarayıcı görüntüsü kullanır, gerçek kullanıcı ekranı kullanmaz. Ek bağımlılıklar normal package.json'a eklenmemiştir. Görsel sonuçlar yerelde kalmalı; uzak sunucuya görüntü aktarımı, gerçek desktop/oyun visual capture ve bağımsız güvenlik incelemesi doğrulanmadı.
++
++27 Aralık 2026 Linux doğrulaması: Chromium 158.0.8127.0 (MIT lisanslı npm `@sparticuz/chromium@158.0.1` paketinden), Playwright 1.62.1, pngjs 7.0.0. İki bağımsız gerçek Chromium koşusu geçti. Yakalama yalnız sentetik fixture, izinli host ve bellek içi görüntü; kurulum geçici dizinde, üretim bağımlılığı değil.
++
++## Gerçek Chromium CDP yapısal + görsel zinciri
++
++`ChromiumCdpBrowserAdapter.createVisualFallbackSession({ownerId,environmentId,authorize,decodePng})` artık gerçek yapısal gözlemi aynı yerel Chromium sekmesindeki isteğe bağlı `Page.captureScreenshot` ile birleştirir. Host, `adapter.observe` sonucunu doğrudan oturuma geçirir; dış HTTP gövdesinden sahte yapısal kayıt kabul etmemelidir. `observe` ve mevcut sunucu rotaları hâlâ yalnız yapısaldır. `decodePng` güvenilir kurulu decoder callback'i, ekran özelliği varsayılan olarak etkin değildir. İzin yetki sahibi tarafından capture öncesinde, sırasında ve sonrasında kontrol edilir.
++
++Belge (top frame/loader/origin) ve görsel viewport (boyut, scroll, ölçek) hash'leri uyuşmalıdır. Capture öncesi eski belge/scroll reddedilir; capture sonrası değişirse görüntü decode edilmeden reddedilir. Bu kontrol aynı sekme navigasyonuyla oluşabilecek tüm anlık yarışları atomik ortadan kaldırmaz; host sadece açıkça izinli fixture/sekmede çalıştırmalıdır. 1,8 milyon base64 karakter sınırı, PNG başlık/ölçü kontrolü ve decode sonrası byte doğrulaması uygulanır. Yalnız değişim hücreleri geri döner; PNG veya RGBA yanıtlanmaz.
++
++`node scripts/chromium-cdp-visual-smoke.mjs` aynı ortam değişkenleriyle çalışır; loopback üzerinde geçici Chromium DevTools portu ve yerel HTML fixture. 27 Aralık'ta gerçek Chromium 158.0.8127.0 sandbox açık, iki nihai bağımsız koşu geçti: gerçek AX tree, geometry, üç görsel sample, renk hücresi değişimi, eski aynı-origin reload/scroll reddi ve yeni belge baseline. Bu yerel test üretim, dış web veya gerçek kullanıcı ekranı doğrulaması değildir.
+--- /dev/null
++++ b/integrations/godot/demo/fixture.gd
+@@ -0,0 +1,72 @@
++extends SceneTree
++const Publisher = preload("res://uap_state_publisher.gd")
++var _publisher: RefCounted
++var _player: CharacterBody2D
++var _wall: StaticBody2D
++var _rotated: Node2D
++
++func _initialize() -> void:
++    call_deferred("_run")
++
++func _shape(body: CollisionObject2D, size: Vector2) -> void:
++    var shape := CollisionShape2D.new()
++    var box := RectangleShape2D.new()
++    box.size = size
++    shape.shape = box
++    body.add_child(shape)
++
++func _emit(kinds: Array[String] = []) -> void:
++    print(_publisher.encode_sample(paused,kinds))
++
++func _run() -> void:
++    _player = CharacterBody2D.new()
++    _player.name = "private_player_name_not_exported"
++    _player.position = Vector2(10,10)
++    _shape(_player,Vector2(4,4))
++    root.add_child(_player)
++    _wall = StaticBody2D.new()
++    _wall.position = Vector2(30,10)
++    _shape(_wall,Vector2(4,16))
++    root.add_child(_wall)
++    _rotated = Node2D.new()
++    _rotated.position = Vector2(50,30)
++    _rotated.rotation = PI / 2.0
++    _rotated.scale = Vector2(2,1)
++    root.add_child(_rotated)
++    _publisher = Publisher.new("godot-demo","world-1",Vector2(100,100))
++    if not _publisher.register_entity("player","player",_player,Rect2(-2,-2,4,4)) or not _publisher.register_entity("wall","obstacle",_wall,Rect2(-2,-8,4,16)) or not _publisher.register_entity("rotated","object",_rotated,Rect2(0,0,4,2)):
++        quit(2)
++        return
++    if _publisher.register_entity("player","npc",_player,Rect2()):
++        quit(3)
++        return
++    await physics_frame
++    await physics_frame
++    _emit()
++    await create_timer(0.06,true).timeout
++    var collision := _player.move_and_collide(Vector2(6,0))
++    if collision != null:
++        quit(4)
++        return
++    _emit(["entity_moved"])
++    await physics_frame
++    await create_timer(0.06,true).timeout
++    collision = _player.move_and_collide(Vector2(40,0))
++    if collision == null or collision.get_collider() != _wall:
++        quit(5)
++        return
++    _emit(["collision_reported"])
++    await create_timer(0.06,true).timeout
++    paused = true
++    _emit(["game_paused"])
++    await create_timer(0.06,true).timeout
++    _emit()
++    await create_timer(0.06,true).timeout
++    paused = false
++    _emit(["game_resumed"])

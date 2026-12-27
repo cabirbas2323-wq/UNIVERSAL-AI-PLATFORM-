@@ -1,0 +1,290 @@
++    assert.throws(() => manager.cancelPrompt(id,"alice",run.promptRunId), /No matching/);
++    // The second prompt notification must reach the same live process before cancel.
++    await waitUntil(() => manager.listSessionEvents(id,"alice").length >= 2);
++    manager.cancelPrompt(id,"alice",next.promptRunId);
++    assert.equal((await second).stopReason,"cancelled");
++    assert.equal(manager.activePrompt(id,"alice"),null);
++    assert.equal((await manager.prompt(id,"alice","reused")).response,"fake reply: reused");
++  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
++});
++
++test("ACP cancellation revokes outstanding permissions without granting them", async () => {
++  const { directory, room, manager } = createManager();
++  try {
++    const {session} = await manager.startSession({ roomId: room.roomId, actorUserId:"alice", provider:"gemini", label:"cancel permission" });
++    const id=session.sessionId;
++    const prompt=manager.prompt(id,"alice","ask-permission");
++    await waitUntil(()=>manager.listPendingPermissions(id,"alice").length>0);
++    const permission=manager.listPendingPermissions(id,"alice")[0]!;
++    const run=manager.activePrompt(id,"alice")!;
++    manager.cancelPrompt(id,"alice",run.promptRunId);
++    assert.equal(manager.listPendingPermissions(id,"alice").length,0);
++    assert.throws(()=>manager.resolvePermissionRequest(id,"alice",permission.permissionId,"allow-once"),/not found/);
++    const result=await prompt;
++    assert.equal(result.response,"permission rejected");
++    // This provider returns end_turn; cancellation request is not confirmation.
++    assert.equal(result.cancelRequested,true); assert.equal(result.stopReason,"end_turn");
++  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
++});
++
++test("ACP never marks an ignored cancellation as a confirmed cancellation", async () => {
++  const { directory, room, manager } = createManager();
++  try {
++    const {session} = await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"ignore cancellation"});
++    const id=session.sessionId;
++    const prompt=manager.prompt(id,"alice","hold-ignore-cancel");
++    await waitUntil(()=>manager.listSessionEvents(id,"alice").length>0);
++    const run=manager.activePrompt(id,"alice")!;
++    assert.equal(manager.cancelPrompt(id,"alice",run.promptRunId).verifiedCancelled,false);
++    await assert.rejects(manager.prompt(id,"alice","parallel"),/not ready/);
++    const result=await prompt;
++    assert.equal(result.stopReason,"end_turn"); assert.equal(result.cancelRequested,true);
++    assert.equal(result.session.status,SessionStatus.READY);
++  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
++});
++
++
++test("ACP prompt correlation nonce is optional, validated, private and cleared between runs", async () => {
++  const {directory,room,manager}=createManager();
++  try {
++    const {session}=await manager.startSession({roomId:room.roomId, actorUserId:"alice", provider:"gemini", label:"correlation"});
++    const id=session.sessionId;
++    await assert.rejects(manager.prompt(id,"alice","invalid","not-a-uuid"),ValidationError);
++    assert.equal(manager.activePrompt(id,"alice"),null);
++    const clientId="92489d18-7fb1-4414-a010-321f78630792";
++    const pending=manager.prompt(id,"alice","hold-cancel",clientId);
++    const active=manager.activePrompt(id,"alice")!;
++    assert.equal(active.clientRequestId,clientId);
++    assert.notEqual(active.promptRunId,clientId);
++    assert.throws(()=>manager.activePrompt(id,"bob"),AccessDeniedError);
++    manager.cancelPrompt(id,"alice",active.promptRunId);
++    assert.equal((await pending).stopReason,"cancelled");
++    assert.equal(manager.activePrompt(id,"alice"),null);
++    const next=manager.prompt(id,"alice","hold-cancel");
++    const current=manager.activePrompt(id,"alice")!;
++    assert.equal(current.clientRequestId,null);
++    manager.cancelPrompt(id,"alice",current.promptRunId);
++    await next;
++  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
++});
+diff -ruN UAP-Noon/src/tests/fixtures/fake-acp-agent.mjs UAP-Source/src/tests/fixtures/fake-acp-agent.mjs
+--- UAP-Noon/src/tests/fixtures/fake-acp-agent.mjs	2026-12-26 23:31:14.000000000 +0300
++++ UAP-Source/src/tests/fixtures/fake-acp-agent.mjs	2026-12-27 17:06:28.000000000 +0300
+@@ -2,6 +2,7 @@
+ import { createInterface } from "node:readline";
+ 
+ const pendingPermissions = new Map();
++let heldPrompt = null;
+ let sessionId = "";
+ 
+ function send(message) {
+@@ -48,6 +49,15 @@
+       return;
+     }
+ 
++    if (prompt === "hold-cancel") {
++      heldPrompt = message.id;
++      send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"waiting"}}}});
++      return;
++    }
++    if (prompt === "hold-ignore-cancel") {
++      send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ignoring"}}}});
++      await new Promise(resolve => setTimeout(resolve, 400));
++    }
+     let reply = `fake reply: ${prompt}`;
+     if (prompt.includes("ask-permission")) {
+       const permissionId = `permission-${Date.now()}`;
+@@ -124,6 +134,10 @@
+   }
+ 
+   if (message.method === "session/cancel") {
++    if (message.params?.sessionId === sessionId && heldPrompt !== null) {
++      const id = heldPrompt; heldPrompt = null;
++      send({jsonrpc:"2.0",id,result:{stopReason:"cancelled"}});
++    }
+     return;
+   }
+ }
+diff -ruN UAP-Noon/src/tests/game-state-3d.test.ts UAP-Source/src/tests/game-state-3d.test.ts
+--- UAP-Noon/src/tests/game-state-3d.test.ts	1970-01-01 02:00:00.000000000 +0200
++++ UAP-Source/src/tests/game-state-3d.test.ts	2026-12-27 15:29:42.000000000 +0300
+@@ -0,0 +1,58 @@
++import assert from "node:assert/strict";
++import {test} from "node:test";
++import {GameStateAdapter} from "../adapters/game-state.js";
++import {GODOT_STATE_PREFIX,GODOT_STATE_3D_PREFIX,parseGodotStateLine} from "../adapters/godot-state-line.js";
++import {StructuralContextSession} from "../environment/context.js";
++const t=Date.parse("2026-12-27T00:00:00.000Z");
++const request={environmentId:"demo",requestedBy:"owner"};
++const entity={id:"private-id",role:"player",x:-4,y:1,z:0,width:2,height:3,depth:4,raw:"private-name"};
++function state(overrides:Record<string,unknown>={}){
++  return {schemaVersion:2,basis:"right_handed_y_up",environmentId:"demo",instanceId:"arena",tick:1,paused:false,truncated:false,capturedAt:new Date(t).toISOString(),
++    entities:[entity],events:[],...overrides};
++}
++function setup(){
++  let payload:unknown=state(),allowed=true,now=t;
++  const adapter=new GameStateAdapter({dimension:"3d",environmentId:"demo",authorize:actor=>actor==="owner"&&allowed,readState:async()=>payload,now:()=>now});
++  return {adapter,set:(v:unknown)=>{payload=v;},advance:(ms:number)=>{now=t+ms;},revoke:()=>{allowed=false;}};
++}
++test("3D world geometry never enters a 2D rectangle or screen frame",async()=>{
++  const {adapter}=setup();const o=await adapter.observe(request);
++  assert.equal(o.adapterId,"game-state-3d");assert.equal(o.frames.length,0);assert.equal(o.metadata.screenProjectionAvailable,false);
++  const e=o.elements[0];assert.equal(e.bounds,undefined);assert.equal(e.frameId,undefined);
++  assert.deepEqual(e.worldGeometry3D?.bounds,{x:-4,y:1,z:0,width:2,height:3,depth:4});
++  assert.equal(e.worldGeometry3D?.basis,"right_handed_y_up");assert.equal(e.worldGeometry3D?.unit,"world");
++  assert.doesNotMatch(JSON.stringify(o),/private-id|private-name|arena/);
++});
++test("pure Z movement is detected; mutation of earlier returned world geometry cannot alter stored baseline",async()=>{
++  const f=setup();const first=await f.adapter.observe(request);
++  const ctx=new StructuralContextSession({adapterId:first.adapterId,environmentId:"demo"});
++  ctx.accept(first);
++  Object.assign(first.elements[0].worldGeometry3D!.bounds,{z:12});
++  f.advance(500);f.set(state({tick:2,capturedAt:new Date(t+500).toISOString(),entities:[{...entity,z:12}]}));
++  const second=await f.adapter.observe(request),update=ctx.accept(second,[second.elements[0].elementId]);
++  assert.deepEqual(update.delta?.changes,[{subject:"element",id:second.elements[0].elementId,kind:"changed",fields:["worldGeometry3D"]}]);
++  assert.ok(update.diagnoses[0].findings.some(x=>x.code==="geometry_unavailable"));
++});
++test("invalid basis, geometry, scope, dimension and missing Z or depth fail closed",async()=>{
++  const f=setup();
++  for(const bad of [state({basis:"left_handed_y_up"}),state({schemaVersion:1}),state({environmentId:"other"}),state({entities:[{...entity,z:undefined}]}),state({entities:[{...entity,depth:-1}]}),state({entities:[{...entity,z:Infinity}]}),state({entities:[{...entity,depth:1e10}]}),state({entities:[entity,entity]}),state({entities:Array(513).fill(entity)})]){
++    f.set(bad);await assert.rejects(()=>f.adapter.observe(request));
++  }
++  f.set(state());await f.adapter.observe(request);f.set(state({entities:[{...entity,z:4}]}));
++  await assert.rejects(()=>f.adapter.observe(request),/changed without a new tick/);
++});
++test("3D host transport parser requires explicit opt-in prefix",()=>{
++  assert.deepEqual(parseGodotStateLine(GODOT_STATE_3D_PREFIX+'{"schemaVersion":2}',"3d"),{schemaVersion:2});
++  assert.throws(()=>parseGodotStateLine(GODOT_STATE_3D_PREFIX+"{}"),/Invalid/);
++  assert.throws(()=>parseGodotStateLine(GODOT_STATE_PREFIX+"{}","3d"),/Invalid/);
++});
++test("3D world boundary prevents entity continuity and revocation denies further reads",async()=>{
++  const f=setup();const first=await f.adapter.observe(request);
++  const ctx=new StructuralContextSession({adapterId:first.adapterId,environmentId:"demo"});ctx.accept(first);
++  f.advance(1000);f.set(state({instanceId:"replacement",tick:0,capturedAt:new Date(t+1000).toISOString()}));
++  const next=await f.adapter.observe(request),update=ctx.accept(next);
++  assert.equal(update.delta?.worldBoundaryChanged,true);
++  assert.equal(update.delta?.changes.some(c=>c.subject==="element"),false);
++  assert.notEqual(first.elements[0].worldGeometry3D?.frameId,next.elements[0].worldGeometry3D?.frameId);
++  f.revoke();await assert.rejects(()=>f.adapter.observe(request),/not authorized/);
++});
+diff -ruN UAP-Noon/src/tests/peer-group-controller.test.ts UAP-Source/src/tests/peer-group-controller.test.ts
+--- UAP-Noon/src/tests/peer-group-controller.test.ts	1970-01-01 02:00:00.000000000 +0200
++++ UAP-Source/src/tests/peer-group-controller.test.ts	2026-12-27 16:01:06.000000000 +0300
+@@ -0,0 +1,82 @@
++import assert from "node:assert/strict";
++import {test} from "node:test";
++import {PeerGroupController} from "../collaboration/peer-group-controller.js";
++import {BrowserOwnerPeerGroup,type OwnerGroupOptions} from "../collaboration/peer-owner-group.js";
++import type {BrowserOwnerPeerRoom,BrowserRoomOptions} from "../collaboration/peer-browser-room.js";
++import type {SignalingProvider} from "../collaboration/signaling.js";
++const origin="https://signal.example",token="A".repeat(43);
++function fixture(){
++ const provision:string[]=[],entries:{opts:BrowserRoomOptions;ready:()=>void;sent:string[];close:()=>number;fail:()=>void}[]=[];
++ let groupOptions:OwnerGroupOptions;
++ const controller=new PeerGroupController({provider:(_origin,secret)=>{
++   if(secret)provision.push(secret);
++   return {create:async()=>({owner:{connectionId:"a".repeat(32),token:"B".repeat(43)},join:{connectionId:"a".repeat(32),ticket:"C".repeat(43)},expiresAt:1000})} as SignalingProvider;
++ },render:()=>{},createGroup:options=>{
++   groupOptions=options;
++   return new BrowserOwnerPeerGroup({...options,createOwner:async opts=>{
++     await opts.signaling.create();
++     // The wrapper never allows a second provisioning call.
++     await assert.rejects(()=>opts.signaling.create(),/unavailable/);
++     let state:"connecting"|"ready"|"closed"="connecting",resolve:()=>void=()=>{},closed=0,fail=false;
++     const ready=new Promise<void>(r=>resolve=r),sent:string[]=[];
++     const room:BrowserOwnerPeerRoom={role:"owner",get state(){return state},ready,invite:{v:1,connectionId:String(entries.length+1).repeat(32),ticket:"T".repeat(43),invitation:"invite-secret-"+entries.length},signalingExpiresAt:9999,
++       send:async text=>{if(fail)throw Error("failure");sent.push(text);},close:async()=>{state="closed";closed++;}};
++     entries.push({opts,ready:()=>{state="ready";resolve();},sent,close:()=>closed,fail:()=>{fail=true;}});
++     return room;
++   }});
++ }});
++ return {controller,entries,provision,options:()=>groupOptions!};
++}
++test("owner explicit invite holds a fixed HTTPS origin, provision used once and secrets removed on ready",async()=>{
++ const f=fixture(),c=f.controller;
++ assert.equal(await c.add("http://signal.example",token),null);
++ assert.equal(await c.add(origin,"bad"),null);
++ assert.equal(f.provision.length,0);
++ assert.equal(await c.add(origin,token),"misafir-1");
++ assert.equal(JSON.parse(c.view.members[0].invite).origin,origin);
++ assert.doesNotMatch(JSON.stringify(c.view),new RegExp(token));
++ assert.equal(await c.add("https://other.example",token),null);
++ assert.equal(f.provision.length,1);
++ f.entries[0].ready();await Promise.resolve();
++ assert.equal(c.view.members[0].state,"ready");assert.equal(c.view.members[0].invite,"");
++ c.close();
++});
++test("only explicit ready recipients receive messages, guest inbound private and text is never forwarded",async()=>{
++ const f=fixture(),c=f.controller;
++ await c.add(origin,token);await c.add(origin,token);
++ assert.equal(await c.send(["misafir-1"],"waiting"),false);
++ f.entries.forEach(e=>e.ready());await Promise.resolve();
++ assert.equal(await c.send([],"empty"),false);
++ assert.equal(await c.send(["misafir-1","misafir-1"],"dupes"),false);
++ assert.equal(await c.send(["misafir-2"],"second only"),true);
++ assert.deepEqual(f.entries.map(e=>e.sent),[[],["second only"]]);
++ f.entries[0].opts.onMessage({text:"<img src=x>",sender:"guest"});
++ assert.equal(c.view.transcript.at(-1)?.text,"<img src=x>");
++ assert.deepEqual(f.entries[1].sent,["second only"]);
++ c.close();
++});
++test("partial result labels transport acceptance, per-peer revoke purges history and close clears all",async()=>{
++ const f=fixture(),c=f.controller;
++ await c.add(origin,token);await c.add(origin,token);
++ f.entries.forEach(e=>e.ready());await Promise.resolve();f.entries[1].fail();
++ assert.equal(await c.send(["misafir-1","misafir-2"],"message"),false);
++ assert.deepEqual(c.view.results.map(x=>x.status),["transport_accepted","failed"]);
++ assert.deepEqual(c.view.transcript.map(x=>x.memberId),["misafir-1"]);
++ f.entries[1].opts.onMessage({text:"private",sender:"guest"});
++ assert.equal(await c.remove("misafir-2"),true);
++ assert.equal(f.entries[1].close(),1);
++ assert.ok(c.view.transcript.every(x=>x.memberId!=="misafir-2"));
++ c.close();await Promise.resolve();
++ assert.deepEqual(c.view.members,[]);assert.deepEqual(c.view.transcript,[]);
++ assert.deepEqual(c.view.results,[]);assert.equal(c.view.origin,"");
++ await Promise.resolve();assert.equal(f.entries[0].close(),1);
++});
++test("stale invite resolving after close cannot update new group or expose secrets",async()=>{
++ let release:(r:BrowserOwnerPeerRoom)=>void=()=>{},closed=0;
++ const c=new PeerGroupController({provider:()=>({}) as SignalingProvider,render:()=>{},createGroup:options=>new BrowserOwnerPeerGroup({...options,createOwner:()=>new Promise(r=>release=r)})});
++ const pending=c.add(origin,token);
++ c.close();
++ release({role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"z",ticket:"z",invitation:"secret"},signalingExpiresAt:1,send:async()=>{},close:async()=>{closed++;}});
++ assert.equal(await pending,null);assert.equal(closed,1);
++ assert.equal(c.view.active,false);assert.doesNotMatch(JSON.stringify(c.view),/secret|signal.example/);
++});
+diff -ruN UAP-Noon/src/tests/peer-ui-http.test.ts UAP-Source/src/tests/peer-ui-http.test.ts
+--- UAP-Noon/src/tests/peer-ui-http.test.ts	2026-12-26 17:04:20.000000000 +0300
++++ UAP-Source/src/tests/peer-ui-http.test.ts	2026-12-27 16:01:06.000000000 +0300
+@@ -11,9 +11,11 @@
+   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
+ ];
+ const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
++const groupModules = ["peer-owner-group.js","peer-group-controller.js"];
++const allModules = [...modules,...groupModules];
+ // The ordinary CI runs tests before build; compile the dependency closure using
+ // the same project command if no dist exists, without downloading anything.
+-if (!modules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
++if (!allModules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
+   !existsSync(fileURLToPath(new URL("../../dist/server.js", import.meta.url)))) {
+   const compile = spawnSync(process.execPath, [fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url))],
+     { cwd: root, encoding: "utf8", timeout: 60_000 });
+@@ -66,7 +68,17 @@
+     assert.doesNotMatch(html, /<script>|<script[^>]*src="https:|<input[^>]*id="provision"[^>]*name=/);
+     checkHeaders(await fetch(base + "/peer-room.css"), /text\/css/);
+     checkHeaders(await fetch(base + "/peer-room-ui.js"), /javascript/);
+-    for (const path of modulePaths) checkHeaders(await fetch(base + path), /javascript/);
++    for (const name of allModules) checkHeaders(await fetch(base + "/peer-sdk/" + name), /javascript/);
++    const groupPage=await fetch(base+"/peer-group");
++    checkHeaders(groupPage,/text\/html/);
++    assert.equal(groupPage.headers.get("content-security-policy"),csp);
++    const groupHtml=await groupPage.text();
++    assert.match(groupHtml,/<script type="module" src="\/peer-group-ui.js"><\/script>/);
++    assert.match(groupHtml,/<input id="provision" type="password"/);
++    assert.doesNotMatch(groupHtml,/<script>|<input[^>]*id="provision"[^>]*name=/);
++    checkHeaders(await fetch(base+"/peer-group-ui.js"),/javascript/);
++    assert.equal(await rawStatus(port,"/peer-group?token=ignored"),404);
++    assert.equal(await rawStatus(port,"/peer-group-ui.js",{"Sec-Fetch-Site":"cross-site"}),403);
+     for (const path of ["/peer-sdk/server.js", "/peer-sdk/peer-data-channel.js", "/peer-sdk/peer-room.js",
+       "/peer-sdk/peer-messages.js", "/peer-sdk/signaling.js", "/peer-sdk/cloudflare-signaling.js",
+       "/dist/server.js", "/peer-sdk/../server.js", "/peer-sdk/%2e%2e/server.js",

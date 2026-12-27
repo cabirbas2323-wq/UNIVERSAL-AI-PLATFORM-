@@ -1,0 +1,650 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 1705986..3472a75 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -57,3 +57,7 @@ jobs:
+ 
+       - name: Build
+         run: npm run build
++
++      - name: Offline local MVP smoke
++        if: runner.os == 'Linux'
++        run: node scripts/local-smoke.mjs
+diff --git a/README.md b/README.md
+index 9c3d1cb..e709234 100644
+--- a/README.md
++++ b/README.md
+@@ -1,5 +1,7 @@
+ # UNIVERSAL AI PLATFORM
+ 
++**Project vision / Nihai proje hedefi:** [Kullanıcının tam Türkçe proje tanımı ve mevcut durum](docs/PROJECT_VISION_TR.md). The platform supplies infrastructure; the user’s own AI plans and coordinates. Each user keeps their own computer and account; only peer messages are intended to be shared between devices. This is the target, not a claim of current network support.
++
+ **Open-source, modular infrastructure for connecting existing AI agents to shared workspaces, reusable rooms, tools, and structured environment information.**
+ 
+ The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
+@@ -83,6 +85,12 @@ npm run build
+ 
+ GitHub Actions runs Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux.
+ 
++## Offline smoke test (Linux or WSL)
++
++Run `npm run smoke` after installing the locked dependencies. The command compiles the server and checks an isolated, loopback-only process using temporary SQLite and bundled fake Gemini, Codex, Claude and MCP fixtures. It does not use real provider accounts, existing project data, or external services. It validates room templates, isolated sessions, consent, permissioned tool calls, replay prevention and restart persistence. Temporary test data is removed at exit. Native Windows execution of this smoke script is not yet supported; the regular unit/integration tests remain available.
++
++See [Türkçe yerel demo](docs/LOCAL_SMOKE_TR.md) for steps and expected results.
++
+ ## Run a local development demo
+ 
+ Only use the insecure development identity on a private local machine. Never expose it to a LAN, public IP, reverse proxy, or untrusted user.
+@@ -98,9 +106,9 @@ $env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
+ npm run dev
+ ~~~
+ 
+-The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
++Open http://127.0.0.1:3000 for the Turkish local dashboard: explicitly select a development identity, create workspaces/rooms or instantiate templates, manage ACP sessions, submit prompts, inspect one-time permissions, choose messaging consent, and inspect room audit/grants/MCP metadata. Starting a provider is an explicit action; the dashboard does not log in or automatically grant permissions. The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP admission defaults to 12 live/starting sessions total and 6 per room; configure UAP_ACP_MAX_SESSIONS and UAP_ACP_MAX_SESSIONS_PER_ROOM up to 50 (not a measured capacity guarantee). ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
+ 
+-Production mode refuses to start until real authentication and secure identity handling are implemented.
++All modes bind only to loopback. Identity-dependent API calls require the explicit `x-actor-user-id` header; body/query identities and an implicit default actor are not supported. Cross-origin browser requests and non-local or mismatched-port Host headers are rejected. Host-local browser/desktop observing and adapter inspection require the default workspace owner role. These are development guardrails, not authentication. Production mode refuses to start until real authentication and secure identity handling are implemented.
+ 
+ ## Browser observation setup
+ 
+@@ -132,3 +140,7 @@ See [docs/ACP_SETUP.md](docs/ACP_SETUP.md) for installing Gemini CLI / Codex ACP
+ ## Development roadmap
+ 
+ See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the implementation sequence and [docs/ROADMAP.md](docs/ROADMAP.md) for milestone status. Security boundaries and known gaps are described in [docs/SECURITY.md](docs/SECURITY.md).
++
++## Experimental peer messaging
++
++A separate Node-only message encryption/validation prototype is available in `src/collaboration/peer-messages.ts`. It uses a private invitation, HMAC/HKDF and AES-GCM and is tested over in-process MessagePorts. An isolated in-memory signaling provider contract is tested for scoped, expiring data-channel SDP negotiation; no network signaling or WebRTC implementation is present, and neither prototype is attached to the platform runtime. See [peer messages design and limitations](docs/PEER_MESSAGES.md).
+diff --git a/docs/ACP_SETUP.md b/docs/ACP_SETUP.md
+index ed977fe..a90a870 100644
+--- a/docs/ACP_SETUP.md
++++ b/docs/ACP_SETUP.md
+@@ -162,3 +162,9 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$ses
+ - This is not an OS sandbox. The provider process runs with the platform server's operating-system account privileges and may be able to access files beyond its working directory.
+ - Provider CLIs may have their own sandbox and permission settings. Configure and test those separately.
+ - CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini account smoke tests must be performed on the machine where those CLIs are installed.
++
++Generic PATCH /api/sessions/:sessionId/status cannot change the state of an ACP session managed by this running runtime, except requesting stopped (which delegates to real process shutdown). Both the session owner and room owner may stop a session; private prompts, events and permission approvals remain restricted to the session owner. A stopped request waits for local process closure. A manual session record is not a live provider process.
++
++### Local capacity
++
++Defaults: 12 simultaneously admitted ACP sessions total, 6 per room. Configure `UAP_ACP_MAX_SESSIONS` and `UAP_ACP_MAX_SESSIONS_PER_ROOM` to integers 1–50 before startup. The per-room limit cannot exceed the total limit. Admission includes startup and processes that have not closed their stdio; over-limit requests receive 429, without creating a session record or spawning a provider. The maximum setting is not a performance claim. Real 50-agent workload, resource profiling, provider quota and OS-level isolation still require host validation.
+diff --git a/docs/BROWSER_OBSERVATION_SETUP.md b/docs/BROWSER_OBSERVATION_SETUP.md
+index 86370d1..59b126c 100644
+--- a/docs/BROWSER_OBSERVATION_SETUP.md
++++ b/docs/BROWSER_OBSERVATION_SETUP.md
+@@ -35,7 +35,7 @@ $env:UAP_CHROME_CDP_URL = "http://127.0.0.1:9222"
+ npm run dev
+ ~~~
+ 
+-The insecure identity mode is only for local development and must not be used on a network-facing host. Production authentication is not implemented.
++The insecure identity mode is only for local development and must not be used on a network-facing host. Production authentication is not implemented. Browser target discovery and observation require an explicit actor header for an owner of the default workspace.
+ 
+ ## 3. List available browser tabs
+ 
+diff --git a/docs/DESKTOP_TOUCHPOINT_SETUP.md b/docs/DESKTOP_TOUCHPOINT_SETUP.md
+index 8ebb8e4..00ccfcb 100644
+--- a/docs/DESKTOP_TOUCHPOINT_SETUP.md
++++ b/docs/DESKTOP_TOUCHPOINT_SETUP.md
+@@ -47,6 +47,8 @@ UAP_TOUCHPOINT_ENABLED defaults to false. The platform launches the fixed helper
+ 
+ ## 3. Discover desktop windows
+ 
++Desktop target discovery and observation require an explicit actor header for an owner of the default workspace. This development identity is not real authentication.
++
+ In a second PowerShell terminal:
+ 
+ ~~~powershell
+diff --git a/docs/IMPLEMENTATION_PLAN.md b/docs/IMPLEMENTATION_PLAN.md
+index c88c351..15035f4 100644
+--- a/docs/IMPLEMENTATION_PLAN.md
++++ b/docs/IMPLEMENTATION_PLAN.md
+@@ -13,7 +13,7 @@ The current `main` branch is a TypeScript/Node.js implementation (package versio
+ Verified implementation limits:
+ 
+ - Platform data is held in `InMemoryPlatformStore`; it is lost when the server process restarts.
+-- The HTTP server derives identity from `x-actor-user-id`, request body, or query parameters and falls back to a default user. This is not authentication and must not be treated as a production identity boundary.
++- The HTTP server accepts explicit development identity only from the `x-actor-user-id` header when development identity is enabled, with no query/body or implicit actor fallback. This is not authentication and must not be treated as a production identity boundary.
+ - At baseline review, the ACP manager simulated provider responses. The target branch now launches a separate ACP v1 stdio child process per session using the installed Gemini CLI, Codex ACP bridge, or Claude ACP bridge. CI exercises the protocol with a fake ACP subprocess; provider-account smoke tests on the user's host are not yet completed.
+ - The former Playwright stub has been replaced by an optional local Chromium CDP observer. It reads a bounded accessibility tree and viewport metrics; the fake transport is covered by tests, but a real Chrome host smoke test remains outstanding. It is not a Playwright Page adapter.
+ - There are no test files or CI workflow in the inspected current root tree. The current latest commit had no reported combined commit statuses.
+diff --git a/docs/LOCAL_SMOKE_TR.md b/docs/LOCAL_SMOKE_TR.md
+new file mode 100644
+index 0000000..1b5cb87
+--- /dev/null
++++ b/docs/LOCAL_SMOKE_TR.md
+@@ -0,0 +1,40 @@
++# Universal AI Platform: çevrimdışı yerel demo
++
++Bu demo, gerçek AI hesabı veya API anahtarı kullanmadan mevcut platform işlevlerinin birlikte çalıştığını denetler. Linux üzerinde test edilmiştir. Windows'ta WSL kullanabilirsiniz; yerel Windows için bu demo henüz doğrulanmamıştır.
++
++## Çalıştırma
++
++1. Node.js 22.13+ ve Bun ile proje klasöründe kilitli bağımlılıkları kurun:
++   `bun install --frozen-lockfile`
++2. `npm run check` ile tip kontrolü, `npm test` ile birim/entegrasyon testleri çalıştırın.
++3. `npm run smoke` derlenmiş API sunucusunu geçici bir SQLite veritabanıyla ve 127.0.0.1'de boş bir portla başlatır. Sahte sağlayıcı süreçlerini test klasörüne kopyalar. Mevcut verilerinizi veya gerçek hesaplarınızı kullanmaz. Test sonunda geçici dosyalar temizlenir.
++
++## Beklenen altı PASS satırı
++
++- Çalışma alanı, üç hazır oda, kullanıcı/oda üyeliği; otomatik araç izni yok.
++- Üç ayrı sahte Gemini/Codex/Claude ACP süreci; bağımsız yanıtlar ve özel oturum olayları.
++- İki tarafın açık mesajlaşma izni; farklı odalara erişim ve özel mesaj geçmişi reddedilir.
++- MCP araç çağrısı varsayılan olarak engellenir. İzin verilince çağrı yapılır, yanıt doğrulanmamış olarak kaydedilir, aynı işlem anahtarıyla yinelenmez ve izin iptalinden sonra reddedilir.
++- Oda sahibi çalışan ACP oturumunu durdurabilir; sürecin gerçekten kapandığı doğrulanır. Sahte durum değişiklikleri reddedilir.
++- Sunucu yeniden başlatıldığında oda, mesaj ve denetim kaydı korunur; eski sağlayıcılar veya MCP sunucuları canlı görünmez.
++
++## Sorun giderme
++
++- Node sürümünüzü `node --version` ile denetleyin. SQLite desteği için en az Node 22.13 gereklidir.
++- Derleme hatası varsa `npm run check` çıktısını inceleyin. Bağımlılıkları değiştirmeden kilit dosyasından yeniden kurun.
++- Demo, gerçek sağlayıcı hatası değildir; yerel alt süreç, port, dosya veya güvenlik denetiminde başarısız olursa hata metnini gösterir. Gerçek hesabınızı bağlamayın.
++- Windows'ta komut POSIX sinyal/çalıştırılabilir dosya düzeni nedeniyle açıkça durur. WSL kullanın veya normal testleri çalıştırın.
++
++Bu, gerçek Gemini/Codex/Claude erişimi, uzaktan kullanıcı doğrulama, OS seviyesinde sandbox veya P2P bağlantı testi değildir. Yerel geliştirme dışında sunucuyu açmayın. İzin verilen MCP sonucu bile dış dünyadaki etkiyi tek başına kanıtlamaz.
++
++## Yerel arayüzü elle kullanma
++
++PowerShell'de `$env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"`, Linux/WSL'de `export UAP_ENABLE_INSECURE_DEV_AUTH=true` çalıştırın; ardından `npm run dev` ve tarayıcıdan http://127.0.0.1:3000 adresini açın.
++
++1. Geliştirme kullanıcı kimliğini seçin ve Alanları yükle düğmesine basın.
++2. Alan ve oda oluşturun veya üç hazır geliştirme odası şablonunu uygulayın.
++3. Yalnız kendi bilgisayarınızda kurulu, yapılandırılmış bir ACP sağlayıcısını bilinçli olarak başlatın. İstem için oturumu seçin; izin istenirse Bekleyen izinleri kontrol et düğmesini kullanın. İzin içeriğini inceleyin; otomatik onay yoktur.
++4. İki oturum da mesajlaşmaya açıkça izin verirse aynı odada mesaj gönderebilirsiniz; bu mesaj kendiliğinden AI istemine dönüştürülmez.
++5. Durum ve denetim alanında API, izinler, audit ve MCP sunucu bilgilerini inceleyin.
++
++Bu arayüz yalnız geliştirme içindir. Gerçek kimlik doğrulama, genel ağdan erişim, kullanıcı davet sistemi ve uzaktan P2P henüz tamamlanmamıştır.
+diff --git a/docs/MCP_SETUP.md b/docs/MCP_SETUP.md
+index bbc35ba..07508bf 100644
+--- a/docs/MCP_SETUP.md
++++ b/docs/MCP_SETUP.md
+@@ -117,6 +117,7 @@ The platform's existing deny-by-default action policy applies. A grant for one t
+ $callBody = @{
+   sessionId = $sessionId
+   arguments = @{ query = "MCP example" }
++  idempotencyKey = "demo-search-001"
+ } | ConvertTo-Json -Depth 10
+ 
+ $call = Invoke-RestMethod -Method Post `
+@@ -127,9 +128,9 @@ $call.action
+ $call.result
+ ~~~
+ 
+-Every call creates an action and audit record. A result without isError = true is marked **unverified**, not succeeded: a successful tool response alone does not prove that an external side effect was completed or that the requested state now exists. The platform does not mark MCP actions verified. If the request times out or its response is lost after invocation, the platform sends a best-effort notifications/cancelled message and marks the outcome **unverified** because the server may already have performed the operation. Verify the external state before retrying; cancellation is not a rollback guarantee.
++Each new call creates an action and audit record before dispatch. Supply and retain a unique idempotencyKey (up to 128 characters) for each intended operation; the same room/key returns HTTP 409 and does not invoke the tool again, even if the prior request is still running or returned an error. A same-key request with different arguments is not a new operation. If omitted, the server generates a key, so resubmitting without one can dispatch a new call. A result without isError = true is marked **unverified**, not succeeded: a successful tool response alone does not prove that an external side effect was completed or that the requested state now exists. The platform does not mark MCP actions verified. If the request times out or its response is lost after invocation, the platform sends a best-effort notifications/cancelled message and marks the outcome **unverified** because the server may already have performed the operation. Verify the external state before retrying; cancellation is not a rollback guarantee.
+ 
+-Without a matching session grant, the call is denied and the MCP server is not invoked.
++Without a matching session grant, the call is denied and the MCP server is not invoked. The runtime checks again immediately before dispatch (after any asynchronous catalog lookup); revocation before dispatch cancels the action, but revocation after dispatch cannot undo a tool effect. A denied key remains consumed; after an explicit new grant, use a new key only for a consciously new operation. Do not retry unknown effects with a fresh key until external state is checked. The generic action begin/finish API cannot create or finalize MCP tool actions; only the runtime may do so.
+ 
+ ## 7. Stop and remove the server
+ 
+diff --git a/docs/PEER_MESSAGES.md b/docs/PEER_MESSAGES.md
+new file mode 100644
+index 0000000..ec86a6a
+--- /dev/null
++++ b/docs/PEER_MESSAGES.md
+@@ -0,0 +1,37 @@
++# Experimental message-only peer protocol
++
++**Status:** Node.js proof of concept only. It is not plugged into the local dashboard, ACP, MCP, platform membership, or HTTP server. It opens no network listeners and creates no cloud resources. There is no working WebRTC connection, deployed signaling service, account authentication, or multi-user room yet. A separate in-process signaling contract/reference mailbox is available for offline tests. Do not use in production.
++
++## Implemented
++
++- A local owner generates a high-entropy, room-scoped invitation (256-bit random secret, 15-minute validity on the local clock). Share it privately out of band, never send the full invitation to a signaling service.
++- Owner and guest exchange bounded hello records containing only the room identifier, roles, fresh random nonces and HMAC-SHA256 proofs of invitation possession. The invitation itself is not transmitted in these records. Both endpoints derive fresh directional keys via HKDF-SHA256, binding the room and pair of nonces.
++- Plain message text is encrypted/authenticated using AES-256-GCM. Strict version, room, role, packet schema, size and ordered sequence validation reject unauthenticated, reflected, replayed, wrong-room or out-of-order frames. Failed checks do not advance receive state. A fresh handshake prevents replay of earlier-connection frames.
++- The decrypted result is exactly a display-message record. No RPC, attachment, prompt forwarding, device access, or action execution exists. Command-looking strings remain inert message text.
++- Tests use real Node MessageChannel ports (ordered, in-process transport) for encrypted round trips and exercise invite expiry, wrong secret, malformed packets, replay and limits.
++
++## Offline signaling-provider reference
++
++`src/collaboration/signaling.ts` defines asynchronous create/join/publish/poll/close operations usable as a future adapter boundary. The in-memory implementation issues an opaque connection ID, a random owner capability and **separate one-use join ticket**. Claiming the join ticket returns a distinct guest capability. Capabilities are scoped to their connection and derived role; owner can publish one offer and guest one answer (identical retries only). Only the opposite endpoint reads the other description. The mailbox stores capability hashes and at most two bounded SDP records for five minutes, with a 64-connection cap; expiry is enforced on access and close removes the connection. Expired entries are pruned on access, not by a background service.
++
++It accepts only a narrow non-trickle, data-channel-only SDP offer/answer subset with structural/size checks; encrypted chat frames, arbitrary message objects and extra secret/credential fields are rejected. The SDP itself is untrusted text and could hide arbitrary information; this is **not** a comprehensive SDP parser or data-loss prevention system. No message payload or encryption invite is intentionally sent to this adapter. No external listeners or accounts are used.
++
++## Future integration (not implemented)
++
++1. Keep production local API access separate. A real room owner must explicitly create/revoke invitations and authorize peers; the local development actor header is not identity proof.
++2. Implement a network signaling adapter to the tested provider contract. A Cloudflare Worker plus an atomic per-connection state coordinator may later exchange only temporary WebRTC negotiation metadata, not the room message bodies, invite secret, AI credentials or private file contents. No account/project is created by the prototype.
++3. Add a WebRTC ordered/reliable DataChannel transport implementation. Use fresh handshake nonces per connection; confirm a peer by a valid encrypted frame before declaring it live. Keep keys on the endpoint. A signaling service must not be trusted as a peer identity provider. TURN relay may be necessary when direct connection fails.
++4. Integrate incoming messages as **display-only** data, with explicit human consent before anything is forwarded to an AI. Never interpret a peer message as authority to call a tool, read a file or act on the device.
++5. Add participant-specific identity, invitation consumption/revocation, secure group membership and key rotation, resource limits and diagnostics. Test real two-computer direct/TURN connectivity and abuse cases. Obtain security review before release.
++
++## Limitations
++
++Signaling capability possession is also not account authentication. A network adapter needs an actual authentication/authorization layer, rate limits, distributed atomicity, strict negotiation validation, and secure transport. An invitation proves possession of a shared secret, not the identity of an individual user or even exclusive owner/guest roles. A leaked invite lets another holder impersonate either role until a real identity/invitation lifecycle is implemented. Local clock expiry is checked at handshake only; invitations may be reused before expiry, and an established channel has no automatic timer. An attacker can replay hello messages or drop/disrupt packets; a fresh local nonce prevents recreating a prior channel, but liveness is not proved until authenticated message traffic arrives. This is a two-peer protocol, not a group key agreement. It has not been independently audited; JavaScript memory erasure is best-effort. The test transport does not exercise WebRTC, TURN, reconnect, network performance, or internet exposure.
++
++## Run the tests
++
++```sh
++node --import tsx --test src/tests/peer-messages.test.ts src/tests/signaling.test.ts
++```
++
++The tests do not use real accounts, external servers or private data.
+diff --git a/docs/PROJECT_VISION_TR.md b/docs/PROJECT_VISION_TR.md
+new file mode 100644
+index 0000000..8c7bf59
+--- /dev/null
++++ b/docs/PROJECT_VISION_TR.md
+@@ -0,0 +1,297 @@
++# Universal AI Platform — kullanıcı tarafından belirlenen nihai proje hedefi
++
++> Burak'ın 26 Aralık 2026 tarihinde verdiği proje tanımı. Bu metin hedefleri belirler; mevcut kodun tümünü gerçekleştirdiği anlamına gelmez. Cloudflare ücretsiz kota ve maliyet ifadeleri kullanıcının planlama varsayımlarıdır, dağıtımdan önce güncel resmi şartlar doğrulanmalıdır.
++
++---
++
++PROJE: UNIVERSAL AI PLATFORM
++
++Açık kaynaklı, modüler AI ajan iş birliği, oda yönetimi ve evrensel ortam farkındalığı platformu.
++
++1. Projenin Amacı
++
++Farklı AI modellerini ve ajanlarını tek bir platformda birleştirmek; insanların ve AI ajanlarının ortak çalışma alanlarında buluşmasını, birlikte çalışmasını, görevleri organize etmesini ve dijital ortamları anlayabilmesini sağlamak.
++
++Yeni bir AI modeli geliştirilmeyecek. Claude, Codex, Gemini ve desteklenen diğer AI sistemleri platforma bağlanarak mevcut yeteneklerini daha geniş araçlar, kaynaklar, çalışma ortamları ve iş birliği imkânlarıyla kullanabilecek.
++
++Platformun üç temel bölümü vardır:
++
++- İnsanların bir araya gelip çalışabileceği ortak çalışma alanları.
++- AI ajanlarının, hazır odaların ve araçların yönetildiği çalışma sistemi.
++- AI ajanlarının tarayıcıları, masaüstü uygulamalarını, oyunları ve diğer dijital ortamları kod üzerinden anlayabilmesini sağlayan evrensel ortam farkındalığı sistemi.
++
++Platformun kendi görev planlayan AI ajanı olmayacak. Planlama ve koordinasyon kararlarını kullanıcının bağladığı AI yapacak. Platform ise gerekli altyapıyı ve yetenekleri sağlayacak.
++
++2. İnsanlar, AI Ajanları ve Çoklu Oturum Yönetimi
++
++Platformda farklı insanlar bir araya gelip ortak projelerde çalışabilir. Her kullanıcı kendi AI ajanlarını bağlayabilir. İzin verilmesi durumunda farklı kullanıcıların AI ajanları da aynı çalışma alanında buluşup birlikte çalışabilir.
++
++Desteklenmesi hedeflenen özellikler:
++
++- Claude, Codex, Gemini ve diğer AI sistemlerini bağlayabilmek.
++- Aynı AI modelinden birden fazla bağımsız oturum çalıştırabilmek.
++- Örneğin üç farklı Codex oturumunu tek platformdan yönetebilmek.
++- Farklı kullanıcıların AI ajanlarını ortak projelerde buluşturabilmek.
++- Ajanların görev ve sonuç aktarabilmesi.
++- Ajanların birbirlerinin çalışmalarını inceleyebilmesi.
++- Bir ajanın geliştirdiği başarılı çözümün başka bir ajan tarafından kullanılabilmesi.
++- İlerleme, hata ve çalışma durumlarını takip edebilmek.
++- Oturumları başlatmak, durdurmak ve devam ettirmek.
++- İnsanların görevleri ve sonuçları takip edip çalışmalara katılabilmesi.
++
++Ajanların birbirleriyle haberleşmesi zorunlu olmayacak. Kullanıcı veya kullanıcının AI'sı bu özelliği izinler dahilinde açıp kapatabilecek.
++
++Her ajanın sahibi, hesap yetkileri ve özel verileri korunacak. Ortak çalışma, kişisel hesapların veya özel konuşmaların otomatik paylaşılması anlamına gelmeyecek.
++
++3. Hazır Odalar, Çalışma Alanları ve Ajan Organizasyonu
++
++Odalar, AI ajanlarının belirli görevleri gerçekleştirebilmesi için hazırlanmış çalışma ortamlarıdır. Yalnızca sohbet alanı değildir; her odanın kendine ait araçları, kaynakları, talimatları, ajanları ve izinleri bulunur.
++
++Örnek oda türleri:
++
++- Yazılım geliştirme odası.
++- Hata giderme odası.
++- Araştırma odası.
++- Video düzenleme odası.
++- Tasarım odası.
++- Test odası.
++- Yönetim odası.
++
++Her odada şunlar bulunabilir:
++
++- Ajanlar ve görev rolleri.
++- GitHub depoları, dosyalar ve kaynaklar.
++- Araçlar ve eklentiler.
++- Talimatlar ve bilgi kaynakları.
++- İzinler ve erişim sınırları.
++- Diğer odalarla iletişim kurma kuralları.
++
++Hazır oda kullanımı örneği:
++
++Kullanıcı kendi AI ajanına "Bana bir uygulama geliştir" dediğinde, AI platformdaki hazır odaları inceleyerek ihtiyacına uygun çalışma ortamını seçebilir.
++
++Örneğin:
++
++- İki yazılım odası seçer.
++- İki yazılımcı ajanı bu odalara yerleştirir.
++- Projenin reposunu ilgili odalara bağlar.
++- İhtiyaç duyarsa hata giderme odasını da ekler.
++- Ajanlara görevlerini verir ve çalışmayı takip eder.
++
++Böylece her görev için odaları ve araçları sıfırdan oluşturmak gerekmez.
++
++Kullanıcı veya kendi AI'sı, sahip olduğu yetkiler dahilinde hazır odaları seçebilir, yeni odalar oluşturabilir, mevcut odaları değiştirebilir, ajanları odalar arasında taşıyabilir ve oda araçlarını düzenleyebilir.
++
++Odaların erişim sınırları korunur. Bir ajan başka bir odanın kaynaklarına izinsiz erişemez.
++
++Hedef, ihtiyaç duyulduğunda çalıştırılabilen ve maliyet ile koordinasyon yükünü azaltan, gerektiğinde 50'ye kadar ajanı yönetebilen bir sistem oluşturmaktır.
++
++4. Eklenti Tanıma ve Otomatik Oda Hazırlama
++
++Kullanıcı yeni bir eklenti veya araç bağladığında sistem bunun işlevlerini ve yeteneklerini keşfedebilmelidir.
++
++Sistem:
++
++1. Eklentinin ne işe yaradığını analiz eder.
++2. Sunduğu araçları ve yetenekleri keşfeder.
++3. Gerekli izinleri belirler.
++4. Uygun hazır oda türünü bulur.
++5. Gerekirse yeni oda oluşturur veya oluşturulmasını önerir.
++6. Gerekli araçları odaya ekler.
++7. Uygun ajanları önerir veya yetki dahilinde görevlendirir.
++
++Örneğin video düzenleme aracı bağlandığında sistem video düzenleme odası hazırlayabilir. Bu odaya gerekli araçları, talimatları ve izinleri ekleyebilir.
++
++Kullanıcı ve kendi AI'sı odaları ihtiyaçlarına göre değiştirebilir. Sistem kendiliğinden sınırsız yetki kazanmaz.
++
++5. Evrensel Ortam Farkındalığı ve Koordinat Sistemi
++
++Platformun en önemli teknik bileşenlerinden biridir. AI ajanlarının yalnızca ekran görüntüsüne bakarak değil, uygulamaların yapısal ve programatik bilgilerini okuyarak dijital ortamları anlamasını sağlar.
++
++Desteklenmesi hedeflenen ortamlar:
++
++- Web siteleri ve tarayıcılar.
++- Google Geliştirici Paneli gibi web uygulamaları.
++- Windows, Linux ve macOS masaüstü uygulamaları.
++- Oyunlar.
++- API sağlayan diğer dijital ortamlar.
++
++Üç algılama yöntemi birlikte kullanılacaktır:
++
++A. Yapısal algılama
++
++- DOM, HTML ve CSS.
++- Erişilebilirlik ağacı.
++- Sayfa elemanlarının konumları ve boyutları.
++- Masaüstü uygulamalarının pencere ve erişilebilirlik bilgileri.
++- Oyunlardaki nesneler, koordinatlar, bloklar ve oyun durumu.
++- Uygulamaların sunduğu API ve programatik veriler.
++
++B. Görsel algılama
++
++Yapısal bilgiler bulunmadığında veya yetersiz kaldığında ekran görüntüsü ve görüntü işleme kullanılabilir. Ekran görüntüsü tek veya zorunlu algılama yöntemi olmayacaktır.
++
++C. Olay algılama
++
++- Pencere boyutunun değişmesi.
++- Sekme veya uygulama değişimi.
++- Sayfa yüklenmesi ve gezinme.
++- Elemanların görünürlük ve durum değişiklikleri.
++- Oyun içindeki hareketler ve olaylar.
++- Uygulama hataları ve işlem sonuçları.
++
++Sistem her değişiklikte gereksiz ekran görüntüsü almak veya AI'ya sürekli büyük miktarda veri göndermek yerine, değişiklikleri takip edip yalnızca gerekli bilgileri aktaracaktır.
++
++Koordinat sistemi ve konum hesaplama:
++
++Sistem ekranı, pencereyi ve uygulama alanlarını sayısal koordinatlarla ifade edebilmelidir.
++
++Örneğin ekranın merkezini referans alan bir koordinat sistemi kullanılabilir:
++
++- Merkez noktası: (0, 0).
++- Sol taraf: negatif X değerleri.
++- Sağ taraf: pozitif X değerleri.
++- Üst taraf: negatif Y değerleri.
++- Alt taraf: pozitif Y değerleri.
++
++Örnek olarak X ekseninde -200 ile +200 arasında bir alan tanımlandığında, ekranın merkezine göre sol ve sağ konumlar hesaplanabilir.
++
++Google açıldığında kapatma (X) işareti gibi bir elemanın mantıksal olarak sol tarafta bulunması gerekiyorsa sistem bu elemanın koordinatını ve konumunu inceleyerek gerçekten beklenen yerde olup olmadığını anlayabilir.
++
++Bu yalnızca örnektir. Gerçek sistem ekran çözünürlüğünü, pencere boyutunu, viewport ölçülerini, koordinat başlangıç noktasını ve ölçeklendirmeyi dikkate almalıdır. Ekran, pencere, uygulama ve eleman koordinatları birbirine karıştırılmamalıdır.
++
++Amaç yalnızca bir elemanın nerede olduğunu bulmak değil; konumunu diğer elemanlara ve uygulamanın yapısına göre değerlendirebilmektir.
++
++6. Bağlamsal Durum Tahmini ve Ortamı Anlama
++
++Sistem yalnızca mevcut durumu okumakla kalmayacak; eksik veya beklenmeyen durumların olası nedenlerini de değerlendirecek.
++
++Örneğin Google sayfasında arama alanı görünmüyorsa:
++
++- Pencere boyutunu kontrol eder.
++- Viewport ölçülerini inceler.
++- İnternet bağlantısını değerlendirir.
++- Sayfanın yüklenip yüklenmediğine bakar.
++- DOM elemanlarını inceler.
++- CSS görünürlüğünü kontrol eder.
++- Yakınlaştırma oranını değerlendirir.
++- Aktif sekme ve pencere durumunu inceler.
++- İlgili elemanın koordinatlarını ve konumunu hesaplar.
++
++Ardından olası nedenleri kanıtları ve güven düzeyleriyle birlikte kullanıcının AI ajanına aktarır.
++
++Örneğin pencerenin küçük olması bir ihtimal olarak bildirilebilir. Ancak güven yüzdesi rastgele belirlenmeyecek; gerçek verilere ve test edilmiş tahmin yöntemlerine dayanacaktır.
++
++Kesin olmayan sonuçlar kesin bilgi gibi sunulmayacaktır.
++
++Bu özellik yalnızca tarayıcıda değil, masaüstü uygulamalarında, oyunlarda ve desteklenen diğer dijital ortamlarda da çalışabilmelidir.
++
++7. Ortak API, SDK, Eylem Doğrulama ve Güvenlik
++
++Ortam farkındalığı katmanı bağımsız bir açık kaynak bileşeni olarak da kullanılabilmelidir.
++
++- Farklı AI modelleri aynı API üzerinden ortama erişebilir.
++- Geliştiriciler kendi uygulamaları için adaptör geliştirebilir.
++- Ortak veri formatı kullanılır.
++- Ortam bilgileri, koordinatlar, değişiklikler, olaylar ve izinler standartlaştırılır.
++- MCP desteklenir ancak platform yalnızca MCP'ye bağımlı olmaz.
++
++Eylem ve sonuç doğrulama:
++
++AI bir işlem istediğinde sistem:
++
++1. İstenen işlemin izinlerini kontrol eder.
++2. İşlemi yetkiler dahilinde gerçekleştirir.
++3. Ortamın yeni durumunu kontrol eder.
++4. İşlemin gerçekten gerçekleşip gerçekleşmediğini doğrular.
++5. Başarılı, başarısız veya doğrulanamadı sonucunu AI'ya bildirir.
++
++Komut gönderilmiş olması işlemin başarılı olduğu anlamına gelmez.
++
++Güvenlik:
++
++- Kullanıcı, oda ve ajan bazında izinler.
++- Özel hesap ve konuşmaların korunması.
++- En az yetki prensibi.
++- Dosya değiştirme ve kod çalıştırma izinlerinin kontrolü.
++- Önemli işlemlerde insan onayı.
++- Ajan faaliyetlerinin kayıt altına alınması.
++- Parolaların, gizli bilgilerin ve oturum anahtarlarının gereksiz yere AI'ya aktarılmaması.
++- Farklı kullanıcıların özel kaynaklarının birbirinden korunması.
++
++8. GitHub Projesi, Modüler Mimari ve Açık Kaynak Entegrasyonları
++
++Proje tek bir ana GitHub deposunda geliştirilecektir. Ancak modüller bağımsız geliştirilebilir ve gerektiğinde ayrı projeler olarak da kullanılabilir.
++
++Ana modüller:
++
++- Core: Oturum, ajan ve görev altyapısı.
++- Company: Kullanıcılar, ekipler ve ortak çalışma.
++- Rooms: Hazır odalar, oda yönetimi ve izolasyon.
++- Plugins: Eklenti keşfi ve yetenek yönetimi.
++- Environment: Ortam adaptörleri ve ortak veri formatı.
++- Perception: Yapısal, görsel ve olay tabanlı algılama.
++- Inference: Durum tahmini, güven düzeyi ve kanıt değerlendirme.
++- Context Engine: Gerekli ortam bilgisini AI ajanlarına aktarma.
++- Actions: İşlem yürütme ve sonuç doğrulama.
++- API / SDK: Dış geliştiricilerin kullanabileceği arayüz.
++- Dashboard: İnsanların ajanları, odaları, görevleri ve şirketleri yönetebileceği panel.
++- Tests / Docs: Testler, belgeler ve geliştirici rehberi.
++
++İncelenecek açık kaynak projeler:
++
++- SuperHive, MindRoom, AgentTeams: Ajan ekipleri ve ortak çalışma.
++- Codex GUI: Çoklu Codex oturumları.
++- Playwright MCP: Tarayıcı erişimi ve otomasyon.
++- Open Computer Use: Masaüstü algılama ve etkileşim.
++- MCP Fabric: Minecraft ortam entegrasyonu.
++
++Her proje lisans, güvenlik, kod kalitesi ve entegrasyon açısından incelenecek. Uygun olanlar bağımlılık, adaptör veya fork olarak kullanılabilecek. Her şeyi sıfırdan geliştirmek yerine mevcut çözümlerden yararlanılacak.
++
++NİHAİ HEDEF
++
++Farklı insanların kendi AI ajanlarını bağlayabildiği, farklı AI modellerinin ve aynı modelin birden fazla oturumunun birlikte çalışabildiği, hazır odaların ve araçların kullanılabildiği açık kaynaklı bir platform oluşturmak.
++
++Kullanıcı kendi AI'sına görev verecek. Kendi AI'sı uygun odaları, ajanları ve araçları seçecek; gerektiğinde yeni çalışma alanları oluşturacak ve ajanları koordine edecek.
++
++Platform, ajanların çalışma ortamını, kaynaklarını, araçlarını ve izinlerini sağlayacak. Aynı zamanda tarayıcıları, masaüstü uygulamalarını, oyunları ve diğer dijital ortamları yapısal, görsel ve olay tabanlı yöntemlerle anlayabilecek.
++
++Koordinat sistemiyle ekran ve uygulama elemanlarının konumlarını hesaplayabilecek, beklenmeyen durumları kanıtlara dayanarak değerlendirebilecek ve gerçekleştirilen işlemlerin sonucunu doğrulayabilecek.
++
++Temel ilke: Yeni bir AI modeli geliştirmek değil; mevcut AI ajanlarına daha fazla yetenek, ortam bilgisi, araç, çalışma alanı ve iş birliği imkânı sağlayan evrensel bir altyapı oluşturmak./eklemeler herkez kendi bilgisiyari kullancak sadece mesajlaşma olcak ve sonuçlar sunucu olmicak Cloudflare ile küçük ölçekte ücretsiz başlayabiliriz:Workers ile günde 100.000 istek Nasıl çalışacak?
++
++1. Oda açma: Ali "Oda aç"a basar ve bir davet kodu alır.
++2. Davet: Kodu Ayşe'ye WhatsApp'tan gönderir.
++3. Katılma: Ayşe kodu yazıp "Katıl"a basar.
++4. Tanıştırma: Cloudflare'daki küçük servis iki cihazın bağlantı bilgisini birbirine iletir.
++5. Mesajlaşma: Mesajlar doğrudan iki cihaz arasında gider.
++
++Doğrudan bağlanamazlarsa: bazı ağlarda, mesajlar yedek aktarma sunucusundan (TURN) şifreli olarak geçer.
++
++Yapay zekâ: herkes kendi yapay zekâsını kendi hesabıyla kullanır. Odada yalnızca mesajlar paylaşılır; kimse başkasının bilgisayarına veya hesabına erişmez.
++
++Maliyet: küçük ölçekte Cloudflare'ın ücretsiz kotaları yeterli olmalı. Günde 100 bin istek sınırı var.
++
++Sınırlar:
++
++• İnternet gerekir.
++• İlk sürümde oda sahibi çıkarsa oda kapanır
++• cloudflare sadece kullanicilari birlestirme mesajlar kullanıcıların bilgisiyar vb İle saglancak
++
++---
++
++## 26 Aralık 2026 yerel geliştirme teslimindeki durum
++
++| Hedef | Doğrulanmış mevcut kapsam / eksikler |
++|---|---|
++| 1. Proje amacı | BYO AI ilkesi korunuyor; platform kendi görev planlayan AI ajanını içermez. Yerel altyapı işlevleri var. |
++| 2. İnsanlar ve çoklu oturum | Oda üyeliği, bağımsız ACP oturumları, başlatma/durdurma, çift taraflı isteğe bağlı mesajlaşma ve yerel durum takibi test edildi. Gerçek hesaplar, cihazlar arası ortak çalışma, oturum devam ettirme ve görev/sonuç aktarımı otomasyonu henüz tamamlanmadı. |
++| 3. Hazır odalar | Yazılım geliştirme/test/hata giderme üç odalı şablon ve yerel Türkçe panel var. Diğer oda katalogları, gerçek kaynak bağlama, ajan taşıma ve AI tarafından otomatik organizasyon eksik. 50 ajan yapılandırma tavanı, ölçülmüş kapasite değildir. |
++| 4. Eklentiler | Yerel MCP araç katalogları, oturum/araç izinleri ve adaptör kaydı var. Eklentiye göre otomatik oda hazırlama ve güvenli rol/izin önerme eksik. |
++| 5. Ortam farkındalığı | Koordinat dönüştürme, read-only Chromium CDP ve varsayılan kapalı Touchpoint yapısal gözlem adaptörleri mevcut; testler sahte kaynaklarla. Görsel ve olay algılama entegrasyonu, oyun adaptörü ve gerçek host doğrulaması eksik. |
++| 6. Bağlamsal tahmin | Kanıt destekli tahmin ve güven düzeyi hedef olarak korunuyor; tam çoklu ortam çıkarım/context engine henüz mevcut değil. |
++| 7. API ve güvenlik | Yerel HTTP API, SQLite, default-deny grant, kanıt gerektiren action metadata, denetim, MCP/ACP guardrail ve idempotency var. Gerçek kimlik doğrulama, OS izolasyonu, bağımsız eylem sonucu doğrulama ve tam SDK eksik. |
++| 8. Mimari ve entegrasyonlar | Modüler TypeScript kaynakları, yerel ACP/MCP ve ortam adaptörleri, testler/dokümanlar var. Dış projelerin her birinin entegrasyonu tamamlanmadı. |
++| Cihazlar arası yalnız mesaj | Mesaj şifreleme ve sinyalleşme referans prototipleri ayrı ve çevrimdışı test edildi. WebRTC, gerçek davet/katılım, Cloudflare signaling, TURN ve oda sahibi ayrılınca kapatma henüz gerçek cihazlar arasında çalışır hale getirilmedi. Yerel SQLite her kullanıcının kendi bilgisayarında; merkezi sonuç deposu hedeflenmiyor. |
++
++Önce bu hedef metnini referans alın. Yerel demo, gerçek çok kullanıcılı dağıtımın veya başka kullanıcının bilgisayarına/hesabına erişimin yerine geçmez. Geliştirme kimliği yalnızca güvenilir yerel ortam içindir.
+diff --git a/docs/ROADMAP.md b/docs/ROADMAP.md
+index ea3cf3c..8360382 100644
+--- a/docs/ROADMAP.md
++++ b/docs/ROADMAP.md
+@@ -86,3 +86,10 @@ Long-term coordination of many agents is a scale target, not a current performan
+ ## Release rule
+ 
+ A milestone is complete only when code, tests, documentation, security boundaries, and observed runtime behavior agree.
++
++### Remote message-only collaboration (experimental)
++- [x] Isolated two-peer encrypted display-message protocol and in-process ordered-channel tests (not production authentication).
++- [x] Offline signaling provider contract and bounded two-peer SDP mailbox tests (no deployment).
++- [ ] Real WebRTC data channel, network/cloud signaling adapter and direct/TURN validation.
++- [ ] Room-scoped authenticated invitation consumption/revocation, membership and group key lifecycle.
++- [ ] Explicit opt-in display-message integration; never expose local tool execution or account credentials to peers.
+diff --git a/docs/SECURITY.md b/docs/SECURITY.md
+index 1c70ff6..194c9b2 100644
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -15,21 +15,24 @@ This document separates implemented guardrails from requirements that are not ye
+ - Agent session history is private to its owner.
+ - Inter-agent messages require both sessions to opt in and to share a room.
+ - Action grants are room-scoped and deny by default; successful action outcomes require evidence in the domain model.
+-- SQLite uses a versioned schema, foreign keys, role/status checks, a busy timeout, and transaction-wrapped persistence.
++- SQLite uses a versioned schema, foreign keys, role/status checks, a busy timeout, and transaction-wrapped persistence. An unversioned, incompatible or incomplete existing schema is rejected rather than silently stamped or recreated. New schema creation is transactional. Preserve incompatible database files for an explicit migration.
+ - Workspace, room, session, message, permission, action, and audit state is stored in the SQLite database by default in normal development mode.
+-- Sessions that were connecting, ready, or busy when the process stopped are marked failed on restart; messaging consent is disabled.
++- Sessions that were connecting, ready, or busy when the process stopped are marked failed on restart; messaging consent is disabled. Persisted running actions are recovered as unverified with runtime_restart_outcome_unknown, retaining their key and recording a system recovery audit event in the same SQLite transaction. Recovery neither proves nor reverses side effects.
+ - JSON request bodies are limited to 256 KiB. Malformed JSON returns 400; oversized JSON returns 413.
+-- Adapter health mutation requires the same identity gate as other state-changing platform routes.
+-- Insecure demo identity is disabled unless UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set. It may only bind to loopback.
++- Host-local adapter health inspection/mutation, browser target discovery and observation (including the legacy alias), and desktop target discovery/observation require an explicit identity with OWNER role in the seeded default workspace. Owning a separate workspace or a lower role is not sufficient.
++- Insecure demo identity is disabled unless UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set. All development runtime modes bind only to loopback; the HTTP middleware rejects non-local Host names, mismatched listener ports, and cross-origin browser requests. Responses are marked no-store.
++- ACP admission reserves a process slot before asynchronous startup and releases it only after child close (or a startup failure before spawn). Defaults are 12 total and 6 per room, configurable up to 50 total with a per-room limit no larger than the total. These are resource guards, not a tested throughput or OS CPU/memory limit.
+ - ACP providers run as separate child processes with a provider-specific environment allowlist and a working directory confined to UAP_WORKSPACE_ROOT.
+ - ACP permission requests are shown to the owning user and only one-time options can be selected. Requests expire to cancelled; "always allow" options are not accepted by the platform.
+ - ACP stdout is parsed as newline-delimited JSON with a 1 MB line/buffer limit; stderr is drained but not retained or exposed in API errors.
+ - MCP local servers may be registered or removed only by the room owner. They are launched with shell disabled, under a working directory constrained to UAP_WORKSPACE_ROOT, and inherit only common runtime variables plus explicitly selected environment-variable names; values are never returned through the API.
+ - MCP tool discovery is separate from invocation. Tool calls require a matching per-session/per-tool ActionPolicy grant; permission expiry, deny rules, revocation, action records, and audit events use the existing room-scoped security layer. A successful response is unverified until independent evidence confirms state. On timeout or a lost response after invocation, the client sends best-effort notifications/cancelled and preserves the action as unverified because the server may already have performed the operation.
+ - MCP stdout is parsed as bounded newline-delimited JSON-RPC (1 MB per line); tool catalogs are bounded to 200 tools / 512 KB, schemas to 32 KB, arguments to 64 KB, and results to 128 KB. Stderr is drained without being exposed.
++- MCP dispatch reserves a room-scoped idempotency key before tool invocation. After asynchronous catalog work, the runtime rechecks the current server, session, actor role, and grant synchronously before writing the tool request. Revocation before dispatch cancels the reserved action; revocation after dispatch cannot undo an external side effect. Only the request creating the reservation can dispatch; duplicates return 409 without a second call. The generic HTTP action begin/finish routes cannot create or finalize MCP tool records. Optional keys are generated server-side when absent; retrying clients must retain their original explicit key to prevent repeated dispatch.
+ - MCP tool results are not marked verified. A non-error protocol result is recorded as unverified until a future evidence-backed verifier confirms the resulting environment state.
+ - MCP server registrations are currently memory-only and must be recreated after platform restart. The first client supports local stdio and the legacy 2025-era lifecycle only; remote Streamable HTTP, OAuth, and the modern 2026-07-28 stateless protocol are not implemented. The platform caps registrations at 12 per room and 64 total. POSIX child processes use a dedicated process group for shutdown; Windows uses taskkill /T.
+-- Repeated stop/cancel paths are idempotent, wait for the child-process close event, and avoid releasing an ACP working directory while its process stdio remains open.
++- Repeated stop/cancel paths are idempotent and wait for the child-process close event. A locally managed ACP session cannot be marked ready/busy/failed by the generic status API: a stopped request routes through actual process shutdown. Session owners and room owners may stop it; room owners still cannot read private events or approve provider permissions. While stopping, new prompts, messaging opt-ins, ACP permissions and MCP dispatch are blocked. A stop during directory resolution prevents later spawn.
++- SIGINT/SIGTERM begins draining immediately: new HTTP requests and provider/server launches are rejected, ACP/MCP processes are stopped before database closure, and an invoked MCP call with no confirmed response stays unverified. The POSIX integration test verifies this outcome; Windows shutdown needs independent host validation.
+ - The optional Touchpoint native desktop observer is disabled by default and exposes only a bounded read-only accessibility allowlist. It does not expose clicks, typing, keyboard/mouse input, screenshots, text-field values, descriptions, or arbitrary backend metadata.
+ - The Touchpoint sidecar runs under the same OS account and can read accessibility information from applications in that desktop session. Enabling it is a deliberate local trust decision, not a sandbox; keep it disabled on shared/untrusted hosts.
+ - Provider credentials may still be read by their own CLI from the operating-system user's configured credential files.
+@@ -37,9 +40,9 @@ This document separates implemented guardrails from requirements that are not ye
+ 
+ ## Development identity warning
+ 
+-When the explicit development flag is enabled, the server accepts caller-supplied x-actor-user-id, body, or query identity. A caller must supply an identity explicitly; the seeded default identity is available only in NODE_ENV=test and is not a runtime fallback. This development identity is deliberately insecure and intended only for a local demo on the developer's own machine. It is not authentication, must not be used on a LAN or public host, and must not be placed behind a network-facing reverse proxy. Global adapter-health mutations additionally require OWNER membership in the seeded default workspace.
++When the explicit development flag is enabled, the server accepts caller-supplied identity only in the x-actor-user-id header. Body and query identities are not accepted, and there is no implicit default actor (including in tests). This development identity is deliberately insecure and intended only for a local demo on the developer's own machine. It is not authentication, must not be used on a LAN or public host, and must not be placed behind a network-facing reverse proxy. The owner-role checks enforce the simulated authorization model, not real authentication: any trusted local process can still supply another user ID. Never run untrusted clients against this development mode.
+ 
+-The default bind address is 127.0.0.1. If the development flag is enabled with a non-loopback HOST, startup fails. The HTTP API returns 401 for identity-dependent routes when the flag is not enabled.
++The default bind address is 127.0.0.1 (HOST=localhost is mapped directly to this address; HOST=::1 selects IPv6 loopback). Any non-loopback HOST fails startup even with the identity flag off. HTTP Host must be a supported loopback literal or localhost, with the actual listener port (port 80 may be omitted), and any Origin must match the exact HTTP origin. Requests without Origin, such as CLI requests, remain supported. This mitigates cross-site and DNS-rebinding requests, but does not authenticate local clients or make reverse proxies safe. The HTTP API returns 401 for identity-dependent routes when the flag is not enabled.
+ 
+ ## ACP process limitation
+ 
+@@ -55,7 +58,7 @@ The platform denies tool execution unless the agent session has a matching room-
+ 
+ ## SQLite implementation caution
+ 
+-The first SQLite adapter performs transaction-backed snapshot upserts to preserve the current domain validation logic. It is a migration bridge, not optimized for high-volume writes or multi-process access patterns. Replace it with focused repository operations before scale testing.
++The first SQLite adapter performs transaction-backed snapshot upserts to preserve the current domain validation logic. It is a migration bridge, not optimized for high-volume writes or multi-process access patterns. Run only one platform runtime per database; concurrent processes have independent in-memory snapshots and are not supported. Replace it with focused repository operations before scale testing.
+ 
+ It uses Node's built-in node:sqlite API. Node documents this API as experimental in Node.js 22 and a release candidate in the current Node.js 24 line. This stability status is another reason the current deployment is development-only.
+ 
+diff --git a/package.json b/package.json
+index 2cd9f56..d9b31fd 100644
+--- a/package.json
++++ b/package.json
+@@ -13,7 +13,8 @@
+     "lint": "npm run check",
+     "test": "tsx --test src/tests/*.test.ts",
+     "build": "tsc",
+-    "start": "node dist/server.js"
++    "start": "node dist/server.js",
++    "smoke": "npm run build && node scripts/local-smoke.mjs"
+   },
+   "dependencies": {
+     "@types/express": "^5.0.6",
+diff --git a/public/dashboard.css b/public/dashboard.css
+new file mode 100644
+index 0000000..bf0ea8e
+--- /dev/null
++++ b/public/dashboard.css
+@@ -0,0 +1,26 @@
++:root { color-scheme: light; font-family: system-ui, sans-serif; color: #111827; background: #f3f6fa; line-height: 1.55; }
++* { box-sizing: border-box; }
++body { max-width: 1050px; margin: 0 auto; padding: 1rem; }
++header { padding: 1.25rem 0 .5rem; }
++.eyebrow { font-size: .85rem; font-weight: 750; color: #334155; letter-spacing: .07em; }
++h1 { font-size: clamp(1.6rem, 4vw, 2.2rem); line-height: 1.15; margin: .3rem 0 1rem; }
++h2 { font-size: 1.25rem; margin: 0 0 .8rem; }
++.warning { color: #713f12; background: #fef3c7; border: 1px solid #92400e; padding: .8rem; border-radius: .5rem; }
++section { margin: 1rem 0; padding: 1rem; background: #fff; border: 1px solid #94a3b8; border-radius: .7rem; }
++fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
++legend { font-weight: 650; margin: .3rem 0; }
++.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 1.25rem; }
++.row { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
++.row input { flex: 1 1 12rem; width: auto; }
++label { display: block; font-weight: 650; margin: .65rem 0 .2rem; }
++input, select, textarea, button { font: inherit; min-height: 2.6rem; border: 1px solid #64748b; border-radius: .45rem; padding: .45rem .65rem; color: #111827; background: #fff; }
++input, select, textarea { width: 100%; }
++textarea { resize: vertical; }
++button { cursor: pointer; font-weight: 650; margin: .35rem 0; }
++button:hover:not(:disabled) { background: #e2e8f0; }
++button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; color: #475569; background: #e2e8f0; }
++:focus-visible { outline: 3px solid #1d4ed8; outline-offset: 3px; }
++#status, #prompt-status { color: #1e3a8a; background: #e0e7ff; border-radius: .35rem; padding: .65rem; overflow-wrap: anywhere; }
++.hint, footer { color: #475569; font-size: .9rem; }
++pre { color: #f8fafc; background: #172033; padding: .85rem; max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: .5rem; }
++.permission { margin: .5rem 0; padding: .7rem; border: 1px solid #64748b; border-radius: .5rem; }
+diff --git a/public/dashboard.js b/public/dashboard.js
+new file mode 100644
+index 0000000..a4133ab
+--- /dev/null
++++ b/public/dashboard.js
+@@ -0,0 +1,206 @@
++"use strict";
++const $ = id => document.getElementById(id);

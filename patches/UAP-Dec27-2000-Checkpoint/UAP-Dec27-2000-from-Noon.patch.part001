@@ -1,0 +1,627 @@
+diff -ruN UAP-Noon/README.md UAP-Source/README.md
+--- UAP-Noon/README.md	2026-12-27 09:57:52.000000000 +0300
++++ UAP-Source/README.md	2026-12-27 18:02:45.440010472 +0300
+@@ -6,7 +6,7 @@
+ 
+ The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
+ 
+-> **Status: early local prototype / not production-ready (27 Dec checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. A headless Godot 2D fixture supplies real structural/event samples. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK is experimental, not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows remain unverified.
++> **Status: early local prototype / not production-ready (27 Dec checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. Headless Godot 2D and opt-in 3D fixtures supply real world-coordinate structural/event samples, not screen projection. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK and experimental 1–8 guest owner UI are not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows remain unverified.
+ 
+ ## Current source layout
+ 
+@@ -42,6 +42,7 @@
+ - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
+ - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
+ - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
++- Owner-only active prompt cancellation via the local API and dashboard: the request is not treated as confirmed until the provider's original prompt response reports cancellation. Browser submissions correlate a fresh request nonce with the server run ID.
+ - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
+ - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
+ - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
+@@ -67,7 +68,7 @@
+ - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
+ - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
+ - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
+-- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, general game adapter, production action executor, or production dashboard. A local dashboard, privacy-bounded structural context prototype and opt-in Godot 2D fixture are available.
++- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, general game adapter, production action executor, or production dashboard. A local dashboard, privacy-bounded structural context prototype and opt-in Godot 2D/3D fixtures are available.
+ 
+ ## Requirements
+ 
+@@ -162,11 +163,13 @@
+ ## Night development checkpoint (26 Dec 2026)
+ Independent local prototype continued from the 17:30 checkpoint. CDP document identity avoids stale IDs across reloads; bounded event samples contain only recognized notification kinds. P2P transport stops accepting new messages during disconnection and closes on persistent failure. Room viewer demotion withdraws consent and the HTTP runtime stops affected ACP sessions; messages are owner-only and paged. Local ACP/MCP RPC envelope handling rejects malformed data without crashing sibling sessions. Cloudflare is a signaling-only pilot; real device pairs, TURN, Cloudflare deployment, actual provider accounts and native Windows were not validated. See `docs/SECURITY.md`, `docs/STRUCTURAL_CONTEXT_API_TR.md`, `docs/PEER_BROWSER_SDK_TR.md` and `docs/PROJECT_VISION_TR.md`.
+ 
+-- Deneysel yerel 2B oyun geliştirici SDK'sı: [Game State gözlem sözleşmesi](docs/GAME_STATE_SDK_TR.md). Harici oyun motoru veya ekran kontrolü değildir; açık host okuyucusu ve kullanıcı izni gerekir.
+-- Godot 4.x için açık opt-in 2B node exporter ve gerçek motor fixture: [Godot SDK ayrıntıları](docs/GAME_STATE_SDK_TR.md#godot-4x-örnek-entegrasyonu-gerçek-motor-fixture).
+-- İsteğe bağlı yerel [görsel fallback SDK](docs/VISUAL_FALLBACK_TR.md): yapısal veri yetersizliğinde kaba görüntü değişimi, ham piksel aktarımı yok.
++- Deneysel yerel 2B/3B oyun geliştirici SDK'sı: [Game State gözlem sözleşmesi](docs/GAME_STATE_SDK_TR.md). Genel oyun desteği veya ekran kontrolü değildir; açık host okuyucusu ve kullanıcı izni gerekir.
++- Godot 4.x için açık opt-in 2B/3B node exporter ve gerçek motor fixture: [Godot SDK ayrıntıları](docs/GAME_STATE_SDK_TR.md#godot-4x-örnek-entegrasyonu-gerçek-motor-fixture).
++- İsteğe bağlı yerel [görsel fallback SDK](docs/VISUAL_FALLBACK_TR.md): yapısal veri yetersizliğinde kaba görüntü değişimi, ham piksel aktarımı yok. Görsel anlamlandırmayı kullanıcının bağladığı AI yapar; UAP yeni görsel model geliştirmez.
+ - Deneysel [owner-local çoklu eş SDK](docs/PEER_OWNER_GROUP_TR.md): ayrı ikili şifreli bağlantılar ve açık hedefli fanout; misafir mesajı otomatik paylaşılmaz, tam grup mesh henüz yok.
+ 
+ - [Yerel dashboard rol görünürlüğü ve gerçek tarayıcı testi](docs/DASHBOARD_ROLES_TR.md): alan/oda yetkileri bağımsız ve son okunan kapsam olarak gösterilir; düzenleme işlemleri sunucuda ayrıca denetlenir.
+ 
+ - Cloudflare pilotunun [gerçek yerel workerd + Chromium testi](docs/CLOUDFLARE_SIGNALING_TR.md) başarılı: SQLite Durable Object üzerinden SDP, gerçek loopback RTC/WebCrypto üzerinden iki yönlü mesaj. Buluta dağıtım veya WAN/TURN testi değildir.
++
++- Çoklu yerel P2P sahip arayüzü: `/peer-group`; en fazla 8 bağımsız misafir daveti, açık seçili alıcılara gönderim, tek misafir iptali ve sahip kapanışı. [Türkçe rehber ve yerel doğrulama](docs/PEER_OWNER_GROUP_TR.md).
+diff -ruN UAP-Noon/docs/ACP_SETUP.md UAP-Source/docs/ACP_SETUP.md
+--- UAP-Noon/docs/ACP_SETUP.md	2026-12-26 11:10:56.000000000 +0300
++++ UAP-Source/docs/ACP_SETUP.md	2026-12-27 18:01:36.967489198 +0300
+@@ -168,3 +168,27 @@
+ ### Local capacity
+ 
+ Defaults: 12 simultaneously admitted ACP sessions total, 6 per room. Configure `UAP_ACP_MAX_SESSIONS` and `UAP_ACP_MAX_SESSIONS_PER_ROOM` to integers 1–50 before startup. The per-room limit cannot exceed the total limit. Admission includes startup and processes that have not closed their stdio; over-limit requests receive 429, without creating a session record or spawning a provider. The maximum setting is not a performance claim. Real 50-agent workload, resource profiling, provider quota and OS-level isolation still require host validation.
++
++
++### Etkin bir istemi oturumu kapatmadan iptal etme (yerel API)
++
++Bir istem yürürken, aynı yerel kimlikle başka bir istek üzerinden
++`GET /api/acp/sessions/:sessionId/active-prompt` çağırın. Sonuç
++`activePrompt: null` veya tek etkin `promptRunId` ve `cancelRequested` alanıdır.
++`POST /api/acp/sessions/:sessionId/cancel-prompt` gövdesinde tam olarak bu
++`{"promptRunId":"..."}` kimliğini gönderin. Yalnızca oturum sahibi ve geçerli
++oda editor/owner rolü bunu yapabilir. Eski kimlik yeni istemi iptal edemez.
++
++HTTP 202 yalnız bildirim sıraya alındı demektir; `verifiedCancelled: false`.
++Asıl istemin cevabındaki sağlayıcı `stopReason: "cancelled"` iptal beyanıdır;
++`end_turn` iptal doğrulaması değildir. İstem tamamlanana kadar BUSY kalır,
++ikinci istem gönderilemez. İptal beklerken izin istekleri iptal edilir ve
++yenileri reddedilir; süreç kontrolü veya OS geri alma garantisi değildir.
++Sağlayıcı iptali görmezden gelirse mevcut istem zaman aşımı veya açık stop
++işlemi devrededir. Gerçek sağlayıcı davranışı test edilmedi; sahte ACP
++fixture'ları doğrular. Dashboard üzerinden de bu panelden gönderilen kendi etkin isteminizi
++iptal edebilirsiniz. Panel, benzersiz UUID v4 `clientRequestId` ile kendi istemini
++doğrular; farklı bir eşzamanlı istemi iptal etmez. Bağlantı/kimlik değişince
++önceki istemin kontrolü ve sonucu temizlenir. İstem tamamlanmadan iptal başarısı
++gösterilmez. API istemcileri bu isteğe bağlı korelasyon alanını kullanabilir;
++server tarafından oluşturulan `promptRunId` ayrı kalır.
+diff -ruN UAP-Noon/docs/GAME_STATE_SDK_TR.md UAP-Source/docs/GAME_STATE_SDK_TR.md
+--- UAP-Noon/docs/GAME_STATE_SDK_TR.md	2026-12-27 02:58:04.000000000 +0300
++++ UAP-Source/docs/GAME_STATE_SDK_TR.md	2026-12-27 15:30:26.000000000 +0300
+@@ -28,7 +28,7 @@
+ 
+ Tarih yalnız gösterim içindir; gerçek örnekte güncel UTC zamanı kullanılır. 512 nesne/128 olay sınırı, 5 saniye azami örnek/olay yaşı, 1 saniye gelecek toleransı. Id'ler sınırlı opak kimlik; nesne türleri player, npc, obstacle, object, zone; olay türleri entity_moved, game_paused, game_resumed, collision_reported. Olaylar host bildirimi; çarpışma varlığını adaptör kendisi kanıtlamaz. Ham oyuncu adı, nesne özellikleri, gizli alanlar ve olay payload'ı geçirilmez. Olay ve nesne kimlikleri dünya örneğine bağlı hash ile takma adlandırılır (tahmin edilebilir kimliklerde anonimlik garantisi değil). Dünya değiştiğinde nesne eşleşmesi durur. Geri tarih/tick, tekrar kullanılan dünya örneği ve aynı tick'te değişen durum reddedilir. Eski instance'lar sınırı dolarsa yeni izinli adaptör oluşturulur.
+ 
+-Konumlar dünya birimindedir, ekran pikseli değil; kamera projeksiyonu olmadığı için ekran koordinatına dönüşüm reddedilir. Görünürlük, tıklanabilirlik veya başarı varsayılmaz. Event bağlamı olay türlerini sayar; payload aktarmaz. Oyun durumu/paused alanı SDK gözleminden okunabilir. Görsel kamera, z ekseni, gerçek Roblox/Minecraft/Godot/Unity köprüleri veya ağ bağlantısı kapsam dışıdır.
++Konumlar dünya birimindedir, ekran pikseli değil; kamera projeksiyonu olmadığı için ekran koordinatına dönüşüm reddedilir. Görünürlük, tıklanabilirlik veya başarı varsayılmaz. Event bağlamı olay türlerini sayar; payload aktarmaz. Oyun durumu/paused alanı SDK gözleminden okunabilir. Bu V1 sözleşmesi 2B içindir. Z ekseni için aşağıdaki ayrı V2 sözleşmesi; gerçek Roblox/Minecraft/Unity, kamera projeksiyonu ve ağ bağlantısı kapsam dışıdır.
+ 
+ ## Yerel doğrulama
+ ```sh
+@@ -51,4 +51,24 @@
+ # Gerekirse: GODOT_EXECUTABLE=/mutlak/guvenilir/godot node scripts/godot-state-smoke.mjs
+ ```
+ 
+-27 Aralık Linux Godot 4.8 ile tamamlanan gerçek motor testi yedi taze örneği Node SDK'ya aktarır: hareket, fizik çarpışması, döndürülmüş/ölçeklenmiş node AABB, pause/resume bilgisi, pause sırasında değişmeyen ölçülen konum ve silinmiş node için eksik kapsam. Bu küçük fixture motor entegrasyonunu doğrular; oynanabilir üretim oyunu, başka motorlar, gerçek Windows, 3B/kamera, sürekli güvenli IPC veya AI eylem yürütme doğrulanmadı.
++27 Aralık Linux Godot 4.8 ile tamamlanan gerçek motor testi yedi taze örneği Node SDK'ya aktarır: hareket, fizik çarpışması, döndürülmüş/ölçeklenmiş node AABB, pause/resume bilgisi, pause sırasında değişmeyen ölçülen konum ve silinmiş node için eksik kapsam. Bu küçük fixture motor entegrasyonunu doğrular; oynanabilir üretim oyunu, başka motorlar, gerçek Windows, kamera projeksiyonu, sürekli güvenli IPC veya AI eylem yürütme doğrulanmadı.
++
++
++## Godot 4.x opt-in 3B dünya gözlemi (V2)
++
++Godot geliştiricisi, kendi sahnesinde yalnız açıkça kayıt ettiği Node3D ve yerel AABB sınırlarını `integrations/godot/uap_state_publisher_3d.gd` ile dışa verebilir. Eklenti sekiz köşeyi gerçek Godot global transformu ile dönüştürür; ebeveyn transformu, dönüş ve ölçek dahil dünya-ekseni AABB hesaplar. Sadece kayıtlı referanslar okunur; ağ, input, otomatik tarama veya kamera yakalama yok. Silinmiş node kapsamın eksik olduğunu bildirir.
++
++Host, `UAP_GAME_V2 ` önekli tek yerel JSON satırını `parseGodotStateLine(line,"3d")` ile parse eder ve `new GameStateAdapter({dimension:"3d",environmentId,readState,authorize})` kullanır. V1 varsayılanı değişmedi, V2'ye açık opt-in gerekir. Sözleşme:
++
++```json
++{"schemaVersion":2,"basis":"right_handed_y_up","environmentId":"local-demo","instanceId":"world-1","tick":42,"capturedAt":"2026-12-27T00:00:00.000Z","paused":false,"truncated":false,"entities":[{"id":"p1","role":"player","x":-2,"y":1,"z":8,"width":2,"height":3,"depth":4}],"events":[]}
++```
++
++Gerçek taze timestamp gerekir. `worldGeometry3D`: dünya frame kimliği, açık sağ-elli Y-yukarı eksen sözleşmesi, dünya birimi ve x/y/z/width/height/depth. Dünya AABB bir ekran dikdörtgeni değildir; `bounds` ve ekran frame'leri üretilmez. Kamera projeksiyonu, görünürlük, örtülme, hedeflenebilirlik, tıklama ve eylem başarısı çıkarılmaz. Z-ekseni değişimi bağlam farkında `worldGeometry3D` alan değişikliği olarak döner. Dünya değişimi eski kimliklerle karşılaştırılmaz. Etiket/oyuncu adı/ham engine özellikleri ve event payload aktarılmaz; 2B gibi izin öncesi/sonrası, freshness/tick, limitler ve instance sınırı geçerlidir.
++
++```sh
++npm run build
++node scripts/godot-state-3d-smoke.mjs
++```
++
++Bağımsız örnek 27 Aralık 2026 Linux Godot 4.8 headless ile yedi gerçek örnekte ebeveyn/dönüş/ölçek kaynaklı AABB, sadece Z ekseninde hareket, gerçek physics collision, pause/resume ve silinmiş node kapsamı denetlendi. Platform yalnız programatik gözlem ve kanıt sağlar; görüntüyü yorumlama kullanıcının kendi AI'sına aittir. Bu örnek gerçek kullanıcı oyunu, başka motorlar, Windows, genel 3B ekran projeksiyonu veya input kontrolü değildir.
+diff -ruN UAP-Noon/docs/LOCAL_VERIFICATION_TR.md UAP-Source/docs/LOCAL_VERIFICATION_TR.md
+--- UAP-Noon/docs/LOCAL_VERIFICATION_TR.md	2026-12-27 09:57:24.000000000 +0300
++++ UAP-Source/docs/LOCAL_VERIFICATION_TR.md	2026-12-27 18:02:45.440168631 +0300
+@@ -29,8 +29,16 @@
+ ```
+ 
+ Genişletilmiş koşu gerçek loopback WebRTC/WebCrypto, sahip+3 misafir,
+-yerel workerd sinyalleşme, gerçek Chromium CDP yapısal/görsel fallback,
+-Türkçe arayüz ve Godot 2D motor örneğini kapsar. Kendi gerçek kaynaklarınızı
++yerel workerd sinyalleşme, 320px çoklu misafir UI ve 2 gerçek yerel RTC pair, gerçek Chromium CDP yapısal/görsel fallback,
++Türkçe arayüz ve Godot 2D ve opt-in 3D motor örneklerini kapsar. Kendi gerçek kaynaklarınızı
+ seçmez; gerçek sunucu, TLS, WAN/NAT/TURN, Windows, üretim kimliği ve gerçek
+ sağlayıcı hesapları için sonuç değildir. Ayrı bağımlılıkların lisansları
+ korunmalıdır.
++
++
++- `dashboard-acp-cancel-smoke.mjs`: derlenmiş gerçek yerel HTTP sunucusu,
++  gerçek Chromium (320px) ve yalnız sahte ACP sağlayıcı. Yanlış korelasyon
++  kimliğinin POST üretmediğini, gerçek iptal bildirimi/aynı süreçte sonraki
++  istemi, iptali doğrulamayan sağlayıcı sonucunu ve kimlik ayrıldıktan sonra
++  gecikmiş yanıtın başka bir istemi iptal etmediğini kontrol eder.
++  Extended doğrulama listesine dahil; gerçek model hesabı kullanılmaz.
+diff -ruN UAP-Noon/docs/PEER_OWNER_GROUP_TR.md UAP-Source/docs/PEER_OWNER_GROUP_TR.md
+--- UAP-Noon/docs/PEER_OWNER_GROUP_TR.md	2026-12-27 05:58:18.000000000 +0300
++++ UAP-Source/docs/PEER_OWNER_GROUP_TR.md	2026-12-27 16:02:18.000000000 +0300
+@@ -34,3 +34,14 @@
+ UAP_RTC_LOOPBACK=1 node scripts/peer-owner-group-live-smoke.mjs
+ ```
+ Sadece izole loopback test ortamında, güvenilir Chromium (sandbox açık) ve sentetik medya aygıtıyla (gerçek medya yok): 4 ayrı tarayıcı bağlamı, 3 bağımsız RTCDataChannel/WebCrypto çifti, owner fanout, guest-private mesaj, tek eş yetki kaldırma, sahibin tamamını kapatması, yalnız SDP sinyalleşmesi. WAN, NAT, TURN, ayrı fiziksel cihazlar, Cloudflare canlı deployment, grup mesh/üyelik kriptosu ve dashboard yönetimi henüz doğrulanmadı. Normal proje bağımlılığına Chromium eklenmedi.
++
++
++## Sahip için çoklu misafir arayüzü (27 Aralık akşam turu)
++
++Derlenmiş yerel sunucuda `/peer-group` bağımsız mesajlaşma sayfası ve ana panel bağlantısı eklendi. En fazla 8 misafir, her biri ayrı şifreli V1 pair bağlantısı. İlk davette güvenilen HTTPS sinyal origin'i seçilir; aynı grup boyunca değiştirilemez. Her yeni davette operatör kurulum anahtarını tekrar girmek gerekir; bu AI hesabı anahtarı değildir. Anahtar bir kez create isteğine verilir ve form/oturum state'inde saklanmaz. Davet, origin'e bağlı mevcut `/peer-room` misafir sayfasıyla uyumludur. Bağlantı hazır olduğunda davet gizlenir.
++
++Sahip açık checkbox ile alıcıları seçer. Yalnız hazır ve seçilmiş alıcılara mesaj gönderilir; misafir mesajı otomatik relaye edilmez. Gönderim sonucu yerel taşıma kabulü/başarısızlık belirtir, karşı tarafın aldığı veya okuduğu iddiası değildir. Mesajlar düz metin olarak gösterilir; no-store, izole CSP, exact asset/module allowlist. Yerel geçmiş ve gönderim sonuçları yalnız sayfa belleğinde sınırlıdır (100 satır/100.000 karakter); ilgili misafir kaldırılınca onun yerel geçmişi ve davet silinir, sahip kapanınca tüm grup temizlenir. Ağdaki cleanup doğrulanamazsa yerel durum kapanır ve uyarı verilir. Tarayıcı kapatıldığında pagehide temizleme denenir; fiziksel ağ kaybında anlık uzak kapanış garanti değildir.
++
++### Gerçek yerel browser + native workerd fixture
++
++`node scripts/peer-group-ui-live-smoke.mjs` güvenilir Chromium, Playwright ve Miniflare mutlak modül yolları ile `UAP_RTC_LOOPBACK=1` gerektirir (bkz. LOCAL_VERIFICATION_TR.md). Gerçek 320px sahibi sayfasından iki farklı Chromium misafir sayfası davet edildi. Gerçek RTC/WebCrypto, yalnız seçilen misafire gönderim, iki alıcı, misafir özel mesajı düz metin, bir üyeyi çıkarma ve sahibi kapatma doğrulandı. Playwright sentetik .invalid HTTPS isteklerini **yerel** workerd/SQLite DO'ya yönlendirir; gerçek DNS, TLS, canlı Workers, fiziksel WAN/TURN veya kullanıcı hesabı değildir. Sinyal gövdesine mesaj veya davet sırrı gitmediği test edilir. Tam guest↔guest mesh, grup anahtarı ve untrusted same-host üretim güvenliği henüz yok.
+diff -ruN UAP-Noon/docs/PROJECT_VISION_TR.md UAP-Source/docs/PROJECT_VISION_TR.md
+--- UAP-Noon/docs/PROJECT_VISION_TR.md	2026-12-27 09:57:52.000000000 +0300
++++ UAP-Source/docs/PROJECT_VISION_TR.md	2026-12-27 15:30:26.000000000 +0300
+@@ -129,6 +129,8 @@
+ 
+ B. Görsel algılama
+ 
++**27 Aralık kullanıcı açıklaması:** Görsel anlamlandırmayı kullanıcının bağladığı AI zaten yapar. Platform yeni bir görsel algılama modeli veya OCR/nesne tanıma sistemi geliştirmeyecek; birincil olarak programatik/yapısal ve olay verisi, yalnız gerektiğinde açık izinli görsel kanıt altyapısı sağlayacak. Mevcut kaba değişim fallback'i semantik algılama değildir.
++
+ Yapısal bilgiler bulunmadığında veya yetersiz kaldığında ekran görüntüsü ve görüntü işleme kullanılabilir. Ekran görüntüsü tek veya zorunlu algılama yöntemi olmayacaktır.
+ 
+ C. Olay algılama
+@@ -315,7 +317,7 @@
+ | Core / çoklu oturum | Yerel, bağımsız ACP işlemleri; 50 sahte süreç iki Node sürümünde çalıştırıldı, yanıt verdi ve kapandı. | Gerçek 50 AI oturumu, sağlayıcı hesabı, sürdürülebilir gerçek oturum devamı ve kaynak tüketimi. |
+ | Company / odalar | Üyelik, bağımsız alan ve oda rolleri, yedi sürümlü şablon, gerçek yerel Chromium dashboard. | Çok cihazlı şirket/ortak kaynak, ajan taşıma, canlı yetki değişikliği. |
+ | Plugins | Yerel stdio MCP keşfi, sınırlı revision refresh, aday oda önerileri, exact grant. | Remote MCP, genel plugin manifestleri, onaylı otomatik kaynak/oda kurma. |
+-| Environment / Perception | Gerçek Chromium AX, geometri ve izinli görsel fallback; Godot 4.8 gerçek 2B örnek ve olaylar. | Windows/macOS/Linux masaüstü canlı kapsamı, diğer oyunlar/3B, OCR, genel görsel algılama. |
++| Environment / Perception | Gerçek Chromium AX, geometri ve izinli görsel fallback; Godot 4.8 gerçek 2B ve opt-in 3B dünya AABB/olay örnekleri. | Windows/macOS/Linux masaüstü canlı kapsamı, diğer oyun motorları, kamera projeksiyonu, kullanıcı AI'ına izinli görsel kanıt aktarımı; yeni OCR/model hedef değildir. |
+ | Inference / Context | Yapısal farklar, kanıt ve sınırlar, stale koordinat/belge reddi; kaba görsel değişim. | Kanıtla kalibre edilmiş çok ortamlı durum tahmini, gerçek uygulama kapsamı. |
+ | Actions / API | Varsayılan ret, kayıt, bağımsız kanıt sözleşmesi, host-only doğrulama prototipi. | Güvenli genel eylem yürütücüsü, gerçek uygulama sonuçları, üretim auth ve OS sandbox. |
+ | P2P | Yerel workerd/SQLite DO yalnız SDP; iki gerçek Chromium bağlamı arasında şifreli WebRTC, sahibi + 3 misafir bağımsız çiftleri. | Gerçek fiziksel cihazlar/WAN, TURN, gerçek Cloudflare dağıtımı, üretimde güvenli oda açma, grup mesh/UI. |
+diff -ruN UAP-Noon/docs/VISUAL_FALLBACK_TR.md UAP-Source/docs/VISUAL_FALLBACK_TR.md
+--- UAP-Noon/docs/VISUAL_FALLBACK_TR.md	2026-12-27 05:07:12.000000000 +0300
++++ UAP-Source/docs/VISUAL_FALLBACK_TR.md	2026-12-27 15:30:26.000000000 +0300
+@@ -1,5 +1,7 @@
+ # Yerel görsel fallback SDK (deneysel)
+ 
++**Proje ilkesi (27 Aralık 2026):** görüntünün anlamsal yorumunu kullanıcının bağladığı AI yapar. UAP yeni OCR, nesne tanıma, görsel AI modeli veya planlayıcı geliştirmez. Platformun birincil işi izinli yapısal/olay/koordinat bilgisi sunmak; gerekirse kullanıcının AI'ına sınırlı görsel kanıt sağlamak üzere host altyapısını hazırlamaktır. Mevcut fallback yalnız kaba değişim metaverisi döndürür, AI'ın görüntü girdisine otomatik erişim sağlamaz.
++
+ `VisualFallbackSession` (`src/environment/visual-fallback.ts`) yapısal gözlemin bir hedef için yetersiz kaldığı durumda yerel host kontrolünde **isteğe bağlı** kaba görsel değişim kanıtı üretir. Her gözlemde ekran görüntüsü almaz. Kullanıcının izni ve `includeVisualEvidence:true` şarttır; aynı sahip, ortam ve yapısal adaptör kapsamı gerekir. Yapısal olarak görünürlüğü açıklanmış veya yeterli hedef için yakalama yapılmaz. Erişim iptali/reset sırasında geç kalan yakalama sonucu reddedilir; her oturumda tek in-flight capture.
+ 
+ Host tarafından sağlanan izinli `capture({actor,environmentId})` çağrısı opak bir yüzey kimliği, taze UTC tarih, genişlik/yükseklik ve byte dizisi (RGBA8 row-major) döndürür. 8x8–4096x4096 ve en fazla 8.388.608 piksel (32 MiB); saydam örnek noktaları kabul edilmez, host gerekirse önceden kompozit yapmalı. Kaynak güvenilir ve yerel olmalı, bu SDK ekran erişimini otomatik açmaz. Varsayılan HTTP API'ye kayıt edilmez.
+diff -ruN UAP-Noon/integrations/godot/demo/fixture_3d.gd UAP-Source/integrations/godot/demo/fixture_3d.gd
+--- UAP-Noon/integrations/godot/demo/fixture_3d.gd	1970-01-01 02:00:00.000000000 +0200
++++ UAP-Source/integrations/godot/demo/fixture_3d.gd	2026-12-27 15:29:42.000000000 +0300
+@@ -0,0 +1,75 @@
++extends SceneTree
++const Publisher = preload("res://uap_state_publisher_3d.gd")
++var _publisher: RefCounted
++var _player: CharacterBody3D
++var _wall: StaticBody3D
++var _rotated: Node3D
++
++func _initialize() -> void:
++    call_deferred("_run")
++
++func _shape(body: CollisionObject3D, size: Vector3) -> void:
++    var shape := CollisionShape3D.new()
++    var box := BoxShape3D.new()
++    box.size = size
++    shape.shape = box
++    body.add_child(shape)
++
++func _emit(kinds: Array[String] = []) -> void:
++    print(_publisher.encode_sample(paused,kinds))
++
++func _run() -> void:
++    _player = CharacterBody3D.new()
++    _player.name = "private_player_name_not_exported"
++    _player.position = Vector3(0,2,10)
++    _shape(_player,Vector3(4,4,4))
++    root.add_child(_player)
++    _wall = StaticBody3D.new()
++    _wall.position = Vector3(0,2,30)
++    _shape(_wall,Vector3(16,16,4))
++    root.add_child(_wall)
++    # Parent transform and 90° yaw: x width and z depth exchange; y stays.
++    var parent := Node3D.new()
++    parent.position = Vector3(50,20,-30)
++    root.add_child(parent)
++    _rotated = Node3D.new()
++    _rotated.rotation.y = PI / 2.0
++    _rotated.scale = Vector3(2,1,1)
++    parent.add_child(_rotated)
++    _publisher = Publisher.new("godot-3d-demo","world-1")
++    if not _publisher.register_entity("player","player",_player,AABB(Vector3(-2,-2,-2),Vector3(4,4,4))) or not _publisher.register_entity("wall","obstacle",_wall,AABB(Vector3(-8,-8,-2),Vector3(16,16,4))) or not _publisher.register_entity("rotated","object",_rotated,AABB(Vector3.ZERO,Vector3(4,3,2))):
++        quit(2)
++        return
++    if _publisher.register_entity("player","npc",_player,AABB()):
++        quit(3)
++        return
++    await physics_frame
++    await physics_frame
++    _emit()
++    await create_timer(0.06,true).timeout
++    var collision := _player.move_and_collide(Vector3(0,0,6))
++    if collision != null:
++        quit(4)
++        return
++    _emit(["entity_moved"])
++    await physics_frame
++    await create_timer(0.06,true).timeout
++    collision = _player.move_and_collide(Vector3(0,0,40))
++    if collision == null or collision.get_collider() != _wall:
++        quit(5)
++        return
++    _emit(["collision_reported"])
++    await create_timer(0.06,true).timeout
++    paused = true
++    _emit(["game_paused"])
++    await create_timer(0.06,true).timeout
++    _emit()
++    await create_timer(0.06,true).timeout
++    paused = false
++    _emit(["game_resumed"])
++    await create_timer(0.06,true).timeout
++    _rotated.queue_free()
++    await process_frame
++    await create_timer(0.06,true).timeout
++    _emit()
++    quit()
+diff -ruN UAP-Noon/integrations/godot/uap_state_publisher_3d.gd UAP-Source/integrations/godot/uap_state_publisher_3d.gd
+--- UAP-Noon/integrations/godot/uap_state_publisher_3d.gd	1970-01-01 02:00:00.000000000 +0200
++++ UAP-Source/integrations/godot/uap_state_publisher_3d.gd	2026-12-27 15:29:42.000000000 +0300
+@@ -0,0 +1,94 @@
++extends RefCounted
++## Opt-in exporter: the game owner supplies specific Node3D references and local
++## bounding boxes. Never traverses the scene, invokes input, or opens a network port.
++const MAX_ENTITIES := 512
++const KINDS := ["entity_moved", "game_paused", "game_resumed", "collision_reported"]
++const ROLES := ["player", "npc", "obstacle", "object", "zone"]
++const PREFIX := "UAP_GAME_V2 "
++var _environment_id: String
++var _instance_id: String
++var _tick: int = -1
++var _entries: Dictionary = {}
++var _token := RegEx.new()
++
++func _init(environment_id: String, instance_id: String) -> void:
++    _environment_id = environment_id
++    _instance_id = instance_id
++    _token.compile("^[A-Za-z0-9:_-]{1,120}$")
++
++func _valid_id(value: String) -> bool:
++    return _token.search(value) != null
++
++func register_entity(opaque_id: String, role: String, node: Node3D, local_bounds: AABB) -> bool:
++    if not _valid_id(opaque_id) or not role in ROLES or not is_instance_valid(node) or node.is_queued_for_deletion():
++        return false
++    if _entries.has(opaque_id) or _entries.size() >= MAX_ENTITIES:
++        return false
++    if not local_bounds.position.is_finite() or not local_bounds.size.is_finite() or local_bounds.size.x < 0 or local_bounds.size.y < 0 or local_bounds.size.z < 0:
++        return false
++    _entries[opaque_id] = {"node": weakref(node), "role": role, "bounds": local_bounds}
++    return true
++
++func unregister_entity(opaque_id: String) -> void:
++    _entries.erase(opaque_id)
++
++func _utc_now() -> String:
++    var seconds := Time.get_unix_time_from_system()
++    var whole := floori(seconds)
++    var ms := clampi(floori((seconds - whole) * 1000.0), 0, 999)
++    return Time.get_datetime_string_from_unix_time(whole) + ".%03dZ" % ms
++
++## Call on the main thread after physics/state updates. Each call is a new
++## observation tick, not necessarily the engine physics frame number.
++## Events are reported by the host, not independently inferred by the exporter.
++func sample(paused: bool, reported_events: Array[String] = []) -> Dictionary:
++    if not _valid_id(_environment_id) or not _valid_id(_instance_id):
++        return {}
++    if reported_events.size() > 128 or _tick >= 9007199254740990:
++        return {}
++    for kind in reported_events:
++        if not kind in KINDS:
++            return {}
++    var entities: Array[Dictionary] = []
++    var truncated := false
++    for opaque_id in _entries.keys():
++        var entry: Dictionary = _entries[opaque_id]
++        var node := entry.node.get_ref() as Node3D
++        if not is_instance_valid(node) or not node.is_inside_tree() or node.is_queued_for_deletion():
++            truncated = true
++            continue
++        var local: AABB = entry.bounds
++        # Transform all eight corners. The exported bounds are the world AABB,
++        # not the raw local rectangle or a camera/screen projection.
++        var corners := PackedVector3Array()
++        for x in [local.position.x, local.end.x]:
++            for y in [local.position.y, local.end.y]:
++                for z in [local.position.z, local.end.z]:
++                    corners.append(Vector3(x,y,z))
++        var low := node.to_global(corners[0])
++        var high := low
++        var valid := low.is_finite()
++        for corner in corners:
++            var world := node.to_global(corner)
++            if not world.is_finite():
++                valid = false
++                break
++            low = low.min(world)
++            high = high.max(world)
++        if not valid:
++            truncated = true
++            continue
++        entities.append({"id": opaque_id, "role": entry.role, "x": low.x, "y": low.y, "z": low.z, "width": high.x-low.x, "height": high.y-low.y, "depth": high.z-low.z})
++    _tick += 1
++    var instant := _utc_now()
++    var events: Array[Dictionary] = []
++    for i in range(reported_events.size()):
++        events.append({"id":"event:%d:%d" % [_tick,i], "kind":reported_events[i], "tick":_tick, "occurredAt":instant})
++    return {"schemaVersion":2,"environmentId":_environment_id,"instanceId":_instance_id,"tick":_tick,"capturedAt":instant,
++        "basis":"right_handed_y_up","paused":paused,"truncated":truncated,"entities":entities,"events":events}
++
++func encode_sample(paused: bool, reported_events: Array[String] = []) -> String:
++    var payload := sample(paused,reported_events)
++    if payload.is_empty():
++        return ""
++    return PREFIX + JSON.stringify(payload)
+diff -ruN UAP-Noon/public/dashboard.css UAP-Source/public/dashboard.css
+--- UAP-Noon/public/dashboard.css	2026-12-26 17:05:36.000000000 +0300
++++ UAP-Source/public/dashboard.css	2026-12-27 18:01:36.967007290 +0300
+@@ -20,7 +20,7 @@
+ button:hover:not(:disabled) { background: #e2e8f0; }
+ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; color: #475569; background: #e2e8f0; }
+ :focus-visible { outline: 3px solid #1d4ed8; outline-offset: 3px; }
+-#status, #prompt-status { color: #1e3a8a; background: #e0e7ff; border-radius: .35rem; padding: .65rem; overflow-wrap: anywhere; }
++#status, #prompt-status, #cancel-status { color: #1e3a8a; background: #e0e7ff; border-radius: .35rem; padding: .65rem; overflow-wrap: anywhere; }
+ .hint, footer { color: #475569; font-size: .9rem; }
+ pre { color: #f8fafc; background: #172033; padding: .85rem; max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: .5rem; }
+ .permission { margin: .5rem 0; padding: .7rem; border: 1px solid #64748b; border-radius: .5rem; }
+diff -ruN UAP-Noon/public/dashboard.js UAP-Source/public/dashboard.js
+--- UAP-Noon/public/dashboard.js	2026-12-27 08:04:08.000000000 +0300
++++ UAP-Source/public/dashboard.js	2026-12-27 18:01:36.966746516 +0300
+@@ -5,6 +5,7 @@
+ const dirtyIdentity = () => !actor || (mode() === "bearer" ? !token : Boolean(token) || $("actor").value.trim() !== actor);
+ const STALE = Symbol("stale identity scope");
+ let actor = "", workspaces = [], rooms = [], sessions = [], catalog = [], busy = false, pending = false;
++let pendingPrompt = null;
+ let mcpCatalogServers = [], mcpRevision = 0, contextRevision = 0;
+ const contextAdapters = new Set(["chromium-cdp-browser", "touchpoint-native-desktop"]);
+ const mcpChoice = () => mcpCatalogServers.find(item => item.serverId === $("mcp-catalog-server").value);
+@@ -114,12 +115,14 @@
+   $("recipient").disabled = !own || pending;
+   $("send").disabled = !own || !roomWrite || !active || !s.messagingEnabled || !$("recipient").value || pending;
+   $("ask").disabled = busy || pending || !own || !roomWrite || s.status !== "ready";
++  $("cancel-prompt").disabled = busy || dirty || !own || !roomWrite || !pendingPrompt ||
++    pendingPrompt.sessionId !== s?.sessionId || pendingPrompt.cancelState !== "idle";
+   $("prompt").disabled = pending;
+-  $("permissions").disabled = busy || !own || !roomWrite;
++  $("permissions").disabled = busy || !own || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle");
+   for (const id of ["audit", "grants", "mcp"]) $(id).disabled = busy || dirty || !$("room").value;
+   $("adapters").disabled = busy || dirty || !actor;
+   $("health").disabled = busy;
+-  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite;
++  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle");
+   $("session-detail").textContent = !dirty && s ? s.provider + " · " + s.status + " · " + s.ownerUserId +
+     " · mesajlaşma " + (s.messagingEnabled ? "açık" : "kapalı") : "Oturum seçilmedi.";
+   $("consent").textContent = s?.messagingEnabled ? "Mesajlaşmayı kapat" : "Mesajlaşmayı aç";
+@@ -433,6 +436,8 @@
+   }
+ }
+ function clearPrivate() {
++  pendingPrompt = null;
++  $("cancel-status").textContent = "Bu panelden gönderilen etkin istem iptal edilebilir.";
+   $("response").textContent = "Yanıt burada görünecek.";
+   $("prompt-status").textContent = "Henüz istem gönderilmedi.";
+   $("prompt").value = "";
+@@ -601,18 +606,26 @@
+ on("events", () => run(async () => output(await api("GET", acpPath() + "/events"))));
+ on("history", () => run(async () => output(await api("GET", sessionPath() + "/messages"))));
+ on("ask", async () => {
+-  if (pending || busy || dirtyIdentity() || !mayWrite(roomRole())) return;
++  if (pending || busy || dirtyIdentity() || !mayWrite(roomRole()) || selected()?.ownerUserId !== actor || selected()?.status !== "ready") return;
+   const started = generation;
+   let prompt;
+   try { prompt = text("prompt"); } catch (error) { $("prompt-status").textContent = error.message; return; }
++  const submission = { generation: started, sessionId: $("session").value, requestId: crypto.randomUUID(), cancelState: "idle" };
++  const endpoint = acpPath();
++  pendingPrompt = submission;
++  $("cancel-status").textContent = "İptal, sağlayıcıya bir istek yollar; sonuç ayrıca doğrulanır.";
+   pending = true; controls(); $("prompt-status").textContent = "İstem çalışıyor. Gerekirse bekleyen izinleri kontrol edin.";
+   $("response").textContent = "";
+   try {
+-    const result = await api("POST", acpPath() + "/prompt", { text: prompt });
++    const result = await api("POST", endpoint + "/prompt", { text: prompt, clientRequestId: submission.requestId });
+     $("response").textContent = result.response;
+     $("prompt-status").textContent = "İstem tamamlandı: " + result.stopReason;
++    $("cancel-status").textContent = result.cancelRequested ?
++      (result.stopReason === "cancelled" ? "Sağlayıcı istem iptalini bildirdi." : "İptal istendi; sağlayıcı iptali doğrulamadı. Sonuç: " + result.stopReason) :
++      "Etkin istem yok.";
+   } catch (error) { if (started === generation && error !== STALE) $("prompt-status").textContent = "İstem başarısız: " + error.message; }
+   finally {
++    if (pendingPrompt === submission) pendingPrompt = null;
+     // Never refresh or display a stale prompt under a new identity.
+     if (started === generation) {
+       try { await loadSessions(); } catch (error) { if (started === generation && error !== STALE) status(error.message); }
+@@ -620,6 +633,40 @@
+     }
+   }
+ });
++on("cancel-prompt", async () => {
++  const submission = pendingPrompt;
++  if (!submission || submission.cancelState !== "idle" || busy || dirtyIdentity() ||
++      selected()?.ownerUserId !== actor || !mayWrite(roomRole())) return;
++  const endpoint = acpPath();
++  const stillCurrent = () => pendingPrompt === submission && generation === submission.generation &&
++    $("session").value === submission.sessionId && selected()?.ownerUserId === actor && !dirtyIdentity() && mayWrite(roomRole());
++  if (!stillCurrent()) return;
++  submission.cancelState = "sending"; controls();
++  $("cancel-status").textContent = "Etkin istem doğrulanıyor…";
++  try {
++    const { activePrompt } = await api("GET", endpoint + "/active-prompt");
++    if (!stillCurrent()) return;
++    if (!activePrompt || activePrompt.clientRequestId !== submission.requestId ||
++        typeof activePrompt.promptRunId !== "string" || !activePrompt.promptRunId) {
++      $("cancel-status").textContent = "Bu panelin etkin istemi henüz doğrulanamadı; yeniden deneyin.";
++      return;
++    }
++    const response = await api("POST", endpoint + "/cancel-prompt", { promptRunId: activePrompt.promptRunId });
++    if (!stillCurrent()) return;
++    if (response.promptRunId !== activePrompt.promptRunId || response.cancelRequested !== true || response.verifiedCancelled !== false)
++      throw new Error("Beklenmeyen iptal yanıtı.");
++    submission.cancelState = "requested";
++    $("permission-list").replaceChildren();
++    $("cancel-status").textContent = "İptal istendi; sağlayıcı sonucu henüz doğrulanmadı.";
++  } catch (error) {
++    if (stillCurrent() && error !== STALE) $("cancel-status").textContent = "İptal isteği gönderilemedi: " + error.message;
++  } finally {
++    if (stillCurrent()) {
++      if (submission.cancelState === "sending") submission.cancelState = "idle";
++      controls();
++    }
++  }
++});
+ async function permissions() {
+   requireWriteScope(roomRole());
+   const scopedSession = $("session").value, scopedGeneration = generation;
+diff -ruN UAP-Noon/public/index.html UAP-Source/public/index.html
+--- UAP-Noon/public/index.html	2026-12-27 08:03:32.000000000 +0300
++++ UAP-Source/public/index.html	2026-12-27 18:00:54.067974916 +0300
+@@ -15,6 +15,7 @@
+     <p class="warning">Yalnızca güvenilir yerel bilgisayarda kullanın. Yerel token modu üretim kimliği değildir; geliştirme başlığı gerçek oturum açma değildir. Sağlayıcılar kendi hesabınız ve bilgisayarınızda çalışır; gerçek süreç başlatmak için açıkça işlem yapın.</p>
+     <nav class="peer-preview" aria-label="Deneysel eşler arası iletişim">
+       <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git</a>
++      <a class="peer-link" href="/peer-group" aria-describedby="peer-preview-hint">Deneysel çoklu misafir P2P odası</a>
+       <p id="peer-preview-hint">Cloudflare dağıtımı yok. Bu bağlantı yalnız yerel deneme sayfasını açar; kendiliğinden bağlantı kurmaz, oda oluşturmaz veya mesaj göndermez.</p>
+     </nav>
+   </header>
+@@ -118,6 +119,8 @@
+       <h2 id="prompt-title">3. İstem ve izinler</h2>
+       <label for="prompt">Seçili kendi ACP oturumunuza istem</label><textarea id="prompt" maxlength="100000" rows="4"></textarea>
+       <button id="ask" type="button">İstemi gönder</button>
++      <button id="cancel-prompt" type="button" disabled aria-describedby="cancel-status">İstemi iptal et (oturum açık kalır)</button>
++      <p id="cancel-status" role="status" aria-live="polite">Bu panelden gönderilen etkin istem iptal edilebilir.</p>
+       <p id="prompt-status" role="status" aria-live="polite">Henüz istem gönderilmedi.</p>
+       <pre id="response" aria-label="Sağlayıcı yanıtı" tabindex="0">Yanıt burada görünecek.</pre>
+       <button id="permissions" type="button">Bekleyen izinleri kontrol et</button>
+diff -ruN UAP-Noon/public/peer-group-ui.js UAP-Source/public/peer-group-ui.js
+--- UAP-Noon/public/peer-group-ui.js	1970-01-01 02:00:00.000000000 +0200
++++ UAP-Source/public/peer-group-ui.js	2026-12-27 16:00:16.000000000 +0300
+@@ -0,0 +1,55 @@
++// Owner-local interface. Never persists, forwards guest text or executes messages.
++import {PeerGroupController} from "/peer-sdk/peer-group-controller.js";
++import {BrowserOwnerPeerGroup} from "/peer-sdk/peer-owner-group.js";
++import {HttpSignalingProvider} from "/peer-sdk/http-signaling.js";
++const byId=id=>document.getElementById(id);
++const origin=byId("origin"),provision=byId("provision"),message=byId("message"),members=byId("members");
++const recipients=byId("recipients"),send=byId("send"),invite=byId("invite"),close=byId("close");
++const selected=new Set();
++let current;
++const label=(id)=>"Misafir "+id.replace(/^misafir-/,"");
++const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node;};
++function sendState(){const disabled=!current?.active||current.adding||current.sending||!selected.size;message.disabled=disabled;send.disabled=disabled;}
++function render(view){
++  current=view;
++  const focusedId=document.activeElement?.id;
++  const ready=new Set(view.members.filter(m=>m.state==="ready").map(m=>m.memberId));
++  for(const id of selected)if(!ready.has(id))selected.delete(id);
++  origin.disabled=view.active;provision.disabled=view.adding||view.sending;
++  invite.disabled=view.adding||view.sending||view.members.length>=8;close.disabled=!view.active;
++  byId("status").textContent=view.active?view.members.length+" bağlantı · "+ready.size+" şifreli hazır":"Oda hazır değil";
++  byId("error").hidden=!view.error;byId("error").textContent=view.error;
++  members.replaceChildren(...view.members.map(member=>{
++    const row=document.createElement("div");
++    row.append(text("h3",label(member.memberId)),text("p",member.state==="ready"?"Şifreli hazır":"Bağlantı bekleniyor"));
++    if(member.invite){
++      const field=document.createElement("textarea");field.id="invite-"+member.memberId;field.readOnly=true;field.rows=4;field.value=member.invite;field.autocomplete="off";field.spellcheck=false;
++      const title=text("label",label(member.memberId)+" özel daveti");title.htmlFor=field.id;row.append(title,field);
++      const copy=text("button","Davet kodunu seç");copy.type="button";copy.id="copy-"+member.memberId;copy.addEventListener("click",()=>{field.focus();field.select();});row.append(copy);
++    }
++    const remove=text("button",label(member.memberId)+" bağlantısını kaldır");remove.type="button";remove.id="remove-"+member.memberId;remove.className="secondary";
++    remove.addEventListener("click",async()=>{await controller.remove(member.memberId);if(!document.getElementById(remove.id))invite.focus();});row.append(remove);
++    return row;
++  }));
++  recipients.replaceChildren(...view.members.filter(m=>m.state==="ready").map(member=>{
++    const choice=document.createElement("label"),checkbox=document.createElement("input");
++    checkbox.type="checkbox";checkbox.id="select-"+member.memberId;checkbox.checked=selected.has(member.memberId);checkbox.disabled=view.adding||view.sending;
++    checkbox.addEventListener("change",()=>{if(checkbox.checked)selected.add(member.memberId);else selected.delete(member.memberId);sendState();});
++    choice.htmlFor=checkbox.id;choice.append(checkbox,document.createTextNode(label(member.memberId)));return choice;
++  }));
++  byId("transcript").replaceChildren(...view.transcript.map(item=>{
++    const row=document.createElement("li");row.append(text("strong",item.sender==="owner"?"Sahip → "+label(item.memberId):label(item.memberId)+" → Sahip"),text("span",item.text));return row;
++  }));
++  const states={transport_accepted:"Yerel taşıma kabul etti",not_ready:"Hazır değil",busy:"Meşgul",failed:"Başarısız",closed:"Kapandı"};
++  byId("send-results").replaceChildren(...view.results.map(result=>text("li",label(result.memberId)+": "+states[result.status])));
++  if(!view.active){origin.value="";provision.value="";message.value="";selected.clear();}
++  sendState();
++  // Keep keyboard focus after replacing dynamic controls when still available.
++  if(focusedId&&(/^(select|copy|remove|invite)-misafir-/.test(focusedId)))byId(focusedId)?.focus();
++}
++const controller=new PeerGroupController({provider:(endpoint,provisionToken)=>new HttpSignalingProvider({endpoint,provisionToken}),
++  createGroup:options=>new BrowserOwnerPeerGroup(options),render});
++byId("setup").addEventListener("submit",event=>{event.preventDefault();const endpoint=origin.value,token=provision.value;provision.value="";void controller.add(endpoint,token);});
++byId("message-form").addEventListener("submit",async event=>{event.preventDefault();const value=message.value;if(await controller.send([...selected],value)&&message.value===value)message.value="";if(!message.disabled)message.focus();});
++close.addEventListener("click",()=>{controller.close();origin.focus();});
++window.addEventListener("pagehide",()=>controller.close());
+diff -ruN UAP-Noon/public/peer-group.html UAP-Source/public/peer-group.html
+--- UAP-Noon/public/peer-group.html	1970-01-01 02:00:00.000000000 +0200
++++ UAP-Source/public/peer-group.html	2026-12-27 16:00:16.000000000 +0300
+@@ -0,0 +1,30 @@
++<!doctype html>
++<html lang="tr"><head>
++<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
++<meta name="referrer" content="no-referrer"><title>UAP · Çoklu özel P2P oda</title>
++<link rel="stylesheet" href="/peer-room.css"><script type="module" src="/peer-group-ui.js"></script>
++</head><body><main>
++<header><p class="eyebrow">UNIVERSAL AI PLATFORM · DENEYSEL</p><h1>Çoklu özel P2P oda</h1>
++<p>Bir sahip, en fazla 8 bağımsız şifreli misafir bağlantısı. Misafirler yalnız sahip ile konuşur; birbirlerine otomatik iletim yoktur.</p>
++<p class="note">Her bağlantı için ayrı davet. Gerçek WAN/TURN, canlı Cloudflare ve üretim güvenliği doğrulanmadı. <a href="/peer-room">Misafir olarak katıl / iki cihaz odası</a>.</p></header>
++<section aria-labelledby="setup-title"><h2 id="setup-title">Misafir davet et</h2>
++<form id="setup" autocomplete="off">
++<label for="origin">Güvenilir HTTPS sinyal servisi (origin)</label>
++<input id="origin" type="url" maxlength="2048" required autocomplete="off" spellcheck="false" placeholder="https://sinyal.example">
++<label for="provision">Operatörün verdiği kurulum anahtarı</label>
++<input id="provision" type="password" minlength="43" maxlength="43" required autocomplete="new-password" spellcheck="false">
++<p class="subtle">Her davet için yeniden girilir; AI hesap anahtarı değildir. Yalnız açıkça seçtiğiniz sinyal origin'ine oda açma isteğinde gönderilir.</p>
++<div class="actions"><button id="invite" type="submit">Yeni misafir daveti</button><button id="close" type="button" class="secondary" disabled>Tüm odayı kapat / temizle</button></div></form>
++<p id="status" role="status" aria-live="polite">Oda hazır değil</p><p id="error" role="alert" hidden></p>
++<h3>Misafirler ve özel davetler</h3><p class="subtle">Davet içindeki adres ve sır yalnız ilgili kişiyle paylaşılmalı. Misafir iki cihaz sayfasını açıp origin'i ve daveti girer. Bağlantı hazır olunca davet gizlenir.</p>
++<div id="members"></div></section>
++<section aria-labelledby="chat-title"><h2 id="chat-title">Yerel mesajlar</h2>
++<p class="subtle">Geçmiş yalnız bu sayfanın belleğinde. Bir misafir kaldırıldığında onun geçmişi de silinir; sahip kapanınca tüm bilgiler temizlenir. Mesajlar komut değildir.</p>
++<ol id="transcript" aria-label="Yerel mesajlar" aria-live="off"></ol>
++<form id="message-form" autocomplete="off">
++<fieldset><legend>Alıcıları açıkça seç</legend><div id="recipients"></div></fieldset>
++<label for="message">Mesaj</label><textarea id="message" rows="3" maxlength="4000" required autocomplete="off" disabled></textarea>
++<button id="send" type="submit" disabled>Seçilenlere gönder</button>
++</form><ul id="send-results" aria-label="Yerel gönderim sonuçları" role="status" aria-live="polite"></ul>
++<p class="subtle">Yerel taşıma onayı alındı sonucu, karşı tarafın mesajı aldığı veya okuduğu anlamına gelmez.</p>
++</section></main></body></html>
+diff -ruN UAP-Noon/public/peer-room.css UAP-Source/public/peer-room.css
+--- UAP-Noon/public/peer-room.css	2026-12-26 17:02:40.000000000 +0300
++++ UAP-Source/public/peer-room.css	2026-12-27 16:00:16.000000000 +0300
+@@ -1,2 +1,5 @@
+ :root{color-scheme:dark;--bg:#111724;--surface:#1b2535;--text:#edf4ff;--muted:#bcc9db;--primary:#84d7cb;--border:#52657b}
+ *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 system-ui,sans-serif}main{max-width:48rem;margin:0 auto;padding:2rem 1rem 4rem}header{margin-bottom:1.5rem}.eyebrow{color:var(--primary);font-size:.8rem;letter-spacing:.09em;font-weight:700}h1,h2,h3{line-height:1.2}h1{font-size:clamp(1.7rem,5vw,2.5rem)}h2{font-size:1.3rem}section{background:var(--surface);padding:1.25rem;border:1px solid var(--border);border-radius:.8rem;margin:1rem 0}label{display:block;font-weight:600;margin-top:.8rem}input,textarea{display:block;width:100%;font:inherit;background:#111b2a;color:var(--text);border:1px solid var(--border);border-radius:.4rem;padding:.6rem;resize:vertical}input[type=radio]{width:auto;display:inline;margin-right:.4rem}fieldset{border:1px solid var(--border);border-radius:.4rem;margin:1rem 0;padding:.6rem 1rem}fieldset label{display:inline-block;margin:.25rem 1rem .25rem 0}.note,.subtle{color:var(--muted);font-size:.9rem}.note{border-left:3px solid var(--primary);padding-left:.8rem}button{font:inherit;font-weight:700;min-height:2.75rem;padding:.6rem 1rem;border-radius:.4rem;background:var(--primary);color:#101b24;border:1px solid var(--primary);cursor:pointer;margin-top:.5rem}.secondary{background:transparent;color:var(--text);border-color:var(--border)}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #f3c56b;outline-offset:3px}.actions{display:flex;flex-wrap:wrap;gap:.75rem}#status{font-weight:700;color:var(--primary)}#error{color:#ffb3b3}#transcript{list-style:none;background:#111b2a;border:1px solid var(--border);min-height:6rem;max-height:24rem;overflow:auto;padding:.75rem;border-radius:.4rem}#transcript li{white-space:pre-wrap;overflow-wrap:anywhere;padding:.6rem;border-bottom:1px solid var(--border)}#transcript strong{display:block;color:var(--primary)}[hidden]{display:none!important}@media(max-width:34rem){main{padding:1rem .75rem}section{padding:1rem}.actions button{width:100%}}
++
++/* Multi-peer UI; keep native checkbox keyboard interaction. */
++a{color:var(--primary)}input[type=checkbox]{width:auto;display:inline;margin-right:.65rem;accent-color:var(--primary)}#members>div{border-top:1px solid var(--border);padding:.5rem 0 1rem}#recipients label{display:block}#send-results{overflow-wrap:anywhere}
+diff -ruN UAP-Noon/scripts/cloudflare-local-runtime-smoke.mjs UAP-Source/scripts/cloudflare-local-runtime-smoke.mjs
+--- UAP-Noon/scripts/cloudflare-local-runtime-smoke.mjs	2026-12-27 09:05:16.000000000 +0300
++++ UAP-Source/scripts/cloudflare-local-runtime-smoke.mjs	2026-12-27 16:01:34.000000000 +0300
+@@ -7,7 +7,8 @@
+ import {fileURLToPath,pathToFileURL} from "node:url";
+ import {HttpSignalingProvider} from "../dist/collaboration/http-signaling.js";
+ 
+-export async function createLocalWorkerFixture() {
++export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3000") {
++  if(!/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(allowedOrigin))throw new Error("Only isolated local UI origin allowed");
+   const modulePath=process.env.MINIFLARE_MODULE;
+   if(!modulePath || !isAbsolute(modulePath))throw new Error("MINIFLARE_MODULE must identify an installed trusted Miniflare module");
+   const mod=await import(pathToFileURL(modulePath).href);
+@@ -23,7 +24,7 @@
+       manifest:{mainModule:"cloudflare-signaling.js",modulesRoot:root,modules},
+       env:{
+         SIGNALING_OPERATOR_TOKEN:{type:"text",value:operator},
+-        SIGNALING_ALLOWED_ORIGIN:{type:"text",value:"http://127.0.0.1:3000"},
++        SIGNALING_ALLOWED_ORIGIN:{type:"text",value:allowedOrigin},
+         SIGNALING_MAILBOX:{type:"durable-object",worker:"uap-local-fixture",exportName:"SignalMailboxDurableObject"},
+       },
+       exports:{SignalMailboxDurableObject:{type:"durable-object",storage:"sqlite",state:"created"}},

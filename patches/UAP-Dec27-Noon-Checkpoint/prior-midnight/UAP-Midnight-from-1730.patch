@@ -1,0 +1,320 @@
+--- a/docs/BROWSER_OBSERVATION_SETUP.md
++++ b/docs/BROWSER_OBSERVATION_SETUP.md
+@@ -103,3 +103,8 @@
+ ## Verification status
+ 
+ Automated tests exercise the CDP message flow with a fake local target and a fake WebSocket, including privacy defaults and loopback restrictions. A live Chrome smoke test on the user's Windows machine has not been performed by CI; verify it locally before relying on this connection.
++
++### Belge sınırı (26 Aralık gece turu)
++CDP `Page.getFrameTree` ile örneklemenin öncesinde ve sonrasında ana frame/loader kimliğini alır. Başka belgeye geçiş veya HTTP(S) dışına yönelme örneklemeyi reddeder; aynı origin'deki yeni belge de eski eleman kimlikleriyle eşlenmez. Raw loader, frame ve URL yerine yalnız SHA-256 belge parmak izi adapter metadata içinde kullanılır; bağlam API'si bu değeri dışarı vermez. Eylem doğrulaması böyle bir sınırda `unverified` döner. Bu top-level belge kontrolü, iframe/SPA değişikliklerinin tamamını veya kesintisiz olay gözlemini garanti etmez. Kaynak: https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-getFrameTree ; https://chromedevtools.github.io/devtools-protocol/tot/Page/#type-Frame
++
++Eleman kimlikleri yeni belgede yeniden üretilen opak `cdp:<sha256>` referanslarıdır; eski backend ID yeniden kullanılsa bile eski referans yeni belgeyle eşleşmez. AX `hidden`/`disabled` boolean değerleri bildirilmediyse `visible`/`enabled` null (bilinmiyor), true varsayılmaz.
+--- a/docs/STRUCTURAL_CONTEXT_API_TR.md
++++ b/docs/STRUCTURAL_CONTEXT_API_TR.md
+@@ -40,7 +40,7 @@
+ {
+   "adapterId": "chromium-cdp-browser",
+   "environmentId": "tab-id-from-local-target-list",
+-  "diagnoseElementIds": ["cdp:tab-id-from-local-target-list:123"]
++  "diagnoseElementIds": ["cdp:opaque-element-id-from-observation"]
+ }
+ ```
+ 
+--- a/package.json
++++ b/package.json
+@@ -8,10 +8,10 @@
+     "node": ">=22.13.0"
+   },
+   "scripts": {
+-    "dev": "tsx src/server.ts",
++    "dev": "node --import tsx src/server.ts",
+     "check": "tsc --noEmit",
+     "lint": "npm run check",
+-    "test": "tsx --test src/tests/*.test.ts",
++    "test": "node --import tsx --test src/tests/*.test.ts",
+     "build": "tsc",
+     "start": "node dist/server.js",
+     "smoke": "npm run build && node scripts/local-smoke.mjs"
+--- a/public/dashboard.js
++++ b/public/dashboard.js
+@@ -368,6 +368,7 @@
+     lines.push("Yapısal farklar: " + delta.changes.length, "Kapsam: " + (delta.coverage === "adapter_reports_not_truncated" ? "adaptör kesilme bildirmedi" : "sınırlı veya bilinmiyor"));
+     if (delta.outputTruncated === true) lines.push("Fark çıktısı sınırlandı.");
+     if (delta.pageOriginChanged === true) lines.push("Sayfa kökeni değişti; eleman kimlikleri eşleştirilmedi.");
++    if (delta.documentBoundaryChanged === true) lines.push("Belge değişti veya kimliği belirsiz; eleman kimlikleri eşleştirilmedi.");
+     lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).join(", ") || "yok"));
+     for (const item of delta.changes) {
+       if (!item || !["frame","element"].includes(item.subject) || !boundedContextId(item.id) || !changeKinds.has(item.kind) || !Array.isArray(item.fields)) throw new Error("Geçersiz yapısal fark kaydı.");
+--- a/src/adapters/chromium-cdp.ts
++++ b/src/adapters/chromium-cdp.ts
+@@ -10,7 +10,7 @@
+  * to a LAN or the public internet.
+  */
+ 
+-import { randomUUID } from "node:crypto";
++import { createHash, randomUUID } from "node:crypto";
+ import {
+   CoordinateFrame,
+   CoordinateOrigin,
+@@ -195,6 +195,23 @@
+   };
+ }
+ 
++/** Read only the top-frame navigation identity; never return raw URL or loader ID. */
++function documentBoundary(result: Record<string, unknown>): { identity: string; origin: string } {
++  const tree = result.frameTree;
++  const frame = isRecord(tree) ? tree.frame : undefined;
++  if (!isRecord(frame) || typeof frame.id !== "string" || typeof frame.loaderId !== "string" ||
++      !frame.id || !frame.loaderId || frame.id.length > 512 || frame.loaderId.length > 512 ||
++      typeof frame.url !== "string" || frame.url.length > 16_384) {
++    throw new PlatformError("Chrome did not provide a valid document identity.", 502);
++  }
++  let url: URL;
++  try { url = new URL(frame.url); } catch { throw new PlatformError("Chrome document URL is invalid.", 502); }
++  if (url.protocol !== "https:" && url.protocol !== "http:") {
++    throw new PlatformError("The selected Chrome document is no longer an HTTP(S) page.", 409);
++  }
++  return { identity: createHash("sha256").update(JSON.stringify([frame.id, frame.loaderId])).digest("hex"), origin: url.origin };
++}
++
+ function propertyMap(node: AccessibilityNode): Map<string, unknown> {
+   const result = new Map<string, unknown>();
+   for (const property of node.properties ?? []) {
+@@ -494,6 +511,8 @@
+         connection.send("Accessibility.enable"),
+         connection.send("DOM.enable"),
+       ]);
++      const documentBefore = documentBoundary(await connection.send("Page.getFrameTree"));
++      if (documentBefore.origin !== selected.origin) throw new PlatformError("Chrome target navigated before observation; retry.", 409);
+       const [layout, accessibility] = await Promise.all([
+         connection.send("Page.getLayoutMetrics"),
+         connection.send("Accessibility.getFullAXTree", { depth: 20 }),
+@@ -538,18 +557,22 @@
+             }
+           }
+ 
+-          const elementId =
+-            "cdp:" +
+-            selected.id +
+-            ":" +
+-            (typeof backendId === "number" ? String(backendId) : String(node.nodeId ?? randomUUID()));
++          // Scope even the public element reference to the current document.
++          // Backend node IDs may be reused after navigation; never present a stale ID
++          // as a new document's element. The actual document fingerprint stays private.
++          const nodeKey = typeof backendId === "number" && Number.isInteger(backendId)
++            ? ["backend", String(backendId)]
++            : ["ax", typeof node.nodeId === "string" ? node.nodeId : randomUUID()];
++          const elementId = "cdp:" + createHash("sha256").update(JSON.stringify([
++            selected.id, documentBefore.identity, ...nodeKey,
++          ])).digest("hex");
+           const snapshot: ElementSnapshot = {
+             elementId,
+             role,
+             bounds,
+             frameId: "viewport:" + selected.id,
+-            visible: properties.get("hidden") !== true,
+-            enabled: properties.get("disabled") !== true,
++            visible: typeof properties.get("hidden") === "boolean" ? properties.get("hidden") === false : null,
++            enabled: typeof properties.get("disabled") === "boolean" ? properties.get("disabled") === false : null,
+             attributes: safeStateAttributes(properties),
+             ...(request.includeLabels === true &&
+             typeof node.name?.value === "string" &&
+@@ -561,6 +584,10 @@
+         })
+       );
+ 
++      const documentAfter = documentBoundary(await connection.send("Page.getFrameTree"));
++      if (documentAfter.identity !== documentBefore.identity || documentAfter.origin !== documentBefore.origin) {
++        throw new PlatformError("Chrome document changed during observation; retry.", 409);
++      }
+       const capturedAt = new Date().toISOString();
+       const frame = new CoordinateFrame({
+         frameId: "viewport:" + selected.id,
+@@ -595,7 +622,8 @@
+         metadata: {
+           source: "chrome-devtools-protocol",
+           viewportUnits: "css_pixels",
+-          pageOrigin: selected.origin,
++          pageOrigin: documentBefore.origin,
++          documentIdentity: documentBefore.identity,
+           pageTitleIncluded: request.includePageTitle === true,
+           ...(request.includePageTitle === true && selected.title
+             ? { pageTitle: selected.title.slice(0, 128) }
+--- a/src/environment/action-verification.ts
++++ b/src/environment/action-verification.ts
+@@ -21,7 +21,7 @@
+ export type VerificationReason =
+   | "transition_observed" | "postcondition_not_met" | "already_satisfied"
+   | "invalid_input" | "invalid_time_window" | "stale_or_unordered_observation"
+-  | "scope_mismatch" | "origin_changed_or_unknown" | "structural_evidence_missing"
++  | "scope_mismatch" | "origin_changed_or_unknown" | "document_changed_or_unknown" | "structural_evidence_missing"
+   | "target_missing_or_ambiguous" | "identity_mismatch" | "state_unreported"
+   | "geometry_unavailable" | "frame_changed";
+ 
+@@ -128,6 +128,11 @@
+     (typeof bOrigin !== "string" || typeof aOrigin !== "string" || !bOrigin || bOrigin !== aOrigin)) {
+     return unsure("origin_changed_or_unknown");
+   }
++  const bDocument = before.metadata?.documentIdentity, aDocument = after.metadata?.documentIdentity;
++  if ((bDocument !== undefined || aDocument !== undefined) &&
++    (typeof bDocument !== "string" || !/^[a-f0-9]{64}$/.test(bDocument) || bDocument !== aDocument)) {
++    return unsure("document_changed_or_unknown");
++  }
+   const b = target(before, expectation.elementId), a = target(after, expectation.elementId);
+   if (!b || !a) return unsure("target_missing_or_ambiguous");
+   if (!id(b.role) || b.role !== a.role) return unsure("identity_mismatch");
+--- a/src/environment/context.ts
++++ b/src/environment/context.ts
+@@ -35,6 +35,8 @@
+   readonly coverage: "bounded_or_unknown" | "adapter_reports_not_truncated";
+   /** A known page-origin boundary prevents element identity matching. */
+   readonly pageOriginChanged: boolean;
++  /** Same-origin reloads/navigation may replace element IDs as well. */
++  readonly documentBoundaryChanged: boolean;
+   readonly changes: readonly StructuralChange[];
+   /** True means additional change entries were omitted by this function. */
+   readonly outputTruncated: boolean;
+@@ -144,7 +146,10 @@
+   const currentElements = boundedMap(current.elements, e => e.elementId);
+   const pageOriginChanged = typeof previous.metadata.pageOrigin === "string" &&
+     typeof current.metadata.pageOrigin === "string" && previous.metadata.pageOrigin !== current.metadata.pageOrigin;
+-  if (!pageOriginChanged) diff("element", previousElements, currentElements, changesForElement);
++  const pDocument = previous.metadata.documentIdentity, cDocument = current.metadata.documentIdentity;
++  const documentBoundaryChanged = (pDocument !== undefined || cDocument !== undefined) &&
++    (typeof pDocument !== "string" || !/^[a-f0-9]{64}$/.test(pDocument) || pDocument !== cDocument);
++  if (!pageOriginChanged && !documentBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
+   const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
+     typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
+     previous.metadata[key] !== current.metadata[key]);
+@@ -152,7 +157,7 @@
+     schemaVersion: 1, adapterId: current.adapterId, environmentId: current.environmentId,
+     previous: ref(previous), current: ref(current),
+     coverage: notTruncated(previous) && notTruncated(current) ? "adapter_reports_not_truncated" : "bounded_or_unknown",
+-    pageOriginChanged, changes, outputTruncated, windowStateChanged,
++    pageOriginChanged, documentBoundaryChanged, changes, outputTruncated, windowStateChanged,
+   };
+ }
+ 
+@@ -290,6 +295,11 @@
+     if (typeof observation.metadata.pageOrigin === "string" && observation.metadata.pageOrigin.length <= 2048) {
+       metadata.pageOrigin = observation.metadata.pageOrigin;
+     }
++    if (observation.metadata.documentIdentity !== undefined) {
++      // Unknown/malformed identity is retained as null so continuity is never guessed.
++      const identity = observation.metadata.documentIdentity;
++      metadata.documentIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
++    }
+     const snapshot: EnvironmentObservation = {
+       observationId: observation.observationId, capturedAt: observation.capturedAt,
+       adapterId: observation.adapterId, environmentId: observation.environmentId,
+--- a/src/environment/verified-action-runner.ts
++++ b/src/environment/verified-action-runner.ts
+@@ -94,7 +94,7 @@
+       bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
+       frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
+     evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "" })),
+-    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin },
++    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity },
+   };
+ }
+ 
+--- a/src/tests/action-verification.test.ts
++++ b/src/tests/action-verification.test.ts
+@@ -104,3 +104,11 @@
+   assertUnverified(verify(observation(true), changed(false, { frameId: "other" }), moving), "frame_changed");
+   assertUnverified(verify(observation(true), observation(false, { frames: [new CoordinateFrame({ ...af, space: CoordinateSpace.GAME_WORLD, unit: CoordinateUnit.WORLD })] }), moving), "geometry_unavailable");
+ });
++
++test("action verification refuses same-origin document replacement and unknown identity", () => {
++  const a = observation(true,{metadata:{pageOrigin:"https://example.invalid",documentIdentity:"a".repeat(64)}});
++  for(const documentIdentity of ["b".repeat(64), undefined, "bad"]) {
++    const b = observation(false,{metadata:{pageOrigin:"https://example.invalid",documentIdentity}});
++    assertUnverified(verify(a,b), "document_changed_or_unknown");
++  }
++});
+--- a/src/tests/chromium-cdp.test.ts
++++ b/src/tests/chromium-cdp.test.ts
+@@ -67,6 +67,8 @@
+ 
+ class FakeCdpSocket extends EventTarget {
+   public readyState = 0;
++  public frameReads = 0;
++  public loaders = ["loader-a", "loader-a"];
+   public readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+ 
+   constructor() {
+@@ -86,7 +88,9 @@
+     this.calls.push({ method: message.method, params: message.params });
+ 
+     let result: Record<string, unknown> = {};
+-    if (message.method === "Page.getLayoutMetrics") {
++    if (message.method === "Page.getFrameTree") {
++      result = { frameTree: { frame: { id: "root-frame", loaderId: this.loaders[this.frameReads++], url: "https://example.test/account?token=must-not-leak" } } };
++    } else if (message.method === "Page.getLayoutMetrics") {
+       result = {
+         cssVisualViewport: {
+           clientWidth: 800,
+@@ -288,3 +292,35 @@
+   await assert.rejects(() => adapter.listTargets(), /HTTP 302/);
+   assert.equal(redirectMode, "manual");
+ });
++
++test("rejects same-origin document navigation during sampling", async () => {
++  const { adapter, socket } = makeAdapter();
++  socket.loaders = ["loader-a", "loader-b"];
++  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /document changed during observation/);
++  assert.equal(socket.readyState, 3);
++});
++test("observation has an opaque document fingerprint not raw loader or URL", async () => {
++  const { adapter } = makeAdapter();
++  const o = await adapter.observe({ environmentId: "tab-one", requestedBy: "owner" });
++  assert.match(String(o.metadata.documentIdentity), /^[a-f0-9]{64}$/);
++  assert.doesNotMatch(JSON.stringify(o), /loader-a|root-frame|token=must-not-leak/);
++});
++test("missing top-level loader fails closed", async () => {
++  const { adapter, socket } = makeAdapter();
++  socket.loaders = [""];
++  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /valid document identity/);
++});
++
++test("document scoped element IDs cannot target a replacement document", async () => {
++  const first = makeAdapter();
++  const second = makeAdapter();
++  second.socket.loaders = ["loader-b", "loader-b"];
++  const a = await first.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  const b = await second.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  assert.match(a.elements[0].elementId, /^cdp:[a-f0-9]{64}$/);
++  assert.notEqual(a.elements[0].elementId,b.elements[0].elementId);
++  assert.equal(a.elements[0].visible,null);
++  assert.equal(a.elements[0].enabled,true);
++  assert.equal(a.elements[1].enabled,null);
++  assert.ok(!a.elements[0].elementId.includes(String(a.metadata.documentIdentity)));
++});
+--- a/src/tests/structural-context.test.ts
++++ b/src/tests/structural-context.test.ts
+@@ -166,7 +166,8 @@
+     const { id, method } = JSON.parse(raw);
+     this.methods.push(method);
+     let result: Record<string, unknown> = {};
+-    if (method === "Page.getLayoutMetrics") result = {
++    if (method === "Page.getFrameTree") result = {frameTree: {frame: {id: "root",loaderId: "loader",url: "https://example.test/?secret=foo"}}};
++    else if (method === "Page.getLayoutMetrics") result = {
+       cssVisualViewport: { clientWidth: this.width, clientHeight: 600, pageX: 0, pageY: 0, scale: 2 },
+     };
+     else if (method === "Accessibility.getFullAXTree") result = { nodes: [{
+@@ -211,3 +212,15 @@
+     assert.ok(socket.methods.every(m => m !== "Runtime.evaluate" && m !== "Page.captureScreenshot"));
+   }
+ });
++
++test("same-origin replacement and missing document IDs do not compare elements", () => {
++  const a = observation({metadata:{pageOrigin:"https://example.test",documentIdentity:"a".repeat(64)}});
++  const b = observation({observationId:"o2",metadata:{pageOrigin:"https://example.test",documentIdentity:"b".repeat(64)},elements:[]});
++  const session = new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
++  session.accept(a);
++  const update = session.accept(b);
++  assert.equal(update.delta?.documentBoundaryChanged,true);
++  assert.deepEqual(update.delta?.changes,[]);
++  assert.doesNotMatch(JSON.stringify(update), /a{64}|b{64}/);
++  assert.equal(compareStructuralObservations(a, observation()).documentBoundaryChanged,true);
++});

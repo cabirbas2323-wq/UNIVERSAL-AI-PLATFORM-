@@ -1,0 +1,399 @@
+--- a/docs/PEER_BROWSER_SDK_TR.md
++++ b/docs/PEER_BROWSER_SDK_TR.md
+@@ -55,3 +55,8 @@
+ Gerçek Chromium/Playwright browser binary'si ortamda yoktu; browser üzerinde gerçek Web Crypto ve ICE/DTLS/SCTP bağlantı testi yapılmadı. Derlenmiş browser modüllerindeki Node importları type-only olduğundan çalışma zamanında yerel Node kripto köprüsüne ihtiyaç yoktur, ancak gerçek tarayıcı güvenli bağlamı, CORS ve dağıtım testi açık kalır.
+ 
+ Bu hâlâ iki eşli PSK prototipi; davet sırrının sızması rol taklidine izin verebilir. Gerçek hesap kimliği, üretim kimlik doğrulama/yetkilendirme, ileri gizlilik, grup üyeliği, davet iptali, ağ kötüye kullanım koruması, gerçek cihaz/TURN testi ve bağımsız güvenlik incelemesi yapılmamıştır. Oda/dashboard'a entegrasyon yoktur. Sinyal servisi mesaj gövdesini ve sonucu asla saklamamalıdır.
++
++### Bağlantı kaybı ve gerçek tarayıcı doğrulama (gece turu 3)
++`disconnectGraceMs` varsayılanı 10 saniye (1–60.000 ms). Peer veya ICE `disconnected` durumu bildirdiğinde yeni uygulama mesajları reddedilir, kuyruklanmaz. Aynı bağlantı süre dolmadan gerçekten toparlanırsa yeniden gönderilebilir. Tekrarlanan disconnected/checking durumu süreyi uzatmaz; `failed`/`closed` anında, kalıcı kopukluk süre sonunda yerel oda, data channel ve sinyal yetkisini kapatır. Tarayıcı async şifreleme sırasında bağlantı kesilirse nonce/sequence atlamamak için oturum kapatılır. `onTransportAvailability` yalnız yerel boolean olay sağlar; bağlantı onarımı yeni oda/yeniden davet olmadan sunucuya sonuç taşımaz. Ağ kopuşunun saptanması tarayıcının ICE durumuna bağlıdır; bu bir heartbeat veya fiziksel cihazlar arası garanti değildir.
++
++Opsiyonel gerçek tarayıcı testi (Linux/Windows geliştirici ortamında kurulu güvenilir Playwright ve Chromium gerekir; repo bağımlılığına eklenmedi): önce `npm run build`; `PLAYWRIGHT_MODULE` değişkeninde kurulu Playwright `index.mjs` tam yolu ile `node scripts/peer-browser-live-smoke.mjs`. İki ayrı tarayıcı bağlamı ve loopback HTTP, varsayılan uzak ICE yok, gerçek RTC/WebCrypto, iki yön mesaj ve owner close doğrulaması hedeflenir. Tarayıcı sandbox açık tutulur. Bu gece ortamında Chromium binary eksik ve resmi Playwright indirmesi HTTP 403/400 ağ engeli verdi; script syntax geçti, canlı senaryo henüz çalışmadı.
+--- /dev/null
++++ b/scripts/peer-browser-live-smoke.mjs
+@@ -0,0 +1,79 @@
++/** Opt-in real browser test; no cloud deployment, remote ICE, real account or
++ * user profile. Requires locally installed Playwright and sandboxed Chromium.
++ * Run after build: PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node scripts/peer-browser-live-smoke.mjs
++ */
++import assert from "node:assert/strict";
++import { createServer } from "node:http";
++import { readFile } from "node:fs/promises";
++import { fileURLToPath, pathToFileURL } from "node:url";
++import { isAbsolute, resolve } from "node:path";
++import { InMemorySignalingProvider } from "../dist/collaboration/signaling.js";
++
++const modulePath = process.env.PLAYWRIGHT_MODULE;
++if (!modulePath || !isAbsolute(modulePath)) throw new Error("Set PLAYWRIGHT_MODULE to a trusted, installed Playwright module's absolute path.");
++const { chromium } = await import(pathToFileURL(modulePath).href);
++const root = fileURLToPath(new URL("../dist/collaboration/", import.meta.url));
++const files = new Set(["peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js", "peer-negotiation.js", "peer-sdp.js"]);
++const server = createServer(async (req,res)=>{
++  try {
++    if (req.method !== "GET") {res.writeHead(405).end();return;}
++    if(req.url === "/") {res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}).end("<!doctype html><title>Local RTC test</title>");return;}
++    const match = /^\/lib\/([a-z-]+\.js)$/.exec(req.url ?? "");
++    if(!match || !files.has(match[1])){res.writeHead(404).end();return;}
++    res.writeHead(200,{"content-type":"text/javascript; charset=utf-8","cache-control":"no-store"}).end(await readFile(resolve(root,match[1])));
++  } catch {res.writeHead(500).end();}
++});
++const provider = new InMemorySignalingProvider();
++const published = [];
++const closeCalls = [];
++let ownerCapability;
++let browser;
++let ownerContext, guestContext;
++async function signal(method,...args) {
++  switch(method) {
++    case "create": { const result=await provider.create();ownerCapability=result.owner;return result; }
++    case "join": return provider.join(args[0]);
++    case "publish": published.push(args[1]);return provider.publish(args[0],args[1]);
++    case "poll": return provider.poll(args[0]);
++    case "close": closeCalls.push(true);return provider.close(args[0]);
++    default: throw new Error("Unknown signaling route.");
++  }
++}
++try {
++  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve)});
++  const addr=server.address();assert.ok(addr && typeof addr !== "string");
++  browser=await chromium.launch({headless:true,chromiumSandbox:true});
++  ownerContext=await browser.newContext();guestContext=await browser.newContext();
++  const owner=await ownerContext.newPage(),guest=await guestContext.newPage();
++  for(const page of [owner,guest]) {
++    await page.exposeFunction("localSignal",signal);
++    await page.goto(`http://127.0.0.1:${addr.port}/`);
++    await page.evaluate(async()=>{
++      globalThis.sdk=await import("/lib/peer-browser-room.js");
++      globalThis.received=[];
++      const call=(method)=>(...args)=>globalThis.localSignal(method,...args);
++      globalThis.options={signaling:{create:call("create"),join:call("join"),publish:call("publish"),poll:call("poll"),close:call("close")},
++        rtcConfig:{iceServers:[]},timeoutMs:15000,pollIntervalMs:100,disconnectGraceMs:2000,
++        onMessage:m=>globalThis.received.push(m)};
++    });
++  }
++  const invite=await owner.evaluate(async()=>{globalThis.room=await sdk.createBrowserOwnerPeerRoom(options);return room.invite});
++  await guest.evaluate(async inv=>{globalThis.room=await sdk.joinBrowserGuestPeerRoom(inv,options)},invite);
++  await Promise.all([owner.waitForFunction(()=>room.state==="ready",null,{timeout:18000}),guest.waitForFunction(()=>room.state==="ready",null,{timeout:18000})]);
++  const payloadA="UAP local browser private message A",payloadB="UAP local browser private message B";
++  await owner.evaluate(async text=>room.send(text),payloadA);
++  await guest.evaluate(async text=>room.send(text),payloadB);
++  await Promise.all([owner.waitForFunction(()=>received.length===1,null,{timeout:10000}),guest.waitForFunction(()=>received.length===1,null,{timeout:10000})]);
++  assert.deepEqual(await owner.evaluate(()=>received),[{text:payloadB,sender:"guest"}]);
++  assert.deepEqual(await guest.evaluate(()=>received),[{text:payloadA,sender:"owner"}]);
++  assert.deepEqual(published.map(d=>d.type),["offer","answer"]);
++  assert.ok(!JSON.stringify(published).includes(payloadA) && !JSON.stringify(published).includes(payloadB) && !JSON.stringify(published).includes(invite.invitation));
++  await owner.evaluate(()=>room.close());
++  await guest.waitForFunction(()=>room.state==="closed",null,{timeout:10000});
++  assert.ok(closeCalls.length>0);await assert.rejects(provider.poll(ownerCapability));
++  console.log("PASS real local Chromium two-context RTC/WebCrypto, bidirectional messages, signaling-only SDP, owner closure");
++} finally {
++  await Promise.allSettled([ownerContext?.close(),guestContext?.close()]);
++  await browser?.close();
++  server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
++}
+--- a/src/collaboration/peer-browser-room.ts
++++ b/src/collaboration/peer-browser-room.ts
+@@ -47,6 +47,7 @@
+   #session?: BrowserPeerDataSession;
+   #transportClose?: () => Promise<void>;
+   #closed = false;
++  #transportAvailable = true;
+   constructor(role: PeerRole, options: BrowserRoomOptions) {
+     this.role = role; this.#options = options;
+     this.#ready = new Promise((resolve, reject) => {
+@@ -60,7 +61,7 @@
+     if (this.#closed || this.#session) fail();
+     this.#session = new BrowserPeerDataSession({ invitation, role: this.role, transport: channel,
+       crypto: this.#options.crypto, now: this.#options.now, handshakeTimeoutMs: this.#options.handshakeTimeoutMs,
+-      onMessage: this.#options.onMessage,
++      onMessage: this.#options.onMessage, canSend: () => this.#transportAvailable,
+       onState: (state, reason) => {
+         if (state === "ready") this.#resolved();
+         if (state === "closed") {
+@@ -71,6 +72,7 @@
+       } });
+     this.#session.start();
+   }
++  setTransportAvailable(available: boolean): void { this.#transportAvailable = available; }
+   setTransportClose(close: () => Promise<void>): void {
+     this.#transportClose = close;
+     if (this.#closed) void close().catch(() => {});
+@@ -84,7 +86,7 @@
+     }
+   }
+   async send(text: string): Promise<void> {
+-    if (this.state !== "ready" || !this.#session) fail();
++    if (this.state !== "ready" || !this.#session || !this.#transportAvailable) fail();
+     await this.#session.send(text);
+   }
+   async close(): Promise<void> {
+@@ -101,6 +103,7 @@
+   const room = new BrowserRoomLifecycle("owner", options);
+   let invitation = "";
+   const owner = await prepareOwnerNegotiation({ ...options,
++    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+     onChannel: (channel, context) => {
+       invitation = createBrowserPeerInvitation(context.connectionId, (options.now ?? Date.now)(), options.crypto ?? globalThis.crypto);
+       room.attach(channel, invitation);
+@@ -119,6 +122,7 @@
+   const room = new BrowserRoomLifecycle("guest", options);
+   const endpoint = await joinGuestNegotiation({ connectionId, ticket }, {
+     ...options,
++    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+     onChannel: (channel, context) => {
+       if (context.connectionId !== connectionId) fail();
+       room.attach(channel, invitation);
+--- a/src/collaboration/peer-browser-session.ts
++++ b/src/collaboration/peer-browser-session.ts
+@@ -22,6 +22,8 @@
+   now?: () => number;
+   connectionTimeoutMs?: number;
+   handshakeTimeoutMs?: number;
++  /** Host connectivity gate; checked before and after async encryption. */
++  canSend?: () => boolean;
+ }
+ function fail(): never { throw new Error("Peer transport unavailable or invalid."); }
+ function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
+@@ -152,12 +154,14 @@
+     this.#options.onMessage({ text: packet.text, sender: this.#options.role === "owner" ? "guest" : "owner" });
+   }
+   async send(text: string): Promise<void> {
+-    if (this.state !== "ready" || !this.#channel || this.#sending) fail();
++    if (this.state !== "ready" || !this.#channel || this.#sending || this.#options.canSend?.() === false) fail();
+     this.#capacity();
+     this.#sending = true;
+     try {
+       const frame = await this.#channel.seal(text);
+       if (this.state !== "ready") fail();
++      // Nonce was consumed; dropping this encrypted frame would leave a sequence gap.
++      if (this.#options.canSend?.() === false) { this.#finish("transport"); fail(); }
+       try { this.#write({ type: "frame", value: frame }); }
+       catch { this.#finish("transport"); fail(); }
+     } catch {
+--- a/src/collaboration/peer-negotiation.ts
++++ b/src/collaboration/peer-negotiation.ts
+@@ -9,6 +9,8 @@
+ const LABEL = "uap-peer-v1";
+ const MAX_TIMEOUT = 5 * 60_000;
+ const DEFAULT_POLL_MS = 750;
++const DEFAULT_DISCONNECT_GRACE_MS = 10_000;
++const MAX_DISCONNECT_GRACE_MS = 60_000;
+ 
+ export interface NegotiationOptions {
+   signaling: SignalingProvider;
+@@ -20,6 +22,10 @@
+   rtcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
+   timeoutMs?: number;
+   pollIntervalMs?: number;
++  /** Disconnected may recover without restarting the room, but never indefinitely. */
++  disconnectGraceMs?: number;
++  /** False during a known transport outage; no application payload is carried here. */
++  onTransportAvailability?: (available: boolean) => void;
+   signal?: AbortSignal;
+   onClosed?: () => void;
+ }
+@@ -40,9 +46,11 @@
+ function validOptions(options: NegotiationOptions) {
+   const timeoutMs = options.timeoutMs ?? MAX_TIMEOUT;
+   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
++  const disconnectGraceMs = options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT ||
+-    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000) fail();
+-  return { timeoutMs, pollIntervalMs };
++    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000 ||
++    !Number.isInteger(disconnectGraceMs) || disconnectGraceMs < 1 || disconnectGraceMs > MAX_DISCONNECT_GRACE_MS) fail();
++  return { timeoutMs, pollIntervalMs, disconnectGraceMs };
+ }
+ function checkSignal(description: SignalDescription, expected: "offer" | "answer"): SignalDescription {
+   const clean = cleanDataChannelSignal(description);
+@@ -62,6 +70,8 @@
+   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
+   readonly #detach = new Set<() => void>();
+   #deadline?: ReturnType<typeof setTimeout>;
++  #disconnectTimer?: ReturnType<typeof setTimeout>;
++  #transportAvailable = true;
+   #capability?: SignalingCapability;
+   #channel?: RTCDataChannel;
+   #closed = false;
+@@ -80,11 +90,28 @@
+     options.signal?.addEventListener("abort", external, { once: true });
+     this.#detach.add(() => options.signal?.removeEventListener("abort", external));
+     const state = () => {
+-      if (this.pc.connectionState === "failed" || this.pc.connectionState === "closed") void this.close();
+-      // Disconnected is provisional; an RTC implementation may recover before failed.
++      if (this.#closed) return;
++      const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
++      if (peer === "failed" || peer === "closed" || ice === "failed" || ice === "closed") { void this.close(); return; }
++      if (peer === "disconnected" || ice === "disconnected") {
++        if (this.#transportAvailable) {
++          this.#transportAvailable = false;
++          try { options.onTransportAvailability?.(false); } catch {}
++        }
++        if (this.#closed) return;
++        // Do not extend this deadline on repeat disconnected/checking events.
++        if (!this.#disconnectTimer) this.#disconnectTimer = setTimeout(() => { void this.close(); }, validated.disconnectGraceMs);
++      } else if (!this.#transportAvailable && peer === "connected" &&
++        (ice === undefined || ice === "connected" || ice === "completed")) {
++        clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
++        this.#transportAvailable = true;
++        try { options.onTransportAvailability?.(true); } catch {}
++      }
+     };
+     this.pc.addEventListener("connectionstatechange", state);
++    this.pc.addEventListener("iceconnectionstatechange", state);
+     this.#detach.add(() => this.pc.removeEventListener("connectionstatechange", state));
++    this.#detach.add(() => this.pc.removeEventListener("iceconnectionstatechange", state));
+   }
+   check(): void { if (this.#closed) fail(); }
+   setCapability(capability: SignalingCapability): void {
+@@ -139,7 +166,7 @@
+       this.options.onChannel(channel, { connectionId: this.#capability.connectionId });
+     }
+     catch { void this.close(); return; }
+-    if (channel.readyState === "closed" || channel.readyState === "closing") {
++    if (this.#closed || channel.readyState === "closed" || channel.readyState === "closing") {
+       void this.close(); return;
+     }
+     this.#resolveChannel(channel);
+@@ -193,6 +220,11 @@
+     if (this.#closed) return this.#cleanup ?? Promise.resolve();
+     this.#closed = true;
+     clearTimeout(this.#deadline);
++    clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
++    // Establish the cleanup promise before closing native transport: synchronous
++    // event callbacks may re-enter close(), which must share this same promise.
++    let finish!: () => void;
++    this.#cleanup = new Promise<void>(resolve => { finish = resolve; });
+     this.#controller.abort();
+     for (const timer of this.#timers) clearTimeout(timer);
+     this.#timers.clear();
+@@ -204,12 +236,12 @@
+     const cap = this.#capability;
+     // Cleanup of the ephemeral signaling mailbox is best effort only. The
+     // transport has already closed, and a compliant provider enforces TTL.
+-    this.#cleanup = cap ? new Promise<void>(resolve => {
+-      const timer = setTimeout(resolve, 3000);
++    if (cap) {
++      const timer = setTimeout(finish, 3000);
+       Promise.resolve().then(() => this.options.signaling.close(cap)).then(
+-        () => { clearTimeout(timer); resolve(); },
+-        () => { clearTimeout(timer); resolve(); });
+-    }) : Promise.resolve();
++        () => { clearTimeout(timer); finish(); },
++        () => { clearTimeout(timer); finish(); });
++    } else finish();
+     return this.#cleanup;
+   }
+ }
+--- a/src/collaboration/peer-room.ts
++++ b/src/collaboration/peer-room.ts
+@@ -55,6 +55,7 @@
+   #session?: PeerDataSession;
+   #transportClose?: () => Promise<void>;
+   #closed = false;
++  #transportAvailable = true;
+   constructor(role: PeerRole, options: RoomOptions) {
+     this.role = role; this.#options = options;
+     this.#ready = new Promise((resolve, reject) => {
+@@ -80,6 +81,7 @@
+       } });
+     this.#session.start();
+   }
++  setTransportAvailable(available: boolean): void { this.#transportAvailable = available; }
+   setTransportClose(close: () => Promise<void>): void {
+     this.#transportClose = close;
+     if (this.#closed) void close().catch(() => {});
+@@ -94,7 +96,7 @@
+     }
+   }
+   send(text: string): void {
+-    if (this.state !== "ready" || !this.#session) fail();
++    if (this.state !== "ready" || !this.#session || !this.#transportAvailable) fail();
+     this.#session.send(text);
+   }
+   async close(): Promise<void> {
+@@ -120,6 +122,7 @@
+   const room = new RoomLifecycle("owner", options);
+   let invitation = "";
+   const owner = await prepareOwnerNegotiation({ ...options,
++    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+     onChannel: (channel, context) => {
+       invitation = createPeerInvitation(context.connectionId, (options.now ?? Date.now)());
+       room.attach(channel, invitation);
+@@ -144,6 +147,7 @@
+   const room = new RoomLifecycle("guest", options);
+   const { connectionId, ticket, invitation } = invite;
+   const transport = await joinGuestNegotiation({ connectionId, ticket }, { ...options,
++    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+     onChannel: (channel, context) => {
+       if (context.connectionId !== connectionId) fail();
+       room.attach(channel, invitation);
+--- a/src/tests/peer-browser-room.test.ts
++++ b/src/tests/peer-browser-room.test.ts
+@@ -138,3 +138,12 @@
+   assert.equal(owner.state, "closed");
+   await assert.rejects(p.signaling.join({ connectionId: owner.invite.connectionId, ticket: owner.invite.ticket }));
+ });
++
++test("browser room blocks known disconnection and closes on unhealed loss",async()=>{
++ const p=setup();const owner=await createBrowserOwnerPeerRoom({...p.ownerOptions,disconnectGraceMs:50});
++ const guest=await joinBrowserGuestPeerRoom(owner.invite,p.guestOptions);
++ try{await Promise.all([owner.ready,guest.ready]);p.owner.connectionState="disconnected";p.owner.dispatchEvent(new Event("connectionstatechange"));
++ await assert.rejects(owner.send("not queued"));assert.deepEqual(p.messages,[]);
++ await until(()=>owner.state==="closed"&&guest.state==="closed");assert.equal(p.owner.connectionState,"closed");
++ }finally{await owner.close();await guest.close();}
++});
+--- a/src/tests/peer-negotiation.test.ts
++++ b/src/tests/peer-negotiation.test.ts
+@@ -40,6 +40,7 @@
+ class FakePeer extends EventTarget {
+   iceGatheringState: RTCIceGatheringState = "new";
+   connectionState: RTCPeerConnectionState = "new";
++  iceConnectionState: RTCIceConnectionState = "new";
+   localDescription: RTCSessionDescriptionInit | null = null;
+   remoteDescription?: RTCSessionDescriptionInit;
+   readonly wire = new Wire();
+@@ -71,6 +72,7 @@
+     } else {
+       this.connectionState = "connected";
+       this.peer!.connectionState = "connected";
++      this.iceConnectionState = this.peer!.iceConnectionState = "connected";
+       this.wire.open(); this.peer!.wire.open();
+     }
+   }
+@@ -296,3 +298,35 @@
+     representative.replace("network-id 1", "network-id  1"),
+   ]) assert.throws(() => cleanDataChannelSignal({ type: "offer", sdp: invalid }));
+ });
++
++test("temporary disconnect blocks room messages, recovery resumes, persistent outage closes both peers", async()=>{
++  const {createOwnerPeerRoom,joinGuestPeerRoom}=await import("../collaboration/peer-room.js");
++  const provider=new RecordingProvider(), fake=fakePair(), received:string[]=[], availability:boolean[]=[];
++  const common={signaling:provider,pollIntervalMs:100,timeoutMs:2000,disconnectGraceMs:100,onMessage:(m:{text:string})=>received.push(m.text)};
++  const owner=await createOwnerPeerRoom({...common,rtcFactory:()=>fake.owner.asRtc(),onTransportAvailability:a=>availability.push(a)});
++  const guest=await joinGuestPeerRoom(owner.invite,{...common,rtcFactory:()=>fake.guest.asRtc()});
++  try {
++   await Promise.all([owner.ready,guest.ready]);
++   fake.owner.iceConnectionState="disconnected";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
++   assert.throws(()=>owner.send("must not queue"));assert.deepEqual(availability,[false]);
++   fake.owner.iceConnectionState="connected";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
++   owner.send("after recovery");await delay(0);assert.deepEqual(received,["after recovery"]);assert.deepEqual(availability,[false,true]);
++   fake.owner.connectionState="disconnected";fake.owner.dispatchEvent(new Event("connectionstatechange"));
++   fake.owner.connectionState="connecting";fake.owner.dispatchEvent(new Event("connectionstatechange"));
++   assert.throws(()=>owner.send("blocked during checking"));
++   await delay(150); assert.equal(owner.state,"closed");assert.equal(guest.state,"closed");
++   assert.throws(()=>owner.send("closed"));await assert.rejects(provider.inner.join(owner.invite));
++  }finally{await owner.close();await guest.close();}
++});
++test("failed ICE closes promptly even when peer connection still reports connected",async()=>{
++ const provider=new RecordingProvider(),fake=fakePair();const common={signaling:provider,pollIntervalMs:100,timeoutMs:2000,onChannel:()=>{}};
++ const owner=await prepareOwnerNegotiation({...common,rtcFactory:()=>fake.owner.asRtc()});
++ const guest=await joinGuestNegotiation(owner.join,{...common,rtcFactory:()=>fake.guest.asRtc()});
++ try{await owner.ready;fake.owner.iceConnectionState="failed";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));await delay(0);assert.equal(fake.owner.closed,true);assert.equal(fake.guest.closed,true);}
++ finally{await owner.close();await guest.close();}
++});
++test("invalid disconnect deadline is rejected before constructing transport",async()=>{
++ const provider=new RecordingProvider();let creates=0;
++ for(const n of [0,60001,NaN,1.2])await assert.rejects(prepareOwnerNegotiation({signaling:provider,disconnectGraceMs:n,rtcFactory:()=>{creates++;return fakePair().owner.asRtc()},onChannel:()=>{}}));
++ assert.equal(creates,0);
++});

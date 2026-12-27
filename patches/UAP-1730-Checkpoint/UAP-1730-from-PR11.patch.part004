@@ -1,0 +1,867 @@
++  $("recommend-output").textContent = "Öneriler burada gösterilecek.";
++}
++function clearRecommendation() {
++  $("recommend-input").value = "";
++  clearRecommendationResult();
++}
++function showCatalogDetail() {
++  const choice = catalogChoice();
++  $("catalog-detail").textContent = choice ? [
++    templateLabel(choice), choice.description, "Gereken kaynak beyanları: " + (choice.requiredResources.join(", ") || "yok"),
++    ...choice.rooms.map(room => room.name + " · " + room.recommendedAgentRole + "\n" + room.purpose + "\nYetenek ipuçları: " + room.capabilityHints.join(", ")),
++    "Yetenek ipuçları erişim izni değildir.",
++  ].join("\n\n") : "Şablon seçilmedi.";
++}
++function clearCatalog() {
++  catalog = [];
++  fill("catalog-template", [], "versionId", templateLabel, "Önce kataloğu getirin");
++  showCatalogDetail();
++}
++function requireCatalogScope() {
++  if (pending || dirtyIdentity() ||
++      !workspaces.some(item => item.workspaceId === $("workspace").value)) {
++    throw new Error("Önce güncel kimliği ve çalışma alanını seçin.");
++  }
++}
++async function loadCatalog() {
++  requireCatalogScope();
++  clearCatalog();
++  const data = await api("GET", "/api/room-templates");
++  if (!Array.isArray(data.templates)) throw new Error("Geçersiz katalog yanıtı.");
++  // Only exact, positive server catalog versions may be instantiated.
++  const seen = new Set();
++  const entries = data.templates.map(item => {
++    if (!item || typeof item.templateId !== "string" || !/^[a-z][a-z0-9-]*$/.test(item.templateId) ||
++        !Number.isSafeInteger(item.version) || item.version < 1 || typeof item.name !== "string" ||
++        typeof item.description !== "string" || !Array.isArray(item.requiredResources) ||
++        !item.requiredResources.every(value => typeof value === "string") || !Array.isArray(item.rooms) ||
++        !item.rooms.every(room => room && typeof room.name === "string" && typeof room.purpose === "string" &&
++          typeof room.recommendedAgentRole === "string" && Array.isArray(room.capabilityHints) &&
++          room.capabilityHints.every(value => typeof value === "string"))) throw new Error("Geçersiz şablon kaydı.");
++    const versionId = item.templateId + "@" + item.version;
++    if (seen.has(versionId)) throw new Error("Tekrarlanan şablon sürümü.");
++    seen.add(versionId);
++    return { ...item, versionId };
++  });
++  catalog = entries;
++  const select = $("catalog-template");
++  select.replaceChildren();
++  select.add(new Option(catalog.length ? "Bir şablon ve sürüm seçin" : "Şablon yok", ""));
++  for (const item of catalog) select.add(new Option(templateLabel(item), item.versionId));
++  select.value = "";
++  showCatalogDetail();
++}
++function readRecommendationInput() {
++  let data;
++  try { data = JSON.parse(text("recommend-input")); }
++  catch { throw new Error("Geçerli bir JSON beyanı girin."); }
++  const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
++  const allowed = (value, keys) => Object.keys(value).every(key => keys.includes(key));
++  const boundedStrings = (value, max, pattern) => Array.isArray(value) && value.length <= max &&
++    value.every(item => typeof item === "string" && pattern.test(item));
++  if (!object(data) || !allowed(data, ["tools", "resources"]) || !Array.isArray(data.tools) || data.tools.length > 128 ||
++      (data.resources !== undefined && !boundedStrings(data.resources, 64, /^[a-z][a-z0-9-]{0,63}$/))) {
++    throw new Error("Yalnız tools ve isteğe bağlı resources alanlarını kullanın.");
++  }
++  const seen = new Set();
++  for (const tool of data.tools) {
++    if (!object(tool) || !allowed(tool, ["toolId", "capabilities"]) ||
++        typeof tool.toolId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(tool.toolId) ||
++        seen.has(tool.toolId) || !boundedStrings(tool.capabilities, 32, /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/)) {
++      throw new Error("Geçersiz veya yinelenen araç kimliği/yetenek etiketi.");
++    }
++    seen.add(tool.toolId);
++  }
++  return data;
++}
++async function showRecommendations() {
++  requireCatalogScope();
++  $("recommend-output").textContent = "Öneriler bekleniyor…";
++  $("recommend-status").textContent = "Beyanlar inceleniyor…";
++  try {
++    const response = await api("POST", workspacePath() + "/room-template-recommendations", readRecommendationInput());
++    if (response.source !== "caller-declared-metadata" || response.verified !== false ||
++        !Array.isArray(response.recommendations) || !Array.isArray(response.unmatchedDeclaredCapabilities)) {
++      throw new Error("Beklenmeyen öneri yanıtı.");
++    }
++    const lines = response.recommendations.map(item => [
++      (templateTitles.get(item.templateId) || item.templateName) + " · " + item.templateVersionId,
++      "Eşleşen benzersiz ipucu: " + item.matchedCapabilityCount + "/" + item.totalCapabilityHints,
++      "Beyan edilen araçlar: " + item.matches.map(match => match.capability + " → " + match.declaredToolIds.join(", ")).join("; "),
++      "Eksik yetenek ipuçları: " + (item.missingCapabilityHints.join(", ") || "yok"),
++      "Eksik kaynak beyanları: " + (item.missingDeclaredResources.join(", ") || "yok"),
++      ...item.rooms.map(room => "Oda " + room.roomKey + " · eşleşen: " +
++        (room.matches.map(match => match.capability).join(", ") || "yok") + " · eksik: " + (room.missingCapabilityHints.join(", ") || "yok")),
++    ].join("\n"));
++    $("recommend-output").textContent = [
++      "Doğrulanmamış beyanlara dayalıdır; güven puanı değildir.",
++      ...lines,
++      ...(lines.length ? [] : ["Eşleşen şablon yok."]),
++      "Bilinmeyen yetenekler: " + (response.unmatchedDeclaredCapabilities.join(", ") || "yok"),
++      "Bu önerilerden sonra oda oluşturmak istiyorsanız kataloğu getirip ilgili tam sürümü seçin ve ayrıca oluşturma düğmesine basın.",
++    ].join("\n\n");
++    $("recommend-status").textContent = lines.length + " öneri. Hiçbir otomatik oda veya izin oluşturulmadı.";
++  } catch (error) {
++    if (error === STALE) throw error;
++    $("recommend-output").textContent = "Öneri alınamadı.";
++    $("recommend-status").textContent = error.message;
++    throw error;
++  }
++}
++function clearMcpResult() {
++  ++mcpRevision;
++  $("mcp-catalog-status").textContent = "Henüz MCP önerisi alınmadı.";
++  $("mcp-catalog-output").textContent = "MCP önerileri burada gösterilecek.";
++}
++function clearMcpPanel() {
++  clearMcpResult();
++  mcpCatalogServers = [];
++  fill("mcp-catalog-server", [], "serverId", item => item.name, "Önce sunucuları getirin");
++  $("mcp-catalog-input").value = "";
++}
++function clearContextResult() {
++  ++contextRevision;
++  $("context-status").textContent = "Henüz yapısal gözlem alınmadı.";
++  $("context-output").textContent = "Farklar ve tanılar burada gösterilecek.";
++}
++function clearScopePanels() {
++  clearMcpPanel(); clearContextResult();
++  $("context-adapter").value = ""; $("context-environment").value = ""; $("context-elements").value = "";
++}
++function requireMcpScope() {
++  requireCatalogScope();
++  if (!rooms.some(item => item.roomId === $("room").value)) throw new Error("Güncel oda seçilmedi.");
++}
++function requirePanelStamp(stamp, revision, kind) {
++  if (stamp !== scopeStamp() || revision !== (kind === "mcp" ? mcpRevision : contextRevision) || dirtyIdentity()) throw STALE;
++}
++async function loadMcpCatalog() {
++  requireMcpScope(); clearMcpPanel();
++  const stamp = scopeStamp(), revision = mcpRevision;
++  const data = await api("GET", roomPath() + "/mcp/servers");
++  requirePanelStamp(stamp, revision, "mcp");
++  if (!Array.isArray(data.servers) || data.servers.length > 12) throw new Error("Geçersiz MCP sunucu listesi.");
++  const ids = new Set();
++  mcpCatalogServers = data.servers.filter(item => item?.state === "connected").map(item => {
++    if (item.roomId !== $("room").value || typeof item.serverId !== "string" ||
++        !/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(item.serverId) ||
++        typeof item.name !== "string" || item.name.length > 80 || ids.has(item.serverId)) {
++      throw new Error("Geçersiz MCP sunucu kaydı.");
++    }
++    ids.add(item.serverId);
++    // Retain only selection fields; never expose command/args/env/workdir.
++    return {serverId: item.serverId, name: item.name};
++  });
++  const select = $("mcp-catalog-server");
++  select.replaceChildren();
++  select.add(new Option(mcpCatalogServers.length ? "Bir bağlı sunucu seçin" : "Bağlı sunucu bulunamadı", ""));
++  for (const item of mcpCatalogServers) select.add(new Option(item.name + " · " + item.serverId, item.serverId));
++  select.value = "";
++  $("mcp-catalog-status").textContent = mcpCatalogServers.length + " bağlı sunucu. Öneri için birini seçin.";
++}
++function readMcpDeclaration() {
++  const raw = $("mcp-catalog-input").value.trim();
++  if (!raw) return {};
++  if (raw.length > 131072) throw new Error("Beyan çok uzun.");
++  let data;
++  try { data = JSON.parse(raw); } catch { throw new Error("Geçerli JSON girin."); }
++  const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
++  const allowed = (value, keys) => Object.keys(value).every(key => keys.includes(key));
++  const strings = (value, max, pattern) => Array.isArray(value) && value.length <= max && value.every(item => typeof item === "string" && pattern.test(item));
++  if (!object(data) || !allowed(data, ["declarations","resources"]) ||
++      (data.declarations !== undefined && (!Array.isArray(data.declarations) || data.declarations.length > 200)) ||
++      (data.resources !== undefined && !strings(data.resources,64,/^[a-z][a-z0-9-]{0,63}$/))) throw new Error("Geçersiz beyan alanları.");
++  const seen = new Set();
++  for (const item of data.declarations || []) {
++    if (!object(item) || !allowed(item,["toolName","capabilities"]) || typeof item.toolName !== "string" ||
++        !item.toolName || item.toolName.length > 128 || item.toolName.trim() !== item.toolName ||
++        /[\u0000-\u001f\u007f]/u.test(item.toolName) || seen.has(item.toolName) ||
++        !strings(item.capabilities,32,/^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/)) throw new Error("Geçersiz veya yinelenen araç beyanı.");
++    seen.add(item.toolName);
++  }
++  return data;
++}
++async function mcpRoomRecommendations() {
++  requireMcpScope(); const chosen = mcpChoice();
++  if (!chosen) throw new Error("Önce bağlı bir MCP sunucusu seçin.");
++  const stamp = scopeStamp(), revision = mcpRevision;
++  $("mcp-catalog-status").textContent = "MCP kataloğu inceleniyor…";
++  $("mcp-catalog-output").textContent = "Öneriler bekleniyor…";
++  try {
++    const data = await api("POST", roomPath() + "/mcp/servers/" + path(chosen.serverId) + "/room-template-recommendations", readMcpDeclaration());
++    requirePanelStamp(stamp, revision, "mcp");
++    if (data.source !== "mcp-tools-list-metadata" || data.verified !== false ||
++        !Array.isArray(data.recommendations) || !Array.isArray(data.candidates) ||
++        !Array.isArray(data.unknownDeclaredCapabilities) || !Number.isSafeInteger(data.unclassifiedToolCount) ||
++        ["toolsExecuted","permissionsGranted","roomsCreated","resourcesBound","agentSessionsCreated"].some(key => data[key] !== false)) {
++      throw new Error("Beklenmeyen MCP öneri yanıtı.");
++    }
++    const evidence = data.candidates.map(item => item.capability + " · " + item.source + " · " + item.toolId);
++    const lines = data.recommendations.map(item => [
++      (templateTitles.get(item.templateId) || item.templateName) + " · " + item.templateVersionId,
++      "Eşleşen ipucu: " + item.matchedCapabilityCount + "/" + item.totalCapabilityHints,
++      "Eksik yetenekler: " + (item.missingCapabilityHints.join(", ") || "yok"),
++      "Eksik kaynak beyanları: " + (item.missingDeclaredResources.join(", ") || "yok"),
++    ].join("\n"));
++    $("mcp-catalog-output").textContent = [
++      "Doğrulanmamış katalog adayları; güven puanı veya erişim izni değildir.",
++      ...lines, ...(lines.length ? [] : ["Eşleşen şablon yok."]),
++      "Kanıt adayları:\n" + (evidence.join("\n") || "yok"),
++      "Sınıflandırılmamış araç sayısı: " + data.unclassifiedToolCount,
++      "Bilinmeyen beyanlar: " + (data.unknownDeclaredCapabilities.join(", ") || "yok"),
++    ].join("\n\n");
++    $("mcp-catalog-status").textContent = lines.length + " öneri; araç çalıştırılmadı, oda veya izin oluşturulmadı.";
++  } catch (error) {
++    requirePanelStamp(stamp, revision, "mcp");
++    $("mcp-catalog-output").textContent = "MCP önerisi alınamadı.";
++    $("mcp-catalog-status").textContent = error.message;
++    throw error;
++  }
++}
++function boundedContextId(value) {
++  return typeof value === "string" && value && value.length <= 512 && value.trim() === value &&
++    !/[\u0000-\u001f\u007f]/u.test(value);
++}
++function contextBody(observe) {
++  if (pending || dirtyIdentity()) throw new Error("Önce güncel kimliği yükleyin.");
++  const adapterId = $("context-adapter").value, environmentId = $("context-environment").value;
++  if (!contextAdapters.has(adapterId) || !boundedContextId(environmentId)) throw new Error("Geçerli adaptör ve opak ortam kimliği seçin.");
++  const body = {adapterId, environmentId};
++  if (observe) {
++    const raw = $("context-elements").value;
++    if (raw.length > 32832) throw new Error("Eleman kimlikleri çok uzun.");
++    const ids = raw.split(/\r?\n/).filter(Boolean);
++    if (ids.length > 64 || ids.some(id => !boundedContextId(id)) || new Set(ids).size !== ids.length) {
++      throw new Error("En fazla 64 benzersiz, geçerli opak eleman kimliği girin.");
++    }
++    body.diagnoseElementIds = ids;
++  }
++  return body;
++}
++const changeKinds = new Set(["first_observed","no_longer_observed","changed"]);
++const changeFields = new Set(["space","width","height","unit","origin","xAxis","yAxis","scaleFactor","screenOffsetX","screenOffsetY","role","frameId","bounds","visible","enabled"]);
++const diagnosticCodes = new Set(["not_observed","observation_bounded_or_unknown","visibility_reported_hidden","enabled_reported_false","outside_frame","partly_outside_frame","inside_frame","zero_area","geometry_unavailable","visibility_unreported","window_reported_hidden","window_reported_inactive"]);
++function safeContextOutput(context) {
++  if (!context || context.schemaVersion !== 1 || !Array.isArray(context.diagnoses) || context.diagnoses.length > 64) throw new Error("Geçersiz yapısal bağlam yanıtı.");
++  const lines = [];
++  if (context.delta === null) lines.push("İlk örnek: karşılaştırma tabanı oluşturuldu.");
++  else {
++    const delta = context.delta;
++    if (!delta || !Array.isArray(delta.changes) || delta.changes.length > 1000 || !Array.isArray(delta.windowStateChanged)) throw new Error("Geçersiz yapısal fark.");
++    lines.push("Yapısal farklar: " + delta.changes.length, "Kapsam: " + (delta.coverage === "adapter_reports_not_truncated" ? "adaptör kesilme bildirmedi" : "sınırlı veya bilinmiyor"));
++    if (delta.outputTruncated === true) lines.push("Fark çıktısı sınırlandı.");
++    if (delta.pageOriginChanged === true) lines.push("Sayfa kökeni değişti; eleman kimlikleri eşleştirilmedi.");
++    lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).join(", ") || "yok"));
++    for (const item of delta.changes) {
++      if (!item || !["frame","element"].includes(item.subject) || !boundedContextId(item.id) || !changeKinds.has(item.kind) || !Array.isArray(item.fields)) throw new Error("Geçersiz yapısal fark kaydı.");
++      lines.push(item.subject + " · " + item.id + " · " + item.kind + " · " + item.fields.filter(field => changeFields.has(field)).join(", "));
++    }
++  }
++  for (const diagnosis of context.diagnoses) {
++    if (!diagnosis || !boundedContextId(diagnosis.elementId) || !Array.isArray(diagnosis.findings) || diagnosis.findings.length > 20) throw new Error("Geçersiz tanı kaydı.");
++    lines.push("Eleman: " + diagnosis.elementId);
++    for (const finding of diagnosis.findings) {
++      if (!finding || !diagnosticCodes.has(finding.code) || !["reported","derived","unknown"].includes(finding.basis)) throw new Error("Geçersiz tanı bulgusu.");
++      // Codes and basis only; do not render raw evidence strings or properties.
++      lines.push(finding.code + " · " + finding.basis);
++    }
++  }
++  lines.push("Görülmeme silinmeyi; çerçeve içinde olma görünürlüğü veya tıklanabilirliği kanıtlamaz.");
++  return lines.join("\n");
++}
++async function performContext(observe) {
++  const stamp = scopeStamp(), revision = contextRevision;
++  $("context-status").textContent = observe ? "Tek gözlem bekleniyor…" : "Taban sıfırlanıyor…";
++  $("context-output").textContent = "Önceki sonuç temizlendi.";
++  try {
++    const data = await api("POST", "/api/environment/context/" + (observe ? "observe" : "reset"), contextBody(observe));
++    requirePanelStamp(stamp, revision, "context");
++    if (observe) {
++      $("context-output").textContent = safeContextOutput(data.context);
++      $("context-status").textContent = "Tek gözlem tamamlandı; yalnız yapısal fark ve tanılar gösteriliyor.";
++    } else {
++      if (data.reset !== true) throw new Error("Beklenmeyen sıfırlama yanıtı.");
++      $("context-output").textContent = "Gözlem tabanı sıfırlandı." + (data.pendingObservation === true ? " Bekleyen gözlem geçersiz kılındı." : "");
++      $("context-status").textContent = "Taban sıfırlandı.";
++    }
++  } catch (error) {
++    requirePanelStamp(stamp, revision, "context");
++    $("context-output").textContent = "Yapısal işlem tamamlanamadı.";
++    $("context-status").textContent = error.message;
++    throw error;
++  }
++}
++function clearPrivate() {
++  $("response").textContent = "Yanıt burada görünecek.";
++  $("prompt-status").textContent = "Henüz istem gönderilmedi.";
++  $("prompt").value = "";
++  $("message").value = "";
++  $("permission-list").replaceChildren();
++  $("output").textContent = "İşlem çıktısı burada görünecek.";
++}
++function syncRecipients() {
++  fill("recipient", sessions.filter(s => s.sessionId !== $("session").value && s.messagingEnabled),
++    "sessionId", s => s.label + " · " + s.ownerUserId, "İzinli alıcı yok");
++}
++async function loadSessions(preferred = $("session").value) {
++  sessions = [];
++  fill("session", [], "sessionId", s => s.label, "Oturum yok");
++  syncRecipients();
++  sessions = $("room").value ? (await api("GET", roomPath() + "/sessions")).sessions : [];
++  fill("session", sessions, "sessionId", s => s.label + " · " + s.provider + " · " + s.status, "Oturum yok");
++  if (preferred && sessions.some(s => s.sessionId === preferred)) $("session").value = preferred;
++  syncRecipients();
++}
++async function loadRooms(preferred) {
++  clearScopePanels(); sessions = []; rooms = [];
++  fill("room", [], "roomId", r => r.name, "Oda yok");
++  fill("session", [], "sessionId", s => s.label, "Oturum yok");
++  syncRecipients();
++  rooms = $("workspace").value ? (await api("GET", workspacePath() + "/rooms")).rooms : [];
++  fill("room", rooms, "roomId", r => r.name, "Oda yok");
++  if (preferred && rooms.some(r => r.roomId === preferred)) $("room").value = preferred;
++  await loadSessions();
++}
++async function loadWorkspaces(preferred) {
++  workspaces = (await api("GET", "/api/workspaces")).workspaces;
++  fill("workspace", workspaces, "workspaceId", w => w.name, "Çalışma alanı yok");
++  if (preferred && workspaces.some(w => w.workspaceId === preferred)) $("workspace").value = preferred;
++  await loadRooms();
++}
++async function run(action, message = "İşlem tamamlandı.") {
++  if (busy) return;
++  const started = generation;
++  busy = true; controls(); status("İşlem sürüyor…");
++  try { await action(); if (started === generation) status(message); }
++  catch (error) { if (started === generation && error !== STALE) status("İşlem başarısız: " + error.message); }
++  finally { if (started === generation) { busy = false; controls(); } }
++}
++function on(id, handler) { $(id).addEventListener("click", handler); }
++function resetIdentity() {
++  ++generation;
++  actor = ""; token = ""; $("token").value = "";
++  busy = false; pending = false;
++  clearPrivate(); clearCatalog(); clearRecommendation(); clearScopePanels(); workspaces = []; rooms = []; sessions = [];
++  fill("workspace", [], "workspaceId", w => w.name, "Alan yok");
++  fill("room", [], "roomId", r => r.name, "Oda yok");
++  fill("session", [], "sessionId", s => s.label, "Oturum yok");
++  $("workspace-name").value = ""; $("room-name").value = ""; $("session-label").value = "";
++  syncRecipients(); controls();
++}
++on("connect", () => {
++  if (busy || pending) return;
++  const chosenMode = mode();
++  let input = chosenMode === "bearer" ? $("token").value : $("actor").value.trim();
++  resetIdentity();
++  return run(async () => {
++    const started = generation;
++    try {
++      if (chosenMode === "bearer") {
++        if (!/^[A-Za-z0-9_-]{43}$/.test(input)) throw new Error("Geçerli 43 karakterlik yerel token girin.");
++        token = input; input = "";
++      } else {
++        if (!input) throw new Error("Lütfen geliştirme kullanıcı kimliğini girin.");
++        actor = input;
++      }
++      const identity = await api("GET", "/api/identity");
++      if (identity.mode !== (chosenMode === "bearer" ? "local-bearer" : "development-header") ||
++          typeof identity.actorId !== "string" || !identity.actorId ||
++          (chosenMode === "dev" && identity.actorId !== input)) {
++        throw new Error("Kimlik modu sunucuda doğrulanamadı.");
++      }
++      actor = identity.actorId;
++      await loadWorkspaces();
++    } catch (error) {
++      if (started === generation) {
++        resetIdentity();
++        status("Bağlantı başarısız. Kimliği ve sunucu modunu kontrol edin.");
++      }
++      throw error;
++    }
++  }, "Çalışma alanları yüklendi.");
++});
++function disconnectIdentity(message) { resetIdentity(); status(message); }
++on("disconnect", () => disconnectIdentity("Bağlantı kesildi. Kimlik ve önceki sonuçlar temizlendi."));
++$("auth-mode").addEventListener("change", () => disconnectIdentity("Kimlik modu değişti. Alanları yeniden yükleyin."));
++$("actor").addEventListener("input", () => {
++  if (mode() === "dev" && $("actor").value.trim() !== actor) {
++    disconnectIdentity("Kimlik değişti. Alanları yeniden yükleyin.");
++  }
++  controls();
++});
++$("workspace").addEventListener("change", () => { clearScopePanels(); return run(async () => { clearPrivate(); clearRecommendation(); await loadRooms(); }); });
++$("room").addEventListener("change", () => { clearScopePanels(); return run(async () => { clearPrivate(); await loadSessions(); }); });
++$("session").addEventListener("change", () => { clearPrivate(); syncRecipients(); controls(); });
++$("recipient").addEventListener("change", controls);
++on("create-workspace", () => run(async () => {
++  const data = await api("POST", "/api/workspaces", { name: text("workspace-name") });
++  clearPrivate(); clearRecommendation(); await loadWorkspaces(data.workspace.workspaceId); $("workspace-name").value = ""; output(data);
++}));
++on("create-room", () => run(async () => {
++  const data = await api("POST", workspacePath() + "/rooms", { name: text("room-name") });
++  clearPrivate(); await loadRooms(data.room.roomId); $("room-name").value = ""; output(data);
++}));
++on("template", () => run(async () => {
++  const data = await api("POST", workspacePath() + "/room-templates/software-development/instantiate", {});
++  clearPrivate(); await loadRooms(data.rooms[0]?.roomId); output(data);
++}));
++on("catalog-load", () => run(loadCatalog, "Sürümlü oda kataloğu yüklendi."));
++$("catalog-template").addEventListener("change", () => { showCatalogDetail(); controls(); });
++on("catalog-create", () => run(async () => {
++  requireCatalogScope();
++  const choice = catalogChoice();
++  if (!choice) throw new Error("Katalogdan geçerli bir sürüm seçin.");
++  const data = await api("POST", workspacePath() + "/room-templates/" + path(choice.versionId) + "/instantiate", {});
++  clearPrivate(); await loadRooms(data.rooms[0]?.roomId); output(data);
++}, "Seçili sürümün hazır odaları oluşturuldu; izin verilmedi."));
++$("recommend-input").addEventListener("input", clearRecommendationResult);
++on("catalog-recommend", () => run(showRecommendations, "Oda önerileri hazır."));
++on("mcp-catalog-load", () => run(loadMcpCatalog, "Kayıtlı MCP sunucuları listelendi."));
++$("mcp-catalog-server").addEventListener("change", () => { clearMcpResult(); controls(); });
++$("mcp-catalog-input").addEventListener("input", clearMcpResult);
++on("mcp-catalog-recommend", () => run(mcpRoomRecommendations, "MCP oda önerileri hazır."));
++for (const [id,event] of [["context-adapter","change"],["context-environment","input"],["context-elements","input"]]) {
++  $(id).addEventListener(event, () => { clearContextResult(); controls(); });
++}
++on("context-observe", () => run(() => performContext(true), "Yapısal gözlem tamamlandı."));
++on("context-reset", () => run(() => performContext(false), "Gözlem tabanı sıfırlandı."));
++
++on("refresh-sessions", () => run(async () => {
++  clearPrivate(); await loadSessions();
++}));
++on("start", () => run(async () => {
++  const data = await api("POST", "/api/acp/sessions", { roomId: $("room").value, provider: $("provider").value, label: text("session-label") });
++  clearPrivate(); await loadSessions(data.session.sessionId); output(data);
++}));
++on("stop", () => run(async () => {
++  const data = await api("PATCH", sessionPath() + "/status", { status: "stopped" });
++  $("permission-list").replaceChildren(); await loadSessions(data.session.sessionId); output(data);
++}));
++on("consent", () => run(async () => {
++  const data = await api("PATCH", sessionPath() + "/messaging", { enabled: !selected().messagingEnabled });
++  await loadSessions(data.session.sessionId); output(data);
++}));
++on("send", () => run(async () => {
++  output(await api("POST", "/api/messages", { senderSessionId: $("session").value, recipientSessionId: $("recipient").value, body: text("message") }));
++  $("message").value = "";
++}));
++on("events", () => run(async () => output(await api("GET", acpPath() + "/events"))));
++on("history", () => run(async () => output(await api("GET", sessionPath() + "/messages"))));
++on("ask", async () => {
++  if (pending || busy || dirtyIdentity()) return;
++  const started = generation;
++  let prompt;
++  try { prompt = text("prompt"); } catch (error) { $("prompt-status").textContent = error.message; return; }
++  pending = true; controls(); $("prompt-status").textContent = "İstem çalışıyor. Gerekirse bekleyen izinleri kontrol edin.";
++  $("response").textContent = "";
++  try {
++    const result = await api("POST", acpPath() + "/prompt", { text: prompt });
++    $("response").textContent = result.response;
++    $("prompt-status").textContent = "İstem tamamlandı: " + result.stopReason;
++  } catch (error) { if (started === generation && error !== STALE) $("prompt-status").textContent = "İstem başarısız: " + error.message; }
++  finally {
++    // Never refresh or display a stale prompt under a new identity.
++    if (started === generation) {
++      try { await loadSessions(); } catch (error) { if (started === generation && error !== STALE) status(error.message); }
++      if (started === generation) { $("permission-list").replaceChildren(); pending = false; controls(); }
++    }
++  }
++});
++async function permissions() {
++  const { requests } = await api("GET", acpPath() + "/permissions");
++  const list = $("permission-list"); list.replaceChildren();
++  if (!requests.length) { list.textContent = "Bekleyen izin yok."; return; }
++  for (const request of requests) {
++    const card = document.createElement("div"); card.className = "permission";
++    const detail = document.createElement("pre"); detail.textContent = JSON.stringify(request.toolCall, null, 2);
++    card.append(detail);
++    for (const option of [...request.options.filter(o => ["allow_once", "reject_once"].includes(o.kind)), { optionId: null, name: "İptal" }]) {
++      const button = document.createElement("button"); button.type = "button"; button.textContent = option.name;
++      button.addEventListener("click", () => run(async () => {
++        await api("POST", acpPath() + "/permissions/" + path(request.permissionId), { optionId: option.optionId });
++        await permissions();
++      }));
++      card.append(button);
++    }
++    list.append(card);
++  }
++}
++on("permissions", () => run(permissions));
++on("health", () => run(async () => output(await api("GET", "/api/health"))));
++on("adapters", () => run(async () => output(await api("GET", "/api/adapters"))));
++for (const [id, endpoint] of [["audit", "/audit"], ["grants", "/grants"], ["mcp", "/mcp/servers"]]) {
++  on(id, () => run(async () => output(await api("GET", roomPath() + endpoint))));
++}
++controls();
+diff --git a/public/index.html b/public/index.html
+new file mode 100644
+index 0000000..09964bc
+--- /dev/null
++++ b/public/index.html
+@@ -0,0 +1,150 @@
++<!doctype html>
++<html lang="tr">
++<head>
++  <meta charset="utf-8">
++  <meta name="viewport" content="width=device-width, initial-scale=1">
++  <title>Universal AI Platform | Yerel yönetim</title>
++  <link rel="stylesheet" href="/ui/dashboard.css">
++  <script src="/ui/dashboard.js" defer></script>
++</head>
++<body>
++  <a class="skip-link" href="#main-content">Ana içeriğe geç</a>
++  <header>
++    <p class="eyebrow">UNIVERSAL AI PLATFORM / Yerel geliştirme</p>
++    <h1>Çalışma alanı ve ajan yönetimi</h1>
++    <p class="warning">Yalnızca güvenilir yerel bilgisayarda kullanın. Yerel token modu üretim kimliği değildir; geliştirme başlığı gerçek oturum açma değildir. Sağlayıcılar kendi hesabınız ve bilgisayarınızda çalışır; gerçek süreç başlatmak için açıkça işlem yapın.</p>
++    <nav class="peer-preview" aria-label="Deneysel eşler arası iletişim">
++      <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git</a>
++      <p id="peer-preview-hint">Cloudflare dağıtımı yok. Bu bağlantı yalnız yerel deneme sayfasını açar; kendiliğinden bağlantı kurmaz, oda oluşturmaz veya mesaj göndermez.</p>
++    </nav>
++  </header>
++  <main id="main-content" tabindex="-1">
++    <noscript>Bu yerel yönetim arayüzü JavaScript gerektirir. API'yi terminalden kullanabilirsiniz.</noscript>
++    <p id="status" role="status" aria-live="polite">Başlamak için yerel kimliğinizi seçin.</p>
++    <section aria-labelledby="workspace-title">
++      <h2 id="workspace-title">1. Çalışma alanı ve oda</h2>
++      <fieldset>
++        <legend>Yerel kimlik modu</legend>
++        <label for="auth-mode">Kimlik doğrulama yöntemi</label>
++        <select id="auth-mode"><option value="dev">İzole geliştirme başlığı (güvensiz)</option><option value="bearer">Yerel Bearer token</option></select>
++        <div id="actor-input">
++          <label for="actor">Geliştirme kullanıcı kimliği</label>
++          <input id="actor" value="user_owner" maxlength="128" autocomplete="off">
++        </div>
++        <div id="token-input" hidden>
++          <label for="token">Yerel Bearer token (43 karakter)</label>
++          <input id="token" type="password" maxlength="43" autocomplete="new-password" spellcheck="false" autocapitalize="off" disabled>
++        </div>
++        <div class="row"><button id="connect" type="button">Alanları yükle</button><button id="disconnect" type="button" disabled>Bağlantıyı kes</button></div>
++        <p id="identity-detail" class="hint" role="status" aria-live="polite">Bağlı kimlik yok.</p>
++        <p class="hint">Token yalnız bu sayfanın belleğinde tutulur, URL veya depoya yazılmaz. Mod değişimi veya bağlantıyı kesme yerel kimliği ve sonuçları temizler. Çalışan uzak işlemi durdurmaz.</p>
++      </fieldset>
++      <fieldset id="navigation">
++        <legend>Çalışma alanı kapsamı</legend>
++        <div class="grid">
++          <div>
++            <label for="workspace">Çalışma alanı</label><select id="workspace"><option value="">Önce alanları yükleyin</option></select>
++            <label for="workspace-name">Yeni çalışma alanı adı</label><div class="row"><input id="workspace-name" maxlength="120"><button type="button" id="create-workspace">Oluştur</button></div>
++          </div>
++          <div>
++            <label for="room">Oda</label><select id="room"><option value="">Önce alan seçin</option></select>
++            <label for="room-name">Yeni oda adı</label><div class="row"><input id="room-name" maxlength="120"><button type="button" id="create-room">Oluştur</button></div>
++            <button id="template" type="button">Yazılım geliştirme için 3 hazır oda oluştur</button>
++            <p class="hint">Hazır odalar hiçbir ajanı çalıştırmaz veya araç izni vermez.</p>
++          </div>
++        </div>
++        <div class="catalog-panel" aria-labelledby="catalog-title">
++          <h3 id="catalog-title">Sürümlü hazır oda kataloğu</h3>
++          <p id="catalog-hint" class="hint">Bağladığınız AI veya siz uygun şablonu seçebilirsiniz. Öneriler kendiliğinden hiçbir oda, ajan, kaynak bağlantısı veya izin oluşturmaz.</p>
++          <button id="catalog-load" type="button">Kataloğu getir</button>
++          <label for="catalog-template">Hazır oda şablonu ve sürümü</label>
++          <select id="catalog-template" aria-describedby="catalog-hint"><option value="">Önce kataloğu getirin</option></select>
++          <pre id="catalog-detail" aria-label="Seçili şablon ayrıntıları" aria-live="polite" tabindex="0">Şablon seçilmedi.</pre>
++          <button id="catalog-create" type="button">Seçilen sürümün odalarını oluştur</button>
++          <h4>Yeteneklere göre oda önerisi</h4>
++          <p class="hint" id="recommend-hint">Araç kimliklerini, noktalı yetenek ipuçlarını ve isteğe bağlı kaynak etiketlerini JSON olarak beyan edin. Araç açıklamasını, gizli bilgileri, anahtarları veya komutları girmeyin. Bu bilgiler doğrulanmış yetki değildir ve hiçbir araç çağrısı yapılmaz.</p>
++          <label for="recommend-input">Beyan edilen araç ve kaynak bilgisi (JSON)</label>
++          <textarea id="recommend-input" aria-describedby="recommend-hint" rows="6" maxlength="250000" spellcheck="false" autocomplete="off" placeholder='{"tools":[{"toolId":"editor:render","capabilities":["video.edit","video.render"]}],"resources":["editing-brief"]}'></textarea>
++          <button id="catalog-recommend" type="button">Oda önerilerini göster</button>
++          <p class="hint" id="recommend-status" role="status" aria-live="polite">Henüz öneri alınmadı.</p>
++          <pre id="recommend-output" aria-label="Beyanlara dayalı oda önerileri" tabindex="0">Öneriler burada gösterilecek.</pre>
++          <h4>Kayıtlı MCP sunucusundan oda önerisi</h4>
++          <p id="mcp-catalog-hint" class="hint">Yalnız seçili odada zaten kayıtlı sunucular listelenir. Katalog okuması araç çalıştırmaz. İsim ve yetenek eşleşmeleri doğrulanmamış adaylardır.</p>
++          <button id="mcp-catalog-load" type="button">Odanın kayıtlı MCP sunucularını getir</button>
++          <label for="mcp-catalog-server">Kayıtlı MCP sunucusu</label>
++          <select id="mcp-catalog-server" aria-describedby="mcp-catalog-hint"><option value="">Önce sunucuları getirin</option></select>
++          <label for="mcp-catalog-input">İsteğe bağlı açık araç/yetenek ve kaynak beyanı (JSON)</label>
++          <textarea id="mcp-catalog-input" aria-describedby="mcp-declaration-hint" rows="4" maxlength="131072" spellcheck="false" autocomplete="off" placeholder='{"declarations":[{"toolName":"custom-editor","capabilities":["video.edit"]}],"resources":["editing-brief"]}'></textarea>
++          <p id="mcp-declaration-hint" class="hint">Araç adı gerçek katalogda bulunmalıdır. Anahtar, komut veya hassas veri girmeyin. Boş bırakabilirsiniz.</p>
++          <button id="mcp-catalog-recommend" type="button">Seçili sunucudan oda önerisi al</button>
++          <p id="mcp-catalog-status" class="hint" role="status" aria-live="polite">Henüz MCP önerisi alınmadı.</p>
++          <pre id="mcp-catalog-output" aria-label="Kayıtlı sunucudan oda önerileri" tabindex="0">MCP önerileri burada gösterilecek.</pre>
++        </div>
++      </fieldset>
++    </section>
++    <section aria-labelledby="sessions-title">
++      <h2 id="sessions-title">2. Ajan oturumları</h2>
++      <fieldset id="session-controls">
++        <legend>Oda oturumları</legend>
++        <button id="refresh-sessions" type="button">Oturumları yenile</button>
++        <label for="session">Oturum seçin</label><select id="session"><option value="">Oda seçin</option></select>
++        <p id="session-detail" class="hint" role="status" aria-live="polite">Oturum seçilmedi.</p>
++        <div class="row">
++          <button id="stop" type="button">Oturumu durdur</button>
++          <button id="consent" type="button">Mesajlaşmayı değiştir</button>
++          <button id="events" type="button">Özel olayları göster</button>
++          <button id="history" type="button">Mesaj geçmişi</button>
++        </div>
++        <div class="grid">
++          <div>
++            <label for="provider">Yerel ACP sağlayıcısı</label>
++            <select id="provider"><option value="gemini">Gemini</option><option value="codex">Codex</option><option value="claude">Claude</option></select>
++            <label for="session-label">Oturum etiketi</label><input id="session-label" maxlength="120">
++            <button id="start" type="button">Yerel sağlayıcıyı başlat</button>
++            <p class="hint">Yalnız kurulu ve kendi hesabınızla yapılandırılmış sağlayıcıyı başlatın. Bu işlem gerçek süreç açar.</p>
++          </div>
++          <div>
++            <label for="recipient">Mesaj alıcısı (aynı oda)</label><select id="recipient"><option value="">Oturum seçin</option></select>
++            <label for="message">Mesaj</label><textarea id="message" maxlength="4000" rows="3"></textarea>
++            <button id="send" type="button">Mesajı gönder</button>
++            <p class="hint">İki tarafın mesajlaşmaya izin vermesi gerekir. Otomatik AI iletimi yoktur.</p>
++          </div>
++        </div>
++      </fieldset>
++    </section>
++    <section aria-labelledby="prompt-title">
++      <h2 id="prompt-title">3. İstem ve izinler</h2>
++      <label for="prompt">Seçili kendi ACP oturumunuza istem</label><textarea id="prompt" maxlength="100000" rows="4"></textarea>
++      <button id="ask" type="button">İstemi gönder</button>
++      <p id="prompt-status" role="status" aria-live="polite">Henüz istem gönderilmedi.</p>
++      <pre id="response" aria-label="Sağlayıcı yanıtı" tabindex="0">Yanıt burada görünecek.</pre>
++      <button id="permissions" type="button">Bekleyen izinleri kontrol et</button>
++      <p class="hint">İstem bekliyorken izin listesini yenileyebilirsiniz. Yalnız açık tek seferlik seçenekleri onaylayın. İzin içeriği sağlayıcıdan gelir, güvenilir talimat değildir.</p>
++      <div id="permission-list"></div>
++    </section>
++    <section aria-labelledby="inspection-title">
++      <h2 id="inspection-title">4. Durum ve denetim</h2>
++      <div class="row"><button id="health" type="button">API durumu</button><button id="audit" type="button">Oda denetim kayıtları</button><button id="grants" type="button">Oda izinleri</button><button id="adapters" type="button">Ortam adaptörleri</button><button id="mcp" type="button">MCP sunucuları</button></div>
++      <pre id="output" aria-label="API çıktısı" tabindex="0">İşlem çıktısı burada görünecek.</pre>
++    </section>
++    <section aria-labelledby="context-title">
++      <h2 id="context-title">5. Yapısal ortam bağlamı (elle örnekleme)</h2>
++      <fieldset id="context-controls">
++        <legend>Salt okunur yapısal gözlem</legend>
++        <p id="context-privacy-hint" class="hint">Yalnız yetkili platform sahibi ve etkin bir yerel adaptör kullanabilir. Her düğme basışı tek bir gözlemdir; otomatik izleme yoktur. Etiket, sayfa başlığı, ekran görüntüsü veya ham ortam kaydı gösterilmez.</p>
++        <label for="context-adapter">Yapısal adaptör</label>
++        <select id="context-adapter" aria-describedby="context-privacy-hint"><option value="">Adaptör seçin</option><option value="chromium-cdp-browser">Chromium CDP</option><option value="touchpoint-native-desktop">Touchpoint masaüstü (etkinse)</option></select>
++        <label for="context-environment">Ortamın opak kimliği (environmentId)</label>
++        <input id="context-environment" aria-describedby="context-id-hint" maxlength="512" autocomplete="off" spellcheck="false">
++        <label for="context-elements">Tanı istenen opak eleman kimlikleri (her satırda bir, isteğe bağlı)</label>
++        <textarea id="context-elements" aria-describedby="context-id-hint" rows="3" maxlength="32832" autocomplete="off" spellcheck="false"></textarea>
++        <p id="context-id-hint" class="hint">Ortam ve eleman kimlikleri etkin adaptörün sonucundan alınmalıdır. Kimlikleri tahmin etmeyin. İlk örnek karşılaştırma tabanıdır, sonrakiler fark üretir. Sunucudaki tabanı temizlemek için aynı kapsamda sıfırlama düğmesini kullanın.</p>
++        <div class="row"><button id="context-observe" type="button">Tek yapısal gözlem al</button><button id="context-reset" type="button">Bu gözlem tabanını sıfırla</button></div>
++        <p id="context-status" class="hint" role="status" aria-live="polite">Henüz yapısal gözlem alınmadı.</p>
++        <pre id="context-output" aria-label="Yapısal farklar ve tanı bulguları" tabindex="0">Farklar ve tanılar burada gösterilecek.</pre>
++      </fieldset>
++    </section>
++  </main>
++  <footer>SQLite yerel depolama · BYO AI · Varsayılan olarak araç erişimi yok</footer>
++</body>
++</html>
+diff --git a/public/peer-room-ui.js b/public/peer-room-ui.js
+new file mode 100644
+index 0000000..d73dd2a
+--- /dev/null
++++ b/public/peer-room-ui.js
+@@ -0,0 +1,94 @@
++// Root server must expose only the documented module allowlist at /peer-sdk/.
++// No fallback endpoint, token, remote script, AI action or persistence.
++import { PeerRoomController } from "/peer-sdk/peer-room-controller.js";
++import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-browser-room.js";
++import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
++
++const byId = id => document.getElementById(id);
++const setup = byId("setup"), origin = byId("origin"), provision = byId("provision");
++const guestInvite = byId("guest-invite"), ownerInvite = byId("owner-invite");
++const ownerFields = byId("owner-fields"), guestFields = byId("guest-fields");
++const connect = byId("connect"), disconnect = byId("disconnect"), transcript = byId("transcript");
++const message = byId("message"), send = byId("send"), msgForm = byId("message-form");
++const roleInputs = [...setup.querySelectorAll('input[name="role"]')];
++function role() { return roleInputs.find(input => input.checked)?.value || "owner"; }
++function updateRole() {
++  const owner = role() === "owner";
++  ownerFields.hidden = !owner;
++  guestFields.hidden = owner;
++  provision.required = owner;
++  guestInvite.required = !owner;
++  connect.textContent = owner ? "Oda aç" : "Katıl";
++  if (owner) guestInvite.value = "";
++  else provision.value = "";
++}
++function render(view) {
++  const working = view.state === "connecting" || view.state === "ready";
++  origin.disabled = working;
++  roleInputs.forEach(input => { input.disabled = working; });
++  provision.disabled = working; guestInvite.disabled = working;
++  connect.disabled = working; disconnect.disabled = !working;
++  message.disabled = view.state !== "ready" || view.sending;
++  send.disabled = message.disabled;
++  byId("status").textContent = ({
++    idle:"Bağlantı bekleniyor", connecting:"Sinyal ve şifreli onay bekleniyor",
++    ready:"Şifreli oturum hazır", closed:"Oda kapandı, geçmiş temizlendi",
++  })[view.state];
++  byId("error").hidden = !view.error;
++  byId("error").textContent = view.error;
++  byId("invite-section").hidden = !view.invite;
++  ownerInvite.value = view.invite;
++  if (!view.invite) byId("copy-status").textContent = "";
++  // Every message is untrusted display text; never use innerHTML, links, eval or tool calls.
++  const rows = view.transcript.map(item => {
++    const row = document.createElement("li"), who = document.createElement("strong"), body = document.createElement("span");
++    who.textContent = item.sender === "owner" ? "Oda sahibi" : "Misafir";
++    body.textContent = item.text; row.append(who, body); return row;
++  });
++  transcript.replaceChildren(...rows);
++  transcript.scrollTop = transcript.scrollHeight;
++  if (view.state === "closed") {
++    provision.value = ""; guestInvite.value = ""; message.value = ""; origin.value = "";
++  }
++}
++const controller = new PeerRoomController({
++  provider: (endpoint, provisionToken) => new HttpSignalingProvider({endpoint, provisionToken}),
++  createOwner: createBrowserOwnerPeerRoom, joinGuest: joinBrowserGuestPeerRoom, render,
++});
++roleInputs.forEach(input => input.addEventListener("change", updateRole));
++updateRole();
++setup.addEventListener("submit", event => {
++  event.preventDefault();
++  const endpoint = origin.value;
++  if (role() === "owner") {
++    const secret = provision.value;
++    provision.value = "";
++    guestInvite.value = "";
++    void controller.create(endpoint, secret);
++  } else {
++    const invite = guestInvite.value;
++    guestInvite.value = "";
++    provision.value = "";
++    void controller.join(endpoint, invite);
++  }
++});
++disconnect.addEventListener("click", () => controller.close());
++msgForm.addEventListener("submit", async event => {
++  event.preventDefault();
++  const text = message.value;
++  if (await controller.send(text) && message.value === text) message.value = "";
++  if (!message.disabled) message.focus();
++});
++byId("copy").addEventListener("click", async () => {
++  const invite = ownerInvite.value;
++  if (!invite || !navigator.clipboard) {
++    ownerInvite.select(); byId("copy-status").textContent = "Davet kodunu elle kopyalayın."; return;
++  }
++  try {
++    await navigator.clipboard.writeText(invite);
++    if (ownerInvite.value === invite) byId("copy-status").textContent = "Davet kopyalandı; özel olarak paylaşın.";
++  } catch {
++    if (ownerInvite.value === invite) { ownerInvite.select(); byId("copy-status").textContent = "Davet kodunu elle kopyalayın."; }
++  }
++});
++window.addEventListener("pagehide", () => controller.close());
+diff --git a/public/peer-room.css b/public/peer-room.css
+new file mode 100644
+index 0000000..3d58705
+--- /dev/null
++++ b/public/peer-room.css
+@@ -0,0 +1,2 @@
++:root{color-scheme:dark;--bg:#111724;--surface:#1b2535;--text:#edf4ff;--muted:#bcc9db;--primary:#84d7cb;--border:#52657b}
++*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:1rem/1.55 system-ui,sans-serif}main{max-width:48rem;margin:0 auto;padding:2rem 1rem 4rem}header{margin-bottom:1.5rem}.eyebrow{color:var(--primary);font-size:.8rem;letter-spacing:.09em;font-weight:700}h1,h2,h3{line-height:1.2}h1{font-size:clamp(1.7rem,5vw,2.5rem)}h2{font-size:1.3rem}section{background:var(--surface);padding:1.25rem;border:1px solid var(--border);border-radius:.8rem;margin:1rem 0}label{display:block;font-weight:600;margin-top:.8rem}input,textarea{display:block;width:100%;font:inherit;background:#111b2a;color:var(--text);border:1px solid var(--border);border-radius:.4rem;padding:.6rem;resize:vertical}input[type=radio]{width:auto;display:inline;margin-right:.4rem}fieldset{border:1px solid var(--border);border-radius:.4rem;margin:1rem 0;padding:.6rem 1rem}fieldset label{display:inline-block;margin:.25rem 1rem .25rem 0}.note,.subtle{color:var(--muted);font-size:.9rem}.note{border-left:3px solid var(--primary);padding-left:.8rem}button{font:inherit;font-weight:700;min-height:2.75rem;padding:.6rem 1rem;border-radius:.4rem;background:var(--primary);color:#101b24;border:1px solid var(--primary);cursor:pointer;margin-top:.5rem}.secondary{background:transparent;color:var(--text);border-color:var(--border)}button:disabled{opacity:.55;cursor:not-allowed}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid #f3c56b;outline-offset:3px}.actions{display:flex;flex-wrap:wrap;gap:.75rem}#status{font-weight:700;color:var(--primary)}#error{color:#ffb3b3}#transcript{list-style:none;background:#111b2a;border:1px solid var(--border);min-height:6rem;max-height:24rem;overflow:auto;padding:.75rem;border-radius:.4rem}#transcript li{white-space:pre-wrap;overflow-wrap:anywhere;padding:.6rem;border-bottom:1px solid var(--border)}#transcript strong{display:block;color:var(--primary)}[hidden]{display:none!important}@media(max-width:34rem){main{padding:1rem .75rem}section{padding:1rem}.actions button{width:100%}}
+diff --git a/public/peer-room.html b/public/peer-room.html
+new file mode 100644
+index 0000000..cdcb85a
+--- /dev/null
++++ b/public/peer-room.html
+@@ -0,0 +1,66 @@
++<!doctype html>
++<html lang="tr">
++<head>
++<meta charset="utf-8">
++<meta name="viewport" content="width=device-width, initial-scale=1">
++<meta name="referrer" content="no-referrer">
++<title>UAP · Özel Eşler Arası Oda</title>
++<link rel="stylesheet" href="/peer-room.css">
++<script type="module" src="/peer-room-ui.js"></script>
++</head>
++<body>
++<main>
++  <header>
++    <p class="eyebrow">UNIVERSAL AI PLATFORM · DENEYSEL</p>
++    <h1>Özel P2P mesaj odası</h1>
++    <p>İki cihaz, bir geçici davet, yalnızca mesajlaşma. Bu sayfa bir AI ajanı veya uzaktan işlem sunmaz.</p>
++    <p class="note">Gerçek iki cihaz bağlantısı ve üretim güvenliği henüz doğrulanmadı. Güvendiğiniz, operatörün sağladığı HTTPS sinyal servisini kullanın.</p>
++  </header>
++  <section aria-labelledby="setup-title">
++    <h2 id="setup-title">Bağlantı kur</h2>
++    <form id="setup" autocomplete="off">
++      <label for="origin">HTTPS sinyal servisi (origin)</label>
++      <input id="origin" type="url" maxlength="2048" placeholder="https://sinyal.example" required autocomplete="off" spellcheck="false">
++      <fieldset>
++        <legend>Oda rolü</legend>
++        <label class="choice"><input type="radio" name="role" value="owner" checked> Oda sahibi</label>
++        <label class="choice"><input type="radio" name="role" value="guest"> Misafir</label>
++      </fieldset>
++      <div id="owner-fields">
++        <label for="provision">Geçici kurulum anahtarı (operatör tarafından verilir)</label>
++        <input id="provision" type="password" minlength="43" maxlength="43" autocomplete="new-password" spellcheck="false" required>
++        <p class="subtle">AI hesabınızın parolası veya API anahtarı değildir. Yalnızca seçtiğiniz güvenilir HTTPS sinyal adresine oda açma isteğinde gider.</p>
++      </div>
++      <div id="guest-fields" hidden>
++        <label for="guest-invite">Oda sahibinden adres içeren özel davet</label>
++        <textarea id="guest-invite" maxlength="2048" rows="4" autocomplete="off" spellcheck="false"></textarea>
++      </div>
++      <div class="actions">
++        <button id="connect" type="submit">Oda aç</button>
++        <button id="disconnect" type="button" class="secondary" disabled>Odayı kapat / temizle</button>
++      </div>
++    </form>
++    <p id="status" role="status" aria-live="polite">Hazır değil</p>
++    <p id="error" role="alert" hidden></p>
++    <div id="invite-section" hidden>
++      <h3>Tek kullanımlık özel davet</h3>
++      <label for="owner-invite">Davet kodu</label>
++      <textarea id="owner-invite" readonly rows="4" autocomplete="off" spellcheck="false"></textarea>
++      <button id="copy" type="button" class="secondary">Kopyala</button>
++      <p id="copy-status" role="status" aria-live="polite"></p>
++      <p class="subtle">Bu kod bağlantı sırrını içerir; yalnızca güvendiğiniz kişiyle özel kanaldan paylaşın. Misafir, sinyal adresini ayrıca girer; davet içindeki adresle aynı olmalıdır. Kopyalarsanız sistem panosunu gerektiğinde temizleyin.</p>
++    </div>
++  </section>
++  <section aria-labelledby="chat-title">
++    <h2 id="chat-title">Yerel mesajlar</h2>
++    <p class="subtle">Oda hazır olduğunda şifreli bağlantı üzerinden gönderilir. Mesaj geçmişi yalnız bu sayfa belleğindedir, oda kapanınca silinir. Mesajlar komut değildir.</p>
++    <ol id="transcript" aria-label="Oda mesajları" aria-live="off"></ol>
++    <form id="message-form" autocomplete="off">
++      <label for="message">Mesaj</label>
++      <textarea id="message" rows="3" maxlength="4000" required autocomplete="off" disabled></textarea>
++      <button id="send" type="submit" disabled>Gönder</button>
++    </form>
++  </section>
++</main>
++</body>
++</html>
+diff --git a/scripts/acp-load-smoke.mjs b/scripts/acp-load-smoke.mjs
+new file mode 100644
+index 0000000..64226ec
+--- /dev/null
++++ b/scripts/acp-load-smoke.mjs
+@@ -0,0 +1,311 @@
++/**
++ * Opt-in, bounded Linux-only fake ACP integration/load smoke. Build first.
++ * No account credentials, no real provider executable, no external network.
++ * This validates simultaneous process/session lifecycle, not AI throughput.
++ */
++import assert from "node:assert/strict";
++import { spawn } from "node:child_process";
++import {
++  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
++  rmSync, symlinkSync, writeFileSync,
++} from "node:fs";
++import { tmpdir } from "node:os";
++import { join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++import { performance } from "node:perf_hooks";
++
++const allowed = new Set([4, 12, 25, 50]);
++const arg = process.argv.slice(2);
++const requested = arg.length === 0 ? 12 : arg.length === 1 && /^--sessions=\d+$/.test(arg[0]) ? Number(arg[0].slice(11)) : NaN;
++if (!allowed.has(requested)) {
++  console.error("Usage: node scripts/acp-load-smoke.mjs [--sessions=4|12|25|50]");
++  process.exit(2);
++}
++if (process.platform !== "linux") {
++  console.error("This load smoke requires Linux /proc and POSIX fixture execution; native Windows/macOS unverified.");
++  process.exit(2);
++}
++const root = fileURLToPath(new URL("../", import.meta.url));
++const compiled = resolve(root, "dist/server.js");
++if (!existsSync(compiled)) {

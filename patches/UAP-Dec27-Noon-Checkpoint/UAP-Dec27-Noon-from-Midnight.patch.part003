@@ -1,0 +1,962 @@
++  script("Local workerd SQLite DO","cloudflare-local-runtime-smoke.mjs");
++  script("Local RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
++  script("Local workerd + real RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1"});
++  script("Local owner + 3 guest RTC pairs","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
++  script("Synthetic visual fallback","visual-fallback-browser-smoke.mjs");
++  script("CDP structural + visual fallback","chromium-cdp-visual-smoke.mjs");
++  script("Real local dashboard","dashboard-browser-smoke.mjs");
++}
++console.log("\nPASS complete "+(extended?"extended":"core")+" local fixture suite. No real accounts or cloud deployment.");
+--- /dev/null
++++ b/scripts/visual-fallback-browser-smoke.mjs
+@@ -0,0 +1,35 @@
++/** Optional real Chromium smoke using only a synthetic local HTML fixture.
++ * Screenshots remain in memory; no user pages, accounts or files. */
++import assert from "node:assert/strict";
++import {isAbsolute} from "node:path";
++import {pathToFileURL} from "node:url";
++import {VisualFallbackSession} from "../dist/environment/visual-fallback.js";
++import {CoordinateFrame,CoordinateSpace} from "../dist/environment/coordinates.js";
++function modulePath(key){const value=process.env[key];if(!value||!isAbsolute(value))throw new Error(key+" must be a trusted installed module absolute path");return pathToFileURL(value).href;}
++const {chromium}=await import(modulePath("PLAYWRIGHT_MODULE"));
++const png=await import(modulePath("PNGJS_MODULE"));
++const PNG=png.PNG??png.default?.PNG;
++if(!PNG)throw new Error("PNG reader unavailable");
++const executablePath=process.env.CHROMIUM_EXECUTABLE_PATH;
++if(executablePath&&!isAbsolute(executablePath))throw new Error("Browser executable must be an absolute path");
++const browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:executablePath||undefined});
++try{
++  const page=await browser.newPage({viewport:{width:128,height:128},deviceScaleFactor:1});
++  // All content is hard-coded; block all network requests, no navigation.
++  await page.route("**/*",route=>route.abort());
++  await page.setContent('<!doctype html><style>body{margin:0;background:#000}#tile{width:16px;height:16px;background:#000}</style><div id="tile"></div>');
++  let captures=0;
++  const session=new VisualFallbackSession({ownerId:"owner",environmentId:"visual-demo",structuralAdapterId:"fixture",authorize:actor=>actor==="owner",
++    capture:async()=>{captures++; const bytes=await page.screenshot({type:"png"});const img=PNG.sync.read(bytes);return {environmentId:"visual-demo",surfaceIdentity:"synthetic-page",capturedAt:new Date().toISOString(),width:img.width,height:img.height,rgba:img.data};}});
++  const request=(visible)=>({requestedBy:"owner",includeVisualEvidence:true,elementId:"target",structural:{observationId:crypto.randomUUID(),environmentId:"visual-demo",adapterId:"fixture",capturedAt:new Date().toISOString(),
++    frames:[new CoordinateFrame({frameId:"fixture",space:CoordinateSpace.VIEWPORT,width:128,height:128})],
++    elements:visible===undefined?[]:[{elementId:"target",role:"object",frameId:"fixture",visible,bounds:{x:0,y:0,width:16,height:16}}],
++    evidence:[],events:[],metadata:{elementsTruncated:true}}});
++  assert.equal((await session.sample(request())).relation,"initial");
++  await page.evaluate(()=>{document.getElementById("tile").style.background="#ff0000";});
++  const change=await session.sample(request());
++  assert.equal(change.relation,"comparable");assert.deepEqual(change.changedCells,[{column:0,row:0}]);
++  assert.equal((await session.sample(request(true))).status,"not_needed");assert.equal(captures,2);
++  assert.doesNotMatch(JSON.stringify(change),/synthetic-page|rgba|data:image/);
++  console.log("PASS actual Chromium in-memory PNG captures: one color-changed tile, no capture for resolved structure, no raw screenshot output; sandbox on");
++}finally{await browser.close();}
+--- a/src/adapters/chromium-cdp.ts
++++ b/src/adapters/chromium-cdp.ts
+@@ -2,8 +2,10 @@
+  * Read-only Chromium browser observer over the local Chrome DevTools Protocol.
+  *
+  * This deliberately uses only read commands: page metadata, the accessibility
+- * tree, viewport metrics, and element box models. It never evaluates page
++ * tree, viewport metrics, and element box models. observe() never evaluates page
+  * JavaScript, reads form values, reads cookies/storage, or captures screenshots.
++ * A separate opt-in host-owned visual session performs bounded screenshot
++ * capture only after structural evidence and explicit authorization checks.
+  *
+  * CDP is an optional Chromium-specific integration, not a stable cross-browser
+  * API. The debug endpoint is restricted to loopback and must never be exposed
+@@ -29,6 +31,16 @@
+   type ReadOnlyEnvironmentAdapter,
+ } from "../environment/models.js";
+ import { NotFoundError, PlatformError, ValidationError } from "../platform/models.js";
++import { VisualFallbackSession, type VisualStructuralEvidence, type VisualPixelSample } from "../environment/visual-fallback.js";
++
++export interface ChromiumVisualFallbackOptions {
++  readonly ownerId:string;
++  readonly environmentId:string;
++  /** Host authorization, not an HTTP request field. */
++  readonly authorize:(actor:string,environmentId:string)=>boolean;
++  /** Explicitly configured trusted PNG decoder; no dependency or network lookup. */
++  readonly decodePng:(bytes:Uint8Array)=>{width:number;height:number;rgba:Uint8Array};
++}
+ 
+ interface CdpSocket {
+   readonly readyState: number;
+@@ -214,6 +226,25 @@
+   return { identity: createHash("sha256").update(JSON.stringify([frame.id, frame.loaderId])).digest("hex"), origin: url.origin };
+ }
+ 
++function visualViewport(layout:Record<string,unknown>): {width:number;height:number;x:number;y:number;scale:number} {
++  const v=layout.cssVisualViewport;
++  if(!isRecord(v))throw new ValidationError("Chrome visual viewport unavailable");
++  const {clientWidth:width,clientHeight:height,pageX:x,pageY:y,scale}=v;
++  if([width,height,x,y,scale].some(v=>typeof v!=="number"||!Number.isFinite(v))||
++     (width as number)<8||(height as number)<8||(width as number)>4096||(height as number)>4096||
++     (width as number)*(height as number)>8_388_608||(scale as number)<=0)throw new ValidationError("Chrome visual viewport outside capture bounds");
++  return {width:width as number,height:height as number,x:x as number,y:y as number,scale:scale as number};
++}
++function viewportIdentity(viewport:ReturnType<typeof visualViewport>):string { return createHash("sha256").update(JSON.stringify(viewport)).digest("hex"); }
++function boundedPng(data:unknown):{bytes:Uint8Array;width:number;height:number}{
++  if(typeof data!=="string"||data.length>1_800_000||data.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(data))throw new ValidationError("Invalid or oversized CDP screenshot");
++  const bytes=Buffer.from(data,"base64");
++  if(bytes.length<33||!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))||
++     bytes.readUInt32BE(8)!==13||bytes.toString("ascii",12,16)!=="IHDR")throw new ValidationError("Invalid CDP PNG header");
++  const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
++  if(width<8||height<8||width>4096||height>4096||width*height>8_388_608)throw new ValidationError("CDP PNG dimensions exceed visual bounds");
++  return {bytes,width,height};
++}
+ function propertyMap(node: AccessibilityNode): Map<string, unknown> {
+   const result = new Map<string, unknown>();
+   for (const property of node.properties ?? []) {
+@@ -547,6 +578,8 @@
+         : isRecord(layout.cssLayoutViewport)
+           ? layout.cssLayoutViewport
+           : {};
++      let visualViewportIdentity:string|null=null;
++      try{visualViewportIdentity=viewportIdentity(visualViewport(layout));}catch{/* structural observation remains valid without visual readiness */}
+       const width = Number(viewport.clientWidth);
+       const height = Number(viewport.clientHeight);
+       const pageX = typeof viewport.pageX === "number" ? viewport.pageX : 0;
+@@ -649,6 +682,7 @@
+           viewportUnits: "css_pixels",
+           pageOrigin: documentBefore.origin,
+           documentIdentity: documentBefore.identity,
++          visualViewportIdentity,
+           eventCoverage: "sample_only",
+           eventsTruncated: eventSample.truncated,
+           pageTitleIncluded: request.includePageTitle === true,
+@@ -676,6 +710,45 @@
+     }
+   }
+ 
++  /** Separate, opt-in host-owned session; observe() and HTTP routes remain
++   * structural-only. No encoded PNG or raw pixels leave this local fallback. */
++  createVisualFallbackSession(options:ChromiumVisualFallbackOptions):VisualFallbackSession {
++    const {ownerId,environmentId,authorize,decodePng}=options;
++    if(typeof decodePng!=="function"||typeof authorize!=="function")throw new ValidationError("Trusted PNG decoder and host authorization required");
++    return new VisualFallbackSession({ownerId,environmentId,structuralAdapterId:this.descriptor.adapterId,authorize,
++      capture:({actor,environmentId,structuralEvidence})=>this.captureDocumentVisual(actor,environmentId,structuralEvidence,authorize,decodePng)});
++  }
++
++  private async captureDocumentVisual(actor:string,environmentId:string,evidence:VisualStructuralEvidence,
++    authorize:ChromiumVisualFallbackOptions["authorize"],decodePng:ChromiumVisualFallbackOptions["decodePng"]):Promise<VisualPixelSample>{
++    const checkPermission=()=>{if(!authorize(actor,environmentId))throw new PlatformError("Chrome visual capture is not authorized",403);};
++    checkPermission();
++    if(!evidence.documentIdentity||!evidence.pageOrigin||!evidence.viewport||!evidence.viewportIdentity)throw new ValidationError("Chrome visual capture requires a known structural document and viewport");
++    const target=(await this.fetchTargets()).find(t=>t.id===environmentId);
++    if(!target||target.origin!==evidence.pageOrigin)throw new PlatformError("Chrome visual target changed; refresh structural observation",409);
++    checkPermission();
++    const connection=await CdpConnection.connect(target.webSocketDebuggerUrl,this.socketFactory,this.commandTimeoutMs);
++    try{
++      const before=documentBoundary(await connection.send("Page.getFrameTree"));
++      if(before.identity!==evidence.documentIdentity||before.origin!==evidence.pageOrigin)throw new PlatformError("Chrome document changed before visual capture",409);
++      const viewport=visualViewport(await connection.send("Page.getLayoutMetrics"));
++      if(viewport.width!==evidence.viewport.width||viewport.height!==evidence.viewport.height||viewportIdentity(viewport)!==evidence.viewportIdentity)throw new PlatformError("Chrome viewport changed before visual capture",409);
++      checkPermission();
++      const result=await connection.send("Page.captureScreenshot",{format:"png",fromSurface:true,captureBeyondViewport:false});
++      checkPermission();
++      const after=documentBoundary(await connection.send("Page.getFrameTree"));
++      const afterViewport=visualViewport(await connection.send("Page.getLayoutMetrics"));
++      if(after.identity!==before.identity||after.origin!==before.origin||JSON.stringify(afterViewport)!==JSON.stringify(viewport))throw new PlatformError("Chrome document or viewport changed during visual capture",409);
++      checkPermission();
++      const png=boundedPng(result.data);
++      const decoded=decodePng(png.bytes);
++      if(decoded.width!==png.width||decoded.height!==png.height||!(decoded.rgba instanceof Uint8Array)||decoded.rgba.length!==png.width*png.height*4)throw new ValidationError("Decoded PNG dimensions or byte count mismatch");
++      checkPermission();
++      return {environmentId,surfaceIdentity:createHash("sha256").update(JSON.stringify([before.identity,viewport])).digest("hex"),
++        capturedAt:new Date().toISOString(),width:decoded.width,height:decoded.height,rgba:decoded.rgba};
++    }finally{connection.close();}
++  }
++
+   private async fetchTargets(): Promise<CdpTarget[]> {
+     const endpoint = parseEndpoint(this.endpoint);
+     let response: Response;
+--- /dev/null
++++ b/src/adapters/game-state.ts
+@@ -0,0 +1,124 @@
++/** Explicit, host-owned read-only adapter for a developer-provided 2D game
++ * state reader. No screen scraping, remote I/O, input injection or engine API
++ * discovery. The host must supply a reader and authorize each observation. */
++import { createHash, randomUUID } from "node:crypto";
++import { CoordinateFrame, CoordinateSpace, CoordinateUnit, CoordinateOrigin } from "../environment/coordinates.js";
++import { EvidenceSource, type AdapterDescriptor, type ElementSnapshot, type EnvironmentEvent, type EnvironmentObservation, type ObservationRequest, type ReadOnlyEnvironmentAdapter } from "../environment/models.js";
++import { PlatformError, ValidationError } from "../platform/models.js";
++
++const MAX_ENTITIES = 512;
++const MAX_EVENTS = 128;
++const MAX_AGE_MS = 5_000;
++const ROLES = ["player","npc","obstacle","object","zone"] as const;
++const KINDS = ["entity_moved","game_paused","game_resumed","collision_reported"] as const;
++const idPattern = /^[A-Za-z0-9:_-]{1,120}$/;
++type RecordValue = Record<string, unknown>;
++type GameKind = typeof KINDS[number];
++
++function record(value: unknown, name: string): RecordValue {
++  if (!value || typeof value !== "object" || Array.isArray(value)) throw new ValidationError(name+" must be an object");
++  return value as RecordValue;
++}
++function id(value: unknown, name: string): string {
++  if (typeof value !== "string" || !idPattern.test(value)) throw new ValidationError(name+" must be a bounded opaque identifier");
++  return value;
++}
++function finite(value: unknown, name: string): number {
++  if (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1e9) throw new ValidationError(name+" must be a finite world coordinate within the supported range");
++  return value;
++}
++function date(value: unknown, name: string): number {
++  if(typeof value !== "string" || value.length > 40 || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)) throw new ValidationError(name+" must be an ISO UTC instant");
++  const stamp=Date.parse(value);
++  if(!Number.isFinite(stamp) || new Date(stamp).toISOString()!==value) throw new ValidationError(name+" must be a valid timestamp");
++  return stamp;
++}
++function digest(...parts: string[]): string {
++  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
++}
++function integer(value: unknown,name:string):number {
++  if(typeof value!=="number" || !Number.isSafeInteger(value) || value<0) throw new ValidationError(name+" must be a non-negative safe integer");
++  return value;
++}
++export interface GameStateAdapterOptions {
++  readonly environmentId: string;
++  /** Only the host chooses this reader. It must return a fresh bounded snapshot. */
++  readonly readState: () => Promise<unknown>;
++  /** Rechecked after await, so an in-flight sample cannot survive revocation. */
++  readonly authorize: (actor: string, environmentId: string) => boolean;
++  readonly now?: () => number;
++}
++export class GameStateAdapter implements ReadOnlyEnvironmentAdapter {
++  readonly descriptor: AdapterDescriptor = {
++    adapterId:"game-state-2d", displayName:"Game state 2D (host SDK)",version:"1.0.0",
++    supportedSpaces:[CoordinateSpace.GAME_WORLD],
++    capabilities:["observe.game.entities","observe.game.world-geometry","observe.game.events"],
++    metadata:{mode:"explicit_host_reader", projection:"not_available", actions:"not_exposed", labels:"never_collected"},
++  };
++  readonly #environmentId:string;
++  readonly #readState:()=>Promise<unknown>;
++  readonly #authorize:(actor:string,environmentId:string)=>boolean;
++  readonly #now:()=>number;
++  #busy=false;
++  #last: {instance:string;tick:number;timestamp:number;fingerprint:string}|null=null;
++  #retired=new Set<string>();
++  constructor(options:GameStateAdapterOptions){
++    this.#environmentId=id(options.environmentId,"environmentId");
++    this.#readState=options.readState;this.#authorize=options.authorize;this.#now=options.now??Date.now;
++  }
++  async observe(request:ObservationRequest):Promise<EnvironmentObservation>{
++    const actor=request.requestedBy;
++    if(request.environmentId!==this.#environmentId || !this.#authorize(actor,this.#environmentId)) throw new PlatformError("Game observation is not authorized",403);
++    if(request.includeVisualEvidence || request.includeLabels || request.includePageTitle) throw new ValidationError("Game adapter only supplies allowlisted structural state");
++    if(this.#busy) throw new PlatformError("Game observation already in flight",409);
++    this.#busy=true;
++    try{
++      const payload=record(await this.#readState(),"game state");
++      if(!this.#authorize(actor,this.#environmentId)) throw new PlatformError("Game observation authorization changed",403);
++      if(payload.schemaVersion!==1 || payload.environmentId!==this.#environmentId || typeof payload.paused!=="boolean" || typeof payload.truncated!=="boolean") throw new ValidationError("Invalid game state contract or scope");
++      const instance=id(payload.instanceId,"instanceId");
++      const tick=integer(payload.tick,"tick");
++      const stamp=date(payload.capturedAt,"capturedAt");
++      const now=this.#now();
++      if(!Number.isFinite(now)||stamp>now+1000||stamp<now-MAX_AGE_MS) throw new ValidationError("Game state is stale or future-dated");
++      if(this.#last && stamp<this.#last.timestamp) throw new ValidationError("Game snapshot timestamp moved backwards");
++      if(this.#retired.has(instance)) throw new ValidationError("Retired game instance cannot be replayed");
++      if(this.#last?.instance===instance && tick<this.#last.tick) throw new ValidationError("Game tick moved backwards");
++      const width=finite(payload.width,"world width"),height=finite(payload.height,"world height");
++      const frameId="game:"+digest(this.#environmentId,instance);
++      const frame=new CoordinateFrame({frameId,space:CoordinateSpace.GAME_WORLD,unit:CoordinateUnit.WORLD,origin:CoordinateOrigin.TOP_LEFT,width,height,screenOffsetX:null,screenOffsetY:null});
++      if(!Array.isArray(payload.entities)||payload.entities.length>MAX_ENTITIES) throw new ValidationError("Game entity limit exceeded or invalid");
++      const seen=new Set<string>();
++      const elements:ElementSnapshot[]=payload.entities.map(raw=>{
++        const e=record(raw,"game entity"), source=id(e.id,"entity id");
++        if(seen.has(source)) throw new ValidationError("Duplicate game entity identity"); seen.add(source);
++        if(!ROLES.includes(e.role as typeof ROLES[number])) throw new ValidationError("Unknown game entity role");
++        const x=finite(e.x,"entity x"),y=finite(e.y,"entity y"),w=finite(e.width,"entity width"),h=finite(e.height,"entity height");
++        if(w<0||h<0) throw new ValidationError("Game entity extents must be non-negative");
++        return {elementId:"game:"+digest(this.#environmentId,instance,source),role:e.role as string,frameId,bounds:{x,y,width:w,height:h}};
++      });
++      // No labels, usernames, raw engine properties, screen projection or input capabilities.
++      const fingerprint=digest(JSON.stringify([payload.paused,width,height,payload.truncated,[...elements].sort((a,b)=>a.elementId.localeCompare(b.elementId))]));
++      if(this.#last?.instance===instance && tick===this.#last.tick && fingerprint!==this.#last.fingerprint) throw new ValidationError("Game state changed without a new tick");
++      if(!Array.isArray(payload.events)||payload.events.length>MAX_EVENTS) throw new ValidationError("Game event limit exceeded or invalid");
++      const seenEvents=new Set<string>();
++      const events:EnvironmentEvent[]=payload.events.map(raw=>{
++        const event=record(raw,"game event"),eid=id(event.id,"event id"),kind=event.kind as GameKind;
++        if(seenEvents.has(eid)||!KINDS.includes(kind)) throw new ValidationError("Duplicate or unsupported game event");seenEvents.add(eid);
++        const occurred=date(event.occurredAt,"event timestamp");
++        const eventTick=integer(event.tick,"event tick");
++        if(occurred>stamp||occurred<stamp-MAX_AGE_MS||eventTick>tick) throw new ValidationError("Game event is outside sample bounds");
++        // Only event kind and opaque digest cross the contract; payload deliberately empty.
++        return {eventId:"game:"+digest(this.#environmentId,instance,eid),eventType:kind,occurredAt:new Date(occurred).toISOString(),schemaVersion:1,sequence:eventTick,payload:{}};
++      });
++      if(this.#last && this.#last.instance!==instance){
++        if(this.#retired.size>=64) throw new ValidationError("Game instance history limit reached; create a new authorized adapter");
++        this.#retired.add(this.#last.instance);
++      }
++      this.#last={instance,tick,timestamp:stamp,fingerprint};
++      return {observationId:randomUUID(),environmentId:this.#environmentId,adapterId:this.descriptor.adapterId,capturedAt:new Date(stamp).toISOString(),frames:[frame],elements,events,
++        evidence:[{source:EvidenceSource.API,description:"Host-supplied bounded 2D game state, not screen projection or independent proof",reference:"game-sample:"+digest(this.#environmentId,instance,String(tick)),capturedAt:new Date(stamp).toISOString()}],
++        metadata:{elementsTruncated:payload.truncated,eventsTruncated:payload.truncated,eventCoverage:"sample_only",gamePaused:payload.paused,gameTick:tick,worldIdentity:digest(this.#environmentId,instance),screenProjectionAvailable:false}};
++    }finally{this.#busy=false;}
++  }
++}
+--- /dev/null
++++ b/src/adapters/godot-state-line.ts
+@@ -0,0 +1,17 @@
++/** Tiny transport parser for the opt-in Godot SDK. It does not launch anything,
++ * trust engine data, or grant permissions; GameStateAdapter validates the result. */
++import { ValidationError } from "../platform/models.js";
++
++export const GODOT_STATE_PREFIX = "UAP_GAME_V1 ";
++const MAX_LINE_BYTES = 256 * 1024;
++export function parseGodotStateLine(line: string): unknown {
++  if (typeof line !== "string" || line.length > MAX_LINE_BYTES || Buffer.byteLength(line,"utf8") > MAX_LINE_BYTES ||
++      line.includes("\n") || line.includes("\r") || !line.startsWith(GODOT_STATE_PREFIX)) {
++    throw new ValidationError("Invalid or oversized Godot state line");
++  }
++  let data: unknown;
++  try { data = JSON.parse(line.slice(GODOT_STATE_PREFIX.length)); }
++  catch { throw new ValidationError("Malformed Godot state JSON"); }
++  if (!data || typeof data !== "object" || Array.isArray(data)) throw new ValidationError("Godot state line must contain a JSON object");
++  return data;
++}
+--- a/src/adapters/mcp-stdio.ts
++++ b/src/adapters/mcp-stdio.ts
+@@ -160,7 +160,10 @@
+   if (jsonSize(value.inputSchema) > MAX_TOOL_SCHEMA_BYTES) {
+     throw new PlatformError("MCP tool input schema exceeded the size limit.", 502);
+   }
+-  const name = value.name.trim();
++  const name = value.name;
++  if (name !== name.trim() || /[\u0000-\u001f\u007f]/u.test(name)) {
++    throw new PlatformError("MCP tool name contains ambiguous whitespace or control characters.", 502);
++  }
+   if (name.length > 128) {
+     throw new PlatformError("MCP tool name exceeded the length limit.", 502);
+   }
+@@ -260,6 +263,7 @@
+     const tools: McpToolDefinition[] = [];
+     let cursor: string | undefined;
+     const seenCursors = new Set<string>();
++    const seenNames = new Set<string>();
+ 
+     for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
+       const params = cursor ? { cursor } : {};
+@@ -271,7 +275,10 @@
+         if (tools.length >= MAX_TOOLS) {
+           throw new PlatformError("MCP server advertised more than the 200-tool limit.", 502);
+         }
+-        tools.push(cleanTool(item));
++        const tool = cleanTool(item);
++        if (seenNames.has(tool.name)) throw new PlatformError("MCP server advertised a duplicate tool name.", 502);
++        seenNames.add(tool.name);
++        tools.push(tool);
+         if (jsonSize(tools) > MAX_TOOL_CATALOG_BYTES) {
+           throw new PlatformError("MCP tool catalog exceeded the 512KB limit.", 502);
+         }
+@@ -512,7 +519,8 @@
+   protocolVersion?: string;
+   serverInfo?: { name: string; version: string };
+   tools: McpToolDefinition[];
+-  toolsStale: boolean;
++  catalogRevision: number;
++  loadedRevision: number;
+   refreshPromise?: Promise<McpToolDefinition[]>;
+ }
+ 
+@@ -549,6 +557,7 @@
+     // The directory resolution awaits I/O. Shutdown or another registration
+     // can run in the meantime; recheck immediately before spawning.
+     this.requireRegistrationCapacity(roomId);
++    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
+     const child = spawn(validated.command, validated.args, {
+       cwd: workingDirectory,
+       env: commonEnvironment(validated.envKeys),
+@@ -571,14 +580,17 @@
+       client: null as unknown as McpStdioClient,
+       state: "connecting",
+       tools: [],
+-      toolsStale: false,
++      catalogRevision: 0,
++      loadedRevision: -1,
+     };
+     managed.client = new McpStdioClient(
+       child,
+       () => {
+-        managed.toolsStale = true;
+-        void this.refreshTools(managed).catch(() => {
+-          if (managed.state !== "stopped") managed.state = "failed";
++        managed.catalogRevision++;
++        // While initializing, the initial refresh owns catalog loading.
++        // During operation coalesce all notifications into one bounded refresh.
++        if (managed.state === "connected") void this.refreshTools(managed).catch(() => {
++          if (managed.state === "connected" && managed.client.isClosed) managed.state = "failed";
+         });
+       },
+       () => {
+@@ -591,10 +603,12 @@
+       const initialized = await managed.client.initialize();
+       managed.protocolVersion = initialized.protocolVersion;
+       managed.serverInfo = initialized.serverInfo;
+-      managed.tools = await managed.client.listTools();
+-      if (this.shuttingDown || managed.state === "stopped") {
++      await this.refreshTools(managed);
++      if (this.shuttingDown || managed.state !== "connecting" || managed.client.isClosed ||
++          this.servers.get(serverId) !== managed || managed.loadedRevision !== managed.catalogRevision) {
+         throw new PlatformError("MCP manager is shutting down.", 503);
+       }
++      this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
+       managed.state = "connected";
+       return this.summary(managed);
+     } catch {
+@@ -631,7 +645,10 @@
+     if (managed.state !== "connected") {
+       throw new PlatformError("MCP server is not connected.", 503);
+     }
+-    return this.refreshTools(managed);
++    const tools = await this.refreshTools(managed);
++    this.assertCurrentCatalog(managed);
++    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
++    return structuredClone(tools);
+   }
+ 
+   async callTool(
+@@ -647,6 +664,7 @@
+       throw new PlatformError("MCP server is not connected.", 503);
+     }
+     const tools = await this.refreshTools(managed);
++    this.assertCurrentCatalog(managed);
+     if (!tools.some((tool) => tool.name === toolName)) {
+       throw new NotFoundError("MCP tool was not found on this server.");
+     }
+@@ -694,20 +712,38 @@
+     }
+   }
+ 
++  private assertCurrentCatalog(managed: ManagedMcpServer): void {
++    if (this.shuttingDown || this.servers.get(managed.serverId) !== managed ||
++        managed.state !== "connected" || managed.client.isClosed ||
++        managed.loadedRevision !== managed.catalogRevision) {
++      throw new PlatformError("MCP catalog changed or is no longer available. Retry discovery.", 503);
++    }
++  }
++
+   private async refreshTools(managed: ManagedMcpServer): Promise<McpToolDefinition[]> {
+-    if (!managed.toolsStale && managed.tools.length >= 0 && !managed.refreshPromise) {
++    if (managed.loadedRevision === managed.catalogRevision && !managed.refreshPromise) {
+       return managed.tools;
+     }
+     if (!managed.refreshPromise) {
+-      managed.refreshPromise = managed.client.listTools()
+-        .then((tools) => {
++      managed.refreshPromise = (async () => {
++        // A notification during pagination invalidates every page, not only
++        // the next page. Retry the entire listing with a bounded budget.
++        for (let attempt = 0; attempt < 3; attempt++) {
++          if (this.shuttingDown || managed.client.isClosed ||
++              !["connecting", "connected"].includes(managed.state)) {
++            throw new PlatformError("MCP server is no longer available.", 503);
++          }
++          const revision = managed.catalogRevision;
++          const tools = await managed.client.listTools();
++          if (managed.catalogRevision !== revision) continue;
+           managed.tools = tools;
+-          managed.toolsStale = false;
++          managed.loadedRevision = revision;
+           return tools;
+-        })
+-        .finally(() => {
+-          managed.refreshPromise = undefined;
+-        });
++        }
++        throw new PlatformError("MCP catalog is changing too quickly. Retry discovery.", 503);
++      })().finally(() => {
++        managed.refreshPromise = undefined;
++      });
+     }
+     return managed.refreshPromise;
+   }
+--- a/src/adapters/touchpoint-desktop.ts
++++ b/src/adapters/touchpoint-desktop.ts
+@@ -102,6 +102,8 @@
+       typeof value.role !== "string" || !value.role ||
+       !Array.isArray(value.bounds) || value.bounds.length !== 4 ||
+       !value.bounds.every((item) => typeof item === "number" && Number.isFinite(item)) ||
++      value.bounds[2] < 0 || value.bounds[3] < 0 ||
++      !Number.isFinite(value.bounds[0] + value.bounds[2]) || !Number.isFinite(value.bounds[1] + value.bounds[3]) ||
+       !Array.isArray(value.states) ||
+       !value.states.every((item) => typeof item === "string")) {
+     return null;
+@@ -282,29 +284,28 @@
+       screenOffsetY: window.position[1],
+     });
+ 
+-    const elements: ElementSnapshot[] = (payload.elements ?? []).slice(0, MAX_ELEMENTS).flatMap((item) => {
+-      const element = parseElement(item);
+-      if (!element) return [];
++    const elements: ElementSnapshot[] = (payload.elements ?? []).slice(0, MAX_ELEMENTS).map((element) => {
+       const [screenX, screenY, width, height] = element.bounds;
+       const bounds: Rect = {
+         x: screenX - window.position[0],
+         y: screenY - window.position[1],
+-        width: Math.max(0, width),
+-        height: Math.max(0, height),
++        width,
++        height,
+       };
++      if (![bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height].every(Number.isFinite)) {
++        throw new PlatformError("Touchpoint returned invalid window-relative geometry.", 502);
++      }
+       const states = new Set(element.states);
++      const reportsVisible = states.has("visible") || states.has("showing");
++      const reportsOffscreen = states.has("offscreen");
+       const attributes: Record<string, string> = {};
+       for (const state of states) attributes[state] = "true";
+-      return [{
++      return {
+         elementId: "touchpoint:" + element.id,
+         role: element.role,
+         bounds,
+         frameId,
+-        ...(states.has("visible") || states.has("showing")
+-          ? { visible: true }
+-          : states.has("offscreen")
+-            ? { visible: false }
+-            : {}),
++        ...(reportsVisible !== reportsOffscreen ? { visible: reportsVisible } : {}),
+         ...(states.has("enabled") || states.has("sensitive")
+           ? { enabled: true }
+           : {}),
+@@ -312,7 +313,7 @@
+         ...(request.includeLabels === true && element.name
+           ? { label: element.name.slice(0, MAX_LABEL_LENGTH) }
+           : {}),
+-      }];
++      };
+     });
+ 
+     const capturedAt = new Date().toISOString();
+@@ -333,7 +334,7 @@
+         platform: "native_desktop",
+         windowVisible: window.is_visible,
+         windowActive: window.is_active,
+-        elementsTruncated: payload.truncated === true,
++        elementsTruncated: payload.truncated === true || (payload.elements?.length ?? 0) > MAX_ELEMENTS,
+         elementCount: elements.length,
+         valuesCollected: false,
+         descriptionsCollected: false,
+@@ -350,7 +351,7 @@
+       throw new PlatformError("Touchpoint returned an invalid desktop observation payload.", 502);
+     }
+     const windows = value.windows.map(parseWindow).filter((item): item is TouchpointWindow => item !== null);
+-    if (windows.length !== value.windows.length) {
++    if (windows.length !== value.windows.length || new Set(windows.map(w => w.id)).size !== windows.length) {
+       throw new PlatformError("Touchpoint returned invalid window metadata.", 502);
+     }
+     const elementsRaw = value.elements;
+@@ -364,6 +365,7 @@
+         throw new PlatformError("Touchpoint returned invalid element metadata.", 502);
+       }
+       elements = parsedElements as TouchpointElement[];
++      if (new Set(elements.map(e => e.id)).size !== elements.length) throw new PlatformError("Touchpoint returned duplicate element identities.", 502);
+     }
+     return {
+       windows,
+--- a/src/collaboration/http-signaling-protocol.ts
++++ b/src/collaboration/http-signaling-protocol.ts
+@@ -82,6 +82,8 @@
+       ["m", /^m=application [1-9][0-9]{0,4} UDP\/DTLS\/SCTP webrtc-datachannel$/.test(line)],
+       ["c", connectionLine.test(line)],
+       ["group", /^a=group:BUNDLE [0-9]{1,4}$/.test(line)],
++      // Chromium emits this bare session-level flag even for data-channel-only SDP.
++      ["extmap-allow-mixed", line === "a=extmap-allow-mixed"],
+       ["msid-semantic", /^a=msid-semantic: ?WMS ?$/.test(line)],
+       ["ufrag", /^a=ice-ufrag:[A-Za-z0-9+/]{4,256}$/.test(line)],
+       ["pwd", /^a=ice-pwd:[A-Za-z0-9+/]{22,256}$/.test(line)],
+--- /dev/null
++++ b/src/collaboration/peer-owner-group.ts
+@@ -0,0 +1,118 @@
++/** Owner-local, bounded fanout over independent v1 encrypted pair rooms.
++ * This is not a group-key protocol or guest-to-guest relay. No message is
++ * sent to the signaling provider; guests' messages remain private to owner.
++ * Host explicitly creates a fresh signaling provider/invite for each guest. */
++import { createBrowserOwnerPeerRoom, type BrowserOwnerPeerRoom, type BrowserRoomOptions } from "./peer-browser-room.js";
++import type { PrivateRoomInvite } from "./peer-room.js";
++import type { SignalingProvider } from "./signaling.js";
++
++const MAX_MEMBERS=8,MAX_TEXT=4000;
++const memberPattern=/^[A-Za-z0-9:_-]{1,80}$/;
++export type OwnerGroupMemberState="connecting"|"ready"|"closed";
++export interface OwnerGroupMember {readonly memberId:string;readonly state:OwnerGroupMemberState}
++export interface OwnerGroupInvitation {readonly memberId:string;readonly invite:PrivateRoomInvite;readonly signalingExpiresAt:number}
++export type GroupSendStatus="transport_accepted"|"not_ready"|"busy"|"failed"|"closed";
++export interface GroupSendResult {readonly memberId:string;readonly status:GroupSendStatus}
++export interface OwnerGroupOptions {
++  readonly maxMembers?:number;
++  readonly onGuestMessage:(message:Readonly<{memberId:string;text:string}>)=>void;
++  readonly onMemberState?:(member:OwnerGroupMember)=>void;
++  /** Test-only or trusted host factory; must produce an independent v1 owner room. */
++  readonly createOwner?:(options:BrowserRoomOptions)=>Promise<BrowserOwnerPeerRoom>;
++  readonly roomOptions?:Omit<BrowserRoomOptions,"signaling"|"signal"|"onMessage"|"onState">;
++}
++interface Entry {
++  readonly memberId:string;readonly controller:AbortController;
++  state:OwnerGroupMemberState;room?:BrowserOwnerPeerRoom;busy:boolean;
++}
++function validId(id:unknown):id is string{return typeof id==="string"&&memberPattern.test(id);}
++function validText(text:unknown):text is string{return typeof text==="string"&&text.trim().length>0&&text.length<=MAX_TEXT;}
++function fail():never{throw new Error("Owner group member unavailable, invalid or closed.");}
++export class BrowserOwnerPeerGroup {
++  readonly #members=new Map<string,Entry>();
++  readonly #options:OwnerGroupOptions;
++  readonly #cap:number;
++  #closed=false;
++  #closePromise?:Promise<void>;
++  constructor(options:OwnerGroupOptions){
++    const cap=options.maxMembers??MAX_MEMBERS;
++    if(!Number.isInteger(cap)||cap<1||cap>MAX_MEMBERS)throw new Error("Owner group peer capacity must be 1–8.");
++    this.#cap=cap;this.#options={...options};
++  }
++  get closed():boolean{return this.#closed;}
++  list():readonly OwnerGroupMember[]{return [...this.#members.values()].map(e=>({memberId:e.memberId,state:e.state}));}
++  #live(entry:Entry):boolean{return !this.#closed&&!entry.controller.signal.aborted&&this.#members.get(entry.memberId)===entry;}
++  #emit(entry:Entry,state:OwnerGroupMemberState):void{
++    entry.state=state;try{this.#options.onMemberState?.({memberId:entry.memberId,state});}catch{}
++  }
++  #retire(entry:Entry):Promise<void>{
++    if(this.#members.get(entry.memberId)!==entry)return Promise.resolve();
++    this.#members.delete(entry.memberId);entry.controller.abort();this.#emit(entry,"closed");
++    return entry.room?Promise.resolve().then(()=>entry.room!.close()):Promise.resolve();
++  }
++  /** Each member has a separate secret/ticket/RTC session. Returned invitation
++   * must only be given to that guest; it is never included in list()/events. */
++  async invite(memberId:string,signaling:SignalingProvider):Promise<OwnerGroupInvitation>{
++    if(this.#closed||!validId(memberId)||this.#members.has(memberId)||this.#members.size>=this.#cap)fail();
++    const entry:Entry={memberId,controller:new AbortController(),state:"connecting",busy:false};
++    this.#members.set(memberId,entry);this.#emit(entry,"connecting");
++    try{
++      if(!this.#live(entry))fail();
++      const room=await (this.#options.createOwner??createBrowserOwnerPeerRoom)({...this.#options.roomOptions,signaling,signal:entry.controller.signal,
++        onMessage:message=>{
++          if(this.#live(entry)&&entry.state==="ready"&&message.sender==="guest"&&validText(message.text)){
++            // No implicit forwarding, no member identity taken from peer text.
++            try{this.#options.onGuestMessage({memberId:entry.memberId,text:message.text});}catch{}
++          }
++        },
++        onState:state=>{if(state==="closed"&&this.#live(entry))void this.#retire(entry).catch(()=>{});}
++      });
++      if(!this.#live(entry)||room.role!=="owner"){await room.close().catch(()=>{});fail();}
++      entry.room=room;
++      void room.ready.then(()=>{
++        if(this.#live(entry)&&room.state==="ready")this.#emit(entry,"ready");
++        else if(this.#live(entry))void this.#retire(entry).catch(()=>{});
++      },()=>{if(this.#live(entry))void this.#retire(entry).catch(()=>{});});
++      return {memberId,invite:{...room.invite},signalingExpiresAt:room.signalingExpiresAt};
++    }catch(e){await this.#retire(entry).catch(()=>{});throw e;}
++  }
++  /** Revokes exactly this peer, destroys the mailbox/transport via room.close.
++   * Unknown or already retired members are no-op; no other peer is affected. */
++  async remove(memberId:string):Promise<boolean>{
++    const entry=this.#members.get(memberId);if(!entry)return false;
++    await this.#retire(entry);return true;
++  }
++  /** Explicit targeted owner fanout; no guest relay. Each result reports only
++   * local transport acceptance, NEVER remote delivery/read receipt. */
++  async send(memberIds:readonly string[],text:string):Promise<readonly GroupSendResult[]>{
++    if(!validText(text)||!Array.isArray(memberIds)||!memberIds.length||memberIds.length>this.#cap||
++       new Set(memberIds).size!==memberIds.length||memberIds.some(id=>!validId(id)))throw new Error("Explicit unique group recipients and bounded text required.");
++    return Promise.all(memberIds.map(async memberId=>{
++      const result=(status:GroupSendStatus):GroupSendResult=>({memberId,status});
++      if(this.#closed)return result("closed");
++      const entry=this.#members.get(memberId);
++      if(!entry||!this.#live(entry)||entry.state!=="ready"||entry.room?.state!=="ready")return result("not_ready");
++      if(entry.busy)return result("busy");
++      entry.busy=true;
++      try{
++        await entry.room.send(text);
++        return result(this.#live(entry)&&entry.room.state==="ready"?"transport_accepted":"closed");
++      }catch{return result(this.#live(entry)?"failed":"closed");}
++      finally{entry.busy=false;}
++    }));
++  }
++  /** Owner closure immediately invalidates every member and aborts any
++   * in-flight invite. Late factory completions are closed on resolution. */
++  close():Promise<void>{
++    if(this.#closePromise)return this.#closePromise;
++    this.#closed=true;
++    const entries=[...this.#members.values()];
++    // Install the promise before invoking callbacks (which could reenter).
++    this.#closePromise=Promise.resolve().then(async()=>{
++      const results=await Promise.allSettled(entries.map(e=>this.#retire(e)));
++      if(results.some(r=>r.status==="rejected"))throw new Error("Group locally closed; one or more peer cleanups could not be confirmed.");
++    });
++    for(const entry of entries)entry.controller.abort();
++    return this.#closePromise;
++  }
++}
+--- a/src/environment/context-events.ts
++++ b/src/environment/context-events.ts
+@@ -3,7 +3,7 @@
+ import { createHash } from "node:crypto";
+ import type { EnvironmentObservation } from "./models.js";
+ 
+-export const CONTEXT_EVENT_KINDS = ["viewport_resized", "page_loaded", "document_updated", "accessibility_updated", "window_activated", "window_visibility_changed"] as const;
++export const CONTEXT_EVENT_KINDS = ["viewport_resized", "page_loaded", "document_updated", "accessibility_updated", "window_activated", "window_visibility_changed", "entity_moved", "game_paused", "game_resumed", "collision_reported"] as const;
+ export type ContextEventKind = typeof CONTEXT_EVENT_KINDS[number];
+ const allowed = new Set<string>(CONTEXT_EVENT_KINDS);
+ const MAX_EVENTS = 256;
+--- a/src/environment/context.ts
++++ b/src/environment/context.ts
+@@ -38,6 +38,8 @@
+   readonly pageOriginChanged: boolean;
+   /** Same-origin reloads/navigation may replace element IDs as well. */
+   readonly documentBoundaryChanged: boolean;
++  /** Changed or unknown game instance identity prevents entity matching. */
++  readonly worldBoundaryChanged: boolean;
+   readonly changes: readonly StructuralChange[];
+   /** True means additional change entries were omitted by this function. */
+   readonly outputTruncated: boolean;
+@@ -150,7 +152,10 @@
+   const pDocument = previous.metadata.documentIdentity, cDocument = current.metadata.documentIdentity;
+   const documentBoundaryChanged = (pDocument !== undefined || cDocument !== undefined) &&
+     (typeof pDocument !== "string" || !/^[a-f0-9]{64}$/.test(pDocument) || pDocument !== cDocument);
+-  if (!pageOriginChanged && !documentBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
++  const pWorld = previous.metadata.worldIdentity, cWorld = current.metadata.worldIdentity;
++  const worldBoundaryChanged = (pWorld !== undefined || cWorld !== undefined) &&
++    (typeof pWorld !== "string" || !/^[a-f0-9]{64}$/.test(pWorld) || pWorld !== cWorld);
++  if (!pageOriginChanged && !documentBoundaryChanged && !worldBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
+   const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
+     typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
+     previous.metadata[key] !== current.metadata[key]);
+@@ -158,7 +163,7 @@
+     schemaVersion: 1, adapterId: current.adapterId, environmentId: current.environmentId,
+     previous: ref(previous), current: ref(current),
+     coverage: notTruncated(previous) && notTruncated(current) ? "adapter_reports_not_truncated" : "bounded_or_unknown",
+-    pageOriginChanged, documentBoundaryChanged, changes, outputTruncated, windowStateChanged,
++    pageOriginChanged, documentBoundaryChanged, worldBoundaryChanged, changes, outputTruncated, windowStateChanged,
+   };
+ }
+ 
+@@ -306,6 +311,10 @@
+       const identity = observation.metadata.documentIdentity;
+       metadata.documentIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
+     }
++    if (observation.metadata.worldIdentity !== undefined) {
++      const identity = observation.metadata.worldIdentity;
++      metadata.worldIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
++    }
+     const snapshot: EnvironmentObservation = {
+       observationId: observation.observationId, capturedAt: observation.capturedAt,
+       adapterId: observation.adapterId, environmentId: observation.environmentId,
+@@ -323,7 +332,7 @@
+     };
+     if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
+     const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
+-    const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged;
++    const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
+     const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
+     const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
+     this.#last = snapshot;
+--- a/src/environment/coordinates.ts
++++ b/src/environment/coordinates.ts
+@@ -48,6 +48,22 @@
+   }
+ }
+ 
++function requireRecord(name: string, value: unknown): void {
++  if (typeof value !== "object" || value === null || Array.isArray(value)) {
++    throw new ValidationError(`${name} must be an object`);
++  }
++}
++
++function assertEnum<T extends string>(name: string, value: T, values: readonly T[]): void {
++  if (!values.includes(value)) throw new ValidationError(`${name} must be a supported value`);
++}
++
++function finitePoint(point: Point2D): Point2D {
++  assertFinite("converted x", point.x);
++  assertFinite("converted y", point.y);
++  return point;
++}
++
+ export interface CoordinateFrameConfig {
+   frameId: string;
+   space: CoordinateSpace;
+@@ -76,6 +92,7 @@
+   public readonly screenOffsetY: number | null;
+ 
+   constructor(config: CoordinateFrameConfig) {
++    requireRecord("frame", config);
+     if (typeof config.frameId !== "string" || !config.frameId.trim()) {
+       throw new ValidationError("frame_id must not be empty");
+     }
+@@ -83,13 +100,24 @@
+     this.space = config.space;
+     this.width = config.width;
+     this.height = config.height;
+-    this.unit = config.unit ?? CoordinateUnit.PIXEL;
+-    this.origin = config.origin ?? CoordinateOrigin.TOP_LEFT;
+-    this.xAxis = config.xAxis ?? AxisDirection.POSITIVE_RIGHT;
+-    this.yAxis = config.yAxis ?? AxisDirection.POSITIVE_DOWN;
+-    this.scaleFactor = config.scaleFactor ?? 1.0;
+-    this.screenOffsetX = config.screenOffsetX === undefined ? 0.0 : config.screenOffsetX;
+-    this.screenOffsetY = config.screenOffsetY === undefined ? 0.0 : config.screenOffsetY;
++    this.unit = config.unit === undefined ? (this.space === CoordinateSpace.GAME_WORLD ? CoordinateUnit.WORLD : CoordinateUnit.PIXEL) : config.unit;
++    this.origin = config.origin === undefined ? CoordinateOrigin.TOP_LEFT : config.origin;
++    this.xAxis = config.xAxis === undefined ? AxisDirection.POSITIVE_RIGHT : config.xAxis;
++    this.yAxis = config.yAxis === undefined ? AxisDirection.POSITIVE_DOWN : config.yAxis;
++    this.scaleFactor = config.scaleFactor === undefined ? 1.0 : config.scaleFactor;
++    // Physical screen coordinates are not inferred for window, viewport,
++    // document, application or world frames. Only screen itself defaults to 0.
++    const noOffsets = config.screenOffsetX === undefined && config.screenOffsetY === undefined;
++    if (!noOffsets && (config.screenOffsetX === undefined || config.screenOffsetY === undefined)) {
++      throw new ValidationError("screen offsets must be supplied as a pair");
++    }
++    const defaultOffset = this.space === CoordinateSpace.SCREEN ? 0 : null;
++    this.screenOffsetX = noOffsets ? defaultOffset : config.screenOffsetX!;
++    this.screenOffsetY = noOffsets ? defaultOffset : config.screenOffsetY!;
++
++    assertEnum("space", this.space, Object.values(CoordinateSpace));
++    assertEnum("unit", this.unit, Object.values(CoordinateUnit));
++    assertEnum("origin", this.origin, Object.values(CoordinateOrigin));
+ 
+     assertFinite("width", this.width);
+     assertFinite("height", this.height);
+@@ -110,9 +138,6 @@
+     if (this.scaleFactor <= 0) {
+       throw new ValidationError("scale_factor must be positive");
+     }
+-    if (this.unit === CoordinateUnit.WORLD || this.space === CoordinateSpace.GAME_WORLD) {
+-      return;
+-    }
+     if (
+       this.xAxis !== AxisDirection.POSITIVE_RIGHT &&
+       this.xAxis !== AxisDirection.POSITIVE_LEFT
+@@ -128,6 +153,7 @@
+   }
+ 
+   toScreenPoint(point: Point2D): Point2D {
++    requireRecord("point", point);
+     assertFinite("x", point.x);
+     assertFinite("y", point.y);
+     this.requireScreenMapping();
+@@ -137,13 +163,14 @@
+       x += this.width / 2;
+       y += this.height / 2;
+     }
+-    return {
++    return finitePoint({
+       x: x * this.scaleFactor + this.screenOffsetX!,
+       y: y * this.scaleFactor + this.screenOffsetY!,
+-    };
++    });
+   }
+ 
+   fromScreenPoint(point: Point2D): Point2D {
++    requireRecord("point", point);
+     assertFinite("x", point.x);
+     assertFinite("y", point.y);
+     this.requireScreenMapping();
+@@ -159,10 +186,11 @@
+     if (this.yAxis === AxisDirection.POSITIVE_UP) {
+       y = -y;
+     }
+-    return { x, y };
++    return finitePoint({ x, y });
+   }
+ 
+   toScreenRect(rect: Rect): Rect {
++    requireRecord("rect", rect);
+     assertFinite("rect.x", rect.x);
+     assertFinite("rect.y", rect.y);
+     assertFinite("rect.width", rect.width);
+@@ -179,7 +207,10 @@
+     const right = Math.max(first.x, second.x);
+     const top = Math.min(first.y, second.y);
+     const bottom = Math.max(first.y, second.y);
+-    return { x: left, y: top, width: right - left, height: bottom - top };
++    const width = right - left, height = bottom - top;
++    assertFinite("converted width", width);
++    assertFinite("converted height", height);
++    return { x: left, y: top, width, height };
+   }
+ 
+   private requireScreenMapping(): void {
+--- /dev/null
++++ b/src/environment/visual-fallback.ts
+@@ -0,0 +1,127 @@
++/** Optional host-local visual fallback. Computes coarse sampled RGB-change
++ * evidence, never retains pixels or sends screenshots, labels, OCR or actions.
++ * Scope, capture and permission callbacks are owned by the local host. */
++import { createHash,randomUUID } from "node:crypto";
++import { PlatformError,ValidationError } from "../platform/models.js";
++import { diagnoseStructuralElement } from "./context.js";
++import { EvidenceSource,type Evidence,type EnvironmentObservation } from "./models.js";
++
++const GRID=8, PROBES=4, THRESHOLD=24, MAX_PIXELS=8_388_608, MAX_AGE=5000;
++const id=(value:unknown):value is string=>typeof value==="string"&&value.length>0&&value.length<=512&&value===value.trim()&&!/[\u0000-\u001f\u007f]/u.test(value);
++const timestamp=(value:unknown):number=>typeof value==="string"&&value.length<=64?Date.parse(value):NaN;
++export interface VisualPixelSample {
++  readonly environmentId:string;
++  /** Host-provided opaque identity for the same application surface. */
++  readonly surfaceIdentity:string;
++  readonly capturedAt:string;
++  readonly width:number;
++  readonly height:number;
++  /** Opaque RGBA8, row-major. No file paths, encoded images or network input. */
++  readonly rgba:Uint8Array;
++}
++export interface VisualStructuralEvidence {
++  readonly observationId:string;
++  readonly documentIdentity:string|null;
++  readonly pageOrigin:string|null;
++  readonly viewport: { readonly width:number;readonly height:number }|null;
++  readonly viewportIdentity:string|null;
++}
++export interface VisualFallbackOptions {
++  readonly ownerId:string; readonly environmentId:string; readonly structuralAdapterId:string;
++  readonly authorize:(actor:string,environmentId:string)=>boolean;
++  readonly capture:(scope:{actor:string;environmentId:string;structuralEvidence:VisualStructuralEvidence})=>Promise<VisualPixelSample>;
++  readonly now?:()=>number;
++}
++export interface VisualFallbackRequest {
++  readonly requestedBy:string;
++  readonly includeVisualEvidence:boolean;
++  readonly structural:EnvironmentObservation;
++  readonly elementId:string;
++}
++export interface VisualFallbackEvidence {
++  readonly schemaVersion:1;
++  readonly status:"sampled"|"not_needed";
++  readonly observationId:string;
++  readonly relation:"initial"|"comparable"|"surface_changed"|"not_applicable";
++  readonly changedCells:readonly {readonly column:number;readonly row:number}[];
++  readonly gridSize:8;
++  readonly method:"sampled_mean_rgb";
++  readonly threshold:24;
++  readonly evidence:Evidence|null;
++}
++type Baseline={key:string;stamp:number;means:Float64Array};
++/** Sample up to 1,024 evenly spaced pixels. Cell means stay in memory only.
++ * Bright/color changes below this threshold or between probes can be missed. */
++function project(sample:VisualPixelSample):Float64Array{
++  const {width:w,height:h,rgba}=sample;
++  if(!Number.isSafeInteger(w)||!Number.isSafeInteger(h)||w<GRID||h<GRID||w>4096||h>4096||w*h>MAX_PIXELS||
++      !(rgba instanceof Uint8Array)||!(rgba.buffer instanceof ArrayBuffer)||rgba.byteLength!==w*h*4) throw new ValidationError("Invalid or oversized RGBA visual sample");
++  const means=new Float64Array(GRID*GRID*3);
++  for(let y=0;y<GRID;y++)for(let x=0;x<GRID;x++){
++    const cell=3*(y*GRID+x);
++    for(let py=0;py<PROBES;py++)for(let px=0;px<PROBES;px++){
++      const ix=Math.floor((x+(px+.5)/PROBES)*w/GRID),iy=Math.floor((y+(py+.5)/PROBES)*h/GRID);
++      const index=(iy*w+ix)*4;
++      if(rgba[index+3]!==255) throw new ValidationError("Sampled pixels must be opaque (host must composite explicitly)");
++      for(let c=0;c<3;c++)means[cell+c]+=rgba[index+c]/(PROBES*PROBES);
++    }
++  }
++  return means;
++}
++export class VisualFallbackSession{
++  readonly #options:VisualFallbackOptions;
++  readonly #now:()=>number;
++  #baseline:Baseline|null=null;
++  #busy=false;
++  #generation=0;
++  constructor(options:VisualFallbackOptions){
++    if(!id(options.ownerId)||!id(options.environmentId)||!id(options.structuralAdapterId))throw new ValidationError("Invalid visual fallback scope");
++    this.#options={...options};this.#now=options.now??Date.now;
++  }
++  reset():void{this.#baseline=null;this.#generation++;}
++  #allowed(actor:string):boolean{return actor===this.#options.ownerId&&this.#options.authorize(actor,this.#options.environmentId);}
++  async sample(request:VisualFallbackRequest):Promise<VisualFallbackEvidence>{

@@ -1,0 +1,398 @@
++        for i = 1, math.min(#entries, 512) do
++            local entry = entries[i]
++            assert(isId(entry.id) and ROLES[entry.role] and not seen[entry.id])
++            seen[entry.id] = true
++            local part = entry.part
++            local geometry
++            if part and part:IsA("BasePart") and part:IsDescendantOf(root) and canShare(part) == true then
++                geometry = bounds(part, makeVector)
++            end
++            if geometry then
++                local center = part.Position
++                local prior = previous[entry.id]
++                current[entry.id] = { part = part, x = center.X, y = center.Y, z = center.Z }
++                entities[#entities + 1] = {
++                    id = entry.id, role = entry.role, x = geometry.x, y = geometry.y, z = geometry.z,
++                    width = geometry.width, height = geometry.height, depth = geometry.depth,
++                }
++                if prior and prior.part == part and (prior.x ~= center.X or prior.y ~= center.Y or prior.z ~= center.Z) then
++                    if #events < 128 then
++                        events[#events + 1] = {
++                            id = "move-" .. tick .. "-" .. #events, kind = "entity_moved", tick = tick, occurredAt = timestamp,
++                        }
++                    else
++                        truncated = true
++                    end
++                end
++            else
++                truncated = true
++            end
++        end
++        previous, lastTick, lastTimestamp = current, tick, timestamp
++        return {
++            schemaVersion = 2, basis = "right_handed_y_up", environmentId = environmentId, instanceId = instanceId,
++            tick = tick, capturedAt = timestamp, paused = paused, truncated = truncated, entities = entities, events = events,
++        }
++    end
++end
++
++return Publisher
+diff --git a/integrations/roblox/fixture.luau b/integrations/roblox/fixture.luau
+new file mode 100644
+index 0000000..075ce7e
+--- /dev/null
++++ b/integrations/roblox/fixture.luau
+@@ -0,0 +1,45 @@
++local Publisher = require("./Publisher")
++local root = {}
++local reads = 0
++local function part(shared, ancestor)
++    local source = {
++        shared = shared,
++        Position = { X = 1, Y = 2, Z = 3 },
++        Size = { X = 2, Y = 2, Z = 1 },
++        IsA = function(_, kind) return kind == "BasePart" end,
++        IsDescendantOf = function(_, target) return target == ancestor end,
++    }
++    source.CFrame = {
++        PointToWorldSpace = function(_, corner)
++            assert(source.shared and ancestor == root, "read unapproved bounds")
++            reads += 1
++            return { X = source.Position.X + corner.Z, Y = source.Position.Y + corner.Y,
++                Z = source.Position.Z - corner.X }
++        end,
++    }
++    return source
++end
++local approved = part(true, root)
++local withheld = part(false, root)
++local unrelated = part(true, {})
++local sample = Publisher.new("fixture-room", "world", root, function(source)
++    return source.shared
++end, function(x, y, z)
++    return { X = x, Y = y, Z = z }
++end)
++local entries = {
++    { id = "allowed", role = "object", part = approved },
++    { id = "withheld", role = "npc", part = withheld },
++    { id = "out-of-root", role = "npc", part = unrelated },
++}
++local initial = sample(1, "2026-12-27T00:00:00.000Z", entries, false)
++assert(initial.truncated and #initial.entities == 1 and reads == 8)
++assert(initial.entities[1].x == 0.5 and #initial.events == 0 and initial.entities[1].depth == 2)
++approved.Position.X = 7
++local moved = sample(2, "2026-12-27T00:00:00.020Z", entries, false)
++assert(moved.entities[1].x == 6.5 and moved.events[1].kind == "entity_moved")
++approved.shared = false
++local revoked = sample(3, "2026-12-27T00:00:00.040Z", entries, false)
++assert(revoked.truncated and #revoked.entities == 0 and #revoked.events == 0)
++assert(not pcall(sample, 3, "2026-12-27T00:00:00.050Z", entries, false))
++print("PASS real Luau VM, simulated Studio parts: opt-in reads, root isolation, movement, revocation and replay")
+diff --git a/integrations/unity/GameStatePublisher.cs b/integrations/unity/GameStatePublisher.cs
+new file mode 100644
+index 0000000..34be8c9
+--- /dev/null
++++ b/integrations/unity/GameStatePublisher.cs
+@@ -0,0 +1,168 @@
++using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.Text;
++using System.Text.RegularExpressions;
++using UnityEngine;
++
++namespace Uap.Game
++{
++    /// <summary>Call on the Unity main thread with only explicitly selected Collider references.</summary>
++    public sealed class GameStatePublisher
++    {
++        private static readonly Regex OpaqueId = new Regex(@"\A[A-Za-z0-9:_-]{1,120}\z", RegexOptions.CultureInvariant);
++        private const int MaximumEntities = 512;
++        private const int MaximumEvents = 128;
++        private const int MaximumLineBytes = 256 * 1024;
++        private const string Prefix = "UAP_UNITY_V1 ";
++        private readonly string environmentId;
++        private readonly string instanceId;
++        private readonly Transform root;
++        private readonly Func<Collider, bool> canShare;
++        private readonly Func<DateTimeOffset> utcNow;
++        private Dictionary<string, Sampled> previous = new Dictionary<string, Sampled>();
++        private long lastTick = -1;
++        private long lastTimestamp = long.MinValue;
++
++        public sealed class Entry
++        {
++            public readonly string Id;
++            public readonly string Role;
++            public readonly Collider Collider;
++
++            public Entry(string id, string role, Collider collider)
++            {
++                Id = id;
++                Role = role;
++                Collider = collider;
++            }
++        }
++
++        private sealed class Sampled
++        {
++            public Collider Collider;
++            public Vector3 Position;
++        }
++
++        [Serializable]
++        private sealed class EntityBox
++        {
++            public string id;
++            public string role;
++            public float x, y, z, width, height, depth;
++        }
++
++        [Serializable]
++        private sealed class GameEvent
++        {
++            public string id;
++            public string kind;
++            public long tick;
++            public string occurredAt;
++        }
++
++        [Serializable]
++        private sealed class Frame
++        {
++            public int schemaVersion = 2;
++            public string basis = "right_handed_y_up";
++            public string environmentId;
++            public string instanceId;
++            public long tick;
++            public string capturedAt;
++            public bool paused, truncated;
++            public EntityBox[] entities;
++            public GameEvent[] events;
++        }
++
++        public GameStatePublisher(string environmentId, string instanceId, Transform root,
++            Func<Collider, bool> canShare, Func<DateTimeOffset> utcNow = null)
++        {
++            this.environmentId = ValidateId(environmentId);
++            this.instanceId = ValidateId(instanceId);
++            this.root = root ? root : throw new ArgumentException("Missing shared Unity root.", nameof(root));
++            this.canShare = canShare ?? throw new ArgumentNullException(nameof(canShare));
++            this.utcNow = utcNow ?? (() => DateTimeOffset.UtcNow);
++        }
++
++        public string Capture(long tick, bool paused, IReadOnlyList<Entry> entries)
++        {
++            if (entries == null) throw new ArgumentNullException(nameof(entries));
++            var time = utcNow().ToUniversalTime();
++            var stamp = time.ToUnixTimeMilliseconds();
++            if (tick <= lastTick || tick > 9007199254740991L || stamp <= lastTimestamp)
++                throw new ArgumentException("Unity sample tick or UTC clock did not advance.");
++
++            var captured = time.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture);
++            var boxes = new List<EntityBox>();
++            var events = new List<GameEvent>();
++            var current = new Dictionary<string, Sampled>();
++            var seen = new HashSet<string>();
++            var seenColliders = new HashSet<Collider>();
++            var truncated = entries.Count > MaximumEntities;
++            for (var index = 0; index < Math.Min(entries.Count, MaximumEntities); index++)
++            {
++                var entry = entries[index] ?? throw new ArgumentException("Null Unity entry.");
++                var collider = entry.Collider;
++                if (!seen.Add(ValidateId(entry.Id)) || !ValidRole(entry.Role) || (collider && !seenColliders.Add(collider)))
++                    throw new ArgumentException("Duplicate Unity entry or invalid role.");
++                if (!root || !collider || !collider.transform.IsChildOf(root) || !canShare(collider) ||
++                    !collider.enabled || !collider.gameObject.activeInHierarchy)
++                {
++                    truncated = true;
++                    continue;
++                }
++                var box = collider.bounds;
++                var minimum = box.min;
++                var size = box.size;
++                var z = -box.max.z;
++                var position = collider.transform.position;
++                if (!Bounded(minimum.x) || !Bounded(minimum.y) || !Bounded(z) ||
++                    !Extent(size.x) || !Extent(size.y) || !Extent(size.z) ||
++                    !Bounded(position.x) || !Bounded(position.y) || !Bounded(position.z))
++                {
++                    truncated = true;
++                    continue;
++                }
++                boxes.Add(new EntityBox
++                {
++                    id = entry.Id, role = entry.Role,
++                    x = minimum.x, y = minimum.y, z = z, width = size.x, height = size.y, depth = size.z
++                });
++                current.Add(entry.Id, new Sampled { Collider = collider, Position = position });
++                if (previous.TryGetValue(entry.Id, out var prior) && prior.Collider == collider &&
++                    !prior.Position.Equals(position))
++                {
++                    if (events.Count < MaximumEvents)
++                        events.Add(new GameEvent { id = "move-" + tick + "-" + events.Count,
++                            kind = "entity_moved", tick = tick, occurredAt = captured });
++                    else
++                        truncated = true;
++                }
++            }
++            var frame = new Frame
++            {
++                environmentId = environmentId, instanceId = instanceId, tick = tick, capturedAt = captured,
++                paused = paused, truncated = truncated, entities = boxes.ToArray(), events = events.ToArray()
++            };
++            var line = Prefix + JsonUtility.ToJson(frame);
++            if (Encoding.UTF8.GetByteCount(line) > MaximumLineBytes)
++                throw new InvalidOperationException("Unity observation exceeds the local frame limit.");
++            previous = current;
++            lastTick = tick;
++            lastTimestamp = stamp;
++            return line;
++        }
++
++        private static string ValidateId(string value)
++        {
++            if (value == null || !OpaqueId.IsMatch(value)) throw new ArgumentException("Invalid opaque game identifier.");
++            return value;
++        }
++
++        private static bool ValidRole(string role) =>
++            role == "player" || role == "npc" || role == "object" || role == "obstacle" || role == "zone";
++        private static bool Bounded(float value) => value >= -1e9f && value <= 1e9f;
++        private static bool Extent(float value) => value >= 0 && value <= 1e9f;
++    }
++}
+diff --git a/integrations/unity/fixture/Program.cs b/integrations/unity/fixture/Program.cs
+new file mode 100644
+index 0000000..220af37
+--- /dev/null
++++ b/integrations/unity/fixture/Program.cs
+@@ -0,0 +1,54 @@
++using System;
++using System.Text.Json;
++using Uap.Game;
++using UnityEngine;
++
++var emitWire = Array.IndexOf(args, "--wire") >= 0;
++var root = new Transform();
++var collider = new Collider();
++collider.transform.Parent = root;
++collider.Box = new Bounds {
++    min = new Vector3(-2, 3, 4), max = new Vector3(2, 5, 8), size = new Vector3(4, 2, 4)
++};
++var hidden = new Collider();
++hidden.transform.Parent = root;
++var entries = new[] {
++    new GameStatePublisher.Entry("opaque-1", "object", collider),
++    new GameStatePublisher.Entry("opaque-hidden", "player", hidden)
++};
++var timestamp = DateTimeOffset.Parse("2026-12-27T00:00:00.000Z");
++var share = true;
++var publisher = new GameStatePublisher("fixture-room", "fixture-world", root,
++    value => share && value == collider, () => timestamp);
++
++var initial = Capture(1);
++var box = initial.GetProperty("entities")[0];
++Expect(box.GetProperty("z").GetSingle() == -8 && box.GetProperty("depth").GetSingle() == 4);
++Expect(initial.GetProperty("truncated").GetBoolean() && hidden.Reads == 0);
++timestamp = timestamp.AddMilliseconds(20);
++collider.transform.position = new Vector3(0, 0, 1);
++collider.Box = new Bounds {
++    min = new Vector3(-2, 3, 5), max = new Vector3(2, 5, 9), size = new Vector3(4, 2, 4)
++};
++var moved = Capture(2);
++Expect(moved.GetProperty("entities")[0].GetProperty("z").GetSingle() == -9);
++Expect(moved.GetProperty("events")[0].GetProperty("kind").GetString() == "entity_moved");
++timestamp = timestamp.AddMilliseconds(20);
++share = false;
++Expect(Capture(3).GetProperty("entities").GetArrayLength() == 0 && collider.Reads == 2);
++if (!emitWire) Console.WriteLine("PASS compiled C# publisher using simulated Unity types: basis reflection, engine bounds interface, movement and consent revocation.");
++
++JsonElement Capture(long tick)
++{
++    const string prefix = "UAP_UNITY_V1 ";
++    var line = publisher.Capture(tick, false, entries);
++    Expect(line.StartsWith(prefix, StringComparison.Ordinal));
++    if (emitWire) Console.WriteLine(line);
++    using var payload = JsonDocument.Parse(line.Substring(prefix.Length));
++    return payload.RootElement.Clone();
++}
++
++static void Expect(bool condition)
++{
++    if (!condition) throw new Exception("Unity publisher fixture assertion failed.");
++}
+diff --git a/integrations/unity/fixture/UnityAdapterFixture.csproj b/integrations/unity/fixture/UnityAdapterFixture.csproj
+new file mode 100644
+index 0000000..d361453
+--- /dev/null
++++ b/integrations/unity/fixture/UnityAdapterFixture.csproj
+@@ -0,0 +1,11 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <OutputType>Exe</OutputType>
++    <TargetFramework>net8.0</TargetFramework>
++    <LangVersion>9.0</LangVersion>
++    <ImplicitUsings>disable</ImplicitUsings>
++  </PropertyGroup>
++  <ItemGroup>
++    <Compile Include="../GameStatePublisher.cs" Link="GameStatePublisher.cs" />
++  </ItemGroup>
++</Project>
+diff --git a/integrations/unity/fixture/UnityStubs.cs b/integrations/unity/fixture/UnityStubs.cs
+new file mode 100644
+index 0000000..f11c97d
+--- /dev/null
++++ b/integrations/unity/fixture/UnityStubs.cs
+@@ -0,0 +1,51 @@
++// Narrow API fixture. Uses no Unity assemblies and makes no engine claims.
++using System.Text.Json;
++
++namespace UnityEngine
++{
++    public sealed class Transform
++    {
++        public Transform Parent;
++        public Vector3 position;
++        public static implicit operator bool(Transform value) => value != null;
++
++        public bool IsChildOf(Transform root)
++        {
++            for (Transform current = this; current != null; current = current.Parent)
++                if (current == root) return true;
++            return false;
++        }
++    }
++
++    public struct Vector3
++    {
++        public float x, y, z;
++        public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
++    }
++
++    public struct Bounds
++    {
++        public Vector3 min, max, size;
++    }
++
++    public sealed class GameObject
++    {
++        public bool activeInHierarchy = true;
++    }
++
++    public sealed class Collider
++    {
++        public bool enabled = true;
++        public Transform transform = new Transform();
++        public GameObject gameObject = new GameObject();
++        public Bounds Box;
++        public int Reads;
++        public Bounds bounds { get { Reads++; return Box; } }
++        public static implicit operator bool(Collider value) => value != null;
++    }
++
++    public static class JsonUtility
++    {
++        public static string ToJson(object value) => JsonSerializer.Serialize(value, new JsonSerializerOptions { IncludeFields = true });
++    }
++}

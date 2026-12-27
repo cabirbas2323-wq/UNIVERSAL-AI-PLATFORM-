@@ -1,0 +1,604 @@
++`ready` yalnızca başlangıçtaki kriptografik onay anını ifade eder, canlılık garantisi değildir. Gönderim sırasında `state` kontrol edilir. Gelen içerik görüntülenen inert metindir; HTML, araç komutu, dosya isteği veya AI yetkilendirmesi olarak değerlendirilmez. Kapanmış odada yeniden bağlantı için yeni davet gerekir. İki uçtan biri kapanınca bağlantı/oda kapanır; ağ kopmasında uzak tespit gecikebilir.
++
++## Doğrulama ve sınırlamalar
++
++```sh
++npm run check
++npm run build
++node --import tsx --test src/tests/peer-webcrypto.test.ts src/tests/peer-browser-session.test.ts src/tests/peer-browser-room.test.ts
++node --import tsx --test src/tests/*.test.ts
++```
++
++14 tarayıcı SDK testi: Node'un gerçek standarda uygun WebCrypto API'si ile gerçek Node kripto v1 karşılıklı uyumluluk; iki rol ve iki davet üreticisi; şifreli kontrol/metin ayrımı; bozuk/tekrar/sırasız paket, aynı yönde yarışlar, kapatma sırasında asenkron işlem; bounded queue ve backpressure; EventTarget tabanlı sahte RTCDataChannel ve RTCPeerConnection ile oda açma, mesaj ve kapanma. Sinyal sağlayıcısı gerçek yerel bellek içi referanstır, ağ servisi veya Cloudflare değildir.
++
++Gerçek Chromium/Playwright browser binary'si ortamda yoktu; browser üzerinde gerçek Web Crypto ve ICE/DTLS/SCTP bağlantı testi yapılmadı. Derlenmiş browser modüllerindeki Node importları type-only olduğundan çalışma zamanında yerel Node kripto köprüsüne ihtiyaç yoktur, ancak gerçek tarayıcı güvenli bağlamı, CORS ve dağıtım testi açık kalır.
++
++Bu hâlâ iki eşli PSK prototipi; davet sırrının sızması rol taklidine izin verebilir. Gerçek hesap kimliği, üretim kimlik doğrulama/yetkilendirme, ileri gizlilik, grup üyeliği, davet iptali, ağ kötüye kullanım koruması, gerçek cihaz/TURN testi ve bağımsız güvenlik incelemesi yapılmamıştır. Oda/dashboard'a entegrasyon yoktur. Sinyal servisi mesaj gövdesini ve sonucu asla saklamamalıdır.
+diff --git a/docs/PEER_ROOM_HOST_API_TR.md b/docs/PEER_ROOM_HOST_API_TR.md
+new file mode 100644
+index 0000000..d9055e5
+--- /dev/null
++++ b/docs/PEER_ROOM_HOST_API_TR.md
+@@ -0,0 +1,66 @@
++# İki eşli oda — yerel host API (deneysel)
++
++Bu belge önceki `PEER_MESSAGES.md` prototipindeki **gelecek iş** olarak listelenen host/transport katmanının bir bölümünü tamamlar. Üretime hazır değildir. Cloudflare, TURN, gerçek cihazlar arası bağlantı, kullanıcı hesabı kimliği, dashboard ve ana platform oda sistemi entegrasyonu henüz yoktur.
++
++## Mimari ve sınırlar
++
++- `signaling.ts`: bellekteki, en çok 64 bağlantı ve 5 dakikalık TTL ile sınırlandırılmış yerel sinyalleşme referansı. Odayı oluşturanın yetki anahtarı host içinde kalır; misafir tek kullanımlık ayrı bir bilet alır. Yalnız bir tamamlanmış teklif/yanıt (SDP) ile değişim yapılır. Mesaj, sonuç, AI hesabı/anahtarı, dosya ya da şifreleme davet sırrı bu servise verilmez.
++- `peer-sdp.ts`: browser ve Node için ortak, veri kanalı dışındaki medya bölümlerini reddeden sınırlı SDP denetimi. 16 KiB toplam, 256 satır, 1 KiB/satır, 32 ICE adayı; aday sayı/port/component/transport ve kimlik doğrulama öznitelik denetimleri. Tam SDP ayrıştırıcısı veya veri sızıntısı önleme (DLP) değildir: izin verilen SDP alanlarına kötü niyetli veri yine gizlenebilir.
++- `peer-negotiation.ts`: host'un sağladığı bir `RTCPeerConnection` fabrikası veya tarayıcının yerleşik API'si üzerinden owner/guest, non-trickle teklif/yanıt oluşturur. ICE toplamanın tamamlanmasını bekler; konuk bileti yalnız bir kez kullanılır. İkinci/veri dışı kanal kabul edilmez. İptal, zaman aşımı ve kapanış yerel peer connection ile geçici sinyal yetkisini temizler. STUN/TURN varsayılan olarak kullanılmaz; gerekiyorsa host açıkça ICE yapılandırması sağlar. **Açık bir RTCDataChannel tek başına güvenilir kimlik veya şifreli mesaj oturumu anlamına gelmez.**
++- `peer-data-channel.ts`: güvenilir, sıralı, kayıpsız `RTCDataChannel` uyumlu host transport adaptörü. Davet HMAC kanıtı + yeni nonce'lardan türetilmiş AES-GCM anahtarları + şifreli çift yönlü key-confirmation sonrasında *ready* durumuna geçer. Tek yönlü/replay edilmiş hello oturumu hazır göstermez. Metin ve iki sınırlı dahili yaşam döngüsü kaydı (`confirm`, `close`) şifreli ve kimlik doğrulamalıdır. Kontrol kaydı araç çalıştırmaz, prompt veya işlem çağrısı taşımaz. 34 KB wire frame ve 256 KiB tampon sınırı; aşırı büyük, ikili, sırasız, hatalı veya tekrarlı veri oturumu kapatır. Başarısız gönderim tekrar kullanılamayacak şekilde kapatır; backpressure nedeniyle başlamamış gönderim sıra numarası tüketmez.
++- `peer-room.ts`: yukarıdaki katmanları birleştiren host API'si. Davet sırrı sinyal bağlantı kimliğine bağlıdır. Misafir davet paketi içindeki yalnızca `{connectionId,ticket}` bilgisi sinyal servisine gönderilir. Oda **ready** ancak şifreli key-confirmation'dan sonra açılır. Owner veya guest ayrıldığında iki eşli oda kapanır; tekrar bağlanmak için yeni davet gerekir. Kapanma/transport hatası/timeout anahtarları en iyi çaba ile sıfırlar ve geçici sinyal yuvasını kapatır. Uzakta kapanma kaydının ulaştırılamadığı durumda transport kapanışı veya arıza olayı gerekir; ağ kesintisinde algılama anlık olmayabilir.
++
++## Host'tan kullanım
++
++Node kriptografi modülü kullanıldığı için `PeerDataSession` doğrudan sıradan browser sayfasında çalışmaz. Bu API, güvenli Node/desktop host'ta uygun RTCDataChannel implementasyonu veya dikkatlice yetkilendirilmiş bir yerel köprü ile kullanılmak içindir. Bu Node host yolunun tarayıcıya taşınması için köprü hâlâ yoktur; daha sonraki saf WebCrypto/browser SDK uyarlaması ayrı olarak [PEER_BROWSER_SDK_TR.md](PEER_BROWSER_SDK_TR.md) ve yerel [P2P arayüzünde](PEER_ROOM_UI_TR.md) açıklanır. Aşağıdaki örnek host sözleşmesini gösterir, gerçek iki cihaz bağlantı demosu değildir:
++
++```ts
++import { createOwnerPeerRoom, joinGuestPeerRoom } from "./collaboration/peer-room.js";
++import type { SignalingProvider } from "./collaboration/signaling.js";
++
++// Ayrı host'lar için bu sağlayıcılar aynı geçici mailbox'ı erişilebilir
++// kılmalıdır. Bellekteki referans yalnız aynı süreçteki testlere uygundur.
++declare const ownerSignaling: SignalingProvider;
++declare const guestSignaling: SignalingProvider;
++declare const ownerRtcFactory: (config: RTCConfiguration) => RTCPeerConnection;
++declare const guestRtcFactory: (config: RTCConfiguration) => RTCPeerConnection;
++
++const owner = await createOwnerPeerRoom({
++  signaling: ownerSignaling,
++  rtcFactory: ownerRtcFactory,
++  onMessage: ({text}) => showAsText(text), // HTML olarak yorumlama
++});
++
++// owner.invite paketini (guest bileti + özel davet sırrı) özel bir
++// kanal üzerinden misafire ver; loglama / URL'ye koyma / sunucuya yazma.
++const guest = await joinGuestPeerRoom(owner.invite, {
++  signaling: guestSignaling,
++  rtcFactory: guestRtcFactory,
++  onMessage: ({text}) => showAsText(text),
++});
++await Promise.all([owner.ready, guest.ready]);
++owner.send("Merhaba");
++guest.send("Sonuç yalnız bu eşe ulaştı.");
++await owner.close(); // guest odası da kapanır
++```
++
++`ready` tek kullanımlık hazır olma anını ifade eder; sonraki işlemler için `state` kontrol edilir. OnMessage callback'i uzak metni yalnız kullanıcı arayüzünde gösterir; metni otomatik olarak AI'ya iletmek veya araç çağrısı olarak işlemek yasaktır.
++
++## Doğrulama
++
++```sh
++npm run check
++npm run build
++node --import tsx --test src/tests/peer*.test.ts src/tests/signaling.test.ts
++node --import tsx --test src/tests/*.test.ts
++```
++
++Testler: sıralı EventTarget tabanlı RTCDataChannel ve RTCPeerConnection doubles, gerçek Node kriptografi ve in-process MessagePort, gerçek bellek içi sinyal mailbox'ı. Tamamlanan ICE toplamadan önce yayın yapılmadığını, yalnız SDP geldiğini, davet biletinin rol ayrımını, private invite bağını, şifreli hazır olmayı, mesajların inert kaldığını, owner kapanışını, kötü SDP ve ekstra kanal reddini, timeout/abort ve hata temizliğini sınar. Chrome/Chromium çalıştırılabilir dosyası mevcut değil (wrapper var, gerçek binary yok); Playwright browser dosyaları, Node RTCPeerConnection/wrtc ve Python aiortc da mevcut değil. Gerçek ICE/DTLS/SCTP ağ testi yapılamadı. mDNS, TCP, IPv6 ve gizlilik amaçlı ilişkili port 0 içeren temsili modern SDP fixture sentetiktir, canlı tarayıcı kaydı değildir.
++
++## Kalan işler / riskler
++
++1. Gerçek WebRTC host köprüsü veya test edilmiş WebCrypto adaptasyonu; iki farklı cihaz ve NAT/TURN testi.
++2. Cloudflare'ı yalnız kısa ömürlü sinyalleşmeye bağlayan atomik, rate-limit'li, kimlik/yetki doğrulamalı ağ servisi; gerçek quota/maliyet ve gizlilik incelemesi.
++3. Gerçek kullanıcı hesabı kimliği ve güvenilir oda sahibi doğrulaması, davet revocation, kötüye kullanım koruması ve çoklu katılımcı üyeliği. Mevcut özel davet yalnız sırrın elde bulunduğunu kanıtlar; sızarsa diğer sahipleri de rol taklidi yapabilir. Şifreleme PSK prototipidir ve ileri gizlilik/üretim güvenliği iddiası yoktur.
++4. Ana room/dashboard entegrasyonu, açık insan onayı ile AI'ya mesaj iletme, gerçek kullanıcılar ve ağ yük testi.
++5. Sunucu mesaj/sonuç saklamayacak; TURN gerekiyorsa yalnız şifreli trafik relay'i olacaktır. Ağ sinyal sağlayıcısı ayrıca SDP'ye gizlenmiş veri riskine karşı bağımsız inceleme gerektirir.
+diff --git a/docs/PEER_ROOM_UI_TR.md b/docs/PEER_ROOM_UI_TR.md
+new file mode 100644
+index 0000000..e908840
+--- /dev/null
++++ b/docs/PEER_ROOM_UI_TR.md
+@@ -0,0 +1,51 @@
++# Standalone P2P oda prototipi (yerel UI)
++
++Bu deneysel sayfa ana dashboard veya ajan yönetimiyle birleşmez; yalnızca iki eş arasında yerel metin gösterir. Ağ servisi yoksa çalışmaz. Gerçek Cloudflare deployment yapılmamış, iki gerçek cihaz/Chrome/TURN doğrulanmamıştır.
++
++## Kullanım
++
++1. Operatör, daha sonra dağıtılacak HTTPS sinyalleşme servisinin güvenilir origin'ini ve oda açma anahtarını sağlar. Bu anahtar AI hesabı parolası/API anahtarı değildir.
++2. Her iki kişi aynı HTTPS sinyal origin'ini girer. Oda sahibi yalnız oda açarken geçici operatör anahtarını girer. Misafir bu anahtara ihtiyaç duymaz.
++3. Oda sahibi oluşturulan özel daveti, güvendiği misafire ayrı güvenli kanaldan iletir. Davet tek kullanımlık bilet ve şifreleme sırrını içerir. Mesaj servisine tam davet yollanmaz. UI daveti kanonik HTTPS origin + ham v1 özel davet zarfı taşır; kullanıcı misafir tarafında origin'i ayrıca açıkça girer, eşleşmezse provider çağrısı yapılmaz. Ham SDK davetleri UI tarafından kabul edilmez. SDK wire formatı değişmez.
++4. Misafir daveti yapıştırır. Durum yalnız kriptografik key-confirmation ile **Şifreli oturum hazır** olur. Metin dışında eylem, dosya erişimi veya AI komutu yoktur.
++5. Oda sahibi/guest ayrılırsa oda kapanır; yerel geçmiş, form içeriği ve davet temizlenir. Sistem clipboard'una kullanıcının açık tıklamasıyla kopyalanan davetin ayrıca kullanıcı tarafından temizlenmesi gerekir.
++
++Operatör anahtarı JS paketinde gömülü değildir; parola alanı submit anında temizlenir. Controller yalnız create için geçici token'lı provider oluşturur ve token referansını ilk kullanım/iptal anında bırakır. Sonraki işlemler token'sız provider üzerinden hesap kapsamı olmayan ilgili owner/guest sinyal capability ile gider. Geçici anahtarın JS veya ağ kütüphanesi belleğinde mutlak sıfırlanması garanti değildir. Sadece güvendiğiniz operatör ve origin ile kullanın.
++
++## Dosyalar
++
++- public/peer-room.html, peer-room.css, peer-room-ui.js: bağımsız sayfa, responsive ve klavye/etiket destekli. DOM insert yalnız textContent; hiçbir mesaj HTML/komut olarak işlenmez.
++- src/collaboration/peer-room-controller.ts: DOM'suz dependency-injected controller. SDK, provider ve render callbacks inject edilir. Abort + generation guard eski async sonuçları yok sayıp kapatır. Gönderim çakışması engellenir; transcript en fazla 100 kayıt/100.000 UTF-16 karakter, mesaj başına en fazla 4000 karakter. Bellek dışında storage/cookie/IndexedDB/URL/log kullanılmaz.
++- src/tests/peer-room-controller.test.ts: sahte SDK/provider ile owner/guest, token tek kullanım, kapatma/temizleme, hazır olma koşulu, stale callback/sonuç, send çakışması, sınırlar, hata mesajı gizliliği doğrulanır.
++
++## Entegrasyon planı (root/server)
++
++Sayfa mevcut loopback-only dev sunucuda GET /peer-room (kaynak ve derlenmiş entry point) rotasına bağlandı. npm run build sonrasında aşağıdaki **tam dosya allowlist'i** /peer-sdk/<dosya> yolundan sunulur; tüm dist ağacı açılmaz. Başka dosya adları, query, slash, traversal ve cross-origin erişimi reddedilir. Dev tsx akışı için de önce build gerekli; SDK modülleri yoksa 503 döner.
++
++- public/peer-room.html (örn. GET /peer-room), public/peer-room.css, public/peer-room-ui.js
++- dist/collaboration/peer-room-controller.js
++- dist/collaboration/peer-browser-room.js
++- dist/collaboration/peer-browser-session.js
++- dist/collaboration/peer-webcrypto.js
++- dist/collaboration/peer-negotiation.js
++- dist/collaboration/peer-sdp.js
++- dist/collaboration/http-signaling.js
++- dist/collaboration/http-signaling-protocol.js
++
++UI'nın runtime importları ilk iki SDK modülü ve HTTP sağlayıcıdır. Diğerleri transitive closure. Node crypto, hesap yönetimi, sqlite, ACP/MCP, server dosyaları bu rotada yayınlanmamalı. HTTP sağlayıcı birleştirildi; HttpSignalingProvider({endpoint, provisionToken}) ve tam browser ESM import closure kaynak/derlenmiş server HTTP testlerinde doğrulandı. Sayfanın served JS başlangıç aşaması DOM contract harness'ta hiçbir fetch başlatmadı.
++
++HTML yanıtı için önerilen CSP:
++
++    default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https://<izinli-sinyal-origin>; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'
++
++Operatör origin'i önceden sabitse yalnız o connect-src origin'ini açın. Geliştirme sırasında UI'da kullanıcıya serbest HTTPS origin girdirmek gerekiyorsa daha geniş connect-src https: gerekir; bunu üretime açmayın. HTTPS fetch ve cross-origin CORS preflight izinleri sinyal servisi tarafında açıkça ayarlanmalıdır. WebRTC ICE ağ erişimini yalnız CSP ile kontrol ettiğinizi varsaymayın. Diğer öneriler: Cache-Control: no-store, Referrer-Policy: no-referrer, X-Content-Type-Options: nosniff, Permissions-Policy: camera=(), microphone=(), geolocation=(). Inline script/stil veya harici CDN gerekmez. Mevcut Host/Origin, loopback ve yerel auth kısıtları gevşetilmemelidir.
++
++## Doğrulama / kalan işler
++
++    npm run check
++    npm run build
++    node --check public/peer-room-ui.js
++    node --import tsx --test src/tests/peer-room-controller.test.ts
++    node --import tsx --test src/tests/*.test.ts
++
++Controller testleri gerçek browser DOM/screen reader veya canlı WebRTC testi değildir. Önceki SDK testleri gerçek Node WebCrypto ve RTC doubles kullanır. UI'nın gerçek tarayıcı smoke testi, canlı HTTP provider bağlantısı, gerçek Cloudflare deployment ve NAT/TURN doğrulaması açık kalır. Server rota allowlist/CSP ve cross-origin reddi iki entry point için doğrulandı. Gerçek kullanıcı/hesap kimliği, doğrulanmış oda sahibinin kimliği, güvenlik denetimi ve ana dashboard entegrasyonu yapılmamıştır.
+diff --git a/docs/PROJECT_VISION_TR.md b/docs/PROJECT_VISION_TR.md
+index 8c7bf59..1b97862 100644
+--- a/docs/PROJECT_VISION_TR.md
++++ b/docs/PROJECT_VISION_TR.md
+@@ -295,3 +295,12 @@ Sınırlar:
+ | Cihazlar arası yalnız mesaj | Mesaj şifreleme ve sinyalleşme referans prototipleri ayrı ve çevrimdışı test edildi. WebRTC, gerçek davet/katılım, Cloudflare signaling, TURN ve oda sahibi ayrılınca kapatma henüz gerçek cihazlar arasında çalışır hale getirilmedi. Yerel SQLite her kullanıcının kendi bilgisayarında; merkezi sonuç deposu hedeflenmiyor. |
+ 
+ Önce bu hedef metnini referans alın. Yerel demo, gerçek çok kullanıcılı dağıtımın veya başka kullanıcının bilgisayarına/hesabına erişimin yerine geçmez. Geliştirme kimliği yalnızca güvenilir yerel ortam içindir.
++
++
++## 26 Aralık 2026 — 17.30 ek geliştirme durum notu
++
++Öğlen tablosu tarihsel kontrol noktasıdır; proje hedefleri yukarıdaki kullanıcının orijinal metnidir. Bu ek geliştirmede yerel Bearer kimliği ve Türkçe panel, yedi sürümlü hazır oda, kayıtlı MCP araç kataloğundan **doğrulanmamış öneri** (otomatik izin yok), yapısal değişim/teşhis bağlam SDK ve manuel HTTP uçları, host-only kanıta dayalı eylem doğrulama ve iki eşli şifreli Node/WebCrypto host protokolü eklendi. 50 sahte ACP süreci bir Linux yerel testte aynı anda çalıştırıldı, her biri sahte yanıt verdi ve kapandı; gerçek 50 model oturumu yük veya performans testi değildir.
++
++Gerçek üretim kimliği, hesap/süreç izolasyonu, Windows ve gerçek sağlayıcı testleri, canlı iki cihaz WebRTC/TURN/Cloudflare doğrulaması, oyun ve görsel ortam adaptörleri, çoklu katılımcı P2P, kapsamlı otomatik oda organizasyonu ve bağlamsal eylem doğrulama hâlâ kısmen veya tamamen açıktır. Her kullanıcının kendi bilgisayarı ve AI hesabı ilkesi değişmedi. Cloudflare işlevi yalnız sinyalleşme olarak tasarlanmaktadır; sonuç/mesaj sunucuya kaydedilmez.
++
++Bu turdaki Cloudflare pilotu [SQLite Durable Object sinyalleşme referansı](CLOUDFLARE_SIGNALING_TR.md) ve tarayıcı/host HTTP istemcisidir. Yerel iki uçlu oda prototipi davet, katılım, şifreli hazır olma ve kapanışı sahte RTC ile doğrular. Cloudflare yalnız kısa ömürlü SDP/ICE, bağlantı anahtar hashleri ve sınır sayaçlarını tutar; mesaj/sonuç ve kişisel AI verileri cloud'a gönderilmez. ICE'nin kendisi ağ metadatası içerebilir; Cloudflare log/yedek/retention, gerçek ağ ve TURN doğrulaması olmadan üretime açılmamalıdır. Küçük pilot için 8/16 eşzamanlı iki eşli bağlantı sınırı vardır; 50 yerel mock ACP sınırıyla karıştırılmamalıdır.
+diff --git a/docs/ROADMAP.md b/docs/ROADMAP.md
+index 8360382..b4da87e 100644
+--- a/docs/ROADMAP.md
++++ b/docs/ROADMAP.md
+@@ -93,3 +93,14 @@ A milestone is complete only when code, tests, documentation, security boundarie
+ - [ ] Real WebRTC data channel, network/cloud signaling adapter and direct/TURN validation.
+ - [ ] Room-scoped authenticated invitation consumption/revocation, membership and group key lifecycle.
+ - [ ] Explicit opt-in display-message integration; never expose local tool execution or account credentials to peers.
++
++
++## 26 Dec local follow-up (prototype-level accomplishments)
++- [x] Seven versioned room-template workflows; deterministic registered MCP catalog-based recommendations, manual confirmation and no implicit permissions. Real semantic plugin discovery/room-resource binding still open.
++- [x] Opt-in static token fingerprint identity for loopback and corresponding dashboard mode. No production auth or OS-level sandbox.
++- [x] Structural snapshot delta and evidence-referenced diagnostics SDK, plus explicit owner-only manual HTTP context routes. No live browser/desktop/game or automatic event subscription validation.
++- [x] Host-only evidence-backed structural action verification/permission wrapper tested with injected mock driver. No native action execution endpoint; generic client cannot forge runtime-managed outcomes.
++- [x] Host and browser-native crypto/RTC-compatible two-peer room SDK, owner/guest close and strict bounded signaling contracts, mock RTC tests; live network remains open.
++- [x] Isolated local benchmark with 50 simultaneously live mock ACP subprocesses (also 4/12/25), all fake prompts and cleanup verified; real providers and hardware-dependent supported limit remain open.
++- [x] Cloudflare-compatible signaling-only worker reference and browser/host HTTPS client; fake atomic storage + local HTTP tests. No actual deployment, WAN/ICE/TURN, operator provisioning or production load test.
++- [x] Verified local SQLite snapshot and restore-to-new-file tool; source never overwritten. No production recovery guarantee, native Windows/old Node versions remain unverified.
+diff --git a/docs/ROOM_CATALOG_TR.md b/docs/ROOM_CATALOG_TR.md
+new file mode 100644
+index 0000000..05395f2
+--- /dev/null
++++ b/docs/ROOM_CATALOG_TR.md
+@@ -0,0 +1,52 @@
++# Hazır oda kataloğu ve yetenek önerileri (yerel prototip)
++
++Bu modül platforma görev planlayan yeni bir AI eklemez. Kullanıcının bağladığı AI, hazır oda kataloğunu arayabilir, yapılandırılmış araç/yetenek beyanlarını inceleyebilir ve uygun oda şablonlarının listesini isteyebilir. Kullanıcı veya yetkilendirdiği AI seçimi yapar; öneri **hiçbir işlem yetkisi sağlamaz**.
++
++## Şablonlar
++
++`GET /api/room-templates` sürümlü şablon kataloğunu verir. Yazılım geliştirme v1 eskisiyle aynı kaldı; altı yeni iş akışı eklendi:
++
++| Şablon kimliği | Örnek odalar | Beyan edilmesi gereken kaynaklar |
++|---|---|---|
++| software-development@1 | Development, Test and Review, Bug Fix | repository |
++| troubleshooting@1 | Diagnosis, Remediation | problem-report, diagnostic-evidence |
++| research@1 | Source Research, Evidence Review | research-question |
++| video-editing@1 | Media Assets, Video Editing, Export Review | media-files, editing-brief |
++| design@1 | Design Studio, Design Review | design-brief |
++| testing@1 | Test Planning, Test Execution | test-target, acceptance-criteria |
++| administration@1 | Planning, Status Review | work-brief |
++
++Katalogdaki yetenek ipuçları (`capabilityHints`) bir araç izni değil açıklayıcı etiketlerdir. Bir şablonu örneğin `POST /api/workspaces/ws_default/room-templates/video-editing@1/instantiate` yoluyla açıkça seçmek mümkündür. Geriye uyumlu olarak sürüm eki olmadan en güncel şablon sürümü seçilir. Bilinmeyen sürüm 404 döndürür. Oda oluşturma için çalışma alanı sahibi veya editörü olmak gerekir. Kaynaklar bağlanmaz, ajanlar başlatılmaz ve yetki verilmez.
++
++## Beyan edilen eklenti/araç yeteneklerinden öneri
++
++`POST /api/workspaces/:workspaceId/room-template-recommendations`
++
++Çağıran kullanıcı çalışma alanının sahibi, editörü veya görüntüleyicisi olmalıdır. Yerel geliştirme kimlik kipinin ve loopback güvenlik kısıtlarının aynısı geçerlidir. Üretim kimlik doğrulaması hâlâ uygulanmamıştır.
++
++Örnek istek (yalnızca yalıtılmış yerel geliştirme sunucusu):
++
++```sh
++curl -X POST http://127.0.0.1:3000/api/workspaces/ws_default/room-template-recommendations \
++  -H 'Content-Type: application/json' \
++  -H 'x-actor-user-id: user_owner' \
++  -d '{"tools":[{"toolId":"my-editor:render","capabilities":["video.edit","video.render"]},{"toolId":"my-editor:inspect","capabilities":["media.inspect","media.read"]}],"resources":["editing-brief"]}'
++```
++
++Öneri girişinin yapısı:
++
++- `tools`: en fazla 128 benzersiz araç kimliği; her birinin en fazla 32 noktalı yetenek etiketi vardır.
++- `toolId`: 128 karakteri aşmayan ve doğal dil içermeyen, opak bir kimlik.
++- `resources`: isteğe bağlı, en fazla 64 beyan edilen kısa kaynak etiketi.
++- Yetenekler, büyük/küçük harf normalizasyonu veya anahtar kelime tahmini olmadan **tam eşleşme** ile değerlendirilir.
++- Yinelenen yetenek ipuçları yalnızca bir kere sayılır. Araç kimlikleri eşleşen ipuçları için kanıt olarak gösterilir.
++- Boş/ilgisiz metadata için öneri dönmez.
++- Sıralama: eşleşen benzersiz ipuçlarının tüm ipuçlarına oranı, ardından eşleşme sayısı, ardından sabit kimlik sırası. Bu bir ölçülebilir kapsama oranıdır; güven yüzdesi değildir.
++- Bilinmeyen yetenekler `unmatchedDeclaredCapabilities` içinde döner. Eksik yetenek ve beyan edilen kaynaklar şablon/oda düzeyinde görünür.
++- Yanıtta `source: "caller-declared-metadata"` ve `verified: false` bulunur. `permissionsGranted`, `resourcesBound`, `agentSessionsCreated`, `roomsCreated` ve `toolsExecuted` her zaman `false` değerindedir.
++
++## Güvenlik ve uygulanmamış noktalar
++
++Bu işlev eklentinin doğal dil açıklamasını veya kodunu yorumlamaz. Araçların gerçekten mevcut olduğunu, bildirilen yetenekleri sağladığını veya kaynakların gerçekten erişilebilir olduğunu kanıtlamaz. Bir eklenti metadata beyanında bulunabilir; kullanıcı/AI bu beyanı inceleyip kabul etmelidir. Bu çağrı MCP aracını yürütmez veya sunucu kaydetmez. Bir şablonu örneklemek de hiçbir yetkiye veya dosya erişimine yol açmaz; mevcut oda ve araç izin kuralları ayrıca uygulanır.
++
++Henüz gerçek eklenti kataloglarından otomatik, güvenilir yetenek eşlemesi/çıkarımı, kaynak bağlama ve UI'da katalog seçicisi yoktur. Yetkili araç kayıtları ile öneri akışının tam entegrasyonu ve gerçek video/tasarım eklentilerinin doğrulanması sonraki adımlardır.
+diff --git a/docs/ROOM_CATALOG_UI_TR.md b/docs/ROOM_CATALOG_UI_TR.md
+new file mode 100644
+index 0000000..5907b6c
+--- /dev/null
++++ b/docs/ROOM_CATALOG_UI_TR.md
+@@ -0,0 +1,33 @@
++# Hazır oda kataloğu: Türkçe yerel panel
++
++Bu yeni panel çalıştırılan Universal AI Platform sunucusunun yerel ana sayfasında (`/`) bulunur. Mevcut **Yazılım geliştirme için 3 hazır oda oluştur** düğmesi geriye uyumluluk için korunmuştur.
++
++1. Yerel geliştirme kimliğinizi girin ve **Alanları yükle** düğmesine basın.
++2. Bir çalışma alanı seçin.
++3. **Kataloğu getir** düğmesi sürümlü katalogdaki yedi iş akışını gösterir.
++4. Açılır listeden bir şablonu ve tam sürümünü seçin. Açıklaması, önerilen roller, gereken kaynak beyanları ve yetenek ipuçları görüntülenir.
++5. **Seçilen sürümün odalarını oluştur** düğmesine basmak ayrı bir açık işlemdir. Sahip/editör yetkisi gerekir. Bilinmeyen veya seçilmemiş bir sürüm çağrısı yapılmaz.
++
++Aynı bölümde **Yeteneklere göre oda önerisi** alanına şu örnek gibi yalnızca yapılandırılmış beyanlar girilebilir:
++
++```json
++{
++  "tools": [
++    {
++      "toolId": "editor:render",
++      "capabilities": ["video.edit", "video.render"]
++    },
++    {
++      "toolId": "editor:inspect",
++      "capabilities": ["media.inspect", "media.read"]
++    }
++  ],
++  "resources": ["editing-brief"]
++}
++```
++
++**Oda önerilerini göster** düğmesi üyelik kontrolü uygulanan yerel öneri API'sini çağırır. Eşleşen ipuçları, araç kimlikleri, eksik kaynak/ipuçları, her oda için eşleşmeler ve bilinmeyen ipuçları listelenir. Sonuç doğrulanmamış beyanlardan hesaplanır; izin, araç kaydı, gerçek keşif veya istatistiksel güven düzeyi değildir. Öneri seçili şablonu değiştirmez, oda/ajan oluşturmaz ve araç çalıştırmaz. Oda oluşturma seçimi yine ayrı düğmededir.
++
++Kimlik değişince eski katalog seçimi ve beyanlar temizlenir; geçersiz veya yinelenen beyanlar API'ye gönderilmez. Çalışma alanı değişince beyanlar ve öneri sonucu temizlenir. API'nin kullanıcı ve rol doğrulaması her durumda geçerlidir.
++
++Bu sürümde arayüz DOM sözleşme testleri gerçek HTTP sunucusuna karşı çalıştırılmıştır. Bu testler gerçek tarayıcı/piksel görünümü veya ekran okuyucu davranışı doğrulaması değildir. Gerçek eklenti yeteneklerinin otomatik keşfi hâlâ yapılmamaktadır; kullanıcı veya bağlı AI beyanları kendisi hazırlar.
+diff --git a/docs/SECURITY.md b/docs/SECURITY.md
+index 194c9b2..95a8aaf 100644
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -74,3 +74,13 @@ The database contains project messages and audit detail. Protect the local data
+ - Formal threat modeling and a security review.
+ 
+ Do not expose this demo server or provider runtime to untrusted users or networks until the missing controls are implemented and tested.
++
++## 26 Dec 17.30 local prototype security update
++
++- Local Bearer identity is opt-in and loopback-only: random 256-bit fingerprinted token per configured actor, no development-header fallback in token mode; the dashboard keeps tokens only in page memory. This is not a production credential issuer, OS isolation mechanism, account login, TLS or authorization across untrusted peers. A local room owner with provider/MCP registration authority can still launch code under the server OS account. **Do not share a server between untrusted local users**.
++- Non-owner MCP summaries omit launch commands, arguments, working directories, environment keys and opaque server info. Authorized tool catalog metadata is not a guarantee that third-party tools are trustworthy. Catalog-based room recommendations emit conservative unverified capability hints and never execute or grant tools.
++- Structural context observations are owner-only, explicit, bounded and redacted. The host-only action verifier tests fresh before/after evidence and existing policy gates with injected fixtures; a generic HTTP client cannot report runtime-managed structural/MCP outcomes. No native execution driver is exposed.
++- SQLite snapshot/restore creates verified **new files** only. Backups can contain plaintext user messages/audit; use restrictive local permissions and encryption, avoid sharing them, do not treat a snapshot as a production backup/recovery guarantee.
++- P2P v1 is a possession-based pre-shared secret prototype (not authenticated platform identity, not forward secrecy); private invitation should be shared only with intended peer, not through signaling. JS key/clipboard memory clearing is best effort. WebRTC discovery exposes network metadata and ICE connectivity is not OS/network isolation.
++- Cloudflare reference is a signaling-only pilot (default 8, max 16 temporary two-peer mailboxes; unrelated to local mock ACP 50 capacity). SQLite-backed Durable Object stores only short-lived SDP/ICE and capability hashes; transactional roles, one-time join and logical expiry are fixture-tested, not cloud-verified. Storage snapshots/PITR and infrastructure logs may retain network metadata; TTL isn't forensic deletion. No result/chat/tool/AI credential routes. Rate limits include a bounded reserved close lane, still require edge rate control, WAF, secure scoped owner provisioning and independent review before a real deployment.
++- Real browser/network/Windows/provided-account validation and formal threat-model/review remain open. No remote deployment or paid services were created by this local development delivery.
+diff --git a/docs/SQLITE_SNAPSHOT_TR.md b/docs/SQLITE_SNAPSHOT_TR.md
+new file mode 100644
+index 0000000..782d6ed
+--- /dev/null
++++ b/docs/SQLITE_SNAPSHOT_TR.md
+@@ -0,0 +1,71 @@
++# Yerel SQLite yedek ve ayrı dosyaya geri yükleme
++
++Yerel veritabanınız için açık komutla çalıştırılan deneysel bir **offline**
++CLI/SDK. Yeni bir dosya oluşturmaktan başka hiçbir UAP işlemi yapmaz; HTTP
++endpoint, otomatik yedekleme, paylaşım, bulut yükleme veya production yönetim
++servisi eklemez. Kaynak ve hedef yolunu kullanıcı açıkça belirtmelidir.
++
++Önce `npm run build`:
++
++```bash
++node scripts/sqlite-snapshot.mjs validate ./data/universal-ai-platform.sqlite
++node scripts/sqlite-snapshot.mjs backup ./data/universal-ai-platform.sqlite ./backups/new-backup.sqlite
++node scripts/sqlite-snapshot.mjs restore ./backups/new-backup.sqlite ./data/new-restored.sqlite
++```
++
++Hedef klasörü önceden oluşturmuş olun. Hedef dosya **mevcut olmamalı**;
++uyumsuz veritabanının modern sürüme otomatik geçirilmesi, dosya üstüne yazma,
++mevcut canlı veritabanını değiştirme veya silme yapılmaz. Hedefin SQLite
++yan dosyaları (`-wal/-shm/-journal`) kalmışsa da reddedilir. Restore,
++yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
++
++## Doğrulama ve tutarlılık
++
++- Kaynak veri yalnız SQLite read-only bağlantısı ile açılır;
++  `VACUUM INTO ?` parametreli SQLite işlemi committed WAL verisi dahil
++  tutarlı, tek dosyalık bir snapshot oluşturur. İşlem canlı, committed
++  değişiklikleri alabilir; henüz commit edilmemiş veri, OS süreçleri veya
++  MCP/ACP hesap oturumları yedeğe girmez. Read-only WAL açılışında SQLite
++  yardımcı SHM/WAL dosyalarına ihtiyaç duyabilir; ana kaynak DB düzenlenmez.
++- Kaynak ve staging snapshot için canonical UAP şema v1 (karşılaştırma
++  migration kodundan in-memory elde edilir), migration kaydı, SQLite
++  integrity check ve foreign key check doğrulanır. Eksik, farklı, ekstra
++  tablo/view/trigger/index içeren veya başka sürüm dosyaları reddedilir;
++  schema v1 üstüne özel eklemeler varsa uyumlu görünse dahi kabul edilmez.
++- Staging hedef klasör içindeki benzersiz özel geçici klasörde hazırlanır,
++  POSIX dosya erişimi 0600; file fsync sonrasında doğrulanmış dosya aynı
++  dosya sisteminde atomic hard-link ile yayımlanır. Böylece mevcut hedef
++  hiçbir zaman overwrite olmaz. Hard-link desteklemeyen depolamada hata
++  verir; overwrite ile fallback yapmaz. Staging normal/hata yolunda silinir.
++- Güç kesintisi/crash sonrasında dizin metadata'sının kalıcılığı için özel
++  garanti yok; ani kill staging klasörü bırakabilir. Yalnız güvenilir,
++  kullanıcıya ait yerel klasörlerde kullanın. Eşzamanlı kötü niyetli
++  aynı-OS hesabı süreçlerine veya şaibeli/symlink ile değişen parent
++  dizinlere karşı sandbox değildir. Kaynak final symlink'i kabul edilmez.
++- Sonuç yalnız schemaVersion, integrity, foreignKeys ve backup/restore
++  için dosya boyutunu verir. Ham kayıt, credential veya SQLite hata içerikleri
++  CLI çıktısına yazılmaz. Yedek, doğal olarak UAP veritabanındaki özel
++  mesajları ve audit kayıtlarını **içerir**; şifrelenmez, harici konuma
++  aktarmayın ve erişim izinlerini koruyun. Windows ACL'leri bu modül
++  değiştirmez; hedef klasörün izinleri kullanıcı sorumluluğundadır.
++- Yeni restore dosyası UAP tarafından daha sonra açıldığında normal
++  runtime recovery aktif eski sesi/oturumu failed, eski running eylemi
++  unverified yapar. Geri yüklenen dosyayı inceleyip canlı sunucu duruyorken
++  açıkça yeni path seçmek kullanıcıya kalır.
++
++## Testler ve kapsam
++
++`src/tests/sqlite-snapshot.test.ts`: sentetik SQLitePlatformStore ile
++committed canlı WAL, workspace/room/message/grant/action/audit ve restore
++recovery/idempotency, kaynak byte'larının korunması, overwrite/alias/
++dangling symlink/sidecar engeli, corrupt/schema v2/eksik/ekstra schema,
++foreign-key ihlali ve staging temizliği test edildi. Derlenmiş CLI
++validate/backup/restore/overwrite smoke'u da sentetik dosyalarla geçti.
++
++Mevcut Node:sqlite altyapısı kullanılır; yeni bağımlılık yoktur.
++Linux Node 24.24.0 ve Node 22.13.0 temiz kaynak kopyalarında test edildi. Native Windows ayrıca çalışma testi görmedi; Node:sqlite ve hard-link desteği gerekli.
++Yüksek write-rate, devasa DB, elektrik kesintisi ve dosya sistemi
++hata enjeksiyonu kapsamda değildir.
++
++
++**17.30 bütünleşik doğrulama:** Source/patch yeniden oluşturulmuş Linux kopyalarında Node 22.13.0 ve Node 24.24.0 üzerinde tüm 219 test ve 6/6 çevrimdışı smoke başarılı. Snapshot testleri bu iki koşuya dahildir. Native Windows ve güç kesintisi/üretim kurtarması doğrulanmadı.
+diff --git a/docs/STRUCTURAL_ACTION_VERIFICATION_TR.md b/docs/STRUCTURAL_ACTION_VERIFICATION_TR.md
+new file mode 100644
+index 0000000..b001e82
+--- /dev/null
++++ b/docs/STRUCTURAL_ACTION_VERIFICATION_TR.md
+@@ -0,0 +1,45 @@
++# Yapısal eylem sonucu doğrulama (yerel SDK)
++
++Yeni `src/environment/action-verification.ts` modülü yalnızca **önce/sonra gözleminin beklenen yapısal değişimi gösterip göstermediğini** değerlendirir. Gerçek bir işlemi başlatmaz, yetki vermez, kullanıcı hesabına erişmez ve sonucu otomatik olarak ActionPolicy kaydına yazmaz.
++
++## Kullanım
++
++Yalnızca yetkili yerel runtime; işlemin öncesinde ve sonrasında mevcut read-only adaptörden iki yeni gözlem toplar. Görsel kanıt, etiketler, sayfa başlığı ve özel veriler gerekmez. Runtime eylem başlangıç/bitiş ve doğrulama saatlerini kendisi belirlemelidir.
++
++```ts
++const result = verifyStructuralAction(before, after, {
++  kind: "visibility",
++  elementId: "opaque-element-id",
++  expected: true,
++}, {
++  actionId: localActionRecord.actionId,
++  startedAtMs,
++  completedAtMs,
++  verifiedAtMs,
++});
++```
++
++Alternatif koşullar:
++
++- `kind: "enabled", expected: false`: erişilebilirlik gözleminde etkinlik durumunun açıkça değişmesi.
++- `kind: "position_changed", minDistance: 5`: aynı doğrulanabilir yerel koordinat çerçevesinde elemanın dikdörtgen başlangıç noktasındaki Öklid uzaklığının en az beş yerel birim olması. Bu beş fiziksel ekran pikseli anlamına gelmez. Farklı ölçek/orijin/eksen/ekran ofseti ya da çözünürlükte sonuç doğrulanmaz.
++
++## Sonuçlar
++
++- `succeeded`: beklenen geçiş gerçekten iki açık gözlemde görülür.
++- `failed`: taze son gözlem açıkça beklenen koşula aykırıdır. Bu, işlem hiç gerçekleşmedi veya sonradan gerçekleşemez demek değildir.
++- `unverified`: görünürlük veya etkinlik önceden zaten istenen değerdeyse; eleman yoksa/kimliği belirsizse; zaman, kaynak, kapsam, çerçeve veya veri yetersizse.
++
++Elemanın gözlemde bulunmaması, silindiğini veya gizlendiğini kanıtlamaz. Yapısal durum adaptörün raporladığı değerdir; gerçek piksel görünürlüğü, odak veya tıklanabilirlik iddiası değildir.
++
++Başlangıç ve bitişten önce/sonra farklı gözlem kimlikleri, aynı adaptör ve ortam, aynı eleman kimliği/rolü, yapısal kanıtın gözlem saatine eşit olması ve 60 saniyelik sınırlı tazelik aralıkları gerekir. İşlemin başlangıcı ve bitişiyle aynı milisaniyedeki gözlemler, sıralaması kesinleşmediğinden doğrulanmaz. Bilinen sayfa origin değişikliği veya origin bilgisinin kaybolması da doğrulamayı engeller. Aynı origin bile navigasyon veya kimlik tekrar kullanımını dışlamaz; adaptör kimlik sürekliliğini sağlamalıdır.
++
++Çıktı yalnızca durum, sabit bir gerekçe kodu ve başarılı/başarısız doğrulama için SHA-256 parmak izi içerir. Etiketler, özel form verisi, başlıklar, ham metadata/olay içeriği veya keyfi güven yüzdesi aktarmaz. Parmak izi eylem kimliği, zaman penceresi, kapsam, gözlem kimlikleri ve ilgili minimal yapısal gerçekleri bağlar. Bu bir **imza veya kalıcı kanıt deposu değildir**.
++
++## Güvenlik sınırı ve kalan işler
++
++SDK bir HTTP doğrulama servisi değildir. Uygulama geliştiricisi, mevcut oda/ajan izin denetimini ve ActionPolicy'yi ayrıca kullanmalıdır; eylem başladığında izin, bitişte gerçek adaptör gözlemi ve sonuç kaydı birlikte yetkili runtime tarafından yürütülmelidir. Kullanıcı tarafından gönderilmiş JSON gözlemi, eylem zamanı ya da rastgele evidenceRef güvenilir sayılmaz. Bu modül mevcut genel HTTP action-finish uç noktasını değiştirmez; MCP işlemlerine gerçek doğrulama eklemez.
++
++Gözlemlenen değişim, eylemin nedensellik kanıtı değildir. Başka kullanıcı/process aynı zamanda değişiklik yapabilir. Gerçek tarayıcı ve masaüstü üzerinde canlı aksiyon, ekran görüntüsü, oyun/3B koordinatları, arka plan olayları ve production yetkilendirme test edilmemiştir. Tek gözleme bağlı geçici durumun daha sonra korunacağına dair iddia yoktur.
++
++Test: `node --import tsx --test src/tests/action-verification.test.ts` ve tüm proje testleri. Testler sentetik yapısal gözlemlerle güvenlik sınırlarını denetler; gerçek eylem gerçekleştirmez.
+diff --git a/docs/STRUCTURAL_CONTEXT_API_TR.md b/docs/STRUCTURAL_CONTEXT_API_TR.md
+new file mode 100644
+index 0000000..4835ff1
+--- /dev/null
++++ b/docs/STRUCTURAL_CONTEXT_API_TR.md
+@@ -0,0 +1,81 @@
++# Yerel, manuel yapısal bağlam HTTP arayüzü
++
++Bu modül `src/environment/context-api.ts` altında Express route kayıt fonksiyonudur; `src/server.ts` içine owner yetkisi, açık Chromium/Touchpoint allowlist ve kapanış temizliği ile entegre edilmiştir. Kendi kendine gözlem yapmaz, ekran görüntüsü veya AI hesabı kullanmaz, cihazı kontrol etmez. Yalnızca açık istemle, mevcut ve yetkilendirilmiş yapısal adaptörden bir gözlem alıp `STRUCTURAL_CONTEXT_TR.md` belgesindeki SDK ile karşılaştırır ve seçili elemanları teşhis eder.
++
++## Kayıt / entegrasyon
++
++`src/server.ts` içinde mevcut yerel Host/Origin, dev-auth ve JSON body sınırları **korunmalıdır**. Import ekleyip mevcut hata işleyicisinden önce kayıt yapın. Adaptörleri genel eklenti keşfinden otomatik açmayın: yerel, explicit allowlist kullanın.
++
++```ts
++import { registerStructuralContextRoutes } from "./environment/context-api.js";
++
++// Mevcut platformOwnerFrom() ve requireTouchpointDesktop() fonksiyonları.
++// Express JSON/Host/Origin middleware'den SONRA ve error handler'dan ÖNCE:
++const structuralContextApi = registerStructuralContextRoutes(app, {
++  authorizeOwner: platformOwnerFrom,
++  resolveAdapter(adapterId, actor) {
++    // actor zaten platformOwnerFrom ile doğrulanır; ek yetki gerekiyorsa
++    // burada adapter + actor özelinde kontrol edin.
++    if (adapterId === chromiumBrowserAdapter.descriptor.adapterId) {
++      return chromiumBrowserAdapter;
++    }
++    if (adapterId === touchpointDesktopAdapter.descriptor.adapterId) {
++      requireTouchpointDesktop();
++      return touchpointDesktopAdapter;
++    }
++    throw new NotFoundError("Unsupported structural adapter");
++  },
++});
++// startServer() içindeki beginDrain() aşamasında:
++// structuralContextApi.close();
++```
++
++Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sağlanır; bunlar gerçek üretim hesap kimliği değildir. Aktör, mevcut platform-owner kontrolü ile doğrulanır. Üretim sunucusu veya LAN üzerinde açmayın. Modülün kendisi mahalle/ağ, kimlik sağlayıcısı veya OS sandbox kontrolü uygulamaz; bunlar mevcut app altyapısının sorumluluğudur.
++
++## İstekler
++
++`POST /api/environment/context/observe`
++
++```json
++{
++  "adapterId": "chromium-cdp-browser",
++  "environmentId": "tab-id-from-local-target-list",
++  "diagnoseElementIds": ["cdp:tab-id-from-local-target-list:123"]
++}
++```
++
++`diagnoseElementIds` isteğe bağlıdır; en çok 64 benzersiz, boş olmayan kimlik. `environmentId` ve `adapterId` açık, en fazla 512 karakter ve kontrol karakteri içermeyen değerlerdir. `includeLabels`, `includePageTitle`, `includeVisualEvidence`, başka actor, keyfi metadata veya başka alan kabul edilmez. Adaptör her zaman false bayraklarla çağrılır. Kullanıcının yetkili hedef seçmesi gerekir.
++
++Örnek cevap (ilk çağrı):
++
++```json
++{
++  "context": {
++    "schemaVersion": 1,
++    "observation": {"observationId": "sample-1", "capturedAt": "2026-01-01T00:00:00Z"},
++    "delta": null,
++    "diagnoses": []
++  }
++}
++```
++
++İkinci başarılı çağrıda (aynı actor, adapter, environment ve TTL içinde), `delta` yapısal değişim ve önceki/yeni gözlem referanslarını içerir. Teşhisler eleman kimliği ve ayrı kanıt temelli bulgular ile döner. Ham gözlem, etiket, başlık, özellik değerleri, screenshot, orijinal evidence veya event payload'ları dışarı verilmez. Kimlik ve zaman bilgileri de yerel bağlamdır; ortak oda ile otomatik paylaşılmaz. `Cache-Control: no-store` eklenir.
++
++`POST /api/environment/context/reset`
++
++```json
++{"adapterId":"chromium-cdp-browser","environmentId":"tab-id-from-local-target-list"}
++```
++
++`{"reset":true,"pendingObservation":false}` cevabı döner. Reset adaptörü çağırmaz. Aynı scope içinde gözlem çalışıyorsa `pendingObservation:true`; o gözlemin sonucu iptal edilir ve tamamlanana kadar aynı scope'a yeni istem kabul edilmez. Önceki örnek silinir.
++
++## Sınırlar ve hata davranışı
++
++- Varsayılan 120 saniye boşta kalma TTL (en fazla 300 saniye), 24 toplam oturum, actor başına 8 oturum ve aynı anda 4 gözlem; toplam ve eşzamanlı sınırlar yapılandırılabilir, 64'ü aşmaz. Süresi dolan boş örnekler zamanlayıcıyla silinir. Kalıcı disk verisi veya sunucu tarafında içerik arşivi oluşturulmaz.
++- Her scope için aynı anda bir gözlem. Eşzamanlı ikinci çağrı 409; kapasite dolması 429. Kullanıcılar/ortamlar arasında örnek taşınmaz. Yetki ve adaptör kullanılabilirliği gözlem sonrası tekrar doğrulanır. Yetki reddi veya başarısız örnek, önceki scope önbelleğini geçersiz kılar.
++- 30 saniye HTTP gözlem zaman aşımı (maksimum 60 saniye), 504 döner. Bugünkü adaptör arayüzü iptal sinyali desteklemediği için reset veya timeout sonrasında arka plandaki çağrı tamamlanana kadar kapasite slotu rezerve kalır. Böylece hiçbir zaman kontrolsüz şekilde yeni çağrı başlatılmaz veya zaman aşımından sonra eski gözlem yazılmaz. Adaptör sonsuza kadar takılırsa yeni istekler engellenebilir; gerçek adaptörlerin kendi timeout'ları ve ileride abort-sinyali gerekir.
++- Ham adaptör hataları kullanıcıya dökülmez; uyumsuz gözlem veya driver hatası genel 502. Kimlik/rol, izin verilen adaptör ve malformed request hataları ayrı 401/403/404/400.
++- Son kullanıcı rolü iptal edilirse mevcut istek gözlem sonrası reddedilir; idle cache en fazla TTL boyunca kalabilir, fakat her çağrıda yetkilendirme yeniden yapılır. Kapatma, reset veya süre dolunca örnek bırakılır.
++- Bu HTTP modülü için sahte adaptör ve gerçek loopback Express HTTP istemcisi ile test yapılmıştır. Üretim auth, canlı Chrome/Windows/oyun gözlemi, action doğrulaması ya da otomatik polling kapsamda değildir. Mevcut ham browser/desktop observe API'leri değiştirilmemiştir.
++
++Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
+diff --git a/docs/STRUCTURAL_CONTEXT_TR.md b/docs/STRUCTURAL_CONTEXT_TR.md
+new file mode 100644
+index 0000000..1b7d218
+--- /dev/null
++++ b/docs/STRUCTURAL_CONTEXT_TR.md
+@@ -0,0 +1,55 @@
++# Yapısal ortam farkı ve kanıta dayalı teşhis (yerel SDK)
++
++`src/environment/context.ts` bir bağımsız, salt okunur SDK alt katmanıdır. Mevcut Chromium CDP veya Touchpoint (veya uyumlu başka adaptör) çıktısından iki yapısal gözlemi karşılaştırabilir ve belirli bir elemanın yerel çerçevesini yorumlayabilir. Ağ bağlantısı kurmaz, screenshot almaz, uygulama üzerinde işlem gerçekleştirmez ve yeni bir AI planlayıcısı değildir.
++
++## Kullanım
++
++Gözlemleri **aynı kullanıcının, yetki kontrolünden geçmiş, aynı adaptör ve ortam okuma oturumundan** alın. Bu fonksiyonlar yetki dağıtmaz veya mevcut sunucu yetkilendirmesinin yerini almaz.
++
++```ts
++import {
++  compareStructuralObservations,
++  diagnoseStructuralElement,
++} from "../src/environment/context.js";
++
++// previous ve current: yetkilendirilmiş adaptörün EnvironmentObservation çıktısı
++const delta = compareStructuralObservations(previous, current);
++const diagnosis = diagnoseStructuralElement(current, "cdp:123");
++```
++
++- Fark çıktısı iki gözlem kimliği/zamanı, değişen çerçeve/eleman kimlikleri, değişen alan **adları** ile bilinen pencere durum değişikliklerini içerir. Örneğin `visible`, `enabled`, `bounds`, `width`, `scaleFactor`. Ham olay payload'ları, etiketler, özellik değerleri, başlıklar, URL'ler ve rastgele metadata aktarılmaz.
++- `first_observed` veya `no_longer_observed` sadece iki gözlem örneği arasındaki farktır; oluşturma/silme kesinliği vermez. AX kimliklerinin navigasyonlar arasında korunması garanti değildir. İki gözlemde bilinen sayfa kökeni değişmişse eleman kimliği karşılaştırması bastırılır, `pageOriginChanged=true` bildirilir; köken değerleri döndürülmez. Aynı kökenin altında navigasyon olup olmadığı bilinmeyebilir.
++- `coverage` adaptörün kısıtlama bilgisini taşır. `adapter_reports_not_truncated` tam DOM veya tam ortam garantisi değildir; sadece adaptör metadata'sındaki açık kısıtlama işaretlerine dayanır. Belirsiz veya sınırlandırılmış örnekte eleman kaybı gerçek silinme sayılamaz.
++- En fazla 5.000 eleman ve 5.000 çerçeve girişte kabul edilir; 1.000 değişiklik döndürülür. Fazlası varsa `outputTruncated=true`; giriş sınırı aşılırsa veya yinelenen kimlik, karışık adaptör/ortam, ters tarih sırası tespit edilirse hata alınır.
++- Teşhis, ayrı bulgular ve gözlem referansları döndürür: `not_observed`, `visibility_reported_hidden`, `enabled_reported_false`, `geometry_unavailable`, `outside_frame`, `partly_outside_frame`, `inside_frame`, `zero_area` vb. Her bulgu `reported`, `derived` veya `unknown` dayanağına sahiptir. Rastgele olasılık veya güven yüzdesi yoktur.
++- Geometri aynı çerçeve içinde mantıksal birimlerle hesaplanır; ekran/viewport karıştırılmaz. Merkez veya üst-sol başlangıç noktası ve eksen yönleri hesaba katılır. Yerel karşılaştırma için cihaz ölçeği ya da fiziksel ekran ofseti uygulanmaz; farklı çerçeveler arasında dönüştürme yapılmaz. Oyun dünyası/projeksiyon bilinmiyorsa sonuç belirsizdir.
++- `inside_frame` bulgusu görünür veya tıklanabilir demek değildir; başka bir katmanın kapatıp kapatmadığı, DOM CSS, ağ, yükleme durumu, gerçek ekran ve komut sonucu ayrıca kanıt ister.
++
++## Yerel bağlam oturumu örneği
++
++Bir oturum sahibi, kendisine ayrı ayrılan bir `StructuralContextSession` nesnesi ile son örneği tutup önceki/yeni örnekleri karşılaştırabilir:
++
++```ts
++import { StructuralContextSession } from "../src/environment/context.js";
++
++const context = new StructuralContextSession({
++  adapterId: authorizedAdapterId,
++  environmentId: authorizedEnvironmentId,
++});
++
++// Bu örnek gözlemleri toplamaz; mevcut yetkili gözlem yolundan alınmalıdır.
++const first = context.accept(previous); // delta: null
++const next = context.accept(current, [authorizedElementId]); // delta ve eleman teşhisi
++// Erişim iptali, oturum kapanışı veya kullanıcı değişimi:
++context.reset();
++```
++
++Oturum kodu sadece son minimal yapısal örneği bellekte tutar. Gözlemin etiketleri, özellikleri, ham olayları, ekran verisi, kanıt açıklamaları ve sayfa başlıkları kopyalanmaz. Bilinen köken değişikliğini saptamak için en fazla 2.048 karakterlik köken, iç örnekte tutulur ancak dış çıktıya yazılmaz. `reset()` iç örneği düşürür. Aynı adapter/ortam dışında girdi ve aynı anda en fazla 64 hedef eleman sınırı denetlenir. Geçersiz güncelleme son başarılı örneği değiştirmez. Bu yardımcı kullanıcılar arasında ortak/global önbellek olarak kullanılmamalıdır ve erişim yetkisi taşımaz.
++
++## Gizlilik ve ilerideki bağlama
++
++Fonksiyonlar gözlem izinlerinin ardından yerel kullanım için tasarlanmıştır. Gözlem kimlikleri, eleman kimlikleri, zaman ve değişen alan adları da bağlama ait bilgiler olabilir. Bu nedenle çıktıyı başka kullanıcıların cihazlarına, sunucuya veya ortak odaya otomatik gönderme; ayrı açık paylaşım izni, kapsam ve hassas veri incelemesi gerekir. Aynı kullanıcıya ait olmayan örnekleri karşılaştırma; adapter/environment kimlik denetimi tek başına kullanıcı yetkilendirme kontrolü değildir.
++
++Mevcut kod bu SDK'yı otomatik polling, CDP event dinleyicisi, HTTP endpoint, Dashboard, oyuna özel adaptör veya eylem yürütücüye henüz bağlamıyor. Bu bir saf fonksiyon katmanıdır; canlı platform, Windows UIA ve oyun sınaması yapılmamıştır. Ancak gerçek Chromium CDP adaptörünün kodu, sahte CDP taşıma katmanı üzerinden iki örnek üreterek viewport daralması ve elemanın çerçeve dışına çıkması senaryosu ile entegre test edilmiştir. Bir üst olay/bağlam motoru, aynı kapsamda yetkilendirilmiş gözlemleri gerektiğinde alarak bu farkı kullanabilir. Sürekli gözlem ve sonuç iletimi ayrıca yetki, veri minimizasyonu ve iptal kurallarını uygulamalıdır.
++
++Test: `node --import tsx --test src/tests/structural-context.test.ts`.
+diff --git a/public/dashboard.css b/public/dashboard.css
+index bf0ea8e..9457354 100644
+--- a/public/dashboard.css
++++ b/public/dashboard.css
+@@ -6,7 +6,7 @@ header { padding: 1.25rem 0 .5rem; }
+ h1 { font-size: clamp(1.6rem, 4vw, 2.2rem); line-height: 1.15; margin: .3rem 0 1rem; }
+ h2 { font-size: 1.25rem; margin: 0 0 .8rem; }
+ .warning { color: #713f12; background: #fef3c7; border: 1px solid #92400e; padding: .8rem; border-radius: .5rem; }
+-section { margin: 1rem 0; padding: 1rem; background: #fff; border: 1px solid #94a3b8; border-radius: .7rem; }
++section { margin: 1rem 0; padding: 1rem; background: #fff; border: 1px solid #64748b; border-radius: .7rem; }
+ fieldset { min-width: 0; border: 0; padding: 0; margin: 0; }
+ legend { font-weight: 650; margin: .3rem 0; }
+ .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 1.25rem; }
+@@ -24,3 +24,27 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
+ .hint, footer { color: #475569; font-size: .9rem; }
+ pre { color: #f8fafc; background: #172033; padding: .85rem; max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: .5rem; }
+ .permission { margin: .5rem 0; padding: .7rem; border: 1px solid #64748b; border-radius: .5rem; }
++
++.catalog-panel { margin-top: 1.2rem; border-top: 1px solid #64748b; padding-top: .95rem; }
++h3 { font-size: 1.1rem; margin: .25rem 0 .65rem; }
++h4 { font-size: 1rem; margin: 1rem 0 .4rem; }
++#recommend-input { font: .9rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
++#recommend-status { overflow-wrap: anywhere; }
++
++#mcp-catalog-input { font: .9rem/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
++#mcp-catalog-status, #context-status { overflow-wrap: anywhere; }
++
++/* Visible keyboard navigation and explicit local preview link. */
++.skip-link { position: absolute; left: .75rem; top: -10rem; padding: .7rem 1rem; background: #fff; color: #1e3a8a; border: 2px solid #1d4ed8; border-radius: .35rem; font-weight: 700; }
++.skip-link:focus { top: .75rem; z-index: 10; }
++.peer-preview { margin: .9rem 0; padding: .9rem; border: 2px solid #475569; border-radius: .55rem; background: #e0e7ff; color: #1e3a8a; }
++.peer-link { display: inline-block; padding: .35rem 0; color: #1e3a8a; font-weight: 750; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: .15em; }

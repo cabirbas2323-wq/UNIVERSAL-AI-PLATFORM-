@@ -1,0 +1,762 @@
++    const actor=request.requestedBy;
++    if(!this.#allowed(actor)){if(actor===this.#options.ownerId)this.reset();throw new PlatformError("Visual observation not authorized",403);}
++    if(request.includeVisualEvidence!==true)throw new PlatformError("Explicit visual observation opt-in required",403);
++    if(this.#busy)throw new PlatformError("Visual capture already in progress",409);
++    const o=request.structural;
++    if(o.environmentId!==this.#options.environmentId||o.adapterId!==this.#options.structuralAdapterId||!id(o.observationId)||!id(request.elementId))throw new ValidationError("Structural evidence is outside visual fallback scope");
++    const requestedAt=this.#now(),structuralAt=timestamp(o.capturedAt);
++    if(!Number.isFinite(requestedAt)||!Number.isFinite(structuralAt)||structuralAt>requestedAt||structuralAt<requestedAt-MAX_AGE)throw new ValidationError("Structural observation stale or future-dated");
++    const findings=diagnoseStructuralElement(o,request.elementId).findings.map(f=>f.code);
++    const observationId=o.observationId;
++    const frame=o.frames.find(f=>f.space==="viewport");
++    const structuralEvidence:VisualStructuralEvidence={
++      observationId,documentIdentity:typeof o.metadata.documentIdentity==="string"&&/^[a-f0-9]{64}$/.test(o.metadata.documentIdentity)?o.metadata.documentIdentity:null,
++      pageOrigin:typeof o.metadata.pageOrigin==="string"&&o.metadata.pageOrigin.length<=2048?o.metadata.pageOrigin:null,
++      viewport:frame?{width:frame.width,height:frame.height}:null,
++      viewportIdentity:typeof o.metadata.visualViewportIdentity==="string"&&/^[a-f0-9]{64}$/.test(o.metadata.visualViewportIdentity)?o.metadata.visualViewportIdentity:null
++    };
++    const resultBase={schemaVersion:1 as const,observationId,gridSize:GRID as 8,method:"sampled_mean_rgb" as const,threshold:THRESHOLD as 24};
++    // A hidden element is already explained structurally; do not capture just
++    // because its geometry is missing. Other known results also avoid capture.
++    if(findings.includes("visibility_reported_hidden")||!findings.some(f=>f==="not_observed"||f==="geometry_unavailable"||f==="visibility_unreported")){
++      return {...resultBase,status:"not_needed",relation:"not_applicable",changedCells:[],evidence:null};
++    }
++    const generation=this.#generation;
++    this.#busy=true;
++    try{
++      const visual=await this.#options.capture({actor,environmentId:this.#options.environmentId,structuralEvidence});
++      if(generation!==this.#generation||!this.#allowed(actor)){this.reset();throw new PlatformError("Visual permission or session changed during capture",403);}
++      const at=timestamp(visual.capturedAt),now=this.#now();
++      if(visual.environmentId!==this.#options.environmentId||!id(visual.surfaceIdentity)||!Number.isFinite(now)||!Number.isFinite(at)||
++         at<requestedAt||at<now-MAX_AGE||at>now|| (this.#baseline!==null&&at<=this.#baseline.stamp))throw new ValidationError("Visual sample scope, freshness or ordering invalid");
++      const means=project(visual);
++      const key=createHash("sha256").update(JSON.stringify([visual.surfaceIdentity,visual.width,visual.height])).digest("hex");
++      const prior=this.#baseline && at-this.#baseline.stamp<=120_000?this.#baseline:null;
++      const relation=!prior?"initial":prior.key===key?"comparable":"surface_changed";
++      const changedCells:{column:number;row:number}[]=[];
++      if(prior&&relation==="comparable")for(let i=0;i<GRID*GRID;i++){
++        if([0,1,2].some(c=>Math.abs(means[3*i+c]-prior.means[3*i+c])>=THRESHOLD))changedCells.push({column:i%GRID,row:Math.floor(i/GRID)});
++      }
++      this.#baseline={key,stamp:at,means};
++      return {...resultBase,status:"sampled",relation,changedCells,evidence:{source:EvidenceSource.VISUAL,reference:"visual-sample:"+randomUUID(),capturedAt:new Date(at).toISOString(),description:"Coarse sampled RGB change only; object identity, exact changes, visibility, action success and OCR are not established."}};
++    }finally{this.#busy=false;}
++  }
++}
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -352,7 +352,10 @@
+ 
+ app.get("/api/workspaces", (req: Request, res: Response) => {
+   const actor = actorFrom(req);
+-  res.json({ workspaces: store.listWorkspacesForUser(actor) });
++  res.set("Cache-Control", "no-store");
++  res.json({ workspaces: store.listWorkspacesForUser(actor).map(workspace => ({
++    ...workspace, selfRole: store.requireWorkspaceRole(workspace.workspaceId, actor, new Set(Object.values(WorkspaceRole))),
++  })) });
+ });
+ 
+ app.post("/api/workspaces", (req: Request, res: Response) => {
+@@ -376,7 +379,10 @@
+ 
+ app.get("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
+   const actor = actorFrom(req);
+-  res.json({ rooms: store.listRooms(param(req, "workspaceId"), actor) });
++  res.set("Cache-Control", "no-store");
++  res.json({ rooms: store.listRooms(param(req, "workspaceId"), actor).map(room => ({
++    ...room, selfRole: store.requireRoomRole(room.roomId, actor, new Set(Object.values(RoomRole))),
++  })) });
+ });
+ 
+ app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
+@@ -755,7 +761,7 @@
+ 
+ app.post("/api/coordinates/convert", (req: Request, res: Response) => {
+   const { frame: rawFrame, point, rect } = req.body ?? {};
+-  if (!rawFrame || typeof rawFrame !== "object") {
++  if (!rawFrame || typeof rawFrame !== "object" || Array.isArray(rawFrame)) {
+     res.status(400).json({ error: "frame configuration object is required" });
+     return;
+   }
+@@ -773,11 +779,12 @@
+     screenOffsetY: rawFrame.screenOffsetY,
+   });
+ 
++  if (point === undefined && rect === undefined) throw new ValidationError("point or rect is required");
+   const result: Record<string, unknown> = { frameId: frame.frameId };
+-  if (point) {
++  if (point !== undefined) {
+     result.screenPoint = frame.toScreenPoint(point);
+   }
+-  if (rect) {
++  if (rect !== undefined) {
+     result.screenRect = frame.toScreenRect(rect);
+   }
+   res.json(result);
+--- a/src/tests/catalog-dashboard.test.ts
++++ b/src/tests/catalog-dashboard.test.ts
+@@ -1,7 +1,7 @@
+ import assert from "node:assert/strict";
+ import { after, test } from "node:test";
+ import { runInNewContext } from "node:vm";
+-import { WorkspaceRole } from "../platform/models.js";
++import { WorkspaceRole, RoomRole } from "../platform/models.js";
+ 
+ process.env.NODE_ENV = "test";
+ const { app, store, policy, mcpManager } = await import("../server.js");
+@@ -152,7 +152,7 @@
+   const owner = "catalog_view_owner", viewer = "catalog_viewer";
+   const workspace = store.createWorkspace("Viewer workspace",owner);
+   store.addWorkspaceMember(workspace.workspaceId,owner,viewer,WorkspaceRole.VIEWER);
+-  const {get} = await dashboard(viewer);
++  const {get,requests} = await dashboard(viewer);
+   await get("connect").fire("click");
+   await get("catalog-load").fire("click");
+   get("recommend-input").value = JSON.stringify({tools:[{toolId:"docs",capabilities:["document.read"]}]});
+@@ -160,7 +160,64 @@
+   assert.match(get("recommend-output").textContent,/research@1/);
+   get("catalog-template").value="research@1";
+   await get("catalog-template").fire("change");
++  assert.equal(get("catalog-create").disabled,true);
++  assert.equal(get("create-room").disabled,true);
++  const before=requests.length;
+   await get("catalog-create").fire("click");
+-  assert.match(get("status").textContent,/403/);
++  assert.match(get("status").textContent,/yetkiniz yok/);
++  assert.equal(requests.length,before);
++  assert.equal((await fetch(base+"/api/workspaces/"+workspace.workspaceId+"/room-templates/research/instantiate",{method:"POST",headers:{"x-actor-user-id":viewer,"content-type":"application/json"},body:"{}"})).status,403);
+   assert.equal(store.listRooms(workspace.workspaceId,owner).length,0);
+ });
++
++test("role snapshots reveal only the caller role and refresh safely after demotion", async () => {
++  const owner="scope_owner", member="scope_member";
++  const ws=store.createWorkspace("Role scope",owner);
++  const room=store.createRoom(ws.workspaceId,owner,"Role room");
++  store.addWorkspaceMember(ws.workspaceId,owner,member,WorkspaceRole.EDITOR);
++  store.addRoomMember(room.roomId,owner,member,RoomRole.EDITOR);
++  const {get,requests}=await dashboard(member);
++  await get("connect").fire("click");
++  assert.equal(get("create-room").disabled,false);
++  assert.equal(get("start").disabled,false);
++  assert.match(get("scope-role").textContent,/Alan: Düzenleyici · Oda: Düzenleyici/);
++  const roleData=await fetch(base+"/api/workspaces/"+ws.workspaceId+"/rooms",{headers:{"x-actor-user-id":member}});
++  assert.equal(roleData.headers.get("cache-control"),"no-store");
++  const payload=await roleData.json() as {rooms:Array<{selfRole:string,roomId:string}>};
++  assert.equal(payload.rooms[0].selfRole,"editor");
++  assert.doesNotMatch(JSON.stringify(payload),/roomMembers|workspaceMembers/);
++  store.addWorkspaceMember(ws.workspaceId,owner,member,WorkspaceRole.VIEWER);
++  store.addRoomMember(room.roomId,owner,member,RoomRole.VIEWER);
++  await get("refresh-scope").fire("click");
++  assert.equal(get("workspace").value,ws.workspaceId);
++  assert.equal(get("room").value,room.roomId);
++  assert.equal(get("create-room").disabled,true);
++  assert.equal(get("start").disabled,true);
++  assert.equal(get("catalog-load").disabled,false);
++  assert.match(get("scope-role").textContent,/Alan: Görüntüleyici · Oda: Görüntüleyici/);
++  const count=requests.length;
++  await get("start").fire("click");
++  assert.equal(requests.length,count);
++  await get("disconnect").fire("click");
++  assert.match(get("scope-role").textContent,/Alan veya oda seçilmedi/);
++});
++
++test("workspace editor and room viewer roles are independent and room list hides other rooms", async () => {
++  const owner="scope_independent_owner", member="scope_independent_member";
++  const ws=store.createWorkspace("Independent roles",owner);
++  const visible=store.createRoom(ws.workspaceId,owner,"Visible");
++  const hidden=store.createRoom(ws.workspaceId,owner,"Private");
++  store.addWorkspaceMember(ws.workspaceId,owner,member,WorkspaceRole.EDITOR);
++  store.addRoomMember(visible.roomId,owner,member,RoomRole.VIEWER);
++  const {get}=await dashboard(member);
++  await get("connect").fire("click");
++  assert.equal(get("create-room").disabled,false);
++  assert.equal(get("start").disabled,true);
++  assert.equal(get("room").children.some(o=>o.value===hidden.roomId),false);
++  assert.match(get("scope-role").textContent,/Alan: Düzenleyici · Oda: Görüntüleyici/);
++  const forged=await fetch(base+"/api/rooms/"+visible.roomId+"/sessions",{method:"POST",
++    headers:{"x-actor-user-id":member,"content-type":"application/json"},
++    body:JSON.stringify({label:"forged",provider:"codex",selfRole:"owner"})});
++  assert.equal(forged.status,403);
++  assert.deepEqual(store.listRoomSessions(visible.roomId,owner),[]);
++});
+--- a/src/tests/chromium-cdp.test.ts
++++ b/src/tests/chromium-cdp.test.ts
+@@ -70,6 +70,9 @@
+   public frameReads = 0;
+   public notifications: Record<string, unknown>[] = [];
+   public loaders = ["loader-a", "loader-a"];
++  public screenshotData: string | undefined;
++  public viewportPageY=5;
++  public onScreenshot?:()=>void;
+   public readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+ 
+   constructor() {
+@@ -97,10 +100,12 @@
+           clientWidth: 800,
+           clientHeight: 600,
+           pageX: 2,
+-          pageY: 5,
++          pageY: this.viewportPageY,
+           scale: 1,
+         },
+       };
++    } else if (message.method === "Page.captureScreenshot") {
++      this.onScreenshot?.(); result={data:this.screenshotData};
+     } else if (message.method === "Accessibility.getFullAXTree") {
+       result = { nodes: axNodes };
+     } else if (message.method === "DOM.getBoxModel") {
+@@ -352,3 +357,57 @@
+   assert.equal(observation.metadata.eventsTruncated,true);
+   assert.ok(observation.events.every(e=>Object.keys(e.payload).length===0));
+ });
++
++function dummyPngHeader(width=8,height=8):string{
++  const b=Buffer.alloc(33);Buffer.from([137,80,78,71,13,10,26,10]).copy(b);b.writeUInt32BE(13,8);b.write("IHDR",12);b.writeUInt32BE(width,16);b.writeUInt32BE(height,20);return b.toString("base64");
++}
++function visualSetup(configure?:(socket:FakeCdpSocket)=>void){
++  const structuralSocket=new FakeCdpSocket();let captureSocket:FakeCdpSocket|undefined,opened=0,decoded=0,authorized=true;
++  const {adapter}=makeAdapter({socketFactory:()=>{
++    if(opened++===0)return structuralSocket;
++    captureSocket=new FakeCdpSocket();captureSocket.screenshotData=dummyPngHeader();configure?.(captureSocket);return captureSocket;
++  }});
++  const session=adapter.createVisualFallbackSession({environmentId:"tab-one",ownerId:"owner",authorize:()=>authorized,decodePng:()=>{
++    decoded++;const rgba=new Uint8Array(8*8*4);rgba.fill(255);return {width:8,height:8,rgba};
++  }});
++  return {adapter,session,opened:()=>opened,decoded:()=>decoded,socket:()=>captureSocket,revoke:()=>{authorized=false;}};
++}
++test("explicit CDP fallback is separate from structural observe and does not expose pixels",async()=>{
++  const f=visualSetup();const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  const req={requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural};
++  await assert.rejects(()=>f.session.sample({...req,includeVisualEvidence:false}),/opt-in/);
++  assert.equal(f.opened(),1);
++  const visual=await f.session.sample(req);
++  assert.equal(visual.status,"sampled");assert.equal(f.decoded(),1);assert.equal(f.socket()?.calls.filter(c=>c.method==="Page.captureScreenshot").length,1);
++  assert.doesNotMatch(JSON.stringify(visual),/loader-a|rgba|data:image|token=|example.test/);
++  assert.equal(structural.metadata.screenshotsCollected,false);
++});
++test("CDP fallback refuses navigation before capture, and rejects navigation after without decoding",async()=>{
++  for(const loaders of [["changed","changed"],["loader-a","changed"]]){
++    const f=visualSetup(s=>{s.loaders=loaders;});
++    const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++    await assert.rejects(()=>f.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural}),/document|viewport changed/);
++    assert.equal(f.decoded(),0);
++    assert.equal(f.socket()?.calls.filter(c=>c.method==="Page.captureScreenshot").length,loaders[0]==="changed"?0:1);
++  }
++});
++test("CDP fallback rejects forged/oversized PNG header before decoder and honors revocation",async()=>{
++  const f=visualSetup(s=>{s.screenshotData=dummyPngHeader(50000,50000);});
++  const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  await assert.rejects(()=>f.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural}),/dimensions exceed/);
++  assert.equal(f.decoded(),0);
++  const g=visualSetup(s=>{s.onScreenshot=()=>g.revoke();});
++  const sample=await g.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  await assert.rejects(()=>g.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural:sample}),/not authorized/);
++  assert.equal(g.decoded(),0);
++});
++
++test("CDP fallback refuses stale scroll or missing viewport fingerprint without taking screenshot",async()=>{
++  const f=visualSetup(s=>{s.viewportPageY=60;});
++  const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  await assert.rejects(()=>f.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural}),/viewport changed/);
++  assert.equal(f.socket()?.calls.some(c=>c.method==="Page.captureScreenshot"),false);
++  const g=visualSetup();const sample=await g.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  await assert.rejects(()=>g.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural:{...sample,metadata:{...sample.metadata,visualViewportIdentity:null}}}),/known structural document and viewport/);
++  assert.equal(g.opened(),1);
++});
+--- a/src/tests/cloudflare-signaling.test.ts
++++ b/src/tests/cloudflare-signaling.test.ts
+@@ -442,3 +442,13 @@
+   now += 10_000;
+   assert.equal((await handler.fetch(request("create", operator, {}))).status, 201);
+ });
++
++test("network parser accepts only the bare Chromium extmap-allow-mixed flag, never arbitrary payload", () => {
++  const chromiumOffer={...offer,sdp:offer.sdp.replace("a=group:BUNDLE 0\r\n","a=group:BUNDLE 0\r\na=extmap-allow-mixed\r\n")};
++  assert.notEqual(chromiumOffer.sdp,offer.sdp);
++  assert.deepEqual(cleanHttpSignal(chromiumOffer),chromiumOffer);
++  for(const line of ["a=extmap-allow-mixed:private","a=extmap-allow-mixed extra","a=extmap-allow-mixed\r\na=extmap-allow-mixed"]) {
++    const malformed={...chromiumOffer,sdp:chromiumOffer.sdp.replace("a=extmap-allow-mixed",line)};
++    assert.throws(()=>cleanHttpSignal(malformed));
++  }
++});
+--- a/src/tests/environment.test.ts
++++ b/src/tests/environment.test.ts
+@@ -79,3 +79,53 @@
+     ValidationError
+   );
+ });
++
++test("screen offsets are explicit; non-screen frames never silently assume screen origin", () => {
++  const base = { frameId: "frame", width: 800, height: 600 };
++  for (const space of [CoordinateSpace.WINDOW, CoordinateSpace.VIEWPORT, CoordinateSpace.DOCUMENT, CoordinateSpace.APPLICATION, CoordinateSpace.CUSTOM]) {
++    const frame = new CoordinateFrame({ ...base, space });
++    assert.equal(frame.screenOffsetX, null);
++    assert.equal(frame.screenOffsetY, null);
++    assert.throws(() => frame.toScreenPoint({ x: 10, y: 20 }), ValidationError);
++  }
++  const screen = new CoordinateFrame({ ...base, space: CoordinateSpace.SCREEN });
++  assert.deepEqual(screen.toScreenPoint({ x: 10, y: 20 }), { x: 10, y: 20 });
++  assert.throws(() => new CoordinateFrame({ ...base, space: CoordinateSpace.SCREEN, screenOffsetX: 1 }), ValidationError);
++  const game = new CoordinateFrame({ ...base, space: CoordinateSpace.GAME_WORLD });
++  assert.equal(game.unit, CoordinateUnit.WORLD);
++  assert.throws(() => game.toScreenPoint({ x: 10, y: 20 }), ValidationError);
++});
++
++test("rejects invalid runtime enum/null inputs rather than guessing coordinates", () => {
++  const frame = { frameId: "screen", space: CoordinateSpace.SCREEN, width: 100, height: 100 };
++  for (const delta of [{ space: "unknown" }, { unit: "bad" }, { origin: "bottom_right" }, { origin: null }, { unit: null }, { scaleFactor: null }, { xAxis: AxisDirection.POSITIVE_UP }, { yAxis: AxisDirection.POSITIVE_RIGHT }]) {
++    assert.throws(() => new CoordinateFrame({ ...frame, ...delta } as never), ValidationError);
++  }
++  const world = { ...frame, space: CoordinateSpace.GAME_WORLD, unit: CoordinateUnit.WORLD };
++  assert.throws(() => new CoordinateFrame({ ...world, xAxis: AxisDirection.POSITIVE_DOWN }), ValidationError);
++  const coordinateFrame = new CoordinateFrame(frame);
++  assert.throws(() => coordinateFrame.toScreenPoint(null as never), ValidationError);
++  assert.throws(() => coordinateFrame.fromScreenPoint([] as never), ValidationError);
++  assert.throws(() => coordinateFrame.toScreenRect(null as never), ValidationError);
++});
++
++test("center origin and reversed axes round trip and normalize rectangles", () => {
++  const frame = new CoordinateFrame({ frameId: "window", space: CoordinateSpace.WINDOW,
++    width: 400, height: 200, origin: CoordinateOrigin.CENTER,
++    xAxis: AxisDirection.POSITIVE_LEFT, yAxis: AxisDirection.POSITIVE_UP,
++    scaleFactor: 2, screenOffsetX: -800, screenOffsetY: 30 });
++  const point = { x: 25, y: -20 };
++  assert.deepEqual(frame.toScreenPoint(point), { x: -450, y: 270 });
++  assert.deepEqual(frame.fromScreenPoint(frame.toScreenPoint(point)), point);
++  assert.deepEqual(frame.toScreenRect({ ...point, width: 10, height: 20 }), { x: -470, y: 230, width: 20, height: 40 });
++});
++
++test("coordinate overflow never serializes infinity as null", () => {
++  const base = { frameId: "screen", space: CoordinateSpace.SCREEN, width: 100, height: 100 };
++  const big = new CoordinateFrame({ ...base, scaleFactor: Number.MAX_VALUE });
++  assert.throws(() => big.toScreenPoint({x: 2, y: 1}), ValidationError);
++  const tiny = new CoordinateFrame({ ...base, scaleFactor: Number.MIN_VALUE });
++  assert.throws(() => tiny.fromScreenPoint({x: 1, y: 1}), ValidationError);
++  const one = new CoordinateFrame(base);
++  assert.throws(() => one.toScreenRect({x: Number.MAX_VALUE, y: 0, width: Number.MAX_VALUE, height: 1}), ValidationError);
++});
+--- a/src/tests/fixtures/fake-mcp-server.mjs
++++ b/src/tests/fixtures/fake-mcp-server.mjs
+@@ -3,6 +3,8 @@
+ import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+ 
+ let delayNextCatalog = false;
++let changeDuringCatalog = process.argv.includes("--initial-catalog-change");
++let churnCatalog = false;
+ let tools = [
+   {
+     name: "echo",
+@@ -26,6 +28,9 @@
+   }
+ ];
+ 
++if (process.argv.includes("--duplicate-tools")) tools.push({ ...tools[0] });
++if (process.argv.includes("--ambiguous-tool")) tools.push({ ...tools[0], name: " echo " });
++
+ function send(message) {
+   process.stdout.write(JSON.stringify(message) + "\n");
+ }
+@@ -56,6 +61,15 @@
+   if (message.method === "notifications/initialized") return;
+ 
+   if (message.method === "tools/list" && message.id !== undefined) {
++    if (changeDuringCatalog || churnCatalog) {
++      const snapshot = tools;
++      changeDuringCatalog = false;
++      tools = tools.filter(tool => tool.name !== "fail");
++      tools = [...tools.filter(tool => tool.name !== "fresh-tool"), {name:"fresh-tool", inputSchema:{type:"object"}}];
++      send({jsonrpc:"2.0",method:"notifications/tools/list_changed"});
++      result(message.id,{tools:snapshot});
++      return;
++    }
+     if (delayNextCatalog) {
+       delayNextCatalog = false;
+       writeFileSync("catalog-refresh.started", "started");
+@@ -98,6 +112,8 @@
+     }
+     if (name === "add-tool") {
+       if (args.delayCatalog === true) delayNextCatalog = true;
++      if (args.changeDuringCatalog === true) changeDuringCatalog = true;
++      if (args.churnCatalog === true) churnCatalog = true;
+       if (!tools.some((tool) => tool.name === "new-tool")) {
+         tools = [...tools, {
+           name: "new-tool",
+--- /dev/null
++++ b/src/tests/game-state.test.ts
+@@ -0,0 +1,70 @@
++import assert from "node:assert/strict";
++import {test} from "node:test";
++import {GameStateAdapter} from "../adapters/game-state.js";
++import {StructuralContextSession} from "../environment/context.js";
++import {CoordinateSpace,CoordinateUnit} from "../environment/coordinates.js";
++const t=Date.parse("2026-12-27T00:00:00.000Z");
++function state(overrides:Record<string,unknown>={}){
++  return {schemaVersion:1,environmentId:"demo",instanceId:"arena",tick:1,width:30,height:20,paused:false,truncated:false,
++    capturedAt:new Date(t).toISOString(),entities:[{id:"p1",role:"player",x:2,y:4,width:1,height:1,privateName:"secret",raw:{account:"secret"}}],
++    events:[],...overrides};
++}
++const req={environmentId:"demo",requestedBy:"owner"};
++function fixture(initial=state()){
++  let current:unknown=initial,allowed=true,now=t;
++  const adapter=new GameStateAdapter({environmentId:"demo",readState:async()=>current,authorize:(actor,env)=>allowed&&actor==="owner"&&env==="demo",now:()=>now});
++  return {adapter,set:(value:unknown)=>{current=value;},revoke:()=>{allowed=false;},advance:(n:number)=>{now=t+n;}};
++}
++test("bounded game state is world-local and contains no raw personal attributes",async()=>{
++  const {adapter}=fixture();
++  const result=await adapter.observe(req);
++  assert.equal(result.frames[0].space,CoordinateSpace.GAME_WORLD); assert.equal(result.frames[0].unit,CoordinateUnit.WORLD);
++  assert.equal(result.frames[0].screenOffsetX,null); assert.throws(()=>result.frames[0].toScreenPoint({x:2,y:4}));
++  assert.deepEqual(result.elements[0].bounds,{x:2,y:4,width:1,height:1});
++  assert.equal(result.elements[0].visible,undefined);
++  assert.doesNotMatch(JSON.stringify(result),/secret|p1|arena/);
++});
++test("moving game entity produces geometry delta; events are count-only and scope-bound",async()=>{
++  const f=fixture();const first=await f.adapter.observe(req);
++  const context=new StructuralContextSession({adapterId:f.adapter.descriptor.adapterId,environmentId:"demo"});
++  context.accept(first);f.advance(1000);
++  f.set(state({tick:2,capturedAt:new Date(t+1000).toISOString(),entities:[{id:"p1",role:"player",x:3,y:4,width:1,height:1}],
++    events:[{id:"move1",kind:"entity_moved",tick:2,occurredAt:new Date(t+999).toISOString(),payload:{raw:"secret"}}]}));
++  const second=await f.adapter.observe(req);assert.equal(second.elements[0].elementId,first.elements[0].elementId);
++  const update=context.accept(second,[second.elements[0].elementId]);
++  assert.deepEqual(update.delta?.changes,[{subject:"element",id:second.elements[0].elementId,kind:"changed",fields:["bounds"]}]);
++  assert.deepEqual(update.eventSummary.counts,[{kind:"entity_moved",count:1}]);
++  assert.deepEqual(second.events[0].payload,{});
++  assert.ok(update.diagnoses[0].findings.some(f=>f.code==="geometry_unavailable"));
++  assert.doesNotMatch(JSON.stringify(update),/move1|secret/);
++});
++test("new world identity ends continuity and old world cannot replay",async()=>{
++  const f=fixture();const first=await f.adapter.observe(req);
++  const context=new StructuralContextSession({adapterId:f.adapter.descriptor.adapterId,environmentId:"demo"});
++  context.accept(first); f.advance(1000); f.set(state({instanceId:"new-world",tick:0,capturedAt:new Date(t+1000).toISOString()}));
++  const newWorld=await f.adapter.observe(req);const next=context.accept(newWorld);
++  assert.notEqual(first.elements[0].elementId,newWorld.elements[0].elementId);
++  assert.equal(next.delta?.worldBoundaryChanged,true);
++  assert.equal(next.delta?.changes.some(c=>c.subject==="element"),false);
++  f.set(state({capturedAt:new Date(t+1000).toISOString()}));
++  await assert.rejects(()=>f.adapter.observe(req),/Retired/);
++});
++test("rejects invalid, stale, forged scope, duplicate, oversized and future game snapshots",async()=>{
++  const f=fixture();
++  for(const bad of [state({environmentId:"other"}),state({tick:-1}),state({capturedAt:new Date(t-5001).toISOString()}),state({capturedAt:new Date(t+1001).toISOString()}),state({capturedAt:"2026-02-30T00:00:00.000Z"}),state({entities:Array(513).fill({})}),state({entities:[{id:"a",role:"player",x:NaN,y:0,width:1,height:1}]}),state({entities:[{id:"a",role:"player",x:0,y:0,width:-1,height:1}]}),state({events:[{id:"a",kind:"unknown",tick:1,occurredAt:new Date(t).toISOString()}]}),state({entities:Array(2).fill({id:"a",role:"npc",x:0,y:0,width:1,height:1})})]){
++    f.set(bad);await assert.rejects(()=>f.adapter.observe(req));
++  }
++  f.set(state());await f.adapter.observe(req);
++  f.set(state({tick:0}));await assert.rejects(()=>f.adapter.observe(req),/tick moved backwards/);
++  f.set(state({paused:true}));await assert.rejects(()=>f.adapter.observe(req),/changed without a new tick/);
++});
++test("only authorized caller may sample and revocation during read prevents result",async()=>{
++  let allowed=true,release:(s:unknown)=>void=()=>{};
++  const adapter=new GameStateAdapter({environmentId:"demo",now:()=>t,authorize:(actor)=>allowed&&actor==="owner",
++    readState:()=>new Promise(resolve=>{release=resolve;})});
++  await assert.rejects(()=>adapter.observe({...req,requestedBy:"guest"}),/not authorized/);
++  await assert.rejects(()=>adapter.observe({...req,includeVisualEvidence:true}),/structural/);
++  const pending=adapter.observe(req);
++  await assert.rejects(()=>adapter.observe(req),/in flight/);allowed=false;release(state());
++  await assert.rejects(()=>pending,/authorization changed/);
++});
+--- /dev/null
++++ b/src/tests/godot-state-line.test.ts
+@@ -0,0 +1,21 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {GODOT_STATE_PREFIX,parseGodotStateLine} from "../adapters/godot-state-line.js";
++import {GameStateAdapter} from "../adapters/game-state.js";
++
++test("Godot transport accepts one bounded prefixed object only",()=>{
++  assert.deepEqual(parseGodotStateLine(GODOT_STATE_PREFIX+'{"schemaVersion":1}'),{schemaVersion:1});
++  for (const line of ["", "Godot Engine v4.8", GODOT_STATE_PREFIX+"null", GODOT_STATE_PREFIX+"[]",
++    GODOT_STATE_PREFIX+"{broken", GODOT_STATE_PREFIX+"{}\n{}", GODOT_STATE_PREFIX+"{}\r",
++    GODOT_STATE_PREFIX+JSON.stringify({data:"ö".repeat(140_000)})]){
++    assert.throws(()=>parseGodotStateLine(line),/Invalid|Malformed|object/);
++  }
++});
++test("parse success never skips game adapter contract or permission checks",async()=>{
++  let reads=0;
++  const adapter=new GameStateAdapter({environmentId:"demo",readState:async()=>{reads++;return parseGodotStateLine(GODOT_STATE_PREFIX+'{"schemaVersion":1,"environmentId":"forged"}')},authorize:a=>a==="owner"});
++  await assert.rejects(()=>adapter.observe({environmentId:"demo",requestedBy:"guest"}),/authorized/);
++  assert.equal(reads,0);
++  await assert.rejects(()=>adapter.observe({environmentId:"demo",requestedBy:"owner"}),/contract or scope/);
++  assert.equal(reads,1);
++});
+--- a/src/tests/mcp.test.ts
++++ b/src/tests/mcp.test.ts
+@@ -1,5 +1,5 @@
+ import assert from "node:assert/strict";
+-import { mkdtempSync, rmSync } from "node:fs";
++import { mkdtempSync, rmSync, existsSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { test } from "node:test";
+@@ -160,3 +160,80 @@
+  }
+  }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+ });
++
++test("MCP catalog refresh discards snapshots invalidated during discovery", async () => {
++  const {directory,room,manager}=createManager();
++  try {
++    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
++    await manager.callTool(room.roomId,server.serverId,"add-tool",{changeDuringCatalog:true},"alice",()=>undefined);
++    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
++    assert.ok(tools.some(t=>t.name==="fresh-tool"));
++    assert.ok(!tools.some(t=>t.name==="fail"));
++    let dispatched=false;
++    await assert.rejects(manager.callTool(room.roomId,server.serverId,"fail",{},"alice",()=>{dispatched=true;return undefined;}),/not found/);
++    assert.equal(dispatched,false);
++  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
++
++test("MCP rapidly invalidated catalogs fail closed instead of dispatching stale tools", async () => {
++  const {directory,room,manager}=createManager();
++  try {
++    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
++    await manager.callTool(room.roomId,server.serverId,"add-tool",{churnCatalog:true},"alice",()=>undefined);
++    await assert.rejects(manager.listTools(room.roomId,server.serverId,"alice"),/changing too quickly/);
++    let dispatched=false;
++    await assert.rejects(manager.callTool(room.roomId,server.serverId,"echo",{},"alice",()=>{dispatched=true;return undefined;}),/changing too quickly/);
++    assert.equal(dispatched,false);
++  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
++
++test("MCP rejects duplicate and ambiguous tool identifiers at registration", async () => {
++  const {directory,room,manager}=createManager();
++  try {
++    for (const flag of ["--duplicate-tools","--ambiguous-tool"]) {
++      await assert.rejects(manager.registerServer(room.roomId,"alice",{name:"bad fixture",command:process.execPath,args:[fixturePath,flag]}),/Could not connect/);
++      assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
++    }
++  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
++
++test("MCP returned catalog cannot mutate the manager's private cached permissions surface", async () => {
++  const {directory,room,manager}=createManager();
++  try {
++    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
++    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
++    tools[0].inputSchema.type="tampered";
++    tools.splice(0,tools.length,{name:"invented-tool",inputSchema:{}});
++    const fresh=await manager.listTools(room.roomId,server.serverId,"alice");
++    assert.equal(fresh[0].name,"echo");
++    assert.equal(fresh[0].inputSchema.type,"object");
++    assert.ok(!fresh.some(t=>t.name==="invented-tool"));
++  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
++
++test("MCP initial catalog observes change notifications before registration completes", async () => {
++  const {directory,room,manager}=createManager();
++  try {
++    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath,"--initial-catalog-change"]});
++    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
++    assert.ok(tools.some(t=>t.name==="fresh-tool"));
++    assert.ok(!tools.some(t=>t.name==="fail"));
++  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
++
++test("MCP removal during an in-flight catalog read prevents returning obsolete metadata", async () => {
++  const {directory,room,manager}=createManager();
++  try {
++    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
++    await manager.callTool(room.roomId,server.serverId,"add-tool",{delayCatalog:true},"alice",()=>undefined);
++    const start=join(server.workingDirectory,"catalog-refresh.started");
++    const deadline=Date.now()+2000;
++    while(!existsSync(start) && Date.now()<deadline) await new Promise(r=>setTimeout(r,10));
++    assert.ok(existsSync(start));
++    const read=manager.listTools(room.roomId,server.serverId,"alice");
++    const rejected=assert.rejects(read);
++    await manager.removeServer(room.roomId,server.serverId,"alice");
++    await rejected;
++    assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
++  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
+--- /dev/null
++++ b/src/tests/peer-owner-group.test.ts
+@@ -0,0 +1,76 @@
++import assert from "node:assert/strict";
++import {test} from "node:test";
++import {BrowserOwnerPeerGroup} from "../collaboration/peer-owner-group.js";
++import type {BrowserOwnerPeerRoom,BrowserRoomOptions} from "../collaboration/peer-browser-room.js";
++import type {SignalingProvider} from "../collaboration/signaling.js";
++const fakeSignaling={} as SignalingProvider;
++function fixture(){
++ const entries:{opts:BrowserRoomOptions;room:BrowserOwnerPeerRoom;sent:string[];ready:()=>void;closeCount:()=>number;failSend:(v:boolean)=>void;releaseSend:()=>void;blockSend:()=>void}[]=[];
++ const messages:{memberId:string;text:string}[]=[];
++ const group=new BrowserOwnerPeerGroup({maxMembers:3,onGuestMessage:m=>messages.push({...m}),createOwner:async opts=>{
++   let state:"connecting"|"ready"|"closed"="connecting",resolveReady:()=>void=()=>{},closed=0,fail=false,block=false,release:()=>void=()=>{};
++   const sent:string[]=[];const ready=new Promise<void>(r=>{resolveReady=r;});
++   const n=entries.length+1;
++   const room:BrowserOwnerPeerRoom={role:"owner",get state(){return state},ready,invite:{v:1,connectionId:String(n).repeat(32),ticket:"t".repeat(43),invitation:"secret-"+n},signalingExpiresAt:9999,
++      send:async text=>{if(fail)throw Error("transport");if(block)await new Promise<void>(r=>{release=r;});sent.push(text);},
++      close:async()=>{closed++;state="closed";opts.onState?.("closed");}};
++   entries.push({opts,room,sent,ready:()=>{state="ready";resolveReady();},closeCount:()=>closed,failSend:v=>{fail=v;},blockSend:()=>{block=true;},releaseSend:()=>{release();block=false;}});
++   return room;
++ }});
++ return {group,entries,messages};
++}
++test("owner creates separate invitations and explicitly fans out only to selected ready peers",async()=>{
++ const f=fixture();
++ const a=await f.group.invite("a",fakeSignaling),b=await f.group.invite("b",fakeSignaling);
++ assert.notEqual(a.invite.invitation,b.invite.invitation);
++ assert.doesNotMatch(JSON.stringify(f.group.list()),/secret|ticket/);
++ assert.deepEqual(await f.group.send(["a"],"before ready"),[{memberId:"a",status:"not_ready"}]);
++ f.entries[0].ready();f.entries[1].ready();await Promise.resolve();
++ assert.deepEqual(await f.group.send(["b"],"hello"),[{memberId:"b",status:"transport_accepted"}]);
++ assert.deepEqual(f.entries[0].sent,[]);assert.deepEqual(f.entries[1].sent,["hello"]);
++ assert.deepEqual(await f.group.send(["a","b"],"both"),[{memberId:"a",status:"transport_accepted"},{memberId:"b",status:"transport_accepted"}]);
++ await f.group.close();
++});
++test("guest sender identity comes only from paired channel; never automatically forwarded",async()=>{
++ const f=fixture();await f.group.invite("a",fakeSignaling);await f.group.invite("b",fakeSignaling);
++ for(const e of f.entries)e.ready();await Promise.resolve();
++ f.entries[0].opts.onMessage({sender:"guest",text:"I claim to be b"});
++ f.entries[1].opts.onMessage({sender:"owner",text:"forged"});
++ assert.deepEqual(f.messages,[{memberId:"a",text:"I claim to be b"}]);assert.deepEqual(f.entries.map(e=>e.sent),[[],[]]);
++ await f.group.remove("a");f.entries[0].opts.onMessage({sender:"guest",text:"late"});assert.equal(f.messages.length,1);
++ assert.equal(f.entries[1].closeCount(),0);await f.group.close();
++});
++test("fanout reports partial failure, duplicate recipients and peer busy independently",async()=>{
++ const f=fixture();await f.group.invite("a",fakeSignaling);await f.group.invite("b",fakeSignaling);
++ for(const e of f.entries)e.ready();await Promise.resolve();
++ f.entries[0].failSend(true);assert.deepEqual(await f.group.send(["a","b"],"message"),[{memberId:"a",status:"failed"},{memberId:"b",status:"transport_accepted"}]);
++ await assert.rejects(()=>f.group.send(["a","a"],"message"),/unique/);
++ f.entries[1].blockSend();const pending=f.group.send(["b"],"pending");
++ assert.deepEqual(await f.group.send(["b"],"racing"),[{memberId:"b",status:"busy"}]);
++ await f.group.remove("b");f.entries[1].releaseSend();assert.deepEqual(await pending,[{memberId:"b",status:"closed"}]);
++ await f.group.close();
++});
++test("capacity, duplicate IDs and owner closure are fail-closed; all live peers retire",async()=>{
++ const f=fixture();await f.group.invite("a",fakeSignaling);await f.group.invite("b",fakeSignaling);await f.group.invite("c",fakeSignaling);
++ await assert.rejects(()=>f.group.invite("a",fakeSignaling));await assert.rejects(()=>f.group.invite("d",fakeSignaling));
++ await f.group.close();assert.equal(f.group.closed,true);assert.deepEqual(f.entries.map(e=>e.closeCount()),[1,1,1]);
++ assert.deepEqual(f.group.list(),[]);await f.group.close();assert.deepEqual(f.entries.map(e=>e.closeCount()),[1,1,1]);
++ await assert.rejects(()=>f.group.invite("d",fakeSignaling));
++});
++test("owner close aborts pending invite; late result is closed and invitation is never returned",async()=>{
++ let release:(r:BrowserOwnerPeerRoom)=>void=()=>{},signal:AbortSignal|undefined,closes=0;
++ const group=new BrowserOwnerPeerGroup({onGuestMessage:()=>{},createOwner:opts=>{signal=opts.signal;return new Promise(r=>release=r);}});
++ const pending=group.invite("a",fakeSignaling);await group.close();assert.equal(signal?.aborted,true);
++ release({role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"z",ticket:"z",invitation:"z"},signalingExpiresAt:1,send:async()=>{},close:async()=>{closes++;}});
++ await assert.rejects(()=>pending);assert.equal(closes,1);assert.deepEqual(group.list(),[]);
++});
++test("owner close attempts every peer even when one cleanup throws",async()=>{
++ let count=0,created=0;
++ const group=new BrowserOwnerPeerGroup({onGuestMessage:()=>{},createOwner:async()=>{
++   const fail=created++===0;
++   return {role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"z",ticket:"z",invitation:"z"},signalingExpiresAt:1,send:async()=>{},close:async()=>{count++;if(fail)throw Error("cleanup");}};
++ }});
++ await group.invite("a",fakeSignaling);await group.invite("b",fakeSignaling);
++ await assert.rejects(()=>group.close(),/cleanups could not be confirmed/);
++ assert.equal(count,2);assert.equal(group.closed,true);assert.deepEqual(group.list(),[]);
++});
+--- a/src/tests/server.test.ts
++++ b/src/tests/server.test.ts
+@@ -632,3 +632,21 @@
+  assert.equal((await req(`/api/sessions/${b.sessionId}/messaging`,"role-bob","PATCH",{enabled:true})).status,403);
+  assert.equal((await req(url,"role-bob")).status,200);
+ });
++
++test("coordinate endpoint rejects ungrounded and malformed geometry with 400", async () => {
++  const frame = { frameId: "test", space: "window", width: 800, height: 600 };
++  const convert = (body: unknown) => fetch(`${baseUrl}/api/coordinates/convert`, {
++    method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify(body)
++  });
++  for (const body of [
++    {frame, point:{x:1,y:2}},
++    {frame:{...frame,space:"bad"},point:{x:1,y:2}},
++    {frame:{...frame,space:"screen"},point:null},
++    {frame:{...frame,space:"screen"},rect:[]},
++    {frame:{...frame,space:"screen"}},
++    {frame:{...frame,space:"screen",scaleFactor:1e308},point:{x:99,y:2}}
++  ]) assert.equal((await convert(body)).status,400);
++  const success = await convert({frame:{...frame,screenOffsetX:-100,screenOffsetY:50},point:{x:1,y:2}});
++  assert.equal(success.status,200);
++  assert.deepEqual(await success.json(),{frameId:"test",screenPoint:{x:-99,y:52}});
++});
+--- a/src/tests/touchpoint-desktop.test.ts
++++ b/src/tests/touchpoint-desktop.test.ts
+@@ -165,3 +165,25 @@
+   assert.equal(observation.elements[0].visible, undefined);
+   assert.equal(observation.elements[0].enabled, undefined);
+ });
++
++test("desktop observation rejects invalid extents and ambiguous duplicate identities", async () => {
++  for (const response of [
++    {ok:true,windows:[windowFixture,windowFixture],elements:[]},
++    {ok:true,windows:[windowFixture],elements:[elementFixture,elementFixture]},
++    {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[0,0,-1,100]}]},
++    {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[Number.MAX_VALUE,0,Number.MAX_VALUE,100]}]}
++  ]) {
++    const {adapter}=adapterWith(response);
++    await assert.rejects(() => adapter.observe({environmentId:windowFixture.id,requestedBy:"owner"}), /invalid|duplicate/);
++  }
++});
++
++test("desktop contradictory visibility remains unknown and local clipping is reported", async () => {
++  const {adapter}=adapterWith({ok:true,windows:[windowFixture],elements:Array.from({length:121},(_,i)=>({
++    ...elementFixture,id:"test:"+i,states:["visible","offscreen"]
++  })),truncated:false});
++  const observation=await adapter.observe({environmentId:windowFixture.id,requestedBy:"owner"});
++  assert.equal(observation.elements[0].visible,undefined);
++  assert.equal(observation.elements.length,120);
++  assert.equal(observation.metadata.elementsTruncated,true);
++});
+--- /dev/null
++++ b/src/tests/visual-fallback.test.ts
+@@ -0,0 +1,59 @@
++import assert from "node:assert/strict";
++import {test} from "node:test";
++import {VisualFallbackSession,type VisualPixelSample} from "../environment/visual-fallback.js";
++import {CoordinateFrame,CoordinateSpace} from "../environment/coordinates.js";
++import type {EnvironmentObservation} from "../environment/models.js";
++const start=Date.parse("2026-12-27T00:00:00.000Z");
++function structural(now:number,visible?:boolean):EnvironmentObservation{
++  return {observationId:"observation-"+now,environmentId:"demo",adapterId:"fixture",capturedAt:new Date(now).toISOString(),frames:[new CoordinateFrame({frameId:"viewport",space:CoordinateSpace.VIEWPORT,width:64,height:64})],
++    elements:visible===undefined?[]:[{elementId:"target",role:"button",frameId:"viewport",bounds:{x:2,y:2,width:3,height:3},visible}],events:[],evidence:[],metadata:{elementsTruncated:false}};
++}
++const owner="owner";
++function pixels(color=0,tile=false){const rgba=new Uint8Array(64*64*4);for(let y=0;y<64;y++)for(let x=0;x<64;x++){const i=(y*64+x)*4;const v=tile&&x<8&&y<8?255:color;rgba[i]=rgba[i+1]=rgba[i+2]=v;rgba[i+3]=255;}return rgba;}
++function setup(){
++ let now=start,allowed=true,count=0,rgba:Uint8Array=pixels(),surface="window-1",patch:Partial<VisualPixelSample>={};
++ const session=new VisualFallbackSession({ownerId:owner,environmentId:"demo",structuralAdapterId:"fixture",now:()=>now,authorize:()=>allowed,
++  capture:async()=>{count++;return {environmentId:"demo",surfaceIdentity:surface,capturedAt:new Date(now).toISOString(),width:64,height:64,rgba,...patch}}});
++ const request=(visible?:boolean)=>({requestedBy:owner,includeVisualEvidence:true,structural:structural(now,visible),elementId:"target"});
++ return {session,request,count:()=>count,next:()=>{now+=100},set:(p:Uint8Array)=>{rgba=p},surface:(s:string)=>{surface=s},patch:(p:Partial<VisualPixelSample>)=>{patch=p},revoke:()=>{allowed=false}};
++}
++test("visual fallback requires owner permission and explicit opt-in; no capture for resolved structure",async()=>{
++ const f=setup();
++ await assert.rejects(()=>f.session.sample({...f.request(),requestedBy:"guest"}),/authorized/);
++ await assert.rejects(()=>f.session.sample({...f.request(),includeVisualEvidence:false}),/opt-in/);
++ assert.equal((await f.session.sample(f.request(true))).status,"not_needed");
++ assert.equal((await f.session.sample(f.request(false))).status,"not_needed");
++ assert.equal(f.count(),0);
++});
++test("visual delta reports coarse changed cells without sharing pixels or identities",async()=>{
++ const f=setup();assert.equal((await f.session.sample(f.request())).relation,"initial");
++ f.next();f.set(pixels(0,true));const update=await f.session.sample(f.request());
++ assert.equal(update.relation,"comparable");assert.deepEqual(update.changedCells,[{column:0,row:0}]);
++ assert.doesNotMatch(JSON.stringify(update),/window-1|rgba|means/);
++ f.next();assert.deepEqual((await f.session.sample(f.request())).changedCells,[]);
++});
++test("visual baseline is detached, resets on surface change and explicit reset",async()=>{
++ const f=setup();const p=pixels();f.set(p);await f.session.sample(f.request());
++ for(let i=0;i<p.length;i+=4)p[i]=255;
++ f.next();assert.equal((await f.session.sample(f.request())).changedCells.length,64);
++ f.next();f.surface("window-2");const result=await f.session.sample(f.request());
++ assert.equal(result.relation,"surface_changed");assert.deepEqual(result.changedCells,[]);
++ f.session.reset();f.next();assert.equal((await f.session.sample(f.request())).relation,"initial");
++});
++test("rejects unbounded, stale, wrong-scope or transparent frame inputs",async()=>{
++ const f=setup();
++ for(const patch of [{width:100000},{rgba:new Uint8Array(2)},{capturedAt:new Date(start-1).toISOString()},{environmentId:"other"},{rgba:new Uint8Array(64*64*4)}]){
++   f.patch(patch);await assert.rejects(()=>f.session.sample(f.request()));
++ }
++ f.patch({});await f.session.sample(f.request());
++ await assert.rejects(()=>f.session.sample(f.request()),/ordering/);
++ f.next();f.revoke();await assert.rejects(()=>f.session.sample(f.request()),/authorized/);
++});
++test("concurrent capture and reset/revocation never expose late visual state",async()=>{
++ let resolve:(x:VisualPixelSample)=>void=()=>{},authorized=true;
++ const session=new VisualFallbackSession({ownerId:owner,environmentId:"demo",structuralAdapterId:"fixture",now:()=>start,authorize:()=>authorized,capture:()=>new Promise(r=>{resolve=r})});
++ const req={requestedBy:owner,includeVisualEvidence:true,structural:structural(start),elementId:"target"};
++ const pending=session.sample(req);await assert.rejects(()=>session.sample(req),/progress/);
++ session.reset();authorized=false;resolve({environmentId:"demo",surfaceIdentity:"s",width:64,height:64,capturedAt:new Date(start).toISOString(),rgba:pixels()});
++ await assert.rejects(()=>pending,/permission|session changed/);
++});

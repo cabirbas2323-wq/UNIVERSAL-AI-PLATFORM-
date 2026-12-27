@@ -1,0 +1,714 @@
+diff --git a/src/adapters/game-stream/engine-lines.ts b/src/adapters/game-stream/engine-lines.ts
+new file mode 100644
+index 0000000..4682fd8
+--- /dev/null
++++ b/src/adapters/game-stream/engine-lines.ts
+@@ -0,0 +1,35 @@
++import { ValidationError } from "../../platform/models.js";
++import { MAX_FRAME_BYTES } from "./protocol.js";
++
++/** Read prefixed NDJSON frames from an already-authorized local pipe.
++ * Yielding each line lets the host consume it before pulling more chunks.
++ */
++export async function* readLocalGameLines(source: AsyncIterable<Uint8Array>, prefix: string): AsyncGenerator<string> {
++  if (!/^[A-Z][A-Z0-9_]{0,62} $/.test(prefix)) throw new ValidationError("Invalid local game line prefix");
++  const bytes = Buffer.alloc(MAX_FRAME_BYTES);
++  const marker = Buffer.from(prefix, "ascii");
++  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
++  let length = 0;
++  for await (const input of source) {
++    if (!(input instanceof Uint8Array)) throw new ValidationError("Local game pipe requires binary chunks");
++    const chunk = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
++    let offset = 0;
++    while (offset < chunk.length) {
++      const end = chunk.indexOf(10, offset);
++      const count = (end === -1 ? chunk.length : end) - offset;
++      if (length + count > bytes.length) throw new ValidationError("Oversized local game line");
++      chunk.copy(bytes, length, offset, offset + count);
++      length += count;
++      offset += count + 1;
++      if (end === -1) continue;
++      const line = bytes.subarray(0, bytes[length - 1] === 13 ? length - 1 : length);
++      length = 0;
++      if (!line.subarray(0, marker.length).equals(marker)) continue;
++      let value: string;
++      try { value = utf8.decode(line); } catch { throw new ValidationError("Invalid UTF-8 game line"); }
++      if (value.includes("\r")) throw new ValidationError("Invalid embedded line break");
++      yield value;
++    }
++  }
++  if (length !== 0) throw new ValidationError("Incomplete local game line");
++}
+diff --git a/src/adapters/game-stream/local.ts b/src/adapters/game-stream/local.ts
+new file mode 100644
+index 0000000..4e4ca25
+--- /dev/null
++++ b/src/adapters/game-stream/local.ts
+@@ -0,0 +1,169 @@
++import { GameStateAdapter } from "../game-state.js";
++import type { ReadOnlyEnvironmentAdapter } from "../../environment/models.js";
++import { PlatformError, ValidationError } from "../../platform/models.js";
++import { decodeGameFrame, gameTimestamp, MAX_AGE_MS, MAX_ENTITIES, validateScope } from "./protocol.js";
++import type { GameEntity, GameScope, StreamFrame } from "./protocol.js";
++
++export interface LocalGameOptions {
++  readonly scope: GameScope;
++  readonly canPublish: (scope: GameScope) => boolean;
++  readonly canObserve: (actor: string, scope: GameScope) => boolean;
++  readonly canShareEntity: (id: string, scope: GameScope) => boolean;
++  readonly now?: () => number;
++}
++
++export interface LocalGamePort {
++  /** False means the one-frame mailbox is full. Producer must retry or resample. */
++  offer(line: string): boolean;
++  close(): void;
++}
++
++/** A host-owned capability. Call attach only for an approved local publisher. */
++export function createLocalGameStream(options: LocalGameOptions) {
++  const scope = validateScope(options.scope);
++  Object.freeze(scope.frame);
++  Object.freeze(scope);
++  const scopeKey = JSON.stringify(scope);
++  const now = options.now ?? Date.now;
++  const three = scope.frame.basis === "right_handed_y_up";
++  let disposed = false;
++  let connected: object | undefined;
++  let frame: StreamFrame | undefined;
++  let entities = new Map<string, GameEntity>();
++  let pending = false;
++  let highTick = -1;
++  let highTime = -Infinity;
++
++  function clearConnection() {
++    connected = undefined;
++    frame = undefined;
++    entities.clear();
++    pending = false;
++  }
++
++  function requirePublisher(token: object) {
++    if (connected !== token || disposed) throw new PlatformError("Game publisher is disconnected", 409);
++    if (options.canPublish(scope) !== true) {
++      clearConnection();
++      throw new PlatformError("Game publisher authorization changed", 403);
++    }
++  }
++
++  function requireEntities(candidate: Map<string, GameEntity>) {
++    for (const id of candidate.keys()) {
++      if (options.canShareEntity(id, scope) !== true) throw new PlatformError("Game entity is not shared", 403);
++    }
++  }
++
++  function attach(): LocalGamePort {
++    if (disposed || options.canPublish(scope) !== true) throw new PlatformError("Game publisher is not authorized", 403);
++    if (connected) throw new PlatformError("Game publisher already connected", 409);
++    const token = {};
++    connected = token;
++    return {
++      offer(line) {
++        requirePublisher(token);
++        if (pending) return false;
++        const next = decodeGameFrame(line);
++        const stamp = gameTimestamp(next.capturedAt);
++        if (JSON.stringify(next.scope) !== scopeKey) throw new ValidationError("Game frame scope mismatch");
++        if (next.seq !== (frame ? frame.seq + 1 : 0) ||
++            (next.kind === "delta" && (!frame || next.base !== frame.seq))) {
++          throw new ValidationError("Game frame sequence or base mismatch");
++        }
++        const clock = now();
++        if (!Number.isFinite(clock) || next.tick <= highTick || stamp < highTime ||
++            stamp < clock - MAX_AGE_MS || stamp > clock + 1000 ||
++            next.events.some(event => event.tick <= highTick || gameTimestamp(event.occurredAt) <= highTime)) {
++          throw new ValidationError("Stale, future or replayed game frame or event");
++        }
++        const candidate = new Map(next.kind === "snapshot" ? [] : entities);
++        if (next.kind === "snapshot") {
++          for (const entity of next.entities) candidate.set(entity.id, entity);
++        } else {
++          for (const id of next.remove) {
++            if (!candidate.delete(id)) throw new ValidationError("Game delta removes an unknown entity");
++          }
++          for (const entity of next.upsert) candidate.set(entity.id, entity);
++        }
++        if (candidate.size > MAX_ENTITIES) throw new ValidationError("Game state entity limit exceeded");
++        requireEntities(candidate);
++        // Recheck after host callbacks before committing a new mailbox item.
++        requirePublisher(token);
++        if (pending) throw new PlatformError("Concurrent game publication is not supported", 409);
++        frame = next;
++        entities = candidate;
++        highTick = next.tick;
++        highTime = stamp;
++        pending = true;
++        return true;
++      },
++      close() {
++        if (connected === token) clearConnection();
++      },
++    };
++  }
++
++  const core = new GameStateAdapter({
++    environmentId: scope.environmentId,
++    dimension: three ? "3d" : "2d",
++    now,
++    authorize(actor) {
++      return !disposed && !!connected && options.canPublish(scope) === true && options.canObserve(actor, scope) === true;
++    },
++    async readState() {
++      const latest = frame;
++      if (!latest || !connected) throw new PlatformError("No game snapshot available", 409);
++      if (now() - gameTimestamp(latest.capturedAt) > MAX_AGE_MS) {
++        // Release backpressure even when the consumer woke too late for the sample.
++        pending = false;
++        throw new ValidationError("Game snapshot expired");
++      }
++      try {
++        requireEntities(entities);
++      } catch (error) {
++        pending = false;
++        throw error;
++      }
++      pending = false;
++      return {
++        environmentId: scope.environmentId,
++        instanceId: scope.instanceId,
++        ...(scope.frame.basis === "right_handed_y_up"
++          ? { schemaVersion: 2, basis: scope.frame.basis }
++          : { schemaVersion: 1, width: scope.frame.width, height: scope.frame.height }),
++        tick: latest.tick, capturedAt: latest.capturedAt, paused: latest.paused, truncated: latest.truncated,
++        entities: [...entities.values()],
++        events: latest.events.map((event, index) => ({ ...event, id: `stream-${latest.tick}-${index}` })),
++      };
++    },
++  });
++
++  const adapter: ReadOnlyEnvironmentAdapter = {
++    descriptor: core.descriptor,
++    async observe(request) {
++      const token = connected;
++      const observedEntities = entities;
++      const observation = await core.observe(request);
++      if (!token || token !== connected || options.canPublish(scope) !== true ||
++          options.canObserve(request.requestedBy, scope) !== true) {
++        throw new PlatformError("Game stream authorization or connection changed", 403);
++      }
++      requireEntities(observedEntities);
++      return {
++        ...observation,
++        metadata: { ...observation.metadata, sourceGameFrame: scope.frame.id, sourceGameUnit: scope.frame.unit },
++      };
++    },
++  };
++
++  return {
++    scope,
++    adapter,
++    attach,
++    close() {
++      disposed = true;
++      clearConnection();
++    },
++  };
++}
+diff --git a/src/adapters/game-stream/protocol.ts b/src/adapters/game-stream/protocol.ts
+new file mode 100644
+index 0000000..3780091
+--- /dev/null
++++ b/src/adapters/game-stream/protocol.ts
+@@ -0,0 +1,193 @@
++import { ValidationError } from "../../platform/models.js";
++
++export const MAX_FRAME_BYTES = 256 * 1024;
++export const MAX_ENTITIES = 512;
++export const MAX_EVENTS = 128;
++export const MAX_AGE_MS = 5_000;
++const roles = ["player", "npc", "obstacle", "object", "zone"] as const;
++const kinds = ["entity_moved", "game_paused", "game_resumed", "collision_reported"] as const;
++
++export interface GameScope {
++  readonly environmentId: string;
++  readonly instanceId: string;
++  readonly frame: GameFrame;
++}
++
++export type GameFrame =
++  | { readonly id: string; readonly basis: "x_right_y_down"; readonly unit: "world"; readonly width: number; readonly height: number }
++  | { readonly id: string; readonly basis: "right_handed_y_up"; readonly unit: "world" | "block" | "node" };
++
++export interface GameEntity {
++  readonly id: string;
++  readonly role: typeof roles[number];
++  readonly x: number;
++  readonly y: number;
++  readonly width: number;
++  readonly height: number;
++  readonly z?: number;
++  readonly depth?: number;
++}
++
++export interface GameEvent {
++  readonly kind: typeof kinds[number];
++  readonly tick: number;
++  readonly occurredAt: string;
++}
++
++interface FrameHeader {
++  readonly version: 1;
++  readonly scope: GameScope;
++  readonly seq: number;
++  readonly tick: number;
++  readonly capturedAt: string;
++  readonly paused: boolean;
++  readonly truncated: boolean;
++  readonly events: readonly GameEvent[];
++}
++
++export type StreamFrame = FrameHeader & (
++  | { readonly kind: "snapshot"; readonly entities: readonly GameEntity[] }
++  | { readonly kind: "delta"; readonly base: number; readonly upsert: readonly GameEntity[]; readonly remove: readonly string[] }
++);
++
++const fields = ["version", "scope", "seq", "tick", "capturedAt", "paused", "truncated", "events", "kind"];
++const idPattern = /^[A-Za-z0-9:_-]{1,120}$/;
++const isoPattern = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
++
++function fail(message: string): never {
++  throw new ValidationError(message);
++}
++
++function record(value: unknown): Record<string, unknown> {
++  if (!value || typeof value !== "object" || Array.isArray(value)) fail("Expected a game object");
++  return value as Record<string, unknown>;
++}
++
++function fieldsOnly(value: Record<string, unknown>, names: string[]): void {
++  if (Object.keys(value).length !== names.length || names.some(name => !Object.hasOwn(value, name))) {
++    fail("Unsupported or missing game fields");
++  }
++}
++
++function id(value: unknown): string {
++  if (typeof value !== "string" || !idPattern.test(value)) fail("Invalid opaque game identifier");
++  return value;
++}
++
++function uint(value: unknown): number {
++  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) fail("Invalid game integer");
++  return value;
++}
++
++function number(value: unknown, minimum = -1e9): number {
++  if (typeof value !== "number" || !Number.isFinite(value) || value < minimum || value > 1e9) {
++    fail("Invalid game coordinate or extent");
++  }
++  return value;
++}
++
++export function gameTimestamp(value: unknown): number {
++  if (typeof value !== "string" || !isoPattern.test(value)) fail("Invalid game timestamp");
++  const time = Date.parse(value);
++  if (!Number.isFinite(time) || new Date(time).toISOString() !== value) fail("Invalid game timestamp");
++  return time;
++}
++
++function boolean(value: unknown): boolean {
++  if (typeof value !== "boolean") fail("Invalid game status");
++  return value;
++}
++
++function list(value: unknown, maximum: number): unknown[] {
++  if (!Array.isArray(value) || value.length > maximum) fail("Invalid game list or limit exceeded");
++  return value;
++}
++
++export function validateScope(value: unknown): GameScope {
++  const scope = record(value);
++  fieldsOnly(scope, ["environmentId", "instanceId", "frame"]);
++  const raw = record(scope.frame);
++  const frameId = id(raw.id);
++  let frame: GameFrame;
++  if (raw.basis === "x_right_y_down") {
++    fieldsOnly(raw, ["id", "basis", "unit", "width", "height"]);
++    if (raw.unit !== "world") fail("Unsupported 2D game frame unit");
++    frame = { id: frameId, basis: raw.basis, unit: raw.unit, width: number(raw.width, Number.MIN_VALUE), height: number(raw.height, Number.MIN_VALUE) };
++  } else {
++    fieldsOnly(raw, ["id", "basis", "unit"]);
++    if (raw.basis !== "right_handed_y_up" || (raw.unit !== "world" && raw.unit !== "block" && raw.unit !== "node")) {
++      fail("Unsupported game frame");
++    }
++    frame = { id: frameId, basis: raw.basis, unit: raw.unit };
++  }
++  return { environmentId: id(scope.environmentId), instanceId: id(scope.instanceId), frame };
++}
++
++function entities(value: unknown, dimension3: boolean): GameEntity[] {
++  const seen = new Set<string>();
++  return list(value, MAX_ENTITIES).map(raw => {
++    const item = record(raw);
++    const common = ["id", "role", "x", "y", "width", "height"];
++    fieldsOnly(item, dimension3 ? [...common, "z", "depth"] : common);
++    const entityId = id(item.id);
++    const role = roles.find(entry => entry === item.role);
++    if (!role || seen.has(entityId)) fail("Unsupported game role or duplicate entity");
++    seen.add(entityId);
++    const result = {
++      id: entityId, role, x: number(item.x), y: number(item.y),
++      width: number(item.width, 0), height: number(item.height, 0),
++    };
++    return dimension3 ? { ...result, z: number(item.z), depth: number(item.depth, 0) } : result;
++  });
++}
++
++function events(value: unknown, tick: number, snapshotTime: number): GameEvent[] {
++  let lastTick = -1;
++  let lastTime = -Infinity;
++  return list(value, MAX_EVENTS).map(raw => {
++    const event = record(raw);
++    fieldsOnly(event, ["kind", "tick", "occurredAt"]);
++    const kind = kinds.find(entry => entry === event.kind);
++    const eventTick = uint(event.tick);
++    const occurredAt = gameTimestamp(event.occurredAt);
++    if (!kind || eventTick < lastTick || eventTick > tick || occurredAt < lastTime ||
++        occurredAt > snapshotTime || occurredAt < snapshotTime - MAX_AGE_MS) {
++      fail("Invalid or out-of-order game event");
++    }
++    lastTick = eventTick;
++    lastTime = occurredAt;
++    return { kind, tick: eventTick, occurredAt: event.occurredAt as string };
++  });
++}
++
++export function decodeGameFrame(line: string): StreamFrame {
++  if (typeof line !== "string" || line.length > MAX_FRAME_BYTES ||
++      Buffer.byteLength(line, "utf8") > MAX_FRAME_BYTES || /[\r\n]/.test(line)) {
++    fail("Invalid or oversized game frame");
++  }
++  let raw: unknown;
++  try { raw = JSON.parse(line); } catch { fail("Malformed game JSON"); }
++  const frame = record(raw);
++  if (frame.version !== 1 || (frame.kind !== "snapshot" && frame.kind !== "delta")) {
++    fail("Unsupported game protocol version or frame kind");
++  }
++  const snapshot = frame.kind === "snapshot";
++  fieldsOnly(frame, snapshot ? [...fields, "entities"] : [...fields, "base", "upsert", "remove"]);
++  const scope = validateScope(frame.scope);
++  const dimension3 = scope.frame.basis === "right_handed_y_up";
++  const tick = uint(frame.tick);
++  const header: FrameHeader = {
++    version: 1, scope, seq: uint(frame.seq), tick, capturedAt: frame.capturedAt as string,
++    paused: boolean(frame.paused), truncated: boolean(frame.truncated),
++    events: events(frame.events, tick, gameTimestamp(frame.capturedAt)),
++  };
++  if (snapshot) return { ...header, kind: "snapshot", entities: entities(frame.entities, dimension3) };
++  const upsert = entities(frame.upsert, dimension3);
++  const remove = list(frame.remove, MAX_ENTITIES).map(id);
++  const used = new Set(upsert.map(entity => entity.id));
++  for (const element of remove) {
++    if (used.has(element)) fail("Repeated or conflicting game entity operation");
++    used.add(element);
++  }
++  return { ...header, kind: "delta", base: uint(frame.base), upsert, remove };
++}
+diff --git a/src/adapters/game-stream/publisher.ts b/src/adapters/game-stream/publisher.ts
+new file mode 100644
+index 0000000..f6e196d
+--- /dev/null
++++ b/src/adapters/game-stream/publisher.ts
+@@ -0,0 +1,88 @@
++import { parseGodotStateLine } from "../godot-state-line.js";
++import type { LocalGamePort } from "./local.js";
++import { decodeGameFrame, gameTimestamp, validateScope } from "./protocol.js";
++import type { GameEntity, GameEvent, GameScope, StreamFrame } from "./protocol.js";
++import { ValidationError } from "../../platform/models.js";
++
++export interface GameSample {
++  readonly tick: number;
++  readonly capturedAt: string;
++  readonly paused: boolean;
++  readonly truncated: boolean;
++  readonly entities: readonly GameEntity[];
++  readonly events: readonly GameEvent[];
++}
++
++/** Preserves the last accepted baseline. Reattach by constructing a fresh publisher. */
++export function createGamePublisher(scopeInput: GameScope, port: LocalGamePort) {
++  const scope = validateScope(scopeInput);
++  let previous = new Map<string, string>();
++  let sequence = 0;
++  return {
++    publish(sample: GameSample): boolean {
++      const snapshotFrame = decodeGameFrame(JSON.stringify({
++        kind: "snapshot", version: 1, scope, seq: sequence, tick: sample.tick, capturedAt: sample.capturedAt,
++        paused: sample.paused, truncated: sample.truncated, events: sample.events, entities: sample.entities,
++      }));
++      if (snapshotFrame.kind !== "snapshot") throw new ValidationError("Expected game snapshot");
++      const next = new Map(snapshotFrame.entities.map(entity => [entity.id, JSON.stringify(entity)]));
++      let line = JSON.stringify(snapshotFrame);
++      if (sequence > 0) {
++        const { entities, ...header } = snapshotFrame;
++        const delta: StreamFrame = {
++          ...header, kind: "delta", base: sequence - 1,
++          upsert: entities.filter(entity => previous.get(entity.id) !== next.get(entity.id)),
++          remove: [...previous.keys()].filter(id => !next.has(id)),
++        };
++        const deltaLine = JSON.stringify(delta);
++        if (Buffer.byteLength(deltaLine) < Buffer.byteLength(line)) line = deltaLine;
++      }
++      if (!port.offer(line)) return false;
++      previous = next;
++      sequence++;
++      return true;
++    },
++    close: () => port.close(),
++  };
++}
++
++/** Convert the approved V1/V2 engine SDK shape, selecting only documented fields. */
++export function legacyGameSample(payload: unknown, scopeInput: GameScope): GameSample {
++  const scope = validateScope(scopeInput);
++  const three = scope.frame.basis === "right_handed_y_up";
++  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new ValidationError("Invalid legacy game sample");
++  const raw = payload as Record<string, unknown>;
++  if (raw.schemaVersion !== (three ? 2 : 1) || raw.environmentId !== scope.environmentId ||
++      raw.instanceId !== scope.instanceId ||
++      (scope.frame.basis === "right_handed_y_up"
++        ? raw.basis !== scope.frame.basis
++        : raw.width !== scope.frame.width || raw.height !== scope.frame.height)) {
++    throw new ValidationError("Legacy game sample scope mismatch");
++  }
++  if (!Array.isArray(raw.entities) || raw.entities.length > 512 || !Array.isArray(raw.events) || raw.events.length > 128) {
++    throw new ValidationError("Invalid legacy game list or limit exceeded");
++  }
++  const entities = raw.entities.map(entry => {
++    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new ValidationError("Invalid legacy game entity");
++    const common = { id: entry.id, role: entry.role, x: entry.x, y: entry.y, width: entry.width, height: entry.height };
++    return three ? { ...common, z: entry.z, depth: entry.depth } : common;
++  });
++  const events = raw.events.map(entry => {
++    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new ValidationError("Invalid legacy game event");
++    return { kind: entry.kind, tick: entry.tick, occurredAt: entry.occurredAt };
++  });
++  events.sort((left, right) => left.tick - right.tick || gameTimestamp(left.occurredAt) - gameTimestamp(right.occurredAt));
++  const validated = decodeGameFrame(JSON.stringify({
++    version: 1, kind: "snapshot", scope, seq: 0, tick: raw.tick, capturedAt: raw.capturedAt,
++    paused: raw.paused, truncated: raw.truncated, entities, events,
++  }));
++  if (validated.kind !== "snapshot") throw new ValidationError("Expected game snapshot");
++  return {
++    tick: validated.tick, capturedAt: validated.capturedAt, paused: validated.paused, truncated: validated.truncated,
++    entities: validated.entities, events: validated.events,
++  };
++}
++
++export function godotGameSample(line: string, scope: GameScope): GameSample {
++  return legacyGameSample(parseGodotStateLine(line, scope.frame.basis === "right_handed_y_up" ? "3d" : "2d"), scope);
++}
+diff --git a/src/tests/game-stream.test.ts b/src/tests/game-stream.test.ts
+new file mode 100644
+index 0000000..87c3469
+--- /dev/null
++++ b/src/tests/game-stream.test.ts
+@@ -0,0 +1,199 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { createLocalGameStream } from "../adapters/game-stream/local.js";
++import { createGamePublisher, godotGameSample, legacyGameSample } from "../adapters/game-stream/publisher.js";
++import { decodeGameFrame, MAX_ENTITIES, MAX_FRAME_BYTES, type GameEntity, type GameScope } from "../adapters/game-stream/protocol.js";
++import { StructuralContextSession } from "../environment/context.js";
++
++const time = Date.parse("2026-12-27T00:00:00.000Z");
++const scope: GameScope = {
++  environmentId: "game-room", instanceId: "world", frame: { id: "main", basis: "right_handed_y_up", unit: "block" },
++};
++const request = { environmentId: scope.environmentId, requestedBy: "permitted-agent" };
++const entity: GameEntity = { id: "e1", role: "object", x: 1, y: 2, z: 3, width: 1, height: 2, depth: 3 };
++const manyEntities = Array.from({ length: 80 }, (_, i) => ({ ...entity, id: `e${i + 1}` }));
++const captured = new Date(time).toISOString();
++
++function sample(tick: number, entities = [entity]) {
++  return { tick, capturedAt: captured, paused: false, truncated: false, entities, events: [] };
++}
++
++function snapshot(seq: number, tick: number, entities = [entity], binding = scope) {
++  return { ...sample(tick, entities), scope: binding, version: 1, kind: "snapshot", seq };
++}
++
++function harness(binding = scope) {
++  const state = { publish: true, observe: true, denied: "", now: time };
++  const stream = createLocalGameStream({
++    scope: binding,
++    canPublish: () => state.publish,
++    canObserve: actor => state.observe && actor === request.requestedBy,
++    canShareEntity: id => id !== state.denied,
++    now: () => state.now,
++  });
++  return { ...stream, state };
++}
++
++test("uses filtered deltas through the normal structural context entry point", async () => {
++  const engine = harness();
++  const port = engine.attach();
++  const lines: string[] = [];
++  const publisher = createGamePublisher(scope, {
++    offer(line) { lines.push(line); return port.offer(line); },
++    close: () => port.close(),
++  });
++  const context = new StructuralContextSession({ environmentId: scope.environmentId, adapterId: engine.adapter.descriptor.adapterId });
++  assert.equal(publisher.publish(sample(1, manyEntities)), true);
++  const first = await engine.adapter.observe(request);
++  context.accept(first);
++  engine.state.now++;
++  const nextTime = new Date(engine.state.now).toISOString();
++  const second = { ...sample(2, [{ ...entity, z: 9 }, ...manyEntities.slice(2)]), capturedAt: nextTime };
++  assert.equal(publisher.publish({
++    ...second, events: [{ kind: "entity_moved", tick: 2, occurredAt: nextTime }],
++  }), true);
++  const delta = decodeGameFrame(lines[1]);
++  assert.equal(delta.kind, "delta");
++  if (delta.kind !== "delta") assert.fail("Expected delta");
++  assert.deepEqual(delta.remove, ["e2"]);
++  assert.deepEqual(delta.upsert.map(value => value.id), ["e1"]);
++  assert.ok(Buffer.byteLength(lines[1]) < Buffer.byteLength(lines[0]) / 3);
++  const observed = await engine.adapter.observe(request);
++  assert.equal(observed.metadata.sourceGameUnit, "block");
++  assert.equal(observed.frames.length, 0);
++  assert.equal(observed.elements.length, 79);
++  assert.equal(observed.elements[0].worldGeometry3D?.bounds.z, 9);
++  assert.deepEqual(context.accept(observed).eventSummary.counts, [{ kind: "entity_moved", count: 1 }]);
++  assert.deepEqual(context.accept(await engine.adapter.observe(request)).eventSummary.counts, []);
++});
++
++test("one-slot backpressure preserves the accepted baseline and rejects competing registration", async () => {
++  const h = harness();
++  const publisher = createGamePublisher(scope, h.attach());
++  assert.throws(() => h.attach(), { statusCode: 409 });
++  assert.equal(publisher.publish(sample(1)), true);
++  for (let tick = 2; tick <= 100; tick++) assert.equal(publisher.publish(sample(tick)), false);
++  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 1);
++  assert.equal(publisher.publish(sample(101)), true);
++  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 101);
++  publisher.close();
++  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
++});
++
++test("connection replacement requires fresh full state and retires old port", async () => {
++  const h = harness();
++  const old = h.attach();
++  assert.ok(old.offer(JSON.stringify(snapshot(0, 4))));
++  await h.adapter.observe(request);
++  old.close();
++  const next = h.attach();
++  assert.throws(() => old.offer(JSON.stringify(snapshot(1, 5))), { statusCode: 409 });
++  old.close();
++  assert.throws(() => next.offer(JSON.stringify(snapshot(0, 4))), /replayed/);
++  const { entities: _entries, ...header } = snapshot(0, 5);
++  assert.throws(() => next.offer(JSON.stringify({ ...header, kind: "delta", base: 0, remove: [], upsert: [] })), /sequence/);
++  assert.ok(next.offer(JSON.stringify(snapshot(0, 5))));
++  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 5);
++  h.close();
++  assert.throws(() => h.attach(), { statusCode: 403 });
++});
++
++test("actor, world and object authorization stays isolated and survives no in-flight reconnect", async () => {
++  const h = harness();
++  const port = h.attach();
++  assert.ok(port.offer(JSON.stringify(snapshot(0, 1))));
++  await assert.rejects(h.adapter.observe({ ...request, requestedBy: "another-agent" }), { statusCode: 403 });
++  const other = harness({ ...scope, instanceId: "different-world" });
++  assert.throws(() => other.attach().offer(JSON.stringify(snapshot(0, 1))), /scope mismatch/);
++  h.state.denied = entity.id;
++  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
++  h.state.denied = "";
++  const pending = h.adapter.observe(request);
++  port.close();
++  const replacement = h.attach();
++  await assert.rejects(pending, { statusCode: 403 });
++  assert.ok(replacement.offer(JSON.stringify(snapshot(0, 2))));
++  const duringPermission = h.adapter.observe(request);
++  h.state.observe = false;
++  await assert.rejects(duringPermission, { statusCode: 403 });
++  h.state.observe = true;
++  const duringEntity = h.adapter.observe(request);
++  h.state.denied = entity.id;
++  await assert.rejects(duringEntity, { statusCode: 403 });
++  h.state.publish = false;
++  assert.throws(() => replacement.offer(JSON.stringify(snapshot(1, 3))), { statusCode: 403 });
++});
++
++test("rejects malformed, oversized, private, unknown and invalid geometry fields", () => {
++  for (const line of [
++    "{", "{}\n", "é".repeat(MAX_FRAME_BYTES / 2 + 1),
++    JSON.stringify({ ...snapshot(0, 1), secret: "private" }),
++    JSON.stringify(snapshot(0, 1, [{ ...entity, depth: -1 }])),
++    JSON.stringify(snapshot(0, 1, [{ ...entity, z: Infinity }])),
++    JSON.stringify(snapshot(0, 1, Array.from({ length: MAX_ENTITIES + 1 }, () => entity))),
++    JSON.stringify(snapshot(0, 1, [entity, entity])),
++    JSON.stringify({ ...snapshot(0, 1), capturedAt: "2026-02-30T00:00:00.000Z" }),
++    JSON.stringify({ ...snapshot(0, 1), events: Array.from({ length: 129 }, () => ({ kind: "entity_moved", tick: 1, occurredAt: captured })) }),
++  ]) assert.throws(() => decodeGameFrame(line));
++});
++
++test("expired mailbox recovers, gaps and event replay cannot advance it", async () => {
++  const h = harness();
++  const port = h.attach();
++  assert.ok(port.offer(JSON.stringify(snapshot(0, 1))));
++  h.state.now += 5100;
++  await assert.rejects(h.adapter.observe(request), /expired/);
++  const tick2 = { ...snapshot(1, 2), capturedAt: new Date(h.state.now).toISOString() };
++  assert.throws(() => port.offer(JSON.stringify({ ...tick2, seq: 2 })), /sequence/);
++  assert.throws(() => port.offer(JSON.stringify({ ...tick2, capturedAt: new Date(h.state.now + 1001).toISOString() })), /future/);
++  const badEvent = { kind: "entity_moved", tick: 1, occurredAt: tick2.capturedAt };
++  assert.throws(() => port.offer(JSON.stringify({ ...tick2, events: [badEvent] })), /replayed/);
++  const { entities: _second, ...header } = tick2;
++  assert.throws(() => port.offer(JSON.stringify({ ...header, kind: "delta", base: 0, remove: ["absent"], upsert: [] })), /unknown entity/);
++  assert.ok(port.offer(JSON.stringify(tick2)));
++  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 2);
++});
++
++test("converts existing Godot V1 and Bedrock/Godot V2 samples without carrying raw fields", async () => {
++  const plane: GameScope = { ...scope, frame: { id: "plane", basis: "x_right_y_down", unit: "world", width: 12, height: 16 } };
++  const h = harness(plane);
++  const legacy = { ...sample(1, []), schemaVersion: 1, ...scope, width: 12, height: 16,
++    entities: [{ id: "p", role: "player", x: 2, y: 3, width: 1, height: 2, name: "private" }] };
++  const publisher = createGamePublisher(plane, h.attach());
++  assert.ok(publisher.publish(godotGameSample("UAP_GAME_V1 " + JSON.stringify(legacy), plane)));
++  const observed = await h.adapter.observe(request);
++  assert.equal(observed.frames.length, 1);
++  assert.deepEqual(observed.elements[0].bounds, { x: 2, y: 3, width: 1, height: 2 });
++  assert.doesNotMatch(JSON.stringify(observed), /private/);
++  const v2 = { ...sample(2), environmentId: scope.environmentId, instanceId: scope.instanceId,
++    schemaVersion: 2, basis: "right_handed_y_up" };
++  assert.deepEqual(legacyGameSample(v2, scope).entities, [entity]);
++  assert.deepEqual(godotGameSample("UAP_GAME_V2 " + JSON.stringify(v2), scope).entities, [entity]);
++  assert.throws(() => legacyGameSample(v2, plane), /scope/);
++});
++
++test("local pipe frames split UTF-8 and CRLF, drops other logs and cancels the source on early exit", async () => {
++  const { readLocalGameLines } = await import("../adapters/game-stream/engine-lines.js");
++  const output = Buffer.from('ignored\r\nUAP_DEMO {"value":"ç"}\r\nUAP_DEMO {}\n');
++  let closed = false;
++  async function* source() {
++    try {
++      for (const byte of output) yield Uint8Array.of(byte);
++    } finally { closed = true; }
++  }
++  for await (const line of readLocalGameLines(source(), "UAP_DEMO ")) {
++    assert.equal(line, 'UAP_DEMO {"value":"ç"}');
++    break;
++  }
++  assert.ok(closed);
++  async function* once(buffer: Uint8Array) { yield buffer; }
++  for (const [bad, message] of [
++    [Buffer.from("UAP_DEMO {}"), /Incomplete/],
++    [Buffer.concat([Buffer.from("UAP_DEMO "), Buffer.from([255, 10])]), /UTF-8/],
++    [Buffer.alloc(MAX_FRAME_BYTES + 1), /Oversized/],
++  ] as const) {
++    await assert.rejects(async () => {
++      for await (const ignored of readLocalGameLines(once(bad), "UAP_DEMO ")) void ignored;
++    }, message);
++  }
++});

@@ -1,0 +1,534 @@
+diff --git a/.env.example b/.env.example
+index e29ee23..5fedb5e 100644
+--- a/.env.example
++++ b/.env.example
+@@ -3,6 +3,7 @@ HOST=127.0.0.1
+ UAP_DB_PATH=./data/universal-ai-platform.sqlite
+ UAP_WORKSPACE_ROOT=./workspaces
+ # Local development only. Never enable this on a network-facing host.
++# Remove or set false before using UAP_LOCAL_AUTH_JSON (local Bearer mode); see docs/LOCAL_BEARER_IDENTITY_TR.md.
+ UAP_ENABLE_INSECURE_DEV_AUTH=true
+ # Optional local Chrome DevTools endpoint. Must be loopback-only.
+ UAP_CHROME_CDP_URL=http://127.0.0.1:9222
+diff --git a/README.md b/README.md
+index e709234..30db487 100644
+--- a/README.md
++++ b/README.md
+@@ -6,7 +6,7 @@
+ 
+ The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
+ 
+-> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is still a local development identity gate, not a real identity provider. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. There is no OS-level process sandbox, production action runner, game adapter, or public dashboard yet. An optional Touchpoint-based native desktop observer is now present but disabled by default; its live UI Automation smoke test remains outstanding. A room-scoped local MCP stdio client is also available for legacy MCP servers, with owner registration and per-session/per-tool grants; remote transport and modern 2026-era discovery are not yet implemented.
++> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is an explicit insecure development identity mode or an opt-in loopback-only local Bearer identity provider; neither is production account authentication. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. There is no OS-level process sandbox, production action runner, game adapter, or public dashboard yet. An optional Touchpoint-based native desktop observer is now present but disabled by default; its live UI Automation smoke test remains outstanding. A room-scoped local MCP stdio client is also available for legacy MCP servers, with owner registration and per-session/per-tool grants; remote transport and modern 2026-era discovery are not yet implemented.
+ 
+ ## Current source layout
+ 
+@@ -67,7 +67,7 @@ The platform is not another foundation model and does not contain a mandatory ce
+ - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
+ - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
+ - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
+-- There is no secret manager, full plugin manifest lifecycle, Context Engine, game adapter, production action executor, or dashboard.
++- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, game adapter, production action executor, or production dashboard. A local dashboard and privacy-bounded structural context prototype are available.
+ 
+ ## Requirements
+ 
+@@ -106,9 +106,9 @@ $env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
+ npm run dev
+ ~~~
+ 
+-Open http://127.0.0.1:3000 for the Turkish local dashboard: explicitly select a development identity, create workspaces/rooms or instantiate templates, manage ACP sessions, submit prompts, inspect one-time permissions, choose messaging consent, and inspect room audit/grants/MCP metadata. Starting a provider is an explicit action; the dashboard does not log in or automatically grant permissions. The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP admission defaults to 12 live/starting sessions total and 6 per room; configure UAP_ACP_MAX_SESSIONS and UAP_ACP_MAX_SESSIONS_PER_ROOM up to 50 (not a measured capacity guarantee). ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
++Open http://127.0.0.1:3000 for the Turkish local dashboard: explicitly select a local identity mode, create workspaces/rooms or instantiate templates, manage ACP sessions, submit prompts, inspect one-time permissions, choose messaging consent, and inspect room audit/grants/MCP metadata. Starting a provider is an explicit action; the dashboard does not log in or automatically grant permissions. The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP admission defaults to 12 live/starting sessions total and 6 per room; configure UAP_ACP_MAX_SESSIONS and UAP_ACP_MAX_SESSIONS_PER_ROOM up to 50. A local 50-session **mock subprocess** benchmark passed; it is not a real-provider performance guarantee. See [ACP fixture load test](docs/ACP_LOAD_TR.md). ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
+ 
+-All modes bind only to loopback. Identity-dependent API calls require the explicit `x-actor-user-id` header; body/query identities and an implicit default actor are not supported. Cross-origin browser requests and non-local or mismatched-port Host headers are rejected. Host-local browser/desktop observing and adapter inspection require the default workspace owner role. These are development guardrails, not authentication. Production mode refuses to start until real authentication and secure identity handling are implemented.
++All modes bind only to loopback. Identity-dependent calls require either an explicitly enabled isolated development header or the opt-in [local Bearer credential mode](docs/LOCAL_BEARER_IDENTITY_TR.md), which derives actor identity from a configured token fingerprint. The modes cannot be combined; body/query identities and implicit default actors are not supported. Cross-origin browser requests and non-local or mismatched-port Host headers are rejected. Host-local browser/desktop observing and adapter inspection require the default workspace owner role. Local Bearer protects against missing/wrong credentials and header spoofing in the tested local context, not same-OS process isolation or production identity. Production mode refuses to start.
+ 
+ ## Browser observation setup
+ 
+@@ -143,4 +143,18 @@ See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the implement
+ 
+ ## Experimental peer messaging
+ 
+-A separate Node-only message encryption/validation prototype is available in `src/collaboration/peer-messages.ts`. It uses a private invitation, HMAC/HKDF and AES-GCM and is tested over in-process MessagePorts. An isolated in-memory signaling provider contract is tested for scoped, expiring data-channel SDP negotiation; no network signaling or WebRTC implementation is present, and neither prototype is attached to the platform runtime. See [peer messages design and limitations](docs/PEER_MESSAGES.md).
++The experimental peer SDK is isolated from local agent/tool execution. It uses private out-of-band invitations, HMAC/HKDF, AES-GCM, role-separated one-use signaling tickets, bounded SDP/ICE exchange, encrypted readiness and owner/guest close. The Node host and browser Web Crypto implementations interoperate in tests using real cryptography and fake ordered RTC transport; native browser ICE/DTLS/SCTP, multi-device connectivity, Cloudflare deployment and TURN remain unverified. Signaling never receives room display messages or AI results. See [peer message protocol](docs/PEER_MESSAGES.md), [host room SDK](docs/PEER_ROOM_HOST_API_TR.md) and [browser SDK](docs/PEER_BROWSER_SDK_TR.md).
++
++
++## 26 Aralık yerel geliştirme ekleri (Türkçe)
++
++- [Hazır oda kataloğu](docs/ROOM_CATALOG_TR.md) ve [yerel panel](docs/ROOM_CATALOG_UI_TR.md): yazılım, sorun giderme, araştırma, video düzenleme, tasarım, test ve yönetim için yedi sürümlü şablon. Öneriler yalnız metadata ve beyanlara dayanır; otomatik oda/ajan/izin/araç yürütme yoktur.
++- [MCP katalog sınıflandırması](docs/MCP_ROOM_CLASSIFICATION_TR.md) ve [MCP öneri API'si](docs/MCP_ROOM_API_TR.md): yalnız yetkili kayıtlı MCP sunucusunun sınırlı kataloğunu kullanır, araç çağırmaz.
++- [Yapısal bağlam SDK](docs/STRUCTURAL_CONTEXT_TR.md) ve [manuel HTTP uçları](docs/STRUCTURAL_CONTEXT_API_TR.md): daraltılmış veri, viewport/geometri farkları ve kanıta dayalı teşhis; canlı host testi, otomatik tarama, görsel veya oyun adaptörü değildir.
++- [Eylem doğrulama SDK](docs/STRUCTURAL_ACTION_VERIFICATION_TR.md) ve [host-only doğrulama akışı](docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md): gerçek kanıt yoksa doğrulanamadı; yapısal gözlem ve yetki kontrollü mock executor testidir. Native işlem çalıştırma uç noktası yoktur.
++- [Yerel Bearer kimliği](docs/LOCAL_BEARER_IDENTITY_TR.md): üretim dışı, localhost, token hash yapılandırması; OS sandbox ve gerçek hesap kimliği yerine geçmez.
++- [Sahte ACP süreç yük testi](docs/ACP_LOAD_TR.md): 4/12/25/50 eşzamanlı canlı fake süreç; gerçek sağlayıcı maliyeti, yanıt hızı veya donanım kapasitesi garantisi değildir.
++
++Tüm bu değişiklikler yerel kaynak kopyasında doğrulanmıştır. Başka kullanıcıların bilgisayarına/hesabına erişim, sunucuda AI çalıştırma, merkezi sonuç deposu, gerçek Cloudflare dağıtımı ve üretim güvenliği uygulanmış gibi değerlendirilmemelidir.
++- [Cloudflare sinyalleşme referansı](docs/CLOUDFLARE_SIGNALING_TR.md) ve [deneysel P2P oda sayfası](docs/PEER_ROOM_UI_TR.md): yerel tarayıcı WebCrypto, yalnız SDP/ICE ve capability'den oluşan HTTP sinyal hizmeti; hiçbir dağıtım veya gerçek cihazlar arası bağlantı iddiası yoktur. Misafir Cloudflare hesabı kullanmaz; pilot oda açma açık operatör provisioning yetkisi ister. [Cloudflare fiyatlandırma kaynağı](https://developers.cloudflare.com/workers/platform/pricing/) Free Worker için 100.000 günlük istek bildirir; DO, yazma, CPU ve diğer kotalar ayrıca uygulanır. Uygulamanın ücretsiz çalışacağı henüz ölçülmedi.
++- [SQLite yerel yedek/geri yükleme](docs/SQLITE_SNAPSHOT_TR.md): kaynak veritabanını değiştirmeden yeni, şema ve bütünlük kontrolünden geçmiş dosya oluşturur. Yedek hassas veriler içerebilir.
+diff --git a/docs/ACP_LOAD_TR.md b/docs/ACP_LOAD_TR.md
+new file mode 100644
+index 0000000..f2607b5
+--- /dev/null
++++ b/docs/ACP_LOAD_TR.md
+@@ -0,0 +1,84 @@
++# ACP eşzamanlı sahte işlem smoke testi
++
++Bu isteğe bağlı Linux testi, derlenmiş yerel Universal AI sunucusunun gerçek
++stdio üzerinden çalışan **sahte ACP test süreçlerini** aynı anda açıp kapatmasını
++ölçer. Model çıkarımı, gerçek sağlayıcı hesapları, internet, GPU, ağır araç çağrısı,
++üretim yükü veya 50 gerçek AI ajanı performansı değildir.
++
++## Çalıştırma
++
++Önce mevcut bağımlılıklarla `npm run build` çalıştırın. Ardından:
++
++```bash
++node scripts/acp-load-smoke.mjs --sessions=4
++node scripts/acp-load-smoke.mjs          # varsayılan 12
++node scripts/acp-load-smoke.mjs --sessions=25
++node scripts/acp-load-smoke.mjs --sessions=50
++```
++
++50 oturum yalnız açık parametreyle çalışır. Yalnız 4/12/25/50 seçenekleri
++kabul edilir. 12 için mevcut runtime varsayılan toplam 12 ve oda başına 6
++sınırı değişmez. 4/25/50 için toplam sınırı geçici sunucu işleminde açıkça
++ayarlanır, oda sınırı varsayılan kalır (4 için toplam sınırı nedeniyle 4).
++Bu ayarlar gerçek kullanıcı sunucusuna veya dosyalarına yazılmaz.
++
++Güvenlik ve izolasyon:
++
++- Rastgele geçici HOME, TMPDIR, ayrı SQLite, workspace ve PATH.
++- PATH yalnız geçici klasördeki test sağlayıcı sarmalayıcıları ve kullanılan
++  Node executable'ına symlink içerir. Gerçek gemini/codex/claude binary,
++  hesap veya credential kullanılmaz. Sarmalayıcı yalnız kendi PID'ini
++  kaydedip mevcut değişmemiş fake-acp-agent.mjs dosyasını çalıştırır.
++- Loopback + rastgele port + yalnız test için açık güvensiz dev identity.
++- Oturum açma, sentetik prompt ve durdurma işlemleri en fazla dörtlü
++  gruplarla (parallel batch 4). Her sonraki gruptan önce /proc MemAvailable
++  kontrolü ve varsa cgroup v2 memory sınırı ölçülür. En az 1.5 GiB boş
++  kapasite bilinmiyorsa/yoksa test ilerlemez.
++- Her ayrı PID ve UAP/ACP oturum kimliği benzersiz olmalı; bütün oturumlar
++  birlikte ready ve canlı doğrulanır. Farklı sentetik prompt'lar kendi
++  eşleşen yanıtlarına dönmelidir.
++- Oda başına 7. ve toplam sınırın bir üzerindeki oluşturma isteği 429 ile
++  reddedilmelidir (4 oturumda yalnız toplam sınırı sınanır).
++- Her oturum açıkça durdurulur, fake PID'in çıkışı kontrol edilir ve sunucu
++  temiz kapanır. Hata durumunda da test sunucusu sonlandırılır; geride kalan
++  fixture PID'i yalnız benzersiz geçici dosya yoluna aitse fallback temizliği
++  yapılır ve test başarısız sayılır. Geçici çalışma dosyaları silinir.
++- Diğer uygulamalarda ağır yük varken 25/50 denemeyin. Bunlar otomatik CI
++  testlerine eklenmemiş opt-in smoke'lardır.
++
++## 26 Aralık 2026 yerel ölçüm
++
++Linux bulut geliştirme kopyası, Node 24.24.0, 9 mantıksal CPU, yaklaşık
++9.7 GiB toplam RAM; derlenmiş HTTP sunucusu + gerçek stdio fake ACP.
++Birer başarılı kısa koşu (süre milisaniye, RAM MiB):
++
++| Hedef / aynı anda canlı | Uçtan uca prompt | Durdurulan | Başlatma | Prompt grupları | Durdurma | Toplam | Fake RSS toplamı | Sunucu RSS | Yükte boş sistem RAM | Kalan fake süreç |
++|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
++| 4 / 4 | 4/4 | 4/4 | 92.4 | 16.3 | 21.9 | 434.8 | 117.8 | 52.3 | 9116.9 | 0 |
++| 12 / 12 | 12/12 | 12/12 | 452.3 | 50.7 | 52.9 | 844.5 | 353.3 | 53.3 | 8986.6 | 0 |
++| 25 / 25 | 25/25 | 25/25 | 839.2 | 102.4 | 115.6 | 1495.5 | 736.1 | 56.4 | 8885.3 | 0 |
++| 50 / 50 | 50/50 | 50/50 | 1841.2 | 177.3 | 186.2 | 2653.2 | 1471.9 | 58.3 | 8574.7 | 0 |
++
++12/25/50 koşularında oda başı 6 sınırı; her koşuda toplam sınır
++doğrulandı. 50 koşusunda 51. oturumun reddi ayrıca gerçek HTTP üzerinden
++görüldü. Her ölçümde sıfır orphan ve 50 koşusunda 50 bağımsız PID/UAP/ACP
++oturumu aynı anda hazır durumdaydı.
++
++RSS toplamı paylaşılan sayfaları birden fazla sayabilir; gerçek toplam
++fiziksel RAM tüketimi değildir. MemAvailable sistem geneli anlık tahmindir,
++başka süreçlerden etkilenir. Timing çok kısa sentetik round-trip ve batched
++test süresidir, model inference gecikmesi değildir. Sürekli yük testi,
++uzun istemler, ağır MCP, CPU/GPU kotaları, Native Windows, gerçek sağlayıcı
++hesapları ve production ağ yükü henüz doğrulanmadı.
++
++
++## Bütünleşik kaynak / temiz yama doğrulaması
++
++Final temiz kaynak ağacıyla, kilitli Bun 1.5.0 kurulumundan sonra iki ayrı Linux runtime üzerinde 50 fixture süreci tekrar doğrulandı.
++
++| Runtime | Aynı anda canlı | Sahte prompt | Kapanış | Toplam (ms) | Yetim |
++|---|---:|---:|---:|---:|---:|
++| Node 24.24.0 | 50 | 50 | 50 | 2439,3 | 0 |
++| Node 22.13.0 | 50 | 50 | 50 | 2365,7 | 0 |
++
++Her iki koşuda 51. global ve varsayılan oda sınırı aşımı reddedildi. Bu sonuç çok hafif yerel fake süreçlerin aynı anda yönetilebildiğinin kanıtıdır; gerçek model inferansı, token maliyeti, harici sağlayıcı gecikmesi, donanım başına kapasite veya üretim yükü garantisi değildir.
+diff --git a/docs/CLOUDFLARE_SIGNALING_TR.md b/docs/CLOUDFLARE_SIGNALING_TR.md
+new file mode 100644
+index 0000000..c0e76a9
+--- /dev/null
++++ b/docs/CLOUDFLARE_SIGNALING_TR.md
+@@ -0,0 +1,95 @@
++# Cloudflare sinyalleşme referansı (pilot, deneysel)
++
++**Henüz Cloudflare'a kurulmadı, gerçek cihazlar arasında doğrulanmadı.** Bu üç bağımsız modül bir sunucu-sinyalleşme referansı ve HTTP istemcisidir; kullanıcıların AI hesapları, dosyaları, çalışma alanları, iş sonuçları ve sohbet mesajlarını barındıran bir sunucu değildir.
++
++- src/collaboration/http-signaling-protocol.ts: ortak, sınırlı veri-kanalı SDP ve HTTP wire doğrulaması.
++- src/collaboration/cloudflare-signaling.ts: Cloudflare Workers HTTPS girişi ve bir tane özel SQLite-backed Durable Object için web-standard referans handler.
++- src/collaboration/http-signaling.ts: mevcut SignalingProvider arayüzü için browser/host HTTP adaptörü; Node crypto bağımlılığı yok.
++
++## İstenen mimari
++
++1. Oda sahibi pilot provisioning yetkisiyle geçici bir bağlantı açar. Sunucu rastgele 128-bit bağlantı kimliği, 256-bit sahip capability ve tek kullanımlık 256-bit misafir bileti üretir.
++2. Kullanıcının cihazı misafire davet kodunu güvenli bir kanal üzerinden iletir. Cloudflare bileti ayrı, uygulama seviyesinde şifreleme daveti ayrı tutulur. **Misafirin Cloudflare hesabına veya operatör secret'ına ihtiyacı yoktur.**
++3. İki uç, sadece birer WebRTC data-channel SDP offer/answer ve içindeki ICE bağlantı bilgilerini HTTPS üzerinden değiştirir.
++4. Mevcut yerel WebRTC negotiation ile mesaj şifreleme/room lifecycle katmanları veri kanalını kullanır. Mesajlar Cloudflare signaling HTTP rotalarından geçmez. Direct WebRTC'nin gerçekten kurulması, gerekli STUN/TURN sunucularının güvenli seçimi, gerçek NAT geçişi ve uçtan uca şifreli entegrasyon ayrı doğrulama gerektirir.
++5. Oda sahibi çıkarsa mevcut yerel oda/peer lifecycle'i bağlantıyı kapatır; signaling capability ile kapatma da mailbox'ı siler. Cloudflare heartbeat veya bulut oda sunucusu yoktur. Misafir cihazının fiziki ağ ayrılışı, signaling API'si tarafından canlı oda durumu olarak izlenmez.
++
++Pilot'ta **public, anonim create kapalıdır**. Proje operatörü ayrı random secret sağlayabilir; Cloudflare hesap parolası veya API token'ı kullanılmaz. Bu bir genel kullanıma açık kullanıcı hesabı ve provisioning sistemi değildir. Gerçek bir ürün açılışında herkesin oda açabilmesi için rate-limit edilmiş, scoped/kısa süreli create yetkisi aktarımı veya başka bir onaylı provisioning akışı gerekir; sahibi uzun ömürlü operatör secret'ını herkese dağıtmamalıdır. Son kullanıcıların kendi Cloudflare hesabı açması hedeflenmez.
++
++## HTTP istemci sözleşmesi
++
++    import { HttpSignalingProvider } from "../src/collaboration/http-signaling.js";
++
++    // Güvenilir, yerel owner host process için, değerleri özel olarak sağla:
++    const ownerProvider = new HttpSignalingProvider({
++      endpoint: approvedHttpsOrigin,
++      provisionToken: privatePilotProvisioningSecret,
++    });
++
++    // Misafir tarafı:
++    const guestProvider = new HttpSignalingProvider({
++      endpoint: approvedHttpsOrigin,
++    });
++
++Bu sağlayıcıları prepareOwnerNegotiation ve joinGuestNegotiation çağrılarındaki signaling parametresine verirken mevcut yerel encrypted peer oturumunu onChannel üzerinden bağla. **Uygulama şifreleme davetini, mesajı, agent sonucunu, özel hesap bilgilerini veya erişim yetkilerini HTTP sağlayıcısına verme.** Bağlantı sağlayıcısının capability'si yalnız signaling mailbox için geçerlidir, uygulama/AI hesabına giriş vermez.
++
++endpoint yalnız açık HTTPS kökeni olmalıdır (path, query, fragment, kullanıcı adı/parola yok). allowLoopbackHttp: true yalnız yerel test için açıkça seçilebilir. İstemci redirect'i reddeder; cookie kullanmaz ve request Authorization değerini URL'ye koymaz. Provision secret yalnız create header'ı için; sonrasında owner/guest capability veya join ticket kullanılır. Secret'ı açık kaynak dosyasına, varsayılan bir yapılandırmaya, genel browser bundle'a, localStorage'a, URL'ye veya loga yazma.
++
++| POST yolu (sabit /v1/signaling/ prefix'i) | Authorization Bearer | JSON gövde | Yanıt |
++|---|---|---|---|
++| create | pilot operatör secret | {} | 201: {owner:{connectionId,token},join:{connectionId,ticket},expiresAt} |
++| join | tek kullanımlık ticket | {connectionId} | {connectionId,token} |
++| publish | sahip (offer) veya misafir (answer) capability | {connectionId,description:{type,sdp}} | {ok:true} |
++| poll | sahip/misafir capability | {connectionId} | {description: {...} veya null} |
++| close | sahip/misafir capability | {connectionId} | {ok:true} |
++
++Diğer yollar, query parametreleri, keyfi gövde alanları, WebSocket/Upgrade, ses/video medya SDP, text/JSON oda mesajları ve relay istekleri yoktur. HTTP gövdesi stream halinde 40 KiB ve 10 saniyelik okuma süresiyle sınırlanır; SDP ayrı 16 KiB ve 32 aday sınırı taşır. Ağ parser'ı bilinen data-channel SDP alanlarını ve aday uzantılarını allowlist eder. Bu **tam SDP parser veya DLP sistemi değildir**; geçerli ICE alanına keyfi veri saklama olasılığı bütünüyle önlenemez. Gerçek RTCPeerConnection son doğrulamayı yapmalıdır. Yeni tarayıcı SDP varyasyonlarında yanlış ret mümkün; gerçek tarayıcılar test edilmeden genel kullanım yok.
++
++## Cloudflare bağlama örneği (çalıştırılmadı)
++
++Worker default export ve SignalMailboxDurableObject named export aynı kaynak modülüdür. Yereldeki TypeScript derlemesi doğrulandı; Wrangler/Cloudflare runtime dağıtımı **yapılmadı**. Aşağıdaki yalnız referans yapılandırma; etkili Cloudflare yönetim, maliyet ve izinler ayrıca değerlendirilmeli.
++
++Asıl örnek yapılandırma depo kökünde **wrangler.example.toml** olarak tutulur. Bu dosya default wrangler.toml değildir; otomatik olarak devreye girmez. Worker's main, exported class ve SQLite DO binding/migration adı kaynakla eşleşir. workers_dev=false ve preview_urls=false ile default/public preview yayını kapalı, route/custom domain/account ID ayarlanmamıştır. Bir gerçek Worker oluşturma, mevcut deployment düzenleme veya hesap değişikliği değildir.
++
++Wrangler'ın halen desteklediği legacy migrations array sözdiziminde new_sqlite_classes kullanılır; yeni exports lifecycle sözdizimiyle birlikte kullanma. Config'teki secrets.required yalnız bağlayıcı adını tanımlar ve hiçbir değeri içermez. Cloudflare'in resmi [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/), [Durable Objects class exports/migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) ve [Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/) belgeleri referanstır. Wrangler'ın gerçek config-schema ve runtime doğrulaması yapılmamıştır.
++
++- SIGNALING_OPERATOR_TOKEN: deployment ortamından gelen, 32 random byte base64url olarak 43 karakterlik **secret**. Wrangler tarafında yalnız required binding adı vardır. Değeri onaylı gizli değişken yönetiminde tutulmalı; config, repo, paylaşılabilir ZIP veya tarayıcı dağıtımına eklenmemeli. Gerçek Cloudflare hesabı/secret ayarı yapılmamıştır. Boş, eksik veya yanlış formatta ise tüm signaling hizmeti fail-closed.
++- SIGNALING_ALLOWED_ORIGIN: bir tane tam Origin (örneğin açıkça seçilen yerel dashboard origin'i). Ayarlanmadığında Origin gönderen browser çağrıları reddedilir; host process çağrısı bunu göndermeyebilir. Joker CORS, cookies, arbitrary origins ve credential sharing yoktur. CORS erişim yetkisi değildir, ayrıca capability doğrulanır. İzinli browser origin'in kendisi de güvenilir olmalıdır.
++- **SQLite-backed DO zorunlu**, legacy KV backend kullanılmamalıdır; tek storage kaydındaki 16 SDP çifti legacy 128 KiB sınırını aşabilir. SQLite key+value sınırı 8 MB olarak belgelenmiştir; pilotun gerçek CPU/storage davranışı ölçülmemiştir.
++- Yalnız sabit named Durable Object instance (uap-signaling-v1) üzerinden erişim. DO doğrudan dışarı açılmaz. SQLite-backend storage transaction içinde her kayıt atomiktir. Misafir ticket'ı hash olarak tutulur ve bir kere transaction içinde tüketilir; gerçek token'lar kaydedilmez.
++- Giriş, 5 dakikalık TTL ve alarm ile temizlenir; polling TTL'yi uzatmaz. Alarm ilk kayıttan önce ayarlanır (başarısızsa create reddedilir). Alarmlar gecikebileceğinden TTL **okuma/yazma öncesi de** kontrol edilir. Alarm tekrar çalışmaya dayanıklıdır. Kapatma kaydı hemen siler. DO alarm/transaction davranışının gerçek Cloudflare ortamında doğrulanması hâlâ gerekir.
++
++## Pilot sınırları, gizlilik ve maliyet
++
++Bu bir **küçük ölçekli pilot**: varsayılan 8, en fazla 16 eşzamanlı **iki uçlu signaling mailbox**; bu sayı AI ajan limitiyle (50 ajan hedefi) aynı şey değildir ve 50 kullanıcı/agent P2P kapasite testi anlamına gelmez. Pilot, tek DO throughput bottleneck'i, 8 create/dakika, mailbox başına 200 yetkili istek/dakika, process içinde normal işlemler için 200 istek/10 saniye ve 12 eşzamanlı handler; kapatma için ayrıca 40 istek/10 saniye ve 4 eşzamanlı handler rezervi kullanır. Normal publish/poll/create yükü bu ayrılmış kapatma admission bütçesini tüketmez. Eksik/bozuk bearer baştan (gövde/hash/storage öncesi) reddedilir. Geçerli biçimli sahte close istekleri kendi sınırını tüketebilir; aynı close lane saldırısı, paylaşılan storage arızası veya provider kesintisi kapatmayı hâlâ engelleyebilir; TTL fallback'i kalır. DDoS koruması değildir. Config üst sınırları kodda ayrıca doğrulanır. In-memory admission sayacı DO yeniden başlatıldığında sıfırlanabilir. Yetki dışı veya kötü niyetli kullanımdan koruma için pilot dışına çıkmadan gerçek edge rate limit/WAF, IP bazlı abuse kontrolü, güvenli provisioning, gözden geçirilmiş kota/maliyet politikası ve bağımsız güvenlik incelemesi gerekir. Bu sınırlar fatura garantisi değildir.
++
++Sinyalleşme verisi bile hassas olabilir: ICE IP adresleri, ICE kullanıcı/parola alanları ve TLS fingerprint'leri SDP içindedir. SQLite storage, hashlenmiş capability/ticket ve **yalnız signaling SDP** ile kısıtlanmıştır. Cloudflare'in alt katman logları/metadata ve SQLite point-in-time recovery (PITR) geçmişi nedeniyle TTL'nin mutlak fiziksel/forensik silme garantisi **verilemez**. Bu pilotu gerçek kişisel veri ile dışa açmadan önce retention/log/crash-politikası doğrulanmalıdır; request body, secret, authorization ve SDP loglanmamalıdır. Uygulama sonuçları/mesajları, agent/personal hesabı, dosyalar, kullanıcı kimliği veya şifreleme daveti cloud'u kullanmaz. TURN gerekirse ayrı sağlayıcı/ücret/retention ve uçtan uca şifreleme değerlendirilir.
++
++26 Aralık 2026 tarihinde doğrulanan resmi kaynaklar:
++- [Workers Pricing](https://developers.cloudflare.com/workers/platform/pricing/): Free Worker için 100.000 istek/gün ve invocation başına 10 ms CPU.
++- [Durable Objects Pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/): SQLite-backed DO Free için 100.000 istek/gün, 13.000 GB-s/gün ve ayrıca 5 milyon okunan satır/gün, 100.000 yazılan satır/gün ve 5 GB toplam SQL veri sınırları. HTTP polling ve alarm çağrıları dahil; KV işlemleri SQLite satır ölçülerine dahil olabilir ve alarm ayarlama yazma hesabına girer.
++- [SQLite-backed Durable Object Storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/): SQLite-backed storage transaction ve alarm API'si ile PITR geçmişi.
++- [Durable Objects Limits](https://developers.cloudflare.com/durable-objects/platform/limits/): SQLite-backed 8 MB key+value ve legacy storage 128 KiB sınırları.
++- [Durable Objects Alarms](https://developers.cloudflare.com/durable-objects/api/alarms/): alarm teslimi tekrarlanabilir; gecikme/başarısız durumda retry olabilir.
++
++Bu kota değerleri küçük kullanım için bir başlangıç hipotezi, **ücretsiz çalışma garantisi değildir**. Örneğin 5 dakika boyunca iki uç 750 ms'de bir poll etse teorik olarak yaklaşık 800 poll isteği oluşabilir; gerçek tüketim handshake süresi, başarılı/başarısız istekler, CORS, alarm, depolama ve rate limitlere bağlıdır. Bu referansta her yetkili poll rate bütçesini güncelleyebildiğinden yazma kotası da tüketilebilir. Mevcut 8/16 pilot üst sınırının ücretsiz CPU/depoda sığdığı ölçülmedi. Fatura oluşturmadan kullanım ölçümü, hesap sahibi politikaları ve gerçek ağ testi gerekiyor.
++
++## Doğrulama
++
++node --import tsx --test src/tests/cloudflare-signaling.test.ts
++
++- Gerçek yerel HTTP loopback ile HTTPS-uyumlu sağlayıcı tel protokolü.
++- Sahte atomic storage ve iki eşzamanlı join ile tek başarılı misafir.
++- Worker/DO entry ve SQLite transaction adaptörü sahte taşıma.
++- Role, TTL, alarm, rate/connection sınırları, CORS, request limitleri, hatalı JSON/SDP ve istemci redirect kontrolü.
++- Var olan WebRTC negotiation + encrypted PeerDataSession kodu, **sahte RTC transport** üzerinden HTTP signaling sağlayıcısına bağlanır; özel mesajın HTTP request ve storage verisine girmediği test edilir.
++
++### Yerel smoke (mevcut testlerle doğrulanan, deployment gerektirmez)
++
++1. Mevcut lockfile bağımlılıkları hazırsa repo kökünde npm run check ve npm run build çalıştır.
++2. node --import tsx --test src/tests/cloudflare-signaling.test.ts çalıştır. Bu testler fake SQLite storage ve HTTPS Request/Response handler'ı, gerçek loopback HTTP wire ve sahte RTC çiftini kullanır. Test ortamında sahte provisioning değerleri üretilir; gerçek secret gerekmez.
++3. 13 signaling smoke/test senaryosunun başarılı çıkmasını bekle (sürüm değişirse güncel test sayısına bak). Bu, Wrangler dev veya Cloudflare runtime smoke değildir.
++
++Daha sonra ayrı onaylı, **yalnız yerel** Wrangler testinde örnek config'i elle seçmek gerekir; config dev.ip 127.0.0.1 ve local_protocol https, hiçbir remote binding/route açmaz. Config'te gerçek secret yoktur; test özel, geçici bir local secret ile yapılmalıdır. Gerçek TLS/certificate zinciri doğrulamasını atlama. Uzak ortam değişiklikleri veya kaynak provisioning ancak kullanıcının ayrı onayı ve erişim/maliyet/retention incelemesinden sonra düşünülmelidir. Bu teslimde Wrangler kurulmadı, çalıştırılmadı ve deployment komutu yürütülmedi.
++
++Gerçek Cloudflare worker, gerçek WebRTC peer bağlantısı, canlı STUN/TURN, farklı WAN ağları, kullanıcı hesabı ve Windows/browser live doğrulanmadı. Pilot çalışma bir üretim hizmeti değildir; bu daldan deployment veya harcama yapılmadı.
+diff --git a/docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md b/docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md
+new file mode 100644
+index 0000000..13ef03d
+--- /dev/null
++++ b/docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md
+@@ -0,0 +1,42 @@
++# Host içinde yapısal eylem doğrulama akışı
++
++`src/environment/verified-action-runner.ts` yetkili yerel host için örnek bir orchestration katmanıdır; hiçbir gerçek fare/klavye/tarayıcı/uygulama eyleyicisini içermez. HTTP'de veya dış ağda yayınlanmaz. Testlerde yalnızca sahte eyleyici ve gerçek yerel InMemory ActionPolicy kullanılır.
++
++## Sınırlar
++
++- Host, güvenilir aktör kimliğini ve kendi kontrol ettiği adaptör/işlemi seçer. Dış istemciden gelen bir JavaScript callback, aktör kimliği, taklit gözlem veya izin kararı güvenilir değildir.
++- `structuralActionResourceId(target)` adaptör, ortam, eleman ve beklenen yapısal koşulu deterministik SHA-256 kaynak kimliğiyle bağlar. `STRUCTURAL_ACTION_RESOURCE_TYPE = "structural_action"` ve host'a ait kesinlikli `operation` ile mevcut oda izin politikasında tanımlanır. İzin verilmesi başka bir işlemin otomatik yetkilendirildiği anlamına gelmez; genel wildcard izinler mevcut politikanın anlamını korur.
++- `beginActionOnce` önce tekil eylem kaydını ayırır. Varsayılan ret, yanlış oda/ajan/aktör veya yeniden kullanılan idempotency key eyleyiciye ulaşmaz. Beklenen koşul değişirse aynı key ile farklı kaynak kimliği çakışır.
++- İlk gözlem sadece kayıt RUNNING ise toplanır. Beklenen açık önceki durum yoksa (veya zaten sağlandıysa) işlem başlatılmaz.
++- Yetki, önceki async gözlem tamamlandıktan sonra dispatch'in hemen öncesinde tekrar kontrol edilir. İptal, revocation ve süre sınırları dikkate alınır. Dispatch başladıktan sonraki exception, timeout veya iptal **UNVERIFIED**; tekrar dispatch yapılmaz. Eyleyici sinyali dikkate almazsa işlemin gerçekten durduğu söylenemez.
++- Dispatch tamamlandığında yetki yeniden denetlenir; iptal edilmiş izinle ikinci gözlem alınmaz. İkinci gözlem toplanırken yetki kalkarsa sonuç ve referans yayınlanmaz.
++- `verifyStructuralAction` yalnızca taze ve yapısal kanıta dayalı gözlem geçişini değerlendirir. SDK sonucu mevcut ActionPolicy kaydına `SUCCEEDED / FAILED / UNVERIFIED` ve yeterli kanıt varsa deterministik digest olarak yazılır. İşlemin gönderilmiş olması başarı değildir. Başka eşzamanlı süreçler de değişikliği oluşturabilir; nedensellik iddia edilmez.
++- Gözlem çağrısı `includeLabels: false, includePageTitle: false, includeVisualEvidence: false` ile yapılır. Önceki snapshot, adaptörün nesneleri sonradan değiştirmesine karşı gerekli minimal alanlara kopyalanır; kayıt ve loglarda ham gözlem metni, özel form değeri veya adaptör hata mesajı yoktur. Güvenilir host adaptörünün bu veri sınırlarına uyması gerekir.
++- Terminal kaydı persiste edilemezse exception host'a döner; ikinci dispatch denenmez. SQLite başlangıçta kesintiye uğrayan RUNNING kayıtları UNVERIFIED olarak kurtarır (mevcut altyapı). Bu tur yalnızca gerçek InMemory politikayı ve sahte adapter'ı çalıştırmıştır.
++
++## Örnek (yalnızca yetkili host)
++
++```ts
++const target = {
++  adapterId: "local-adapter",
++  environmentId: "opaque-env",
++  operation: "activate",
++  expectation: { kind: "visibility", elementId: "opaque-node", expected: true },
++} as const;
++
++// Owner'ın var olan izin akışı structural_action için tam resourceId ve operation verir.
++const resourceId = structuralActionResourceId(target);
++const result = await runVerifiedStructuralAction(policy, trustedHostAdapter, {
++  ...target,
++  roomId, actorUserId, principalType, principalId,
++  idempotencyKey: stableRequestKey,
++  timeoutMs: 10_000,
++  signal: cancellationSignal,
++});
++```
++
++Host eyleyicisi iki yöntem sağlar: `observe(request, signal)` (yapısal read-only gözlem) ve `dispatch(target, signal)` (host tarafından izin verilen işlemin çağrısı). Bu modül kendi eylem tanımı, UI otomasyonu, ağ, komut satırı veya native işlem gerçekleştirmez; timeout JS event loop'unu bloke eden bir adaptörü kesemez. `dispatchAttempted` yalnızca host callback'inin çağrıldığını belirtir.
++
++## Generic HTTP güvenlik sınırı
++
++Mevcut generic HTTP action-authorize ve action-begin yolları `structural_action` kaynak türünü reddeder; action-finish ise istemci tarafından bu türün kayıtlarını tamamlamayı reddeder (MCP kaynak türü rezervasyonuna benzer). Sahip, ayrı izin uç noktasıyla yetki verebilir, ancak generic HTTP üzerinden host eylemi veya sahte sonuç üretemez. Host yalnızca kendi ürettiği doğrulama sonucunu kaydetmelidir. Bu kısıtlar gerçek yerel HTTP entegrasyon testinde doğrulanmıştır. Orchestrator hâlâ HTTP üzerinden çağrılamaz; genel başka kaynak türlerinin istemci bildirimli davranışı değişmedi. Native adaptörler, canlı tarayıcı, gerçek Windows/oyun işlemleri, üretim authentication/sandbox ve kalıcı kanıt deposu ayrı işlerdir.
+diff --git a/docs/LOCAL_BEARER_IDENTITY_TR.md b/docs/LOCAL_BEARER_IDENTITY_TR.md
+new file mode 100644
+index 0000000..9a8b548
+--- /dev/null
++++ b/docs/LOCAL_BEARER_IDENTITY_TR.md
+@@ -0,0 +1,64 @@
++# Yerel Bearer kimliği (deneysel)
++
++Bu modül aynı bilgisayardaki yerel API için açıkça etkinleştirilen statik bir
++kimlik doğrulama seçeneğidir. **Üretim kimliği, hesap oturumu, OAuth, TLS,
++OS sandbox'ı veya ağ üzerinden erişim değildir.** Sunucu yalnızca loopback'e
++bağlanmalı ve mevcut Host/Origin kontrolünü korumalıdır. Reverse proxy desteği
++yoktur. Aynı OS hesabından işlem/bellek erişimine karşı koruma sağlamaz.
++
++## Yapılandırma
++- Her yerel aktör için ayrı, tahmin edilemeyen rastgele 32 bayt üret; padding
++  olmadan base64url olarak kodla (43 karakter).
++- Token metninin (ham baytlar değil) SHA-256 özetini küçük harfli hex olarak al.
++  Modülün `localBearerFingerprint(token)` fonksiyonu aynı özeti üretir.
++- Token'ı sadece yetkili istemcinin güvenli depolamasında sakla. Sunucuya yalnızca
++  özeti ve bilinen yerel aktör kimliğini ver. Gerçek token'ı Git'e, log'a,
++  sohbet'e, komut satırı geçmişine veya AI sağlayıcısına aktarma.
++- `UAP_LOCAL_AUTH_JSON` bir JSON dizisidir; her kayıt yalnızca
++  `actorId` ve `sha256` alanlarını içerir. Örnek şema (gerçek değer değildir):
++  `[{"actorId":"user_owner","sha256":"<64 küçük harfli hex karakter>"}]`.
++- En fazla 64 aktör, en fazla 16 KiB JSON. Tekrarlanan aktör veya özet kabul
++  edilmez. Aktör kimliği 1–128 güvenli karakterden oluşmalıdır.
++- `UAP_ENABLE_INSECURE_DEV_AUTH=true` ve production ile beraber kullanılamaz. Örnek .env veya önceki terminal ayarında bu değer true ise Bearer modu kullanmadan önce kaldırın veya false yapın.
++  Ayarın mevcut ama boş/geçersiz olması başlangıcı hata ile durdurmalıdır;
++  güvensiz moda geri dönüş yapılmaz.
++- İstemci `Authorization: Bearer <yerel token>` gönderir.
++  `x-actor-user-id`, proxy başlıkları veya birden fazla Authorization
++  varsa güvenli mod isteği reddeder. Token'ın eşleştiği aktör kullanılır.
++  Workspace/room membership ve eylem izinleri hâlâ ayrı kontrol edilir.
++- Statik liste başlangıçta okunur: token iptali/rotasyonu için ilgili yerel
++  süreç yeni konfigürasyon ile yeniden başlatılır. Özetlerin kendisi
++  token yerine kullanılmaz. Hesap, RBAC veya şifre veritabanı oluşturulmaz.
++
++## Sunucuya bağlama
++`src/platform/local-identity.ts` içinden `loadLocalIdentity` import edilip
++store/manager oluşturulmadan önce bir defa çağrılır. `actorFrom(req)`
++fonksiyonunda production engelinden hemen sonra
++`if (localIdentity) return localIdentity.resolve(req);` ile sonuç kullanılır;
++hata durumunda development header'a dönülmez. Mevcut loopback ve Host/Origin
++sınırları korunur. `assertRuntimeConfiguration(env)` da
++`loadLocalIdentity(env)` çağrısıyla konfigürasyonu doğrulayabilir.
++Bu modül HTTP sunucusunda bağlandı; yanlış konfigürasyon store/seed/manager
++oluşturulmadan önce reddedilir. Tarayıcı dashboard'unda Yerel Bearer token modu açıkça seçilir; token parola
++alanına girilip Alanları yükle düğmesine basılır. GET /api/identity sonucu
++aktörü sunucudan doğrular. Token modunda x-actor-user-id gönderilmez.
++Token sayfa belleğinde tutulur, giriş alanı hemen temizlenir. Mod değiştirince
++veya Bağlantıyı kes düğmesine basınca kimlik ve önceki kapsam temizlenir;
++geç gelen yanıtlar yeni kimlikle gösterilmez. Bu işlem sunucuda zaten
++başlatılmış ajan/proses işlemlerini iptal etmez ve token'ı sunucuda iptal
++etmez. Sayfa yenilenince yeniden bağlanmak gerekir. Dashboard otomatik
++bağlanmaz. Gerçek tarayıcı render/autofill ve erişilebilirlik smoke testi
++yapılmadı; Node VM DOM sözleşmesi ve gerçek localhost HTTP test edildi.
++
++## Doğrulama
++`src/tests/local-identity.test.ts` sentetik token'larla özet eşleştirme,
++iki aktör, yanlış/eksik token, duplicate header, proxy ve loopback
++sınırlarını, yanlış konfigürasyon ve dev/production kombinasyonlarını
++doğrular. Ayrı localhost HTTP testi Node rawHeaders üzerinden duplicate ve
++spoof header reddini de sınar. Gerçek hesap veya gizli veri kullanılmaz.
++
++
++src/tests/local-identity-runtime.test.ts hem kaynak hem temiz derlenmiş HTTP
++sunucusunda ephemeral rastgele token'larla gerçek localhost isteklerini;
++missing/yanlış token, sahte aktör header, workspace izolasyonu ve üretim/host/
++çakışan konfigürasyonun kalıcı store oluşturulmadan reddini test eder.
+diff --git a/docs/MCP_ROOM_API_TR.md b/docs/MCP_ROOM_API_TR.md
+new file mode 100644
+index 0000000..445a77d
+--- /dev/null
++++ b/docs/MCP_ROOM_API_TR.md
+@@ -0,0 +1,54 @@
++# Kayıtlı MCP sunucusundan oda öneri API'si
++
++Bu Express kayıt yardımcısı, mevcut yerel MCP sunucusu ve mevcut oda üyeliği üzerinden araç kataloglarından hazır oda önerileri üretir. Kullanıcının kendi AI'sına bir karar desteği sağlar; otomatik yürütücü/plancı değildir.
++
++## Sunucu bağlantısı
++
++`src/platform/mcp-room-api.ts` içinde bağımsız `registerMcpRoomRecommendationApi` yardımcısı vardır. Mevcut `src/server.ts` dosyasında kimlik, güvenli loopback middleware, JSON gövde sınırı ve kayıtlı MCP yöneticisi kurulduktan sonra (genel hata işleyicisinden önce) aşağıdaki gibi kayıt yapılmıştır. Gerçek sunucu uç noktası ayrı HTTP entegrasyon testinde doğrulanmıştır:
++
++```ts
++import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
++
++registerMcpRoomRecommendationApi(app, {
++  actorFrom,
++  requireRoomRole: (roomId, actor, allowed) =>
++    store.requireRoomRole(roomId, actor, allowed),
++  listTools: (roomId, serverId, actor) =>
++    mcpManager.listTools(roomId, serverId, actor),
++});
++```
++
++Üç bağımlılığın da sağlanması zorunludur. `requireRoomRole` gerçek, eşzamanlı kayıtlı rolü döndürmelidir; no-op veya async bir geri çağırım izin sayılmaz. Mevcut `mcpManager.listTools` kesin oda/sunucu kimliği ve üyelik doğrulaması yapar. Bu yetki denetimleri atlanmamalıdır.
++
++## API
++
++`POST /api/rooms/:roomId/mcp/servers/:serverId/room-template-recommendations`
++
++- Gerçek kayıtlı bir MCP sunucusu ve odaya erişimi olan açık kimlik gerekir. Sahip, editör ve görüntüleyici rolü yalnız öneri okuyabilir.
++- Anonim veya başka odadaki kullanıcı engellenir. Var olmayan veya başka odaya ait sunucu 404 döndürür.
++- İsteğe bağlı gövde yalnızca açık `declarations` ve `resources` alanlarını kabul eder. Sunucu, oda, kimlik, araç kataloğu, komut, izin veya eylem alanları gövdeden kabul edilmez.
++- Katalog gerçek kayıtlı sunucunun mevcut `tools/list` yöntemi ile okunur. Bu okuma gerekirse katalog yenileme isteği gönderebilir; MCP araç yürütme işlemi değildir.
++- Üyelik, katalog okuması sonrasında da yeniden denetlenir.
++- Beyanlar mevcut, benzersiz araç adlarına karşı denetlenir; yapısal/boyut sınırlarını aşan istekler reddedilir.
++- İlk değerlendirme için boş JSON nesnesi veya boş gövde kullanılabilir.
++
++Örnek gövde (kayıtlı sunucunun gerçekten `custom-editor` adlı bir araç bildirdiği varsayımıyla):
++
++```json
++{
++  "declarations": [
++    {"toolName": "custom-editor", "capabilities": ["video.edit"]}
++  ],
++  "resources": ["editing-brief"]
++}
++```
++
++Yanıt `source: "mcp-tools-list-metadata"`, `rulesetVersion: 1`, `verified: false`, yetenek adayları ve oda önerilerini içerir. Kanıt kimlikleri hash olup MCP çalıştırma kimlikleri değildir. Adayların kökeni (tam ad, sabit tam eşanlamlı, açık beyan) görünür.
++
++Ham araç adları, açıklamaları, şemaları, sunucu ek metadata alanları, kimlik bilgileri veya ham MCP hata mesajları dönülmez. Sınıflandırılmamış araçlar `unclassifiedToolCount` ile sayılır; tanınmayan açık yetenek etiketleri `unknownDeclaredCapabilities` alanında gösterilir. `toolsExecuted`, `permissionsGranted`, `roomsCreated`, `resourcesBound`, `agentSessionsCreated` daima `false` olur. Öneri puanı güven yüzdesi değildir.
++
++Öneri sonucunda oda veya izin oluşturulmaz; mevcut ayrı oda yaratma/izin uç noktaları kullanılmalıdır. Gerçek eklenti yeteneklerinin doğrulanması, uzak HTTP MCP, üretim kimlik doğrulaması ve UI üzerinden bu yeni kayıtlı-sunucu uç noktasının otomatik kullanımı henüz gösterilmemiştir.
++
++## Test kapsamı
++
++Yardımcının gerçek yerel Express sunucusuna kaydı, fake MCP subprocess katalog okuması, anonim/oda dışı/yabancı sunucu engeli, yanlış gövde, kayıtlı katalogdan aday üretimi, üyeliğin katalog okuması sırasında iptali ve ham verilerin gizlenmesi test edildi. Araç çağrısı yapılırsa fixture testinde hata üretir. Bu testler gerçek eklenti hesabı veya gerçek sağlayıcı araçları test etmez.
+diff --git a/docs/MCP_ROOM_CLASSIFICATION_TR.md b/docs/MCP_ROOM_CLASSIFICATION_TR.md
+new file mode 100644
+index 0000000..3c4f71f
+--- /dev/null
++++ b/docs/MCP_ROOM_CLASSIFICATION_TR.md
+@@ -0,0 +1,46 @@
++# MCP araç kataloğundan hazır oda önerisine köprü
++
++`src/platform/mcp-room-classification.ts` mevcut MCP `tools/list` sonuçlarını, oda öneri motorunun kabul ettiği yapılandırılmış yetenek adaylarına çevirir. Ayrı, salt-okunur bir SDK işlemi olarak kullanılabilir. Sunucu yönetimi, araç çalıştırma veya izin verme işlevi değildir; yeni HTTP rotası ya da panel düğmesi eklenmemiştir.
++
++## Örnek
++
++Mevcut `McpPlatformManager.listTools(roomId, serverId, actorUserId)` metodu çağıranın oda erişimini kontrol eder ve kayıtlı sunucunun araç kataloğunu döndürür. Bu adım mevcut MCP bağlantısına katalog isteği gönderebilir; sınıflandırıcı ise yalnız geri dönen veriyi işler:
++
++```ts
++import { classifyMcpToolCatalog } from "./platform/mcp-room-classification.js";
++import { recommendRoomTemplates } from "./platform/room-recommendations.js";
++
++// manager, actorUserId, roomId ve serverId uygulamanın mevcut bağlamından gelir.
++const tools = await manager.listTools(roomId, serverId, actorUserId);
++const classified = classifyMcpToolCatalog({
++  serverId,
++  tools,
++  // İsteğe bağlı: kullanıcı/bağlı AI tarafından beyan edilen aday eşleşmeler.
++  // toolName katalogda gerçekten yer almalı; aşağıdaki örnekte "custom-editor"
++  // adının katalogda bulunduğu varsayılmıştır.
++  declarations: [{ toolName: "custom-editor", capabilities: ["video.edit"] }],
++  resources: ["editing-brief"],
++});
++const recommendations = recommendRoomTemplates(classified.recommendationInput);
++```
++
++Aday ve öneri sonuçları her zaman `verified: false` durumundadır. Öneri girdileri mevcut yerel oda önerisi API'sine de gönderilebilir. Aday kayıtları, hangi MCP sunucusunun hangi beyan edilen araç adıyla hangi yetenek ipucunu ilişkilendirdiğini belirtir. Öneri kanıtlarındaki `toolId` bu kayıt ile ilişkilendirilebilir; yalnız öneri için kullanılan, sunucu ve araç adına dayanan kararlı bir hash kimliğidir. **MCP çağrı veya izin kaynak kimliği değildir.**
++
++## Sürüm 1 kuralları
++
++1. Tam katalog yetenek etiketi ile aynı araç adı: ör. `video.edit` → `video.edit` (`exact-canonical-name`).
++2. Küçük sabit bir eşanlamlı araç adı listesi: ör. `render_video` → `video.render`, `search_web` → `web.search`, `run_tests` → `test.run` (`exact-known-alias`). Eşleşme yalnız tam ve büyük/küçük harfe duyarlıdır.
++3. Kullanıcının veya bağlı AI'nın açık yapılandırılmış beyanı: katalogdaki benzersiz araç adı + noktalı yetenek etiketi (`caller-declaration`). Birden fazla kaynak aynı ipucunu önerirse kökenleri ayrı kayıt olarak korunur; oda önerisinde aynı ipucu tek sayılır.
++
++Doğal dil açıklaması, şema içeriği, serbest metin ve araç açıklamalarına gömülü izin veya yetenek iddiaları **yorumlanmaz**. MCP ek metadata alanları otomatik beyan olarak kabul edilmez. Örnek olarak `render_video_now`, `Video.Edit` ve `edit_video_backup` tahminle eşleştirilmez.
++
++- Katalogda 200 aracın üstü, yinelenen veya geçersiz araç adları reddedilir.
++- Oda önerisi için en fazla 128 eşleşen araç, araç başına 32 benzersiz yetenek ve en fazla 64 kaynak beyanı kabul edilir. Daha geniş bir eşleşme kümesi sessizce kırpılmaz; çağıran daha küçük katalog alt kümesi seçebilir.
++- Eşleşmesi olmayan araç adları `unclassifiedToolNames` içinde; açık beyan edilmiş fakat oda kataloğunda tanınmayan yetenekler `unknownDeclaredCapabilities` içinde gösterilir.
++- Aday sırası ve kimlikleri kararlıdır; aynı araç farklı MCP sunucusuna aitse farklı kimlik elde eder.
++
++## Güvenlik ve sınırlamalar
++
++Bir sunucunun araç adı veya beyan edilen yeteneği gerçek yetenek, güvenilirlik veya erişim izni kanıtı değildir. Bu nedenle örtük veya otomatik kayıt kabul edilmez; öneri aracın komutunu çağırmaz, yeni sunucu bağlamaz, yeni oda/ajan oluşturmaz, kaynaklara erişmez ve izin vermez. Öneri sonucu sonradan açık seçim ile kullanılmalı; mevcut oda üyeliği ve araç başına izin kontrolleri ayrıca geçerlidir.
++
++Doğal dilden gerçek ve güvenilir yetenek çıkarımı, gerçek eklenti hesapları, uzak MCP bağlantısı, canlı kullanıcı eklentileri, üretim kimlik doğrulaması ve UI üzerinden otomatik katalog köprüsü uygulanmamıştır. Testler gerçek yerel fixture MCP `tools/list` akışını ve doğrudan sentetik metadata sınıflandırmasını kapsar; fixture araçları sınıflandırma testinde çalıştırılmaz.
+diff --git a/docs/PEER_BROWSER_SDK_TR.md b/docs/PEER_BROWSER_SDK_TR.md
+new file mode 100644
+index 0000000..7c9c29e
+--- /dev/null
++++ b/docs/PEER_BROWSER_SDK_TR.md
+@@ -0,0 +1,57 @@
++# Tarayıcı uyumlu P2P SDK — deneysel v1
++
++Bu yeni SDK, `PEER_ROOM_HOST_API_TR.md` belgesindeki Node köprüsü/WebCrypto portu eksikliğinin **WebCrypto portu** bölümünü tamamlar. Node tabanlı API ayrıca kullanılabilir. Gerçek tarayıcı veya internet bağlantısı henüz test edilmiş değildir; HTTP/Cloudflare sinyal sağlayıcısının canlı dağıtımı yapılmamıştır.
++
++## Neler var?
++
++- `peer-webcrypto.ts`: Node v1 ile aynı davet (`uap1.`), HMAC-SHA256 hello kanıtı, HKDF-SHA256 yön anahtarı, 12 bayt GCM nonce (artan sıra numarası), AES-256-GCM, şifreli mesaj/kontrol çerçevesi. Yalnız standart Web Crypto API'sini kullanır; çalışma zamanında Node modülü içermez. Anahtarlar extractable değil. Tarayıcı ve Node uçları iki rolde de karşılıklı uyumluluk testinden geçmiştir.
++- `peer-browser-session.ts`: asenkron Web Crypto ile güvenilir, sıralı `RTCDataChannel` uyumlu mesaj oturumu. Hello ve şifreli key-confirmation olmadan `ready` olmaz. Gelen kayıtları sıralı işler, en çok 32 kayıt/256 KiB bekleyen iş sınırı ve 34 KB wire frame sınırı vardır. Gönderici aynı anda iki şifreleme başlatamaz; alıcı aynı anda iki çözme yapamaz. GCM şifreleme hatası anahtarı emekliye ayırır; nonce tekrar kullanılmaz. Backpressure nedeniyle başlamamış gönderim numara tüketmez. Kapanma devam eden mesaj işlemlerini geçersiz kılar, yeni mesajı reddeder, transport ve anahtar referanslarını temizler.
++- `peer-browser-room.ts`: tarayıcı host'u için `createBrowserOwnerPeerRoom` ve `joinBrowserGuestPeerRoom`. Mevcut `peer-negotiation.ts` ile sinyal sağlayıcısı ve RTC bağlantısı oluşturur. Her özel davet sinyal bağlantı kimliğine bağlıdır; tek kullanımlık konuk bileti durumunda yalnız `connectionId` ve `ticket` sinyal servisine iletilir. Özel davet sırrı veya kullanıcı mesajı servise verilmez.
++
++## Host kullanım sözleşmesi
++
++Tarayıcı ortamı güvenli bağlamda standart `crypto.subtle` ve `RTCPeerConnection` sunmalıdır. Sinyal sağlayıcısının bir browser uyumlu gerçekleştirimini host verir. Aşağıdaki örnek API kullanımını gösterir; gerçek ağ üzerinde çalıştırılmış demo değildir.
++
++```ts
++import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "./collaboration/peer-browser-room.js";
++import type { SignalingProvider } from "./collaboration/signaling.js";
++
++declare const signaling: SignalingProvider;
++declare const renderAsText: (text: string) => void;
++
++// Owner cihazında:
++const owner = await createBrowserOwnerPeerRoom({
++  signaling, onMessage: m => renderAsText(m.text),
++  // Varsayılan rtcFactory gerçek tarayıcı RTCPeerConnection kullanır.
++  // Varsayılan harici STUN/TURN sunucusu yoktur.
++});
++// owner.invite paketini özel olarak (örneğin davet kodu UI'sıyla) paylaş.
++// Odaya ait AI hesabını/anahtarını ya da davet paketini loglama.
++
++// Guest cihazında (owner.invite özel kanaldan alınır):
++const guest = await joinBrowserGuestPeerRoom(owner.invite, {
++  signaling, onMessage: m => renderAsText(m.text),
++});
++await owner.ready;
++await guest.ready;
++await owner.send("Merhaba"); // her send işlemini await et
++await guest.send("Selam");
++await owner.close(); // diğer uç da bağlantı kapanınca kapanır
++```
++

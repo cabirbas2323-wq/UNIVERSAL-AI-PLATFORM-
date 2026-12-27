@@ -1,0 +1,976 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -45,6 +45,8 @@
+ 
+       - name: Set up Bun (lockfile installer)
+         uses: oven-sh/setup-bun@v2
++        with:
++          bun-version: "1.5.0"
+ 
+       - name: Install locked dependencies
+         run: bun install --frozen-lockfile
+--- a/README.md
++++ b/README.md
+@@ -158,3 +158,6 @@
+ Tüm bu değişiklikler yerel kaynak kopyasında doğrulanmıştır. Başka kullanıcıların bilgisayarına/hesabına erişim, sunucuda AI çalıştırma, merkezi sonuç deposu, gerçek Cloudflare dağıtımı ve üretim güvenliği uygulanmış gibi değerlendirilmemelidir.
+ - [Cloudflare sinyalleşme referansı](docs/CLOUDFLARE_SIGNALING_TR.md) ve [deneysel P2P oda sayfası](docs/PEER_ROOM_UI_TR.md): yerel tarayıcı WebCrypto, yalnız SDP/ICE ve capability'den oluşan HTTP sinyal hizmeti; hiçbir dağıtım veya gerçek cihazlar arası bağlantı iddiası yoktur. Misafir Cloudflare hesabı kullanmaz; pilot oda açma açık operatör provisioning yetkisi ister. [Cloudflare fiyatlandırma kaynağı](https://developers.cloudflare.com/workers/platform/pricing/) Free Worker için 100.000 günlük istek bildirir; DO, yazma, CPU ve diğer kotalar ayrıca uygulanır. Uygulamanın ücretsiz çalışacağı henüz ölçülmedi.
+ - [SQLite yerel yedek/geri yükleme](docs/SQLITE_SNAPSHOT_TR.md): kaynak veritabanını değiştirmeden yeni, şema ve bütünlük kontrolünden geçmiş dosya oluşturur. Yedek hassas veriler içerebilir.
++
++## Night development checkpoint (26 Dec 2026)
++Independent local prototype continued from the 17:30 checkpoint. CDP document identity avoids stale IDs across reloads; bounded event samples contain only recognized notification kinds. P2P transport stops accepting new messages during disconnection and closes on persistent failure. Room viewer demotion withdraws consent and the HTTP runtime stops affected ACP sessions; messages are owner-only and paged. Local ACP/MCP RPC envelope handling rejects malformed data without crashing sibling sessions. Cloudflare is a signaling-only pilot; real device pairs, TURN, Cloudflare deployment, actual provider accounts and native Windows were not validated. See `docs/SECURITY.md`, `docs/STRUCTURAL_CONTEXT_API_TR.md`, `docs/PEER_BROWSER_SDK_TR.md` and `docs/PROJECT_VISION_TR.md`.
+--- a/docs/BROWSER_OBSERVATION_SETUP.md
++++ b/docs/BROWSER_OBSERVATION_SETUP.md
+@@ -103,3 +103,11 @@
+ ## Verification status
+ 
+ Automated tests exercise the CDP message flow with a fake local target and a fake WebSocket, including privacy defaults and loopback restrictions. A live Chrome smoke test on the user's Windows machine has not been performed by CI; verify it locally before relying on this connection.
++
++### Belge sınırı (26 Aralık gece turu)
++CDP `Page.getFrameTree` ile örneklemenin öncesinde ve sonrasında ana frame/loader kimliğini alır. Başka belgeye geçiş veya HTTP(S) dışına yönelme örneklemeyi reddeder; aynı origin'deki yeni belge de eski eleman kimlikleriyle eşlenmez. Raw loader, frame ve URL yerine yalnız SHA-256 belge parmak izi adapter metadata içinde kullanılır; bağlam API'si bu değeri dışarı vermez. Eylem doğrulaması böyle bir sınırda `unverified` döner. Bu top-level belge kontrolü, iframe/SPA değişikliklerinin tamamını veya kesintisiz olay gözlemini garanti etmez. Kaynak: https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-getFrameTree ; https://chromedevtools.github.io/devtools-protocol/tot/Page/#type-Frame
++
++Eleman kimlikleri yeni belgede yeniden üretilen opak `cdp:<sha256>` referanslarıdır; eski backend ID yeniden kullanılsa bile eski referans yeni belgeyle eşleşmez. AX `hidden`/`disabled` boolean değerleri bildirilmediyse `visible`/`enabled` null (bilinmiyor), true varsayılmaz.
++
++### Sınırlı olay örneklemesi
++Yalnız açık, yetkilendirilmiş ve read-only CDP örnek bağlantısı sırasında dört tanınmış Page/DOM/AX bildiriminin türü kaydedilir. Ham parametreler saklanmaz, 256 olay sınırı ve `eventsTruncated` vardır. WebSocket kapandığında toplama biter; uzun süreli event stream, iframe ve Windows kapsamı henüz yok.
+--- a/docs/PEER_BROWSER_SDK_TR.md
++++ b/docs/PEER_BROWSER_SDK_TR.md
+@@ -55,3 +55,8 @@
+ Gerçek Chromium/Playwright browser binary'si ortamda yoktu; browser üzerinde gerçek Web Crypto ve ICE/DTLS/SCTP bağlantı testi yapılmadı. Derlenmiş browser modüllerindeki Node importları type-only olduğundan çalışma zamanında yerel Node kripto köprüsüne ihtiyaç yoktur, ancak gerçek tarayıcı güvenli bağlamı, CORS ve dağıtım testi açık kalır.
+ 
+ Bu hâlâ iki eşli PSK prototipi; davet sırrının sızması rol taklidine izin verebilir. Gerçek hesap kimliği, üretim kimlik doğrulama/yetkilendirme, ileri gizlilik, grup üyeliği, davet iptali, ağ kötüye kullanım koruması, gerçek cihaz/TURN testi ve bağımsız güvenlik incelemesi yapılmamıştır. Oda/dashboard'a entegrasyon yoktur. Sinyal servisi mesaj gövdesini ve sonucu asla saklamamalıdır.
++
++### Bağlantı kaybı ve gerçek tarayıcı doğrulama (gece turu 3)
++`disconnectGraceMs` varsayılanı 10 saniye (1–60.000 ms). Peer veya ICE `disconnected` durumu bildirdiğinde yeni uygulama mesajları reddedilir, kuyruklanmaz. Aynı bağlantı süre dolmadan gerçekten toparlanırsa yeniden gönderilebilir. Tekrarlanan disconnected/checking durumu süreyi uzatmaz; `failed`/`closed` anında, kalıcı kopukluk süre sonunda yerel oda, data channel ve sinyal yetkisini kapatır. Tarayıcı async şifreleme sırasında bağlantı kesilirse nonce/sequence atlamamak için oturum kapatılır. `onTransportAvailability` yalnız yerel boolean olay sağlar; bağlantı onarımı yeni oda/yeniden davet olmadan sunucuya sonuç taşımaz. Ağ kopuşunun saptanması tarayıcının ICE durumuna bağlıdır; bu bir heartbeat veya fiziksel cihazlar arası garanti değildir.
++
++Opsiyonel gerçek tarayıcı testi (Linux/Windows geliştirici ortamında kurulu güvenilir Playwright ve Chromium gerekir; repo bağımlılığına eklenmedi): önce `npm run build`; `PLAYWRIGHT_MODULE` değişkeninde kurulu Playwright `index.mjs` tam yolu ile `node scripts/peer-browser-live-smoke.mjs`. İki ayrı tarayıcı bağlamı ve loopback HTTP, varsayılan uzak ICE yok, gerçek RTC/WebCrypto, iki yön mesaj ve owner close doğrulaması hedeflenir. Tarayıcı sandbox açık tutulur. Bu gece ortamında Chromium binary eksik ve resmi Playwright indirmesi HTTP 403/400 ağ engeli verdi; script syntax geçti, canlı senaryo henüz çalışmadı.
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -84,3 +84,11 @@
+ - P2P v1 is a possession-based pre-shared secret prototype (not authenticated platform identity, not forward secrecy); private invitation should be shared only with intended peer, not through signaling. JS key/clipboard memory clearing is best effort. WebRTC discovery exposes network metadata and ICE connectivity is not OS/network isolation.
+ - Cloudflare reference is a signaling-only pilot (default 8, max 16 temporary two-peer mailboxes; unrelated to local mock ACP 50 capacity). SQLite-backed Durable Object stores only short-lived SDP/ICE and capability hashes; transactional roles, one-time join and logical expiry are fixture-tested, not cloud-verified. Storage snapshots/PITR and infrastructure logs may retain network metadata; TTL isn't forensic deletion. No result/chat/tool/AI credential routes. Rate limits include a bounded reserved close lane, still require edge rate control, WAF, secure scoped owner provisioning and independent review before a real deployment.
+ - Real browser/network/Windows/provided-account validation and formal threat-model/review remain open. No remote deployment or paid services were created by this local development delivery.
++
++### Room role downgrade and bounded local message history
++Changing an existing room member to `viewer` atomically withdraws its sessions' messaging consent; a later editor role does not restore consent. The local HTTP role-change route then stops affected sessions in that room, including live managed ACP subprocesses, and reports 503 if cleanup is not confirmed. Other owners/rooms are not stopped. A new role check blocks new prompts, positive generic lifecycle transitions, messaging, and permission approval; outstanding approval is cancelled if authorization is gone. Previously shared private message history remains visible to its session owner. The direct store SDK withdraws consent but a host using it without the HTTP manager must explicitly stop the runtime processes; a role change is not OS sandboxing and cannot reverse effects already performed. Workspace and room roles are distinct; this behavior is specifically room-level demotion.
++
++`GET /api/sessions/:sessionId/messages` is owner-only, latest 100 messages maximum. Optional `limit=1..100` and `before=<nextBefore>` page older entries exclusively in the same owner/session. `nextBefore: null` means no older entries. The query does not request a snapshot and new concurrent messages can move the latest page. No cross-room messages, server-hosted peer data or automatic agent prompts are created. Local SQLite still retains local history and the current SDK reads the full local collection to form a page; scalable storage retention/query indexing remain future work.
++
++### Local ACP/MCP stdio protocol failure containment
++Shared JSON-RPC envelope validation rejects null, arrays, wrong versions, invalid IDs, ambiguous result/error/method fields, and malformed error values before dispatch or coercion. ACP stdout limits count UTF-8 bytes. Invalid envelopes fail pending calls and retire the offending local process; later buffered notifications are discarded while closing. Provider error text and data are not returned in generic RPC faults. Fixture tests verify that an independent sibling process still responds after malformed output. This is protocol containment, not protection against arbitrary local code running as the same OS user.
+--- a/docs/STRUCTURAL_CONTEXT_API_TR.md
++++ b/docs/STRUCTURAL_CONTEXT_API_TR.md
+@@ -40,7 +40,7 @@
+ {
+   "adapterId": "chromium-cdp-browser",
+   "environmentId": "tab-id-from-local-target-list",
+-  "diagnoseElementIds": ["cdp:tab-id-from-local-target-list:123"]
++  "diagnoseElementIds": ["cdp:opaque-element-id-from-observation"]
+ }
+ ```
+ 
+@@ -54,7 +54,9 @@
+     "schemaVersion": 1,
+     "observation": {"observationId": "sample-1", "capturedAt": "2026-01-01T00:00:00Z"},
+     "delta": null,
+-    "diagnoses": []
++    "diagnoses": [],
++    "sampleSequence": 1,
++    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false}
+   }
+ }
+ ```
+@@ -79,3 +81,8 @@
+ - Bu HTTP modülü için sahte adaptör ve gerçek loopback Express HTTP istemcisi ile test yapılmıştır. Üretim auth, canlı Chrome/Windows/oyun gözlemi, action doğrulaması ya da otomatik polling kapsamda değildir. Mevcut ham browser/desktop observe API'leri değiştirilmemiştir.
+ 
+ Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
++
++### Olay özeti (gece turu 2)
++Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını, `sample_only` veya `unknown` kapsamını ve kesilme bayrağını içerir. Ham bildirim parametreleri, event ID, sayfa adresi ve adaptörün kendi sequence değeri cevapta yoktur. En çok 256 giriş incelenir; 1024 yakın event ID digest'i oturuma özgü tutulur. Önceki örnek zamanından eski/eşit, gelecekteki, geçersiz ve tekrar ID'li olaylar sayılmaz; ilk örnekte 120 saniyelik üst sınır vardır. Aynı observation ID ile tekrar örnek kabul edilmez. Belge sınırında event dedup kapsamı resetlenir.
++
++Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, Page.loadEventFired, DOM.documentUpdated ve Accessibility.nodesUpdated bildirimlerini toplar; payload tutulmaz. Erişim kapalıyken veya örnekler arasında sürekli takip yok. Diğer adaptörler event desteği bildirmediğinde kapsam `unknown` kalır. Sıfır olay değişiklik olmadığı anlamına gelmez, bir olay da beklenen kullanıcı eyleminin başarı kanıtı değildir. Olaylar ve sayaçlar otomatik P2P/oda paylaşımına gönderilmez.
+--- a/package.json
++++ b/package.json
+@@ -8,10 +8,10 @@
+     "node": ">=22.13.0"
+   },
+   "scripts": {
+-    "dev": "tsx src/server.ts",
++    "dev": "node --import tsx src/server.ts",
+     "check": "tsc --noEmit",
+     "lint": "npm run check",
+-    "test": "tsx --test src/tests/*.test.ts",
++    "test": "node --import tsx --test src/tests/*.test.ts",
+     "build": "tsc",
+     "start": "node dist/server.js",
+     "smoke": "npm run build && node scripts/local-smoke.mjs"
+--- a/public/dashboard.js
++++ b/public/dashboard.js
+@@ -368,11 +368,23 @@
+     lines.push("Yapısal farklar: " + delta.changes.length, "Kapsam: " + (delta.coverage === "adapter_reports_not_truncated" ? "adaptör kesilme bildirmedi" : "sınırlı veya bilinmiyor"));
+     if (delta.outputTruncated === true) lines.push("Fark çıktısı sınırlandı.");
+     if (delta.pageOriginChanged === true) lines.push("Sayfa kökeni değişti; eleman kimlikleri eşleştirilmedi.");
++    if (delta.documentBoundaryChanged === true) lines.push("Belge değişti veya kimliği belirsiz; eleman kimlikleri eşleştirilmedi.");
+     lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).join(", ") || "yok"));
+     for (const item of delta.changes) {
+       if (!item || !["frame","element"].includes(item.subject) || !boundedContextId(item.id) || !changeKinds.has(item.kind) || !Array.isArray(item.fields)) throw new Error("Geçersiz yapısal fark kaydı.");
+       lines.push(item.subject + " · " + item.id + " · " + item.kind + " · " + item.fields.filter(field => changeFields.has(field)).join(", "));
+     }
++  }
++  if (context.eventSummary !== undefined) {
++    const e = context.eventSummary, kinds = new Set(["viewport_resized","page_loaded","document_updated","accessibility_updated","window_activated","window_visibility_changed"]);
++    if (!e || !["sample_only","unknown"].includes(e.coverage) || !Array.isArray(e.counts) || e.counts.length > 6 || !Number.isSafeInteger(context.sampleSequence) || context.sampleSequence < 1) throw new Error("Geçersiz olay özeti.");
++    lines.push("Örnek sıra: " + context.sampleSequence + "; olay kapsamı: " + (e.coverage === "sample_only" ? "yalnız gözlem aralığı" : "bilinmiyor"));
++    for (const row of e.counts) {
++      if (!row || !kinds.has(row.kind) || !Number.isSafeInteger(row.count) || row.count < 1 || row.count > 256) throw new Error("Geçersiz olay sayısı.");
++      lines.push("Olay · " + row.kind + " · " + row.count);
++    }
++    if (e.truncated === true) lines.push("Olay özeti sınırlandı.");
++    lines.push("Olay görülmemesi, değişiklik olmadığını kanıtlamaz.");
+   }
+   for (const diagnosis of context.diagnoses) {
+     if (!diagnosis || !boundedContextId(diagnosis.elementId) || !Array.isArray(diagnosis.findings) || diagnosis.findings.length > 20) throw new Error("Geçersiz tanı kaydı.");
+--- a/public/index.html
++++ b/public/index.html
+@@ -107,7 +107,7 @@
+             <label for="recipient">Mesaj alıcısı (aynı oda)</label><select id="recipient"><option value="">Oturum seçin</option></select>
+             <label for="message">Mesaj</label><textarea id="message" maxlength="4000" rows="3"></textarea>
+             <button id="send" type="button">Mesajı gönder</button>
+-            <p class="hint">İki tarafın mesajlaşmaya izin vermesi gerekir. Otomatik AI iletimi yoktur.</p>
++            <p class="hint">İki taraf oda sahibi veya düzenleyici olmalı ve mesajlaşmaya izin vermeli. Otomatik AI iletimi yoktur. Geçmiş en son 100 mesajı gösterir.</p>
+           </div>
+         </div>
+       </fieldset>
+--- a/scripts/local-smoke.mjs
++++ b/scripts/local-smoke.mjs
+@@ -193,6 +193,18 @@
+   await bob("POST", "/acp/sessions/" + b + "/prompt", { text: "must not resume" }, 404);
+   stage("room owner can stop managed ACP and process really exits; metadata forgery rejected");
+ 
++  const demoted = await bob("POST", "/acp/sessions", {roomId,provider:"codex",label:"Role downgrade fixture"},201);
++  await bob("PATCH","/sessions/"+demoted.session.sessionId+"/messaging",{enabled:true});
++  await alice("POST", room + "/members", {memberUserId:"smoke_bob",role:"viewer"},204);
++  assert.throws(()=>process.kill(demoted.processId,0),{code:"ESRCH"});
++  const remaining=await alice("GET",room+"/sessions");
++  assert.equal(remaining.sessions.find(s=>s.sessionId===demoted.session.sessionId).status,"stopped");
++  assert.equal(remaining.sessions.find(s=>s.sessionId===a).status,"ready");
++  await bob("POST","/acp/sessions/"+demoted.session.sessionId+"/prompt",{text:"not allowed"},403);
++  await bob("PATCH","/sessions/"+demoted.session.sessionId+"/messaging",{enabled:true},403);
++  await bob("GET","/sessions/"+b+"/messages");
++  stage("room viewer downgrade withdraws messaging and terminates only affected live mock ACP process");
++
+   await stop();
+   base = await start();
+   alice = client(base, "smoke_alice");
+--- /dev/null
++++ b/scripts/peer-browser-live-smoke.mjs
+@@ -0,0 +1,79 @@
++/** Opt-in real browser test; no cloud deployment, remote ICE, real account or
++ * user profile. Requires locally installed Playwright and sandboxed Chromium.
++ * Run after build: PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs node scripts/peer-browser-live-smoke.mjs
++ */
++import assert from "node:assert/strict";
++import { createServer } from "node:http";
++import { readFile } from "node:fs/promises";
++import { fileURLToPath, pathToFileURL } from "node:url";
++import { isAbsolute, resolve } from "node:path";
++import { InMemorySignalingProvider } from "../dist/collaboration/signaling.js";
++
++const modulePath = process.env.PLAYWRIGHT_MODULE;
++if (!modulePath || !isAbsolute(modulePath)) throw new Error("Set PLAYWRIGHT_MODULE to a trusted, installed Playwright module's absolute path.");
++const { chromium } = await import(pathToFileURL(modulePath).href);
++const root = fileURLToPath(new URL("../dist/collaboration/", import.meta.url));
++const files = new Set(["peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js", "peer-negotiation.js", "peer-sdp.js"]);
++const server = createServer(async (req,res)=>{
++  try {
++    if (req.method !== "GET") {res.writeHead(405).end();return;}
++    if(req.url === "/") {res.writeHead(200,{"content-type":"text/html; charset=utf-8","cache-control":"no-store"}).end("<!doctype html><title>Local RTC test</title>");return;}
++    const match = /^\/lib\/([a-z-]+\.js)$/.exec(req.url ?? "");
++    if(!match || !files.has(match[1])){res.writeHead(404).end();return;}
++    res.writeHead(200,{"content-type":"text/javascript; charset=utf-8","cache-control":"no-store"}).end(await readFile(resolve(root,match[1])));
++  } catch {res.writeHead(500).end();}
++});
++const provider = new InMemorySignalingProvider();
++const published = [];
++const closeCalls = [];
++let ownerCapability;
++let browser;
++let ownerContext, guestContext;
++async function signal(method,...args) {
++  switch(method) {
++    case "create": { const result=await provider.create();ownerCapability=result.owner;return result; }
++    case "join": return provider.join(args[0]);
++    case "publish": published.push(args[1]);return provider.publish(args[0],args[1]);
++    case "poll": return provider.poll(args[0]);
++    case "close": closeCalls.push(true);return provider.close(args[0]);
++    default: throw new Error("Unknown signaling route.");
++  }
++}
++try {
++  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve)});
++  const addr=server.address();assert.ok(addr && typeof addr !== "string");
++  browser=await chromium.launch({headless:true,chromiumSandbox:true});
++  ownerContext=await browser.newContext();guestContext=await browser.newContext();
++  const owner=await ownerContext.newPage(),guest=await guestContext.newPage();
++  for(const page of [owner,guest]) {
++    await page.exposeFunction("localSignal",signal);
++    await page.goto(`http://127.0.0.1:${addr.port}/`);
++    await page.evaluate(async()=>{
++      globalThis.sdk=await import("/lib/peer-browser-room.js");
++      globalThis.received=[];
++      const call=(method)=>(...args)=>globalThis.localSignal(method,...args);
++      globalThis.options={signaling:{create:call("create"),join:call("join"),publish:call("publish"),poll:call("poll"),close:call("close")},
++        rtcConfig:{iceServers:[]},timeoutMs:15000,pollIntervalMs:100,disconnectGraceMs:2000,
++        onMessage:m=>globalThis.received.push(m)};
++    });
++  }
++  const invite=await owner.evaluate(async()=>{globalThis.room=await sdk.createBrowserOwnerPeerRoom(options);return room.invite});
++  await guest.evaluate(async inv=>{globalThis.room=await sdk.joinBrowserGuestPeerRoom(inv,options)},invite);
++  await Promise.all([owner.waitForFunction(()=>room.state==="ready",null,{timeout:18000}),guest.waitForFunction(()=>room.state==="ready",null,{timeout:18000})]);
++  const payloadA="UAP local browser private message A",payloadB="UAP local browser private message B";
++  await owner.evaluate(async text=>room.send(text),payloadA);
++  await guest.evaluate(async text=>room.send(text),payloadB);
++  await Promise.all([owner.waitForFunction(()=>received.length===1,null,{timeout:10000}),guest.waitForFunction(()=>received.length===1,null,{timeout:10000})]);
++  assert.deepEqual(await owner.evaluate(()=>received),[{text:payloadB,sender:"guest"}]);
++  assert.deepEqual(await guest.evaluate(()=>received),[{text:payloadA,sender:"owner"}]);
++  assert.deepEqual(published.map(d=>d.type),["offer","answer"]);
++  assert.ok(!JSON.stringify(published).includes(payloadA) && !JSON.stringify(published).includes(payloadB) && !JSON.stringify(published).includes(invite.invitation));
++  await owner.evaluate(()=>room.close());
++  await guest.waitForFunction(()=>room.state==="closed",null,{timeout:10000});
++  assert.ok(closeCalls.length>0);await assert.rejects(provider.poll(ownerCapability));
++  console.log("PASS real local Chromium two-context RTC/WebCrypto, bidirectional messages, signaling-only SDP, owner closure");
++} finally {
++  await Promise.allSettled([ownerContext?.close(),guestContext?.close()]);
++  await browser?.close();
++  server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
++}
+--- a/src/adapters/acp.ts
++++ b/src/adapters/acp.ts
+@@ -23,6 +23,7 @@
+   ValidationError,
+ } from "../platform/models.js";
+ import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
++import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
+ 
+ export interface ProviderCommand {
+   readonly providerId: string;
+@@ -75,17 +76,6 @@
+   return supportedProviderIds().map((id) => getProviderCommand(id));
+ }
+ 
+-type RpcId = string | number;
+-
+-interface JsonRpcMessage {
+-  jsonrpc?: string;
+-  id?: RpcId;
+-  method?: string;
+-  params?: unknown;
+-  result?: unknown;
+-  error?: { code?: number; message?: string; data?: unknown };
+-}
+-
+ interface JsonRpcPendingRequest {
+   resolve(value: unknown): void;
+   reject(error: Error): void;
+@@ -261,15 +251,17 @@
+   ) {
+     child.stdout.setEncoding("utf8");
+     child.stdout.on("data", (chunk: string) => {
++      if (this.stopping || this.closed) return;
+       this.stdoutBuffer += chunk;
+       let newlineIndex = this.stdoutBuffer.indexOf("\n");
+       while (newlineIndex >= 0) {
+         const line = this.stdoutBuffer.slice(0, newlineIndex);
+         this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+         this.handleLine(line);
++        if (this.stopping) { this.stdoutBuffer = ""; return; }
+         newlineIndex = this.stdoutBuffer.indexOf("\n");
+       }
+-      if (this.stdoutBuffer.length > 1_000_000) {
++      if (Buffer.byteLength(this.stdoutBuffer, "utf8") > 1_000_000) {
+         this.failPending(new Error("ACP agent exceeded the 1MB newline-free output limit."));
+         this.terminationPromise ??= this.stop().catch(() => undefined);
+       }
+@@ -519,68 +511,32 @@
+   }
+ 
+   private handleLine(line: string): void {
+-    if (!line.trim()) return;
+-    if (line.length > 1_000_000) {
+-      this.failPending(new Error("ACP message exceeded the 1MB line limit."));
+-      void this.stop();
+-      return;
+-    }
+-
+-    let message: JsonRpcMessage;
+-    try {
+-      message = JSON.parse(line) as JsonRpcMessage;
+-    } catch {
+-      this.failPending(new Error("ACP agent emitted invalid JSON on stdout."));
+-      void this.stop();
+-      return;
+-    }
+-
+-    if (message.jsonrpc !== "2.0") return;
+-
+-    if (message.id !== undefined && (message.result !== undefined || message.error !== undefined)) {
++    if (!line.trim() || this.stopping) return;
++    const terminate = () => {
++      this.failPending(new Error("ACP agent emitted an invalid or oversized JSON-RPC message."));
++      this.terminationPromise ??= this.stop().catch(() => undefined);
++    };
++    if (Buffer.byteLength(line, "utf8") > 1_000_000) { terminate(); return; }
++    let message;
++    try { message = decodeRpcEnvelope(line); } catch { terminate(); return; }
++    if (message.kind === "result" || message.kind === "error") {
+       const pending = this.pending.get(message.id);
+       if (!pending) return;
+-      clearTimeout(pending.timer);
+-      this.pending.delete(message.id);
+-      if (message.error) {
+-        pending.reject(
+-          new Error(
+-            `ACP error ${String(message.error.code ?? "unknown")}: ${safeString(
+-              message.error.message,
+-              1000
+-            )}`
+-          )
+-        );
+-      } else {
+-        pending.resolve(message.result);
+-      }
++      clearTimeout(pending.timer); this.pending.delete(message.id);
++      if (message.kind === "error") pending.reject(new Error(`ACP protocol error ${message.code}.`));
++      else pending.resolve(message.result);
+       return;
+     }
+-
+-    if (message.method === "session/update" && isRecord(message.params)) {
++    if (message.kind === "notification" && message.method === "session/update" && isRecord(message.params)) {
+       const update = message.params.update;
+-      if (typeof message.params.sessionId === "string" && isRecord(update)) {
+-        this.handlers.onUpdate(message.params.sessionId, update);
+-      }
++      if (typeof message.params.sessionId === "string" && isRecord(update)) this.handlers.onUpdate(message.params.sessionId, update);
+       return;
+     }
+-
+-    if (
+-      message.method === "session/request_permission" &&
+-      message.id !== undefined &&
+-      isRecord(message.params)
+-    ) {
+-      void this.handlers
+-        .onPermissionRequest(message.params)
+-        .then((result) => this.respond(message.id!, result))
+-        .catch(() =>
+-          this.respond(message.id!, { outcome: { outcome: "cancelled" } })
+-        );
+-      return;
+-    }
+-
+-    if (message.id !== undefined && message.method) {
+-      this.respondWithError(message.id, -32601, "Unsupported client capability.");
++    if (message.kind === "request") {
++      if (message.method === "session/request_permission" && isRecord(message.params)) {
++        const id = message.id;
++        void this.handlers.onPermissionRequest(message.params).then(result => this.respond(id, result)).catch(() => this.respond(id,{outcome:{outcome:"cancelled"}}));
++      } else this.respondWithError(message.id,-32601,"Unsupported client capability.");
+     }
+   }
+ 
+@@ -761,10 +717,19 @@
+     }
+   }
+ 
++  private requireCurrentOperator(sessionId: string): AgentSession {
++    const current = this.store.getSessionInternal(sessionId);
++    if (!current) throw new NotFoundError("ACP session was not found.");
++    this.store.requireRoomRole(current.roomId, current.ownerUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
++    return current;
++  }
++  private canOperate(sessionId: string): boolean {
++    try { this.requireCurrentOperator(sessionId); return true; } catch { return false; }
++  }
+   private assertStartupAllowed(sessionId: string): void {
+     if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
+     if (this.stopping.has(sessionId) ||
+-      this.store.getSessionInternal(sessionId)?.status !== SessionStatus.CONNECTING) {
++      this.requireCurrentOperator(sessionId).status !== SessionStatus.CONNECTING) {
+       throw new ConflictError("ACP session was stopped during startup.");
+     }
+   }
+@@ -810,6 +775,7 @@
+       throw new ValidationError("prompt must be at most 100000 characters");
+     }
+     const current = this.store.getAgentSession(sessionId, actorUserId);
++    this.requireCurrentOperator(sessionId);
+     this.assertNotStopping(sessionId);
+     const managed = this.managed.get(sessionId);
+     if (!managed) {
+@@ -834,6 +800,7 @@
+         this.options.promptTimeoutMs ?? 10 * 60 * 1000
+       );
+       this.assertNotStopping(sessionId);
++      this.requireCurrentOperator(sessionId);
+       if (this.managed.get(sessionId) !== managed ||
+         this.store.getSessionInternal(sessionId)?.status !== SessionStatus.BUSY) {
+         throw new ConflictError("ACP session ended before the prompt completed.");
+@@ -979,6 +946,11 @@
+       this.finishPermission(pending, { outcome: "cancelled" });
+       return { resolved: true };
+     }
++    if (!this.canOperate(sessionId)) {
++      this.finishPermission(pending, { outcome: "cancelled" });
++      throw new AccessDeniedError("Room role no longer allows ACP permission decisions.");
++    }
++    this.assertNotStopping(sessionId);
+     const option = pending.options.find((item) => item.optionId === optionId);
+     if (!option) {
+       throw new ValidationError("option_id is not an available one-time permission option");
+@@ -1055,7 +1027,7 @@
+     const managed = this.managed.get(sessionId);
+     // A provider-provided update is not evidence that it belongs to this session.
+     // Discard mismatched or pre-initialization events rather than attributing them.
+-    if (!managed || this.stopping.has(sessionId) ||
++    if (!managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
+       !managed.acpSessionId || managed.acpSessionId !== acpSessionId) return;
+     if (
+       update.sessionUpdate === "agent_message_chunk" &&
+@@ -1081,7 +1053,7 @@
+   ): Promise<{ outcome: PermissionOutcome }> {
+     const managed = this.managed.get(sessionId);
+     if (
+-      !managed || this.stopping.has(sessionId) ||
++      !managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
+       !managed.acpSessionId || typeof params.sessionId !== "string" ||
+       params.sessionId !== managed.acpSessionId
+     ) {
+--- a/src/adapters/chromium-cdp.ts
++++ b/src/adapters/chromium-cdp.ts
+@@ -10,7 +10,7 @@
+  * to a LAN or the public internet.
+  */
+ 
+-import { randomUUID } from "node:crypto";
++import { createHash, randomUUID } from "node:crypto";
+ import {
+   CoordinateFrame,
+   CoordinateOrigin,
+@@ -24,6 +24,7 @@
+   type AdapterDescriptor,
+   type ElementSnapshot,
+   type EnvironmentObservation,
++  type EnvironmentEvent,
+   type ObservationRequest,
+   type ReadOnlyEnvironmentAdapter,
+ } from "../environment/models.js";
+@@ -67,6 +68,7 @@
+ }
+ 
+ interface CdpMessage {
++  readonly method?: string;
+   readonly id?: number;
+   readonly result?: Record<string, unknown>;
+   readonly error?: { readonly message?: string };
+@@ -195,6 +197,23 @@
+   };
+ }
+ 
++/** Read only the top-frame navigation identity; never return raw URL or loader ID. */
++function documentBoundary(result: Record<string, unknown>): { identity: string; origin: string } {
++  const tree = result.frameTree;
++  const frame = isRecord(tree) ? tree.frame : undefined;
++  if (!isRecord(frame) || typeof frame.id !== "string" || typeof frame.loaderId !== "string" ||
++      !frame.id || !frame.loaderId || frame.id.length > 512 || frame.loaderId.length > 512 ||
++      typeof frame.url !== "string" || frame.url.length > 16_384) {
++    throw new PlatformError("Chrome did not provide a valid document identity.", 502);
++  }
++  let url: URL;
++  try { url = new URL(frame.url); } catch { throw new PlatformError("Chrome document URL is invalid.", 502); }
++  if (url.protocol !== "https:" && url.protocol !== "http:") {
++    throw new PlatformError("The selected Chrome document is no longer an HTTP(S) page.", 409);
++  }
++  return { identity: createHash("sha256").update(JSON.stringify([frame.id, frame.loaderId])).digest("hex"), origin: url.origin };
++}
++
+ function propertyMap(node: AccessibilityNode): Map<string, unknown> {
+   const result = new Map<string, unknown>();
+   for (const property of node.properties ?? []) {
+@@ -260,10 +279,21 @@
+   return new globalThis.WebSocket(url) as unknown as CdpSocket;
+ }
+ 
++// Never retain notification params; a DOM/AX notification can include page data.
++const EVENT_METHODS = new Map<string, string>([
++  ["Page.frameResized", "viewport_resized"], ["Page.loadEventFired", "page_loaded"],
++  ["DOM.documentUpdated", "document_updated"], ["Accessibility.nodesUpdated", "accessibility_updated"],
++]);
++const MAX_SAMPLE_EVENTS = 256;
+ class CdpConnection {
+   private readonly pending = new Map<number, PendingCommand>();
+   private nextCommandId = 1;
+   private closed = false;
++  private readonly sampleEvents: EnvironmentEvent[] = [];
++  private eventsTruncated = false;
++  getEventSample(): { events: EnvironmentEvent[]; truncated: boolean } {
++    return {events: [...this.sampleEvents], truncated: this.eventsTruncated};
++  }
+ 
+   constructor(private readonly socket: CdpSocket) {
+     socket.addEventListener("message", this.handleMessage);
+@@ -381,15 +411,25 @@
+       return;
+     }
+ 
+-    if (typeof message.id !== "number") return;
++    if (!isRecord(message)) { this.failAll(new Error("Invalid Chrome DevTools message.")); this.close(); return; }
++    if (typeof message.id !== "number") {
++      if (typeof message.method === "string" && EVENT_METHODS.has(message.method)) {
++        if (this.sampleEvents.length >= MAX_SAMPLE_EVENTS) this.eventsTruncated = true;
++        else this.sampleEvents.push({ eventId: randomUUID(), eventType: EVENT_METHODS.get(message.method)!,
++          occurredAt: new Date().toISOString(), payload: {}, schemaVersion: 1, sequence: this.sampleEvents.length + 1 });
++      }
++      return;
++    }
+     const pending = this.pending.get(message.id);
+     if (!pending) return;
+     clearTimeout(pending.timer);
+     this.pending.delete(message.id);
+-    if (message.error) {
+-      pending.reject(new Error(message.error.message ?? "Chrome DevTools command failed."));
++    if (message.error !== undefined) {
++      pending.reject(new Error("Chrome DevTools command failed."));
++    } else if (isRecord(message.result)) {
++      pending.resolve(message.result);
+     } else {
+-      pending.resolve(message.result ?? {});
++      pending.reject(new Error("Chrome DevTools command returned an invalid result."));
+     }
+   };
+ 
+@@ -414,13 +454,14 @@
+   public readonly descriptor: AdapterDescriptor = {
+     adapterId: "chromium-cdp-browser",
+     displayName: "Chromium Accessibility Observer",
+-    version: "0.3.0",
++    version: "0.4.0",
+     supportedSpaces: [CoordinateSpace.VIEWPORT],
+     capabilities: [
+       "observe.dom.interactive-elements",
+       "observe.viewport-geometry",
+       "observe.page-origin",
+       "observe.accessibility-tree",
++      "observe.events.sample-only",
+     ],
+     metadata: {
+       access_mode: "read_only",
+@@ -494,6 +535,8 @@
+         connection.send("Accessibility.enable"),
+         connection.send("DOM.enable"),
+       ]);
++      const documentBefore = documentBoundary(await connection.send("Page.getFrameTree"));
++      if (documentBefore.origin !== selected.origin) throw new PlatformError("Chrome target navigated before observation; retry.", 409);
+       const [layout, accessibility] = await Promise.all([
+         connection.send("Page.getLayoutMetrics"),
+         connection.send("Accessibility.getFullAXTree", { depth: 20 }),
+@@ -538,18 +581,22 @@
+             }
+           }
+ 
+-          const elementId =
+-            "cdp:" +
+-            selected.id +
+-            ":" +
+-            (typeof backendId === "number" ? String(backendId) : String(node.nodeId ?? randomUUID()));
++          // Scope even the public element reference to the current document.
++          // Backend node IDs may be reused after navigation; never present a stale ID
++          // as a new document's element. The actual document fingerprint stays private.
++          const nodeKey = typeof backendId === "number" && Number.isInteger(backendId)
++            ? ["backend", String(backendId)]
++            : ["ax", typeof node.nodeId === "string" ? node.nodeId : randomUUID()];
++          const elementId = "cdp:" + createHash("sha256").update(JSON.stringify([
++            selected.id, documentBefore.identity, ...nodeKey,
++          ])).digest("hex");
+           const snapshot: ElementSnapshot = {
+             elementId,
+             role,
+             bounds,
+             frameId: "viewport:" + selected.id,
+-            visible: properties.get("hidden") !== true,
+-            enabled: properties.get("disabled") !== true,
++            visible: typeof properties.get("hidden") === "boolean" ? properties.get("hidden") === false : null,
++            enabled: typeof properties.get("disabled") === "boolean" ? properties.get("disabled") === false : null,
+             attributes: safeStateAttributes(properties),
+             ...(request.includeLabels === true &&
+             typeof node.name?.value === "string" &&
+@@ -561,6 +608,11 @@
+         })
+       );
+ 
++      const documentAfter = documentBoundary(await connection.send("Page.getFrameTree"));
++      if (documentAfter.identity !== documentBefore.identity || documentAfter.origin !== documentBefore.origin) {
++        throw new PlatformError("Chrome document changed during observation; retry.", 409);
++      }
++      const eventSample = connection.getEventSample();
+       const capturedAt = new Date().toISOString();
+       const frame = new CoordinateFrame({
+         frameId: "viewport:" + selected.id,
+@@ -583,7 +635,7 @@
+         capturedAt,
+         frames: [frame],
+         elements: elements.filter((element): element is ElementSnapshot => element !== null),
+-        events: [],
++        events: eventSample.events,
+         evidence: [
+           {
+             source: EvidenceSource.STRUCTURAL,
+@@ -595,7 +647,10 @@
+         metadata: {
+           source: "chrome-devtools-protocol",
+           viewportUnits: "css_pixels",
+-          pageOrigin: selected.origin,
++          pageOrigin: documentBefore.origin,
++          documentIdentity: documentBefore.identity,
++          eventCoverage: "sample_only",
++          eventsTruncated: eventSample.truncated,
+           pageTitleIncluded: request.includePageTitle === true,
+           ...(request.includePageTitle === true && selected.title
+             ? { pageTitle: selected.title.slice(0, 128) }
+--- /dev/null
++++ b/src/adapters/json-rpc-shape.ts
+@@ -0,0 +1,27 @@
++/** Safe local stdio JSON-RPC envelope decoder. Reject batches and malformed
++ * shapes before callbacks, coercion or dispatch; consumers own their lifecycle. */
++export type RpcId = number | string;
++export type RpcEnvelope =
++  | {kind:"request"; id:RpcId; method:string; params:unknown}
++  | {kind:"notification"; method:string; params:unknown}
++  | {kind:"result"; id:RpcId; result:unknown}
++  | {kind:"error"; id:RpcId; code:number};
++function record(v:unknown):v is Record<string,unknown>{return typeof v==="object"&&v!==null&&!Array.isArray(v);}
++function validId(v:unknown):v is RpcId {return (typeof v==="string"&&v.length>0&&v.length<=256)|| (typeof v==="number"&&Number.isSafeInteger(v));}
++export function decodeRpcEnvelope(line:string):RpcEnvelope {
++  const parsed:unknown=JSON.parse(line);
++  const invalid=():never=>{throw new Error("Invalid JSON-RPC envelope.")};
++  if(!record(parsed)||parsed.jsonrpc!=="2.0")return invalid();
++  const hasId=Object.hasOwn(parsed,"id"),hasMethod=Object.hasOwn(parsed,"method"),hasResult=Object.hasOwn(parsed,"result"),hasError=Object.hasOwn(parsed,"error");
++  if(hasId&&!validId(parsed.id))return invalid();
++  if(hasMethod){
++    if(typeof parsed.method!=="string"||!parsed.method||parsed.method.length>256||hasResult||hasError)return invalid();
++    return hasId?{kind:"request",id:parsed.id as RpcId,method:parsed.method,params:parsed.params}:{kind:"notification",method:parsed.method,params:parsed.params};
++  }
++  if(!hasId||hasResult===hasError)return invalid();
++  if(hasResult)return {kind:"result",id:parsed.id as RpcId,result:parsed.result};
++  const error=parsed.error;
++  if(!record(error)||typeof error.code!=="number"||!Number.isSafeInteger(error.code)||typeof error.message!=="string")return invalid();
++  // Error messages/data may contain secrets; never surface provider strings or coerce objects.
++  return {kind:"error",id:parsed.id as RpcId,code:error.code};
++}
+--- a/src/adapters/mcp-stdio.ts
++++ b/src/adapters/mcp-stdio.ts
+@@ -1,3 +1,4 @@
++import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
+ /**
+  * Local MCP stdio client and room-scoped server registry.
+  *
+@@ -65,7 +66,7 @@
+ ]);
+ 
+ type JsonRecord = Record<string, unknown>;
+-type RpcId = number | string;
++
+ 
+ interface RpcMessage {
+   readonly jsonrpc?: string;
+@@ -426,6 +427,7 @@
+   }
+ 
+   private handleStdout(chunk: string): void {
++    if (this.stopping || this.closed) return;
+     this.stdoutBuffer += chunk;
+     if (Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_LINE_BYTES && !this.stdoutBuffer.includes("\n")) {
+       this.failPending(new Error("MCP server exceeded the 1MB newline-free output limit."));
+@@ -443,6 +445,7 @@
+         return;
+       }
+       if (line.trim()) this.handleLine(line);
++      if (this.stopping) { this.stdoutBuffer = ""; return; }
+       newline = this.stdoutBuffer.indexOf("\n");
+     }
+     if (Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_LINE_BYTES) {
+@@ -452,51 +455,24 @@
+   }
+ 
+   private handleLine(line: string): void {
+-    let parsed: unknown;
+-    try {
+-      parsed = JSON.parse(line) as unknown;
+-    } catch {
+-      this.failPending(new Error("MCP server emitted malformed JSON-RPC."));
+-      void this.stop().catch(() => undefined);
+-      return;
+-    }
+-    if (!isRecord(parsed) || parsed.jsonrpc !== "2.0") {
++    if (this.stopping) return;
++    let message;
++    try { message = decodeRpcEnvelope(line); }
++    catch {
+       this.failPending(new Error("MCP server emitted an invalid JSON-RPC message."));
+-      void this.stop().catch(() => undefined);
+-      return;
+-    }
+-
+-    const hasId = typeof parsed.id === "number" || typeof parsed.id === "string";
+-    const id = hasId ? parsed.id as RpcId : undefined;
+-    const method = typeof parsed.method === "string" ? parsed.method : undefined;
+-
+-    // Server-initiated requests are not implemented yet (sampling/elicitation/
+-    // roots). Reply with Method Not Found instead of leaving the request hanging.
+-    if (method && id !== undefined) {
+-      this.writeResponseError(id, -32601, "Client-initiated feature is not supported.");
+-      return;
+-    }
+-    if (method) {
+-      if (method === "notifications/tools/list_changed") this.onToolsChanged();
+-      return;
+-    }
+-    if (id === undefined) return;
+-
+-    const pending = this.pending.get(id);
++      void this.stop().catch(() => undefined); return;
++    }
++    if (message.kind === "request") {
++      this.writeResponseError(message.id,-32601,"Client-initiated feature is not supported.");return;
++    }
++    if (message.kind === "notification") {
++      if (message.method === "notifications/tools/list_changed") this.onToolsChanged();return;
++    }
++    const pending=this.pending.get(message.id);
+     if (!pending) return;
+-    clearTimeout(pending.timer);
+-    this.pending.delete(id);
+-    if (isRecord(parsed.error)) {
+-      pending.reject(new PlatformError(
+-        "MCP protocol error " + String(parsed.error.code ?? "unknown") + ": " +
+-        String(parsed.error.message ?? "request failed").slice(0, 500),
+-        502
+-      ));
+-    } else if (parsed.result !== undefined) {
+-      pending.resolve(parsed.result);
+-    } else {
+-      pending.reject(new PlatformError("MCP response contained neither result nor error.", 502));
+-    }
++    clearTimeout(pending.timer);this.pending.delete(message.id);
++    if (message.kind === "error") pending.reject(new PlatformError(`MCP protocol error ${message.code}.`,502));
++    else pending.resolve(message.result);
+   }
+ 
+   private writeResponseError(id: RpcId, code: number, message: string): void {
+--- a/src/collaboration/peer-browser-room.ts
++++ b/src/collaboration/peer-browser-room.ts
+@@ -47,6 +47,7 @@
+   #session?: BrowserPeerDataSession;
+   #transportClose?: () => Promise<void>;
+   #closed = false;
++  #transportAvailable = true;
+   constructor(role: PeerRole, options: BrowserRoomOptions) {
+     this.role = role; this.#options = options;
+     this.#ready = new Promise((resolve, reject) => {
+@@ -60,7 +61,7 @@
+     if (this.#closed || this.#session) fail();
+     this.#session = new BrowserPeerDataSession({ invitation, role: this.role, transport: channel,
+       crypto: this.#options.crypto, now: this.#options.now, handshakeTimeoutMs: this.#options.handshakeTimeoutMs,
+-      onMessage: this.#options.onMessage,
++      onMessage: this.#options.onMessage, canSend: () => this.#transportAvailable,
+       onState: (state, reason) => {
+         if (state === "ready") this.#resolved();
+         if (state === "closed") {
+@@ -71,6 +72,7 @@
+       } });
+     this.#session.start();
+   }
++  setTransportAvailable(available: boolean): void { this.#transportAvailable = available; }
+   setTransportClose(close: () => Promise<void>): void {
+     this.#transportClose = close;
+     if (this.#closed) void close().catch(() => {});
+@@ -84,7 +86,7 @@
+     }
+   }
+   async send(text: string): Promise<void> {
+-    if (this.state !== "ready" || !this.#session) fail();
++    if (this.state !== "ready" || !this.#session || !this.#transportAvailable) fail();
+     await this.#session.send(text);
+   }
+   async close(): Promise<void> {
+@@ -101,6 +103,7 @@
+   const room = new BrowserRoomLifecycle("owner", options);
+   let invitation = "";
+   const owner = await prepareOwnerNegotiation({ ...options,
++    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+     onChannel: (channel, context) => {
+       invitation = createBrowserPeerInvitation(context.connectionId, (options.now ?? Date.now)(), options.crypto ?? globalThis.crypto);
+       room.attach(channel, invitation);
+@@ -119,6 +122,7 @@
+   const room = new BrowserRoomLifecycle("guest", options);
+   const endpoint = await joinGuestNegotiation({ connectionId, ticket }, {
+     ...options,
++    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+     onChannel: (channel, context) => {
+       if (context.connectionId !== connectionId) fail();
+       room.attach(channel, invitation);
+--- a/src/collaboration/peer-browser-session.ts
++++ b/src/collaboration/peer-browser-session.ts
+@@ -22,6 +22,8 @@
+   now?: () => number;
+   connectionTimeoutMs?: number;
+   handshakeTimeoutMs?: number;
++  /** Host connectivity gate; checked before and after async encryption. */
++  canSend?: () => boolean;
+ }
+ function fail(): never { throw new Error("Peer transport unavailable or invalid."); }
+ function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
+@@ -152,12 +154,14 @@
+     this.#options.onMessage({ text: packet.text, sender: this.#options.role === "owner" ? "guest" : "owner" });
+   }
+   async send(text: string): Promise<void> {
+-    if (this.state !== "ready" || !this.#channel || this.#sending) fail();
++    if (this.state !== "ready" || !this.#channel || this.#sending || this.#options.canSend?.() === false) fail();
+     this.#capacity();
+     this.#sending = true;
+     try {
+       const frame = await this.#channel.seal(text);
+       if (this.state !== "ready") fail();
++      // Nonce was consumed; dropping this encrypted frame would leave a sequence gap.
++      if (this.#options.canSend?.() === false) { this.#finish("transport"); fail(); }
+       try { this.#write({ type: "frame", value: frame }); }
+       catch { this.#finish("transport"); fail(); }
+     } catch {
+--- a/src/collaboration/peer-negotiation.ts
++++ b/src/collaboration/peer-negotiation.ts
+@@ -9,6 +9,8 @@
+ const LABEL = "uap-peer-v1";
+ const MAX_TIMEOUT = 5 * 60_000;
+ const DEFAULT_POLL_MS = 750;
++const DEFAULT_DISCONNECT_GRACE_MS = 10_000;
++const MAX_DISCONNECT_GRACE_MS = 60_000;
+ 
+ export interface NegotiationOptions {
+   signaling: SignalingProvider;
+@@ -20,6 +22,10 @@
+   rtcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
+   timeoutMs?: number;
+   pollIntervalMs?: number;
++  /** Disconnected may recover without restarting the room, but never indefinitely. */
++  disconnectGraceMs?: number;
++  /** False during a known transport outage; no application payload is carried here. */
++  onTransportAvailability?: (available: boolean) => void;
+   signal?: AbortSignal;
+   onClosed?: () => void;
+ }
+@@ -40,9 +46,11 @@
+ function validOptions(options: NegotiationOptions) {
+   const timeoutMs = options.timeoutMs ?? MAX_TIMEOUT;
+   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
++  const disconnectGraceMs = options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
+   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT ||
+-    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000) fail();
+-  return { timeoutMs, pollIntervalMs };
++    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000 ||
++    !Number.isInteger(disconnectGraceMs) || disconnectGraceMs < 1 || disconnectGraceMs > MAX_DISCONNECT_GRACE_MS) fail();
++  return { timeoutMs, pollIntervalMs, disconnectGraceMs };
+ }
+ function checkSignal(description: SignalDescription, expected: "offer" | "answer"): SignalDescription {
+   const clean = cleanDataChannelSignal(description);
+@@ -62,6 +70,8 @@
+   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
+   readonly #detach = new Set<() => void>();
+   #deadline?: ReturnType<typeof setTimeout>;
++  #disconnectTimer?: ReturnType<typeof setTimeout>;
++  #transportAvailable = true;
+   #capability?: SignalingCapability;
+   #channel?: RTCDataChannel;
+   #closed = false;
+@@ -80,11 +90,28 @@
+     options.signal?.addEventListener("abort", external, { once: true });
+     this.#detach.add(() => options.signal?.removeEventListener("abort", external));
+     const state = () => {
+-      if (this.pc.connectionState === "failed" || this.pc.connectionState === "closed") void this.close();
+-      // Disconnected is provisional; an RTC implementation may recover before failed.
++      if (this.#closed) return;
++      const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
++      if (peer === "failed" || peer === "closed" || ice === "failed" || ice === "closed") { void this.close(); return; }
++      if (peer === "disconnected" || ice === "disconnected") {
++        if (this.#transportAvailable) {
++          this.#transportAvailable = false;
++          try { options.onTransportAvailability?.(false); } catch {}
++        }
++        if (this.#closed) return;
++        // Do not extend this deadline on repeat disconnected/checking events.
++        if (!this.#disconnectTimer) this.#disconnectTimer = setTimeout(() => { void this.close(); }, validated.disconnectGraceMs);
++      } else if (!this.#transportAvailable && peer === "connected" &&
++        (ice === undefined || ice === "connected" || ice === "completed")) {
++        clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
++        this.#transportAvailable = true;
++        try { options.onTransportAvailability?.(true); } catch {}
++      }
+     };
+     this.pc.addEventListener("connectionstatechange", state);
++    this.pc.addEventListener("iceconnectionstatechange", state);
+     this.#detach.add(() => this.pc.removeEventListener("connectionstatechange", state));
++    this.#detach.add(() => this.pc.removeEventListener("iceconnectionstatechange", state));
+   }
+   check(): void { if (this.#closed) fail(); }
+   setCapability(capability: SignalingCapability): void {
+@@ -139,7 +166,7 @@
+       this.options.onChannel(channel, { connectionId: this.#capability.connectionId });
+     }
+     catch { void this.close(); return; }
+-    if (channel.readyState === "closed" || channel.readyState === "closing") {
++    if (this.#closed || channel.readyState === "closed" || channel.readyState === "closing") {
+       void this.close(); return;
+     }
+     this.#resolveChannel(channel);
+@@ -193,6 +220,11 @@
+     if (this.#closed) return this.#cleanup ?? Promise.resolve();
+     this.#closed = true;
+     clearTimeout(this.#deadline);
++    clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
++    // Establish the cleanup promise before closing native transport: synchronous
++    // event callbacks may re-enter close(), which must share this same promise.
++    let finish!: () => void;
++    this.#cleanup = new Promise<void>(resolve => { finish = resolve; });
+     this.#controller.abort();
+     for (const timer of this.#timers) clearTimeout(timer);
+     this.#timers.clear();
+@@ -204,12 +236,12 @@
+     const cap = this.#capability;
+     // Cleanup of the ephemeral signaling mailbox is best effort only. The
+     // transport has already closed, and a compliant provider enforces TTL.
+-    this.#cleanup = cap ? new Promise<void>(resolve => {
+-      const timer = setTimeout(resolve, 3000);
++    if (cap) {
++      const timer = setTimeout(finish, 3000);
+       Promise.resolve().then(() => this.options.signaling.close(cap)).then(
+-        () => { clearTimeout(timer); resolve(); },
+-        () => { clearTimeout(timer); resolve(); });
+-    }) : Promise.resolve();
++        () => { clearTimeout(timer); finish(); },
++        () => { clearTimeout(timer); finish(); });
++    } else finish();
+     return this.#cleanup;
+   }
+ }
+--- a/src/collaboration/peer-room.ts
++++ b/src/collaboration/peer-room.ts
+@@ -55,6 +55,7 @@
+   #session?: PeerDataSession;
+   #transportClose?: () => Promise<void>;
+   #closed = false;
++  #transportAvailable = true;
+   constructor(role: PeerRole, options: RoomOptions) {
+     this.role = role; this.#options = options;
+     this.#ready = new Promise((resolve, reject) => {
+@@ -80,6 +81,7 @@
+       } });
+     this.#session.start();
+   }

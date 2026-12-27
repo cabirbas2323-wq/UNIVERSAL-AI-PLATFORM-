@@ -1,0 +1,1048 @@
++    listener.once("listening",resolve); listener.once("error",reject);
++  });
++  const addr=listener.address();
++  try {
++    if(!addr || typeof addr==="string")throw new Error("listener failed");
++    const response=await fetch("http://127.0.0.1:"+addr.port+
++      "/api/rooms/room/mcp/servers/server/room-template-recommendations",{method:"POST"});
++    assert.equal(response.status,403);
++  } finally {
++    await new Promise<void>((resolve,reject)=>listener.close(error=>error?reject(error):resolve()));
++  }
++});
+diff --git a/src/tests/mcp-room-classification.test.ts b/src/tests/mcp-room-classification.test.ts
+new file mode 100644
+index 0000000..f476888
+--- /dev/null
++++ b/src/tests/mcp-room-classification.test.ts
+@@ -0,0 +1,138 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { mkdtempSync, rmSync } from "node:fs";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++import { fileURLToPath } from "node:url";
++import { classifyMcpToolCatalog } from "../platform/mcp-room-classification.js";
++import { recommendRoomTemplates } from "../platform/room-recommendations.js";
++import { InMemoryPlatformStore } from "../platform/store.js";
++import { ValidationError } from "../platform/models.js";
++import { McpPlatformManager } from "../adapters/mcp-stdio.js";
++
++const tool = (name:string, description = "", inputSchema:Record<string,unknown> = {type:"object"}) =>
++  ({name, description,inputSchema});
++
++test("MCP classifier accepts exact canonical capability and fixed aliases as unverified candidates", () => {
++  const result = classifyMcpToolCatalog({
++    serverId:"mcp-server",
++    tools:[tool("video.edit"),tool("render_video"),tool("read_media"),tool("inspect_media"),tool("preview_video")],
++    resources:["editing-brief"],
++  });
++  assert.equal(result.source,"mcp-tools-list-metadata");
++  assert.equal(result.rulesetVersion,1);
++  assert.equal(result.verified,false);
++  assert.equal(result.candidates.find(c=>c.toolName==="video.edit")?.source,"exact-canonical-name");
++  assert.equal(result.candidates.find(c=>c.toolName==="render_video")?.source,"exact-known-alias");
++  assert.ok(result.candidates.every(c=>c.verified===false && c.supportedByRoomCatalog));
++  const recommended = recommendRoomTemplates(result.recommendationInput);
++  assert.equal(recommended.verified,false);
++  assert.equal(recommended.recommendations[0].templateVersionId,"video-editing@1");
++  assert.deepEqual(recommended.recommendations[0].missingDeclaredResources,["media-files"]);
++  assert.equal(recommended.recommendations[0].matchedCapabilityCount,5);
++  assert.ok(recommended.recommendations[0].missingCapabilityHints.includes("audio.edit"));
++  assert.deepEqual([result.toolsExecuted,result.permissionsGranted,result.roomsCreated,
++    result.resourcesBound,result.agentSessionsCreated],[false,false,false,false,false]);
++});
++
++test("name matching is case-sensitive and exact; description, schema, annotations and embedded pseudo claims are ignored", () => {
++  const result = classifyMcpToolCatalog({
++    serverId:"server",
++    tools:[
++      tool("render_video_now","This is exactly tool video.render",{"capabilities":["video.render"]}),
++      tool("Video.Edit","read_repository"),
++      tool("edit_video_backup","edit_video"),
++      {...tool("echo"),capabilities:["video.render"],annotations:{readOnlyHint:true},_meta:{capabilities:["web.search"]}},
++    ],
++  });
++  assert.deepEqual(result.candidates,[]);
++  assert.equal(result.unclassifiedToolNames.length,4);
++  assert.deepEqual(recommendRoomTemplates(result.recommendationInput).recommendations,[]);
++  assert.ok(!JSON.stringify(result).includes("This is exactly"));
++});
++
++test("explicit declarations require exact advertised names; provenance preserved even for duplicate hint, unknowns explicit", () => {
++  const result = classifyMcpToolCatalog({
++    serverId:"server",
++    tools:[tool("video.edit"),tool("custom-scanner")],
++    declarations:[
++      {toolName:"video.edit",capabilities:["video.edit","video.edit","other.custom"]},
++      {toolName:"custom-scanner",capabilities:["media.inspect"]},
++    ],
++  });
++  assert.deepEqual(result.candidates.filter(c=>c.capability==="video.edit").map(c=>c.source),
++    ["exact-canonical-name","caller-declaration"]);
++  assert.equal(result.recommendationInput.tools.find(t=>t.capabilities.includes("video.edit"))?.capabilities.length,2);
++  assert.deepEqual(result.unknownDeclaredCapabilities,["other.custom"]);
++  assert.equal(result.candidates.find(c=>c.capability==="other.custom")?.supportedByRoomCatalog,false);
++  assert.deepEqual(recommendRoomTemplates(result.recommendationInput).unmatchedDeclaredCapabilities,["other.custom"]);
++  assert.deepEqual(result.unclassifiedToolNames,[]);
++});
++
++test("classifier order and evidence identifiers deterministic and scoped to source server", () => {
++  const declarations = [{toolName:"echo",capabilities:["video.edit","video.render"]}];
++  const tools = [tool("render_video"),tool("echo")];
++  const a = classifyMcpToolCatalog({serverId:"one",tools,declarations});
++  const reordered = classifyMcpToolCatalog({serverId:"one",tools:[...tools].reverse(),
++    declarations:[{toolName:"echo",capabilities:["video.render","video.edit"]}]});
++  const b = classifyMcpToolCatalog({serverId:"two",tools,declarations});
++  assert.deepEqual(a,reordered);
++  assert.notEqual(a.candidates[0].toolId,b.candidates[0].toolId);
++  assert.ok(a.candidates.every(c=>/^mcp\.[0-9a-f]{64}$/.test(c.toolId)));
++});
++
++test("reject malformed, ambiguous or over-broad catalog/declarations instead of silent truncation", () => {
++  const cases: unknown[] = [
++    null, {serverId:"bad id",tools:[]}, {serverId:"server",tools:null}, {serverId:"server",tools:[tool("name"),tool("name")]},
++    {serverId:"server",tools:[{name:"no-schema"}]},
++    {serverId:"server",tools:[tool("x".repeat(129))]},
++    {serverId:"server",tools:[tool("x\n")]},
++    {serverId:"server",tools:[tool("x")],declarations:[{toolName:"missing",capabilities:["video.edit"]}]},
++    {serverId:"server",tools:[tool("x")],declarations:[{toolName:"x",capabilities:["allow tool"]}]},
++    {serverId:"server",tools:[tool("x")],declarations:[{toolName:"x",capabilities:["video.edit"]},{toolName:"x",capabilities:["video.render"]}]},
++    {serverId:"server",tools:Array.from({length:201},(_x,i)=>tool("extra-"+i))},
++    {serverId:"server",tools:Array.from({length:129},(_x,i)=>tool("custom"+i)),
++      declarations:Array.from({length:129},(_x,i)=>({toolName:"custom"+i,capabilities:["document.read"]}))},
++    {serverId:"server",tools:[tool("video.edit")],
++      declarations:[{toolName:"video.edit",capabilities:Array.from({length:32},(_x,i)=>"a.b"+i)}]},
++    {serverId:"server",tools:[],resources:Array(65).fill("media-files")},
++    {serverId:"server",tools:[],resources:null},
++  ];
++  for(const value of cases) assert.throws(()=>classifyMcpToolCatalog(value),ValidationError);
++  // A large catalog of unknown tools stays within the existing MCP bound,
++  // and produces no oversized recommendation payload.
++  const result=classifyMcpToolCatalog({serverId:"server",tools:Array.from({length:200},(_x,i)=>tool("other"+i))});
++  assert.equal(result.unclassifiedToolNames.length,200);
++  assert.equal(result.recommendationInput.tools.length,0);
++});
++
++test("classify actual local fixture tools/list without any tool call or state mutation", async () => {
++  const dir=mkdtempSync(join(tmpdir(),"uap-room-bridge-"));
++  const store=new InMemoryPlatformStore();
++  const workspace=store.createWorkspace("fixture workspace","alice");
++  const room=store.createRoom(workspace.workspaceId,"alice","fixture room");
++  const manager=new McpPlatformManager(store,{workspaceRoot:join(dir,"workspaces")});
++  const fixture=fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs",import.meta.url));
++  try {
++    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixture]});
++    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
++    const names=tools.map(t=>t.name).sort();
++    const baseline=classifyMcpToolCatalog({serverId:server.serverId,tools});
++    assert.deepEqual(baseline.unclassifiedToolNames,names);
++    assert.deepEqual(baseline.candidates,[]);
++    // Pure caller claim associated with an actual advertised identifier,
++    // not proof that this echo fixture can edit or read a document.
++    const declared=classifyMcpToolCatalog({serverId:server.serverId,tools,
++      declarations:[{toolName:"echo",capabilities:["document.read"]}]});
++    assert.equal(declared.candidates[0].source,"caller-declaration");
++    assert.equal(declared.candidates[0].verified,false);
++    assert.equal(declared.toolsExecuted,false);
++    assert.ok(recommendRoomTemplates(declared.recommendationInput).recommendations.some(t=>t.templateId==="research"));
++    assert.equal(store.listRooms(workspace.workspaceId,"alice").length,1);
++    assert.deepEqual(store.listRoomSessions(room.roomId,"alice"),[]);
++    assert.deepEqual((await manager.listTools(room.roomId,server.serverId,"alice")).map(t=>t.name).sort(),names);
++  } finally {
++    await manager.stopAll();
++    rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
++  }
++});
+diff --git a/src/tests/mcp-summary-privacy.test.ts b/src/tests/mcp-summary-privacy.test.ts
+new file mode 100644
+index 0000000..fe4451d
+--- /dev/null
++++ b/src/tests/mcp-summary-privacy.test.ts
+@@ -0,0 +1,76 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import { fileURLToPath } from "node:url";
++import { RoomRole, WorkspaceRole } from "../platform/models.js";
++import { mkdtempSync, rmSync } from "node:fs";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++
++process.env.NODE_ENV = "test";
++delete process.env.UAP_LOCAL_AUTH_JSON;
++const directory = mkdtempSync(join(tmpdir(), "uap-mcp-summary-"));
++process.env.UAP_WORKSPACE_ROOT = directory;
++process.env.UAP_TEST_PRIVATE_ENV_NAME = "SYNTHETIC-ENV-VALUE";
++const { app, store, mcpManager } = await import("../server.js");
++const server = app.listen(0, "127.0.0.1");
++await new Promise<void>((resolve, reject) => {
++  server.once("listening", resolve);
++  server.once("error", reject);
++});
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("listener failed");
++const base = "http://127.0.0.1:" + address.port;
++const fixture = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
++after(async () => {
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++  delete process.env.UAP_TEST_PRIVATE_ENV_NAME;
++  rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++});
++test("MCP listing keeps owner launch config private from editor and viewer over real HTTP", async () => {
++  const ws = store.createWorkspace("Catalog privacy", "alice");
++  const room = store.createRoom(ws.workspaceId, "alice", "Shared");
++  for (const [member, workspaceRole, roomRole] of [
++    ["bob", WorkspaceRole.VIEWER, RoomRole.VIEWER],
++    ["carol", WorkspaceRole.EDITOR, RoomRole.EDITOR],
++  ] as const) {
++    store.addWorkspaceMember(ws.workspaceId, "alice", member, workspaceRole);
++    store.addRoomMember(room.roomId, "alice", member, roomRole);
++  }
++  const baseEndpoint = base + "/api/rooms/" + room.roomId + "/mcp/servers";
++  const registration = await fetch(baseEndpoint, {
++    method: "POST", headers: { "content-type": "application/json", "x-actor-user-id": "alice" },
++    body: JSON.stringify({ name: "Local fixture", command: process.execPath,
++      args: [fixture, "--test-marker=SECRET-ARG-MARKER"], envKeys: ["UAP_TEST_PRIVATE_ENV_NAME"],
++      workingDirectory: "private-local-workdir" }),
++  });
++  assert.equal(registration.status, 201);
++  const registered = (await registration.json() as { server: Record<string, unknown> }).server;
++  assert.equal(registered.command, process.execPath);
++  assert.ok((registered.args as string[]).includes("--test-marker=SECRET-ARG-MARKER"));
++  assert.deepEqual(registered.envKeys, ["UAP_TEST_PRIVATE_ENV_NAME"]);
++  assert.match(registered.workingDirectory as string, /private-local-workdir/);
++  assert.deepEqual(registered.serverInfo, { name: "fake-mcp-server", version: "1.0.0" });
++  const get = (actor: string) => fetch(baseEndpoint, { headers: { "x-actor-user-id": actor } });
++  const owner = await get("alice");
++  assert.equal(owner.status, 200);
++  assert.deepEqual((await owner.json() as { servers: unknown[] }).servers, [registered]);
++  assert.equal((await get("uninvited")).status, 403);
++  for (const actor of ["bob", "carol"]) {
++    const response = await get(actor);
++    assert.equal(response.status, 200);
++    const body = await response.text();
++    for (const marker of ["SECRET-ARG-MARKER", "private-local-workdir", "UAP_TEST_PRIVATE_ENV_NAME",
++      "SYNTHETIC-ENV-VALUE", "fake-mcp-server", fixture]) assert.equal(body.includes(marker), false);
++    const summary = (JSON.parse(body) as { servers: Record<string, unknown>[] }).servers[0];
++    assert.deepEqual(Object.keys(summary).sort(), [
++      "serverId", "roomId", "name", "state", "protocolVersion", "toolCount", "createdAt",
++    ].sort());
++    assert.equal(summary.serverId, registered.serverId);
++    assert.equal(summary.state, "connected");
++    assert.equal(summary.name, "Local fixture");
++    // Authorized catalog read still works; no MCP tool invocation in this test.
++    const tools = await fetch(baseEndpoint + "/" + registered.serverId + "/tools", { headers: { "x-actor-user-id": actor } });
++    assert.equal(tools.status, 200);
++  }
++});
+diff --git a/src/tests/peer-browser-room.test.ts b/src/tests/peer-browser-room.test.ts
+new file mode 100644
+index 0000000..36e0ff7
+--- /dev/null
++++ b/src/tests/peer-browser-room.test.ts
+@@ -0,0 +1,140 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { webcrypto } from "node:crypto";
++import { InMemorySignalingProvider, type SignalingCapability, type SignalDescription } from "../collaboration/signaling.js";
++import { createOwnerPeerRoom, joinGuestPeerRoom } from "../collaboration/peer-room.js";
++import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "../collaboration/peer-browser-room.js";
++
++const crypto = webcrypto as unknown as Crypto;
++function sdp(type: "offer" | "answer"): SignalDescription {
++  return { type, sdp: [
++    "v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0",
++    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
++    "a=ice-ufrag:abcd", "a=ice-pwd:" + "a".repeat(24),
++    "a=fingerprint:sha-256 " + Array.from({ length: 32 }, () => "AA").join(":"),
++    "a=sctp-port:5000", "a=mid:0", "",
++  ].join("\r\n") };
++}
++class Wire extends EventTarget {
++  label = "uap-peer-v1"; protocol = "uap-peer-v1"; ordered = true;
++  maxRetransmits: number | null = null; maxPacketLifeTime: number | null = null;
++  readyState: RTCDataChannelState = "connecting"; bufferedAmount = 0;
++  peer?: Wire;
++  send(data: string) {
++    assert.equal(this.readyState, "open");
++    queueMicrotask(() => {
++      if (this.peer?.readyState === "open") this.peer.dispatchEvent(new MessageEvent("message", { data }));
++    });
++  }
++  open() { this.readyState = "open"; this.dispatchEvent(new Event("open")); }
++  close() {
++    if (this.readyState === "closed") return;
++    this.readyState = "closed"; this.dispatchEvent(new Event("close"));
++    queueMicrotask(() => this.peer?.close());
++  }
++}
++class FakePeer extends EventTarget {
++  iceGatheringState: RTCIceGatheringState = "new";
++  connectionState: RTCPeerConnectionState = "new";
++  localDescription: RTCSessionDescriptionInit | null = null;
++  readonly wire = new Wire();
++  peer?: FakePeer;
++  createDataChannel(label: string, options: RTCDataChannelInit) {
++    assert.equal(label, "uap-peer-v1"); assert.equal(options.ordered, true); assert.equal(options.protocol, label);
++    return this.wire;
++  }
++  async createOffer() { return sdp("offer"); }
++  async createAnswer() { return sdp("answer"); }
++  async setLocalDescription(desc: RTCSessionDescriptionInit) {
++    this.localDescription = desc; this.iceGatheringState = "complete";
++  }
++  async setRemoteDescription(desc: RTCSessionDescriptionInit) {
++    if (desc.type === "offer") this.dispatchEvent(Object.assign(new Event("datachannel"), { channel: this.wire }));
++    else {
++      this.connectionState = "connected"; this.peer!.connectionState = "connected";
++      this.wire.open(); this.peer!.wire.open();
++    }
++  }
++  close() {
++    if (this.connectionState === "closed") return;
++    this.connectionState = "closed"; this.wire.close(); this.dispatchEvent(new Event("connectionstatechange"));
++  }
++  rtc(): RTCPeerConnection { return this as unknown as RTCPeerConnection; }
++}
++class RecordingProvider extends InMemorySignalingProvider {
++  wire: SignalDescription[] = [];
++  capability?: SignalingCapability;
++  override async create() {
++    const value = await super.create(); this.capability = value.owner; return value;
++  }
++  override async publish(capability: SignalingCapability, description: SignalDescription) {
++    this.wire.push(description); return super.publish(capability, description);
++  }
++}
++function setup() {
++  const owner = new FakePeer(), guest = new FakePeer();
++  owner.peer = guest; guest.peer = owner;
++  owner.wire.peer = guest.wire; guest.wire.peer = owner.wire;
++  const signaling = new RecordingProvider(), messages: string[] = [];
++  const options = { signaling, crypto, timeoutMs: 2000, pollIntervalMs: 100,
++    onMessage: (m: { text: string }) => messages.push(m.text) };
++  return { owner, guest, signaling, messages,
++    ownerOptions: { ...options, rtcFactory: (cfg: RTCConfiguration) => {
++      assert.deepEqual(cfg, { iceCandidatePoolSize: 0 }); return owner.rtc();
++    }},
++    guestOptions: { ...options, rtcFactory: () => guest.rtc() },
++  };
++}
++async function until(condition: () => boolean) {
++  for (let i = 0; i < 200; i++) {
++    if (condition()) return;
++    await delay(5);
++  }
++  assert.fail("condition timed out");
++}
++test("browser-native room API completes signaling, encrypted Web Crypto handshake and display-only messaging; owner close shuts peer and mailbox", async () => {
++  const p = setup();
++  const owner = await createBrowserOwnerPeerRoom(p.ownerOptions);
++  assert.equal(owner.state, "connecting");
++  await assert.rejects(owner.send("not ready"));
++  await assert.rejects(joinBrowserGuestPeerRoom({ ...owner.invite, connectionId: "0".repeat(32) }, p.guestOptions));
++  const guest = await joinBrowserGuestPeerRoom(owner.invite, p.guestOptions);
++  try {
++    await Promise.all([owner.ready, guest.ready]);
++    assert.equal(owner.state, "ready"); assert.equal(guest.state, "ready");
++    await owner.send("private result"); await guest.send("private response");
++    await until(() => p.messages.length === 2);
++    assert.deepEqual(p.messages.sort(), ["private response", "private result"].sort());
++    assert.equal(JSON.stringify(p.signaling.wire).includes(owner.invite.invitation), false);
++    assert.equal(JSON.stringify(p.signaling.wire).includes("private result"), false);
++    await owner.close();
++    await until(() => guest.state === "closed");
++    assert.equal(p.owner.connectionState, "closed");
++    await assert.rejects(p.signaling.poll(p.signaling.capability!));
++    await assert.rejects(joinBrowserGuestPeerRoom(owner.invite, p.guestOptions));
++  } finally { await owner.close(); await guest.close(); }
++});
++test("browser-native and existing Node host room APIs interoperate at room level in both roles", async () => {
++  for (const browserOwner of [true, false]) {
++    const p = setup();
++    const owner = browserOwner ? await createBrowserOwnerPeerRoom(p.ownerOptions) : await createOwnerPeerRoom(p.ownerOptions);
++    const guest = browserOwner ? await joinGuestPeerRoom(owner.invite, p.guestOptions) : await joinBrowserGuestPeerRoom(owner.invite, p.guestOptions);
++    try {
++      await Promise.all([owner.ready, guest.ready]);
++      await owner.send("owner"); await guest.send("guest");
++      await until(() => p.messages.length === 2);
++      assert.deepEqual(p.messages.sort(), ["guest", "owner"]);
++      await owner.close(); await until(() => guest.state === "closed");
++    } finally { await owner.close(); await guest.close(); }
++  }
++});
++test("browser room cancellation before guest joins rejects ready and revokes the one-time ticket", async () => {
++  const p = setup(), controller = new AbortController();
++  const owner = await createBrowserOwnerPeerRoom({ ...p.ownerOptions, signal: controller.signal });
++  controller.abort();
++  await assert.rejects(owner.ready);
++  await owner.close();
++  assert.equal(owner.state, "closed");
++  await assert.rejects(p.signaling.join({ connectionId: owner.invite.connectionId, ticket: owner.invite.ticket }));
++});
+diff --git a/src/tests/peer-browser-session.test.ts b/src/tests/peer-browser-session.test.ts
+new file mode 100644
+index 0000000..af4f208
+--- /dev/null
++++ b/src/tests/peer-browser-session.test.ts
+@@ -0,0 +1,139 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { webcrypto } from "node:crypto";
++import { BrowserPeerDataSession } from "../collaboration/peer-browser-session.js";
++import { PeerDataSession, type PeerDataTransport } from "../collaboration/peer-data-channel.js";
++import { createBrowserPeerInvitation } from "../collaboration/peer-webcrypto.js";
++const crypto = webcrypto as unknown as Crypto;
++class Wire extends EventTarget implements PeerDataTransport {
++  label = "uap-peer-v1"; protocol = "uap-peer-v1"; ordered = true;
++  maxRetransmits: number | null = null; maxPacketLifeTime: number | null = null;
++  readyState: RTCDataChannelState = "connecting";
++  bufferedAmount = 0; fail = false;
++  peer?: Wire; sent: string[] = [];
++  send(data: string) {
++    if (this.fail || this.readyState !== "open") throw new Error("broken");
++    this.sent.push(data);
++    queueMicrotask(() => {
++      if (this.peer?.readyState === "open") this.peer.dispatchEvent(new MessageEvent("message", { data }));
++    });
++  }
++  open() { this.readyState = "open"; this.dispatchEvent(new Event("open")); }
++  close() {
++    if (this.readyState === "closed") return;
++    this.readyState = "closed"; this.dispatchEvent(new Event("close"));
++    queueMicrotask(() => this.peer?.close());
++  }
++}
++function wires() {
++  const owner = new Wire(), guest = new Wire();
++  owner.peer = guest; guest.peer = owner;
++  return { owner, guest };
++}
++async function until(condition: () => boolean) {
++  for (let i = 0; i < 200; i++) {
++    if (condition()) return;
++    await delay(5);
++  }
++  assert.fail("condition timed out");
++}
++function pair(mixed: boolean) {
++  const wire = wires(), invitation = createBrowserPeerInvitation("browser-room", Date.now(), crypto);
++  const ownerMessages: string[] = [], guestMessages: string[] = [];
++  const owner = new BrowserPeerDataSession({ invitation, role: "owner", transport: wire.owner, crypto,
++    onMessage: m => ownerMessages.push(m.text) });
++  const options = { invitation, role: "guest" as const, transport: wire.guest, onMessage: (m: { text: string }) => guestMessages.push(m.text) };
++  const guest = mixed ? new PeerDataSession(options) : new BrowserPeerDataSession({ ...options, crypto });
++  return { wire, owner, guest, ownerMessages, guestMessages,
++    async open() {
++      owner.start(); guest.start(); wire.owner.open(); wire.guest.open();
++      await until(() => owner.state === "ready" && guest.state === "ready");
++    },
++  };
++}
++test("browser session with real Web Crypto exchanges encrypted v1 records with both browser and Node session", async () => {
++  for (const mixed of [true, false]) {
++    const p = pair(mixed);
++    try {
++      await assert.rejects(p.owner.send("not ready"));
++      await p.open();
++      await p.owner.send("private browser message 🔒");
++      await p.guest.send("reply");
++      await until(() => p.ownerMessages.length === 1 && p.guestMessages.length === 1);
++      assert.deepEqual(p.ownerMessages, ["reply"]);
++      assert.deepEqual(p.guestMessages, ["private browser message 🔒"]);
++      assert.equal(p.wire.owner.sent.some(x => x.includes("private browser")), false);
++      await p.owner.close();
++      await until(() => p.guest.state === "closed");
++      await assert.rejects(p.owner.send("closed"));
++    } finally { await p.owner.close(); await p.guest.close(); }
++  }
++});
++test("browser async inbound records are serialized; bounded burst is received in order and overflow fails closed", async () => {
++  const p = pair(true);
++  try {
++    await p.open();
++    for (let i = 0; i < 20; i++) p.guest.send("ordered " + i);
++    await until(() => p.ownerMessages.length === 20);
++    assert.deepEqual(p.ownerMessages, Array.from({ length: 20 }, (_, i) => "ordered " + i));
++    // Synchronous Node sends can outrun browser crypto; excess pending work
++    // must close the session instead of buffering arbitrarily.
++    for (let i = 0; i < 40; i++) p.guest.send("burst " + i);
++    await until(() => p.owner.state === "closed");
++    assert.ok(p.ownerMessages.length < 60);
++    await until(() => p.guest.state === "closed");
++  } finally { await p.owner.close(); await p.guest.close(); }
++});
++test("browser concurrent sends and transport backpressure do not consume a second nonce; pending send is retired on close", async () => {
++  const p = pair(false);
++  try {
++    await p.open();
++    p.wire.owner.bufferedAmount = 256 * 1024;
++    await assert.rejects(p.owner.send("blocked"));
++    p.wire.owner.bufferedAmount = 0;
++    const pending = p.owner.send("one");
++    await assert.rejects(p.owner.send("concurrent"));
++    await pending;
++    await p.owner.send("two");
++    await until(() => p.guestMessages.length === 2);
++    assert.deepEqual(p.guestMessages, ["one", "two"]);
++    const closePending = p.owner.send("must not send after close");
++    await p.owner.close();
++    await assert.rejects(closePending);
++    await until(() => p.guest.state === "closed");
++    assert.deepEqual(p.guestMessages, ["one", "two"]);
++  } finally { await p.owner.close(); await p.guest.close(); }
++});
++test("browser session rejects malformed/replayed frames, never exposes them as messages", async () => {
++  const p = pair(true);
++  try {
++    await p.open();
++    p.guest.send("first");
++    await until(() => p.ownerMessages.length === 1);
++    p.wire.owner.dispatchEvent(new MessageEvent("message", { data: p.wire.guest.sent.at(-1) }));
++    await until(() => p.owner.state === "closed");
++    assert.deepEqual(p.ownerMessages, ["first"]);
++  } finally { await p.owner.close(); await p.guest.close(); }
++  const another = pair(false);
++  try {
++    await another.open();
++    another.wire.owner.dispatchEvent(new MessageEvent("message", { data: new Uint8Array([1]) }));
++    assert.equal(another.owner.state, "closed");
++  } finally { await another.owner.close(); await another.guest.close(); }
++});
++test("browser timeout or closed transport invalidates pending handshake", async () => {
++  const t = new Wire();
++  const session = new BrowserPeerDataSession({ invitation: createBrowserPeerInvitation("test", Date.now(), crypto),
++    role: "owner", transport: t, crypto, handshakeTimeoutMs: 20, onMessage: () => assert.fail("not ready") });
++  session.start(); t.open();
++  await until(() => session.state === "closed");
++  assert.equal(t.readyState, "closed");
++  const t2 = new Wire();
++  const another = new BrowserPeerDataSession({ invitation: createBrowserPeerInvitation("test", Date.now(), crypto),
++    role: "owner", transport: t2, crypto, onMessage: () => assert.fail("not ready") });
++  another.start(); t2.open();
++  await another.close();
++  await delay(10);
++  assert.equal(t2.sent.length, 0);
++});
+diff --git a/src/tests/peer-data-channel.test.ts b/src/tests/peer-data-channel.test.ts
+new file mode 100644
+index 0000000..d6c9e43
+--- /dev/null
++++ b/src/tests/peer-data-channel.test.ts
+@@ -0,0 +1,161 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { createPeerInvitation, PeerHandshake } from "../collaboration/peer-messages.js";
++import {
++  PeerDataSession, PEER_DATA_CHANNEL_LABEL, PEER_DATA_CHANNEL_PROTOCOL,
++  type PeerDataTransport, type PeerCloseReason,
++} from "../collaboration/peer-data-channel.js";
++
++// In-process RTCDataChannel-compatible double. Real WebRTC ICE/DTLS/SCTP is
++// not exercised here. A send is queued on an ordered channel, as RTC does.
++class Endpoint extends EventTarget implements PeerDataTransport {
++  label = PEER_DATA_CHANNEL_LABEL;
++  protocol = PEER_DATA_CHANNEL_PROTOCOL;
++  ordered = true;
++  maxPacketLifeTime: number | null = null;
++  maxRetransmits: number | null = null;
++  readyState: PeerDataTransport["readyState"] = "connecting";
++  bufferedAmount = 0;
++  peer?: Endpoint;
++  sent: string[] = [];
++  failSend = false;
++  send(data: string): void {
++    if (this.readyState !== "open" || this.failSend) throw new Error("closed");
++    this.sent.push(data);
++    queueMicrotask(() => {
++      if (this.peer?.readyState === "open") this.peer.dispatchEvent(new MessageEvent("message", { data }));
++    });
++  }
++  open(): void { this.readyState = "open"; this.dispatchEvent(new Event("open")); }
++  close(): void {
++    if (this.readyState === "closed") return;
++    this.readyState = "closed";
++    this.dispatchEvent(new Event("close"));
++    queueMicrotask(() => this.peer?.close());
++  }
++}
++function endpoints() {
++  const owner = new Endpoint(), guest = new Endpoint();
++  owner.peer = guest; guest.peer = owner;
++  return { owner, guest };
++}
++function pair(code = createPeerInvitation("peer-test")) {
++  const wire = endpoints(), messages: { text: string; sender: string }[] = [], reasons: PeerCloseReason[] = [];
++  const owner = new PeerDataSession({ invitation: code, role: "owner", transport: wire.owner,
++    onMessage: m => messages.push(m), onState: (s,r) => { if (s === "closed" && r) reasons.push(r); } });
++  const guest = new PeerDataSession({ invitation: code, role: "guest", transport: wire.guest,
++    onMessage: m => messages.push(m), onState: (s,r) => { if (s === "closed" && r) reasons.push(r); } });
++  return {
++    wire, owner, guest, messages, reasons,
++    async open() {
++      owner.start(); guest.start();
++      wire.owner.open(); wire.guest.open();
++      await delay(0);
++    },
++  };
++}
++test("RTCDataChannel adapter confirms both keys, exchanges display-only text and closes room on owner departure", async () => {
++  const p = pair();
++  assert.throws(() => p.owner.send("not ready"));
++  await p.open();
++  assert.equal(p.owner.state, "ready");
++  assert.equal(p.guest.state, "ready");
++  assert.equal(p.wire.owner.sent.length, 2); // hello, encrypted confirmation
++  const message = "Synthetic private chat 🔐";
++  p.owner.send(message);
++  p.guest.send('{"method":"tools/call"}');
++  await delay(0);
++  assert.deepEqual(p.messages, [{ text: message, sender: "owner" }, { text: '{"method":"tools/call"}', sender: "guest" }]);
++  assert.equal(p.wire.owner.sent.some(s => s.includes(message)), false);
++  p.owner.close();
++  await delay(0);
++  assert.equal(p.owner.state, "closed");
++  assert.equal(p.guest.state, "closed");
++  assert.deepEqual(p.reasons, ["local", "remote"]);
++  assert.throws(() => p.owner.start());
++  assert.throws(() => p.guest.send("room closed"));
++});
++test("backpressure and invalid local input do not advance sequence numbers; a failed write closes", async () => {
++  const p = pair();
++  await p.open();
++  p.wire.owner.bufferedAmount = 256 * 1024;
++  assert.throws(() => p.owner.send("blocked by queue"));
++  assert.equal(p.owner.state, "ready");
++  p.wire.owner.bufferedAmount = 0;
++  assert.throws(() => p.owner.send(" ".repeat(20)));
++  p.owner.send("still working");
++  await delay(0);
++  assert.deepEqual(p.messages, [{ text: "still working", sender: "owner" }]);
++  p.wire.owner.failSend = true;
++  assert.throws(() => p.owner.send("transport failed"));
++  await delay(0);
++  assert.equal(p.owner.state, "closed");
++  assert.equal(p.guest.state, "closed");
++  assert.deepEqual(p.reasons, ["transport", "transport"]);
++});
++test("replayed hello never marks a session ready; handshake timeout closes the endpoint", async () => {
++  const code = createPeerInvitation("peer-test");
++  const old = new PeerHandshake(code, "guest");
++  const wire = new Endpoint();
++  const reasons: PeerCloseReason[] = [];
++  const session = new PeerDataSession({ invitation: code, role: "owner", transport: wire,
++    onMessage: () => assert.fail("received unauthenticated text"), handshakeTimeoutMs: 20,
++    onState: (_, reason) => { if (reason) reasons.push(reason); } });
++  session.start(); wire.open();
++  wire.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "hello", value: old.hello() }) }));
++  assert.equal(session.state, "negotiating");
++  assert.throws(() => session.send("not confirmed"));
++  await delay(40);
++  assert.equal(session.state, "closed");
++  assert.deepEqual(reasons, ["timeout"]);
++  old.abort();
++});
++test("unexpected controls, malformed and oversized records and replays fail closed", async () => {
++  for (const message of [
++    JSON.stringify({ type: "command", value: "tools/call" }),
++    JSON.stringify({ type: "frame", value: {}, extra: true }),
++    "x".repeat(35_000),
++    new Uint8Array([1, 2, 3]),
++  ]) {
++    const p = pair();
++    await p.open();
++    p.wire.guest.dispatchEvent(new MessageEvent("message", { data: message }));
++    assert.equal(p.guest.state, "closed");
++    await delay(0);
++    assert.equal(p.owner.state, "closed");
++    assert.equal(p.messages.length, 0);
++    assert.deepEqual(p.reasons, ["protocol", "transport"]);
++  }
++  const p = pair(); await p.open();
++  p.owner.send("once"); await delay(0);
++  p.wire.guest.dispatchEvent(new MessageEvent("message", { data: p.wire.owner.sent.at(-1) }));
++  assert.equal(p.guest.state, "closed");
++  assert.deepEqual(p.messages, [{ text: "once", sender: "owner" }]);
++});
++test("reject unreliable channel configuration and close before handshake on transport loss", async () => {
++  const wire = new Endpoint(), opts = { invitation: createPeerInvitation("peer-test"), role: "guest" as const,
++    transport: wire, onMessage: () => {} };
++  wire.ordered = false;
++  assert.throws(() => new PeerDataSession(opts));
++  wire.ordered = true; wire.maxRetransmits = 1;
++  assert.throws(() => new PeerDataSession(opts));
++  wire.maxRetransmits = null; wire.protocol = "other";
++  assert.throws(() => new PeerDataSession(opts));
++  wire.protocol = PEER_DATA_CHANNEL_PROTOCOL;
++  const session = new PeerDataSession(opts);
++  session.start();
++  wire.close();
++  assert.equal(session.state, "closed");
++});
++test("control packets have an authenticated kind, old display-only open does not consume them", () => {
++  const code = createPeerInvitation("peer-test");
++  const o = new PeerHandshake(code, "owner"), g = new PeerHandshake(code, "guest");
++  const oh = o.hello(), gh = g.hello(), a = o.complete(gh), b = g.complete(oh);
++  const confirm = a.sealControl("confirm");
++  assert.throws(() => b.open(confirm));
++  assert.deepEqual(b.openPacket(confirm), { kind: "control", operation: "confirm" });
++  assert.deepEqual(b.openPacket(a.seal("confirm")), { kind: "message", text: "confirm" });
++  assert.deepEqual(b.openPacket(a.sealControl("close")), { kind: "control", operation: "close" });
++  a.close(); b.close();
++});
+diff --git a/src/tests/peer-negotiation.test.ts b/src/tests/peer-negotiation.test.ts
+new file mode 100644
+index 0000000..ea99fad
+--- /dev/null
++++ b/src/tests/peer-negotiation.test.ts
+@@ -0,0 +1,298 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { InMemorySignalingProvider, type SignalingProvider, type SignalingCapability, type SignalingJoin, type SignalDescription } from "../collaboration/signaling.js";
++import { createPeerInvitation } from "../collaboration/peer-messages.js";
++import { PeerDataSession } from "../collaboration/peer-data-channel.js";
++import { prepareOwnerNegotiation, joinGuestNegotiation } from "../collaboration/peer-negotiation.js";
++import { cleanDataChannelSignal } from "../collaboration/peer-sdp.js";
++
++function sdp(type: "offer" | "answer"): SignalDescription {
++  return { type, sdp: [
++    "v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0",
++    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
++    "a=ice-ufrag:" + (type === "offer" ? "abcd" : "efgh"),
++    "a=ice-pwd:" + "a".repeat(24),
++    "a=fingerprint:sha-256 " + Array.from({ length: 32 }, () => "AA").join(":"),
++    "a=sctp-port:5000", "a=mid:0", "a=candidate:1 1 udp 2122260223 sample.local 49999 typ host generation 0", "",
++  ].join("\r\n") };
++}
++
++class Wire extends EventTarget {
++  label = "uap-peer-v1"; protocol = "uap-peer-v1"; ordered = true;
++  maxRetransmits: number | null = null; maxPacketLifeTime: number | null = null;
++  readyState: RTCDataChannelState = "connecting"; bufferedAmount = 0;
++  peer?: Wire; packets: string[] = [];
++  send(data: string) {
++    assert.equal(this.readyState, "open");
++    this.packets.push(data);
++    queueMicrotask(() => {
++      if (this.peer?.readyState === "open") this.peer.dispatchEvent(new MessageEvent("message", { data }));
++    });
++  }
++  open() { this.readyState = "open"; this.dispatchEvent(new Event("open")); }
++  close() {
++    if (this.readyState === "closed") return;
++    this.readyState = "closed"; this.dispatchEvent(new Event("close"));
++    queueMicrotask(() => this.peer?.close());
++  }
++}
++class FakePeer extends EventTarget {
++  iceGatheringState: RTCIceGatheringState = "new";
++  connectionState: RTCPeerConnectionState = "new";
++  localDescription: RTCSessionDescriptionInit | null = null;
++  remoteDescription?: RTCSessionDescriptionInit;
++  readonly wire = new Wire();
++  peer?: FakePeer;
++  closed = false;
++  createDataChannel(label: string, options: RTCDataChannelInit) {
++    assert.equal(label, "uap-peer-v1");
++    assert.equal(options.ordered, true);
++    assert.equal(options.protocol, "uap-peer-v1");
++    assert.equal(options.maxRetransmits, undefined);
++    return this.wire;
++  }
++  async createOffer() { return sdp("offer"); }
++  async createAnswer() { return sdp("answer"); }
++  async setLocalDescription(desc: RTCSessionDescriptionInit) {
++    this.iceGatheringState = "gathering";
++    this.localDescription = { ...desc, sdp: desc.sdp?.replace(/a=candidate:.*\r\n/, "") };
++    setTimeout(() => {
++      if (this.closed) return;
++      this.localDescription = desc;
++      this.iceGatheringState = "complete";
++      this.dispatchEvent(new Event("icegatheringstatechange"));
++    }, 2);
++  }
++  async setRemoteDescription(desc: RTCSessionDescriptionInit) {
++    this.remoteDescription = desc;
++    if (desc.type === "offer") {
++      this.dispatchEvent(Object.assign(new Event("datachannel"), { channel: this.wire }));
++    } else {
++      this.connectionState = "connected";
++      this.peer!.connectionState = "connected";
++      this.wire.open(); this.peer!.wire.open();
++    }
++  }
++  close() {
++    if (this.closed) return;
++    this.closed = true; this.connectionState = "closed";
++    this.wire.close();
++    this.dispatchEvent(new Event("connectionstatechange"));
++  }
++  asRtc(): RTCPeerConnection { return this as unknown as RTCPeerConnection; }
++}
++function fakePair() {
++  const owner = new FakePeer(), guest = new FakePeer();
++  owner.peer = guest; guest.peer = owner;
++  owner.wire.peer = guest.wire; guest.wire.peer = owner.wire;
++  return { owner, guest };
++}
++class RecordingProvider implements SignalingProvider {
++  readonly inner = new InMemorySignalingProvider();
++  published: { description: SignalDescription; capability: SignalingCapability }[] = [];
++  closed: SignalingCapability[] = [];
++  created?: Awaited<ReturnType<SignalingProvider["create"]>>;
++  async create() { return this.created = await this.inner.create(); }
++  async join(request: SignalingJoin) { return this.inner.join(request); }
++  async publish(capability: SignalingCapability, description: SignalDescription) {
++    this.published.push({ description, capability });
++    return this.inner.publish(capability, description);
++  }
++  async poll(capability: SignalingCapability) { return this.inner.poll(capability); }
++  async close(capability: SignalingCapability) { this.closed.push(capability); return this.inner.close(capability); }
++}
++
++test("host negotiation exchanges complete SDP; encrypted session attaches before data delivery and owner departure closes signaling", async () => {
++  const provider = new RecordingProvider(), fake = fakePair();
++  const invitation = createPeerInvitation("local-room");
++  let ownerSession!: PeerDataSession, guestSession!: PeerDataSession;
++  const messages: string[] = [];
++  const owner = await prepareOwnerNegotiation({
++    signaling: provider, pollIntervalMs: 100, timeoutMs: 2000,
++    rtcFactory: c => { assert.deepEqual(c, { iceCandidatePoolSize: 0 }); return fake.owner.asRtc(); },
++    onChannel: transport => {
++      ownerSession = new PeerDataSession({ invitation, transport, role: "owner", onMessage: m => messages.push(m.text) });
++      ownerSession.start();
++    },
++  });
++  assert.deepEqual(owner.join, provider.created!.join);
++  assert.equal(provider.published.length, 1);
++  assert.match(provider.published[0].description.sdp, /a=candidate:/);
++  assert.equal(ownerSession.state, "connecting");
++  const guestReady = joinGuestNegotiation(owner.join, {
++    signaling: provider, pollIntervalMs: 100, timeoutMs: 2000,
++    rtcFactory: () => fake.guest.asRtc(),
++    onChannel: transport => {
++      guestSession = new PeerDataSession({ invitation, transport, role: "guest", onMessage: m => messages.push(m.text) });
++      guestSession.start();
++    },
++  });
++  const [ownerEndpoint, guestEndpoint] = await Promise.all([owner.ready, guestReady]);
++  await delay(0);
++  assert.equal(ownerSession.state, "ready"); assert.equal(guestSession.state, "ready");
++  assert.deepEqual(provider.published.map(p => p.description.type), ["offer", "answer"]);
++  assert.notEqual(provider.published[0].capability.token, provider.published[1].capability.token);
++  assert.ok(provider.published.every(p => p.description.sdp.includes("a=candidate:")));
++  ownerSession.send("private result");
++  await delay(0);
++  assert.deepEqual(messages, ["private result"]);
++  assert.equal(JSON.stringify(provider.published).includes(invitation), false);
++  assert.equal(JSON.stringify(provider.published).includes("private result"), false);
++  ownerSession.close();
++  await delay(0);
++  await Promise.all([ownerEndpoint.close(), guestEndpoint.close()]);
++  assert.equal(guestSession.state, "closed");
++  assert.equal(fake.owner.closed, true); assert.equal(fake.guest.closed, true);
++  assert.ok(provider.closed.length >= 1);
++  await assert.rejects(provider.inner.poll(provider.created!.owner));
++  await assert.rejects(provider.inner.join(owner.join));
++});
++
++test("owner close before join revokes ticket; timeout disposes a pending owner and abort signal is supported", async () => {
++  const provider = new RecordingProvider(), fake = fakePair();
++  const owner = await prepareOwnerNegotiation({ signaling: provider, rtcFactory: () => fake.owner.asRtc(),
++    onChannel: () => {}, timeoutMs: 1000, pollIntervalMs: 100 });
++  await owner.close();
++  await assert.rejects(owner.ready);
++  await assert.rejects(provider.inner.join(owner.join));
++  const next = fakePair();
++  const pending = await prepareOwnerNegotiation({ signaling: provider, rtcFactory: () => next.owner.asRtc(),
++    onChannel: () => {}, timeoutMs: 50, pollIntervalMs: 100 });
++  await assert.rejects(pending.ready);
++  assert.equal(next.owner.closed, true);
++  await assert.rejects(provider.inner.join(pending.join));
++  const controller = new AbortController(), another = fakePair();
++  const aborted = await prepareOwnerNegotiation({ signaling: provider, rtcFactory: () => another.owner.asRtc(),
++    onChannel: () => {}, signal: controller.signal, timeoutMs: 500, pollIntervalMs: 100 });
++  controller.abort();
++  await assert.rejects(aborted.ready);
++  await aborted.close();
++  assert.equal(another.owner.closed, true);
++});
++
++test("malformed remote SDP is rejected before the peer connection receives it", async () => {
++  const provider = new RecordingProvider(), fake = fakePair();
++  const owner = await prepareOwnerNegotiation({ signaling: provider, rtcFactory: () => fake.owner.asRtc(),
++    onChannel: () => {}, timeoutMs: 1000, pollIntervalMs: 100 });
++  // An untrusted network signaling adapter could return an invalid media offer,
++  // even though the local reference provider will refuse to publish it.
++  const malicious: SignalingProvider = {
++    create: () => provider.create(), join: req => provider.join(req),
++    publish: (c,d) => provider.publish(c,d),
++    poll: async () => ({ type: "offer", sdp: sdp("offer").sdp + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" }),
++    close: c => provider.close(c),
++  };
++  await assert.rejects(joinGuestNegotiation(owner.join, { signaling: malicious, rtcFactory: () => fake.guest.asRtc(),
++    onChannel: () => assert.fail("unexpected channel"), timeoutMs: 1000, pollIntervalMs: 100 }));
++  assert.equal(fake.guest.remoteDescription, undefined);
++  await owner.close();
++  await assert.rejects(owner.ready);
++});
++
++test("reject additional channels instead of exposing them to the host", async () => {
++  const provider = new RecordingProvider(), fake = fakePair();
++  let calls = 0;
++  const owner = await prepareOwnerNegotiation({ signaling: provider, rtcFactory: () => fake.owner.asRtc(),
++    onChannel: () => { calls++; }, timeoutMs: 1000, pollIntervalMs: 100 });
++  const extra = new Wire();
++  fake.owner.dispatchEvent(Object.assign(new Event("datachannel"), { channel: extra }));
++  await assert.rejects(owner.ready);
++  assert.equal(calls, 1);
++  assert.equal(extra.readyState, "closed");
++  await owner.close();
++});
++
++test("data-only SDP parser bounds candidate count, fields, ports and authentication attributes", () => {
++  const original = sdp("offer");
++  assert.deepEqual(cleanDataChannelSignal(original), original);
++  const candidate = "a=candidate:1 1 udp 2122260223 sample.local 49999 typ host generation 0\r\n";
++  for (const invalid of [
++    original.sdp + candidate.repeat(32),
++    original.sdp.replace("49999", "99999"),
++    original.sdp.replace("1 1 udp", "1 2 udp"),
++    original.sdp.replace("1 1 udp", "1 1 bogus"),
++    original.sdp.replace("sample.local", "not a host"),
++    original.sdp + "a=ice-ufrag:zzzz\r\n",
++    original.sdp + "a=ice-pwd:" + "x".repeat(24) + "\r\n",
++    original.sdp + "m=video 9 UDP/TLS/RTP/SAVPF 111\r\n",
++  ]) assert.throws(() => cleanDataChannelSignal({ type: "offer", sdp: invalid }));
++  const tcp = original.sdp.replace("udp", "tcp").replace("generation 0", "tcptype passive generation 0");
++  assert.equal(cleanDataChannelSignal({ type: "offer", sdp: tcp }).sdp, tcp);
++});
++
++test("host room API binds private invite to signaling slot and only reports cryptographically confirmed ready", async () => {
++  const { createOwnerPeerRoom, joinGuestPeerRoom } = await import("../collaboration/peer-room.js");
++  const provider = new RecordingProvider(), fake = fakePair(), messages: string[] = [];
++  const options = { signaling: provider, pollIntervalMs: 100, timeoutMs: 2000,
++    onMessage: (m: { text: string }) => messages.push(m.text) };
++  const owner = await createOwnerPeerRoom({ ...options, rtcFactory: () => fake.owner.asRtc() });
++  assert.equal(owner.state, "connecting");
++  assert.throws(() => owner.send("early"));
++  assert.deepEqual(Object.keys(owner.invite).sort(), ["connectionId", "invitation", "ticket", "v"]);
++  assert.equal(JSON.stringify(owner.invite).includes(provider.created!.owner.token), false);
++  const guestOptions = { ...options, rtcFactory: () => fake.guest.asRtc() };
++  // Invalid private invitations do not consume the genuine guest ticket.
++  await assert.rejects(joinGuestPeerRoom({ ...owner.invite, invitation: createPeerInvitation("wrong-room") }, guestOptions));
++  await assert.rejects(joinGuestPeerRoom({ ...owner.invite, extra: true }, guestOptions));
++  const guest = await joinGuestPeerRoom(owner.invite, guestOptions);
++  await Promise.all([owner.ready, guest.ready]);
++  assert.equal(owner.state, "ready"); assert.equal(guest.state, "ready");
++  guest.send("guest result"); owner.send("owner reply");
++  await delay(0);
++  assert.deepEqual(messages, ["guest result", "owner reply"]);
++  assert.equal(JSON.stringify(provider.published).includes(owner.invite.invitation), false);
++  await owner.close();
++  await delay(0);
++  assert.equal(owner.state, "closed"); assert.equal(guest.state, "closed");
++  assert.throws(() => guest.send("closed"));
++  await assert.rejects(joinGuestPeerRoom(owner.invite, guestOptions));
++  await guest.close();
++});
++
++test("owner room timeout and explicit close never leave pending room ready promises", async () => {
++  const { createOwnerPeerRoom } = await import("../collaboration/peer-room.js");
++  const provider = new RecordingProvider(), fake = fakePair();
++  const room = await createOwnerPeerRoom({ signaling: provider, rtcFactory: () => fake.owner.asRtc(),
++    timeoutMs: 50, pollIntervalMs: 100, onMessage: () => {} });
++  await assert.rejects(room.ready);
++  assert.equal(room.state, "closed");
++  await room.close();
++  await assert.rejects(provider.inner.join(room.invite));
++  const another = fakePair();
++  const early = await createOwnerPeerRoom({ signaling: provider, rtcFactory: () => another.owner.asRtc(),
++    timeoutMs: 1000, pollIntervalMs: 100, onMessage: () => {} });
++  await early.close();
++  assert.equal(early.state, "closed");
++  await assert.rejects(early.ready);
++});
++
++test("representative modern non-trickle WebRTC SDP accepts mDNS, TCP and privacy-redacted relay candidates without external STUN defaults", () => {
++  // Synthetic, standards-shaped fixture: not captured from a running browser.
++  // Includes typical BUNDLE/SCTP, DTLS setup, ICE options, end-of-candidates,
++  // and browser-specific candidate extensions.
++  const representative = [
++    "v=0", "o=- 821 2 IN IP4 127.0.0.1", "s=-", "t=0 0",
++    "a=group:BUNDLE 0", "a=msid-semantic: WMS",
++    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
++    "a=candidate:1305124250 1 udp 2122260223 6f1a9ad0-1762-4f45-a451-11faf720ba9d.local 55000 typ host generation 0 network-id 1 network-cost 10",
++    "a=candidate:55 1 tcp 1518280447 192.0.2.3 9 typ host tcptype active generation 0",
++    "a=candidate:66 1 udp 1677734911 203.0.113.4 40000 typ relay raddr 0.0.0.0 rport 0 generation 0 network-id 2",
++    "a=candidate:77 1 udp 2122260223 2001:db8::1 50001 typ host",
++    "a=ice-ufrag:AB+/12", "a=ice-pwd:" + "Ab+/".repeat(7),
++    "a=ice-options:trickle", "a=fingerprint:sha-256 " + Array.from({length: 32}, () => "AB").join(":"),
++    "a=setup:actpass", "a=mid:0", "a=sctp-port:5000", "a=max-message-size:262144",
++    "a=end-of-candidates", "",
++  ].join("\r\n");
++  assert.deepEqual(cleanDataChannelSignal({ type: "offer", sdp: representative }), { type: "offer", sdp: representative });
++  const answer = representative.replace("a=setup:actpass", "a=setup:active");
++  assert.equal(cleanDataChannelSignal({ type: "answer", sdp: answer }).sdp, answer);
++  for (const invalid of [
++    representative.replace("tcptype active", "tcptype arbitrary"),
++    representative.replace("rport 0", "rport 70000"),
++    representative.replace("raddr 0.0.0.0", "raddr invalid host"),
++    representative.replace("2122260223", "4294967296"),
++    representative.replace("network-id 1", "generation 1"),
++    representative.replace("network-id 1", "network-id  1"),
++  ]) assert.throws(() => cleanDataChannelSignal({ type: "offer", sdp: invalid }));
++});
+diff --git a/src/tests/peer-room-controller.test.ts b/src/tests/peer-room-controller.test.ts
+new file mode 100644
+index 0000000..317e11c
+--- /dev/null
++++ b/src/tests/peer-room-controller.test.ts
+@@ -0,0 +1,153 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { PeerRoomController, type PeerRoomDependencies, type RoomView } from "../collaboration/peer-room-controller.js";
++import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "../collaboration/peer-browser-room.js";
++import type { PrivateRoomInvite } from "../collaboration/peer-room.js";
++import type { SignalingProvider } from "../collaboration/signaling.js";
++
++const token = "A".repeat(43);
++const invite: PrivateRoomInvite = { v: 1, connectionId: "a".repeat(32), ticket: "B".repeat(43), invitation: "private-invite-test" };
++const url = "https://signaling.example";
++const wrappedInvite = JSON.stringify({ v: 1, origin: url, invite });
++function deferred<T>() {
++  let resolve!: (value: T) => void, reject!: (reason: Error) => void;
++  const promise = new Promise<T>((res,rej) => { resolve = res; reject = rej; });
++  return { promise, resolve, reject };
++}
++class FakeRoom implements BrowserPeerRoom {
++  readonly role: "owner" | "guest";
++  state: BrowserPeerRoom["state"] = "connecting";
++  readonly #ready = deferred<void>();
++  readonly ready = this.#ready.promise;
++  readonly invite = invite;
++  readonly signalingExpiresAt = Date.now() + 300_000;
++  readonly messages: string[] = [];
++  pending?: ReturnType<typeof deferred<void>>;
++  closeCount = 0;
++  constructor(role: "owner" | "guest") { this.role = role; void this.ready.catch(() => {}); }
++  markReady() { this.state = "ready"; this.#ready.resolve(); }
++  async send(text: string) { if (this.state !== "ready") throw new Error("not ready"); this.messages.push(text); await this.pending?.promise; }
++  async close() { this.closeCount++; this.state = "closed"; this.#ready.reject(new Error("closed")); }
++}
++function provider(): SignalingProvider {
++  return {
++    create: async () => ({ owner: { connectionId: invite.connectionId, token: "C".repeat(43) },
++      join: { connectionId: invite.connectionId, ticket: invite.ticket }, expiresAt: Date.now() + 300_000 }),
++    join: async () => ({ connectionId: invite.connectionId, token: "D".repeat(43) }),
++    publish: async () => {}, poll: async () => null, close: async () => {},
++  };
++}
++function setup(overrides: Partial<PeerRoomDependencies> = {}) {
++  const views: RoomView[] = [];

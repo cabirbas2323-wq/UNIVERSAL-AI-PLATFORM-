@@ -1,0 +1,1234 @@
++  return bytes([DOMAIN, "frame", roomId, sender, seq]);
++}
++function messageText(value: unknown): value is string {
++  return typeof value === "string" && value.length >= 1 && value.length <= MAX_MESSAGE_CHARS && value.trim().length > 0;
++}
++
++/** Each new handshake generates fresh per-direction keys; a handshake is single-use. */
++export class PeerHandshake {
++  readonly #invite: Invite;
++  readonly #secret: Buffer;
++  readonly #role: PeerRole;
++  readonly #nonce = randomBytes(32).toString("base64url");
++  #used = false;
++  constructor(code: string, peerRole: PeerRole, now = Date.now()) {
++    if (!role(peerRole)) fail();
++    this.#invite = parseInvite(code, now);
++    this.#secret = decode(this.#invite.secret, 32, 32);
++    this.#role = peerRole;
++  }
++  hello(): PeerHello {
++    if (this.#used) fail();
++    const { roomId, expiresAt } = this.#invite;
++    return {
++      v: 1, roomId, role: this.#role, nonce: this.#nonce,
++      proof: proof(this.#secret, roomId, this.#role, this.#nonce, expiresAt).toString("base64url"),
++    };
++  }
++  complete(input: unknown, now = Date.now()): PeerMessageChannel {
++    const { roomId, expiresAt } = this.#invite;
++    if (this.#used || !Number.isFinite(now) || now >= expiresAt ||
++      !exact(input, ["v", "roomId", "role", "nonce", "proof"]) || input.v !== 1 ||
++      input.roomId !== roomId || input.role !== other(this.#role)) fail();
++    const remoteNonce = decode(input.nonce, 32, 32).toString("base64url");
++    const actual = decode(input.proof, 32, 32);
++    const expected = proof(this.#secret, roomId, other(this.#role), remoteNonce, expiresAt);
++    if (!timingSafeEqual(actual, expected) || remoteNonce === this.#nonce) fail();
++    const ownerNonce = this.#role === "owner" ? this.#nonce : remoteNonce;
++    const guestNonce = this.#role === "guest" ? this.#nonce : remoteNonce;
++    const salt = createHash("sha256").update(bytes([DOMAIN, roomId, ownerNonce, guestNonce, expiresAt])).digest();
++    const derive = (sender: PeerRole) => Buffer.from(hkdfSync("sha256", this.#secret, salt,
++      bytes([DOMAIN, "key", sender]), 32));
++    const channel = new PeerMessageChannel(CHANNEL_CONSTRUCTOR, roomId, this.#role, derive(this.#role), derive(other(this.#role)));
++    this.#used = true;
++    this.#secret.fill(0);
++    this.#invite.secret = "";
++    return channel;
++  }
++}
++
++/**
++ * Works over a reliable ordered transport. Only plain display text is accepted,
++ * never RPC methods, file transfers or tool calls. No reconnect/retry protocol.
++ */
++export class PeerMessageChannel {
++  #sendSeq = 0;
++  #receiveSeq = 0;
++  #closed = false;
++  readonly #roomId: string;
++  readonly #role: PeerRole;
++  readonly #sendKey: Buffer;
++  readonly #receiveKey: Buffer;
++  constructor(token: typeof CHANNEL_CONSTRUCTOR, roomId: string, peerRole: PeerRole, sendKey: Buffer, receiveKey: Buffer) {
++    if (token !== CHANNEL_CONSTRUCTOR || !room(roomId) || !role(peerRole) || sendKey.length !== 32 ||
++      receiveKey.length !== 32 || timingSafeEqual(sendKey, receiveKey)) fail();
++    this.#roomId = roomId;
++    this.#role = peerRole;
++    this.#sendKey = Buffer.from(sendKey);
++    this.#receiveKey = Buffer.from(receiveKey);
++  }
++  seal(text: string): PeerFrame {
++    if (this.#closed || !messageText(text) || this.#sendSeq >= MAX_SEQUENCE) fail();
++    const seq = this.#sendSeq + 1;
++    const payload = Buffer.from(JSON.stringify({ kind: "message", text }), "utf8");
++    if (payload.length > MAX_CIPHERTEXT_BYTES) fail();
++    const cipher = createCipheriv("aes-256-gcm", this.#sendKey, nonceFor(seq));
++    cipher.setAAD(aad(this.#roomId, this.#role, seq));
++    const ciphertext = Buffer.concat([cipher.update(payload), cipher.final()]);
++    this.#sendSeq = seq;
++    return { v: 1, roomId: this.#roomId, sender: this.#role, seq,
++      ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
++  }
++  open(input: unknown): { kind: "message"; text: string } {
++    if (this.#closed || !exact(input, ["v", "roomId", "sender", "seq", "ciphertext", "tag"]) ||
++      input.v !== 1 || input.roomId !== this.#roomId || input.sender !== other(this.#role) ||
++      typeof input.seq !== "number" || !Number.isSafeInteger(input.seq) ||
++      input.seq !== this.#receiveSeq + 1 || input.seq > MAX_SEQUENCE) fail();
++    const ciphertext = decode(input.ciphertext, MAX_CIPHERTEXT_BYTES);
++    const tag = decode(input.tag, 16, 16);
++    let payload: unknown;
++    try {
++      const decipher = createDecipheriv("aes-256-gcm", this.#receiveKey, nonceFor(input.seq));
++      decipher.setAAD(aad(this.#roomId, other(this.#role), input.seq));
++      decipher.setAuthTag(tag);
++      const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
++      payload = JSON.parse(plaintext.toString("utf8"));
++    } catch { fail(); }
++    if (!exact(payload, ["kind", "text"]) || payload.kind !== "message" || !messageText(payload.text)) fail();
++    this.#receiveSeq = input.seq;
++    return { kind: "message", text: payload.text };
++  }
++  close(): void {
++    this.#closed = true;
++    this.#sendKey.fill(0);
++    this.#receiveKey.fill(0);
++  }
++}
+diff --git a/src/collaboration/signaling.ts b/src/collaboration/signaling.ts
+new file mode 100644
+index 0000000..c62356b
+--- /dev/null
++++ b/src/collaboration/signaling.ts
+@@ -0,0 +1,161 @@
++/**
++ * Experimental signaling-only contract, with an in-process reference mailbox.
++ * No HTTP, Cloudflare, WebRTC, chat relay, invite secret or user account access.
++ * Uses non-trickle negotiation: one data-channel-only offer and answer.
++ */
++import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
++
++export type SignalingCapability = Readonly<{ connectionId: string; token: string }>;
++export type SignalingJoin = Readonly<{ connectionId: string; ticket: string }>;
++export type SignalDescription = Readonly<{ type: "offer" | "answer"; sdp: string }>;
++export interface SignalingProvider {
++  create(): Promise<{ owner: SignalingCapability; join: SignalingJoin; expiresAt: number }>;
++  join(request: SignalingJoin): Promise<SignalingCapability>;
++  publish(capability: SignalingCapability, description: SignalDescription): Promise<void>;
++  poll(capability: SignalingCapability): Promise<SignalDescription | null>;
++  close(capability: SignalingCapability): Promise<void>;
++}
++
++const TTL_MS = 5 * 60_000;
++const MAX_SDP_BYTES = 16 * 1024;
++const MAX_CONNECTIONS = 64;
++
++function reject(): never { throw new Error("Invalid, expired or unauthorized signaling request."); }
++
++function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
++  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
++  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
++}
++function randomToken(): string { return randomBytes(32).toString("base64url"); }
++function hashToken(value: string): Buffer {
++  return createHash("sha256").update(value, "utf8").digest();
++}
++function validToken(value: unknown): value is string {
++  return typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value) &&
++    Buffer.from(value, "base64url").toString("base64url") === value;
++}
++function validId(value: unknown): value is string {
++  return typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
++}
++function matches(value: unknown, hash: Buffer | null): boolean {
++  return validToken(value) && hash !== null && timingSafeEqual(hashToken(value), hash);
++}
++
++// Intentionally limited to completed SDP offer/answer records for a single
++// data-channel media section. This is not a general SDP parser or DLP filter:
++// a malicious peer can encode data into SDP strings, so production requires
++// stricter negotiation validation and abuse safeguards.
++function cleanSignal(input: unknown): SignalDescription {
++  if (!exact(input, ["type", "sdp"]) ||
++    (input.type !== "offer" && input.type !== "answer") || typeof input.sdp !== "string" ||
++    input.sdp.length > MAX_SDP_BYTES || Buffer.byteLength(input.sdp, "utf8") > MAX_SDP_BYTES ||
++    /[^\x20-\x7e\r\n]|\r(?!\n)/.test(input.sdp)) reject();
++  const lines = input.sdp.split(/\r?\n/).filter(Boolean);
++  if (lines.length > 256 || lines.some(line => line.length > 1024 || !/^[a-z]=/.test(line)) ||
++    lines[0] !== "v=0") reject();
++  const media = lines.filter(line => line.startsWith("m="));
++  const application = /^m=application ([1-9][0-9]{0,4}) UDP\/DTLS\/SCTP webrtc-datachannel$/.exec(media[0] ?? "");
++  const sctp = lines.filter(line => line.startsWith("a=sctp-port:"));
++  const sctpPort = /^a=sctp-port:([1-9][0-9]{0,4})$/.exec(sctp[0] ?? "");
++  if (media.length !== 1 || !application || Number(application[1]) > 65535 ||
++    sctp.length !== 1 || !sctpPort || Number(sctpPort[1]) > 65535 ||
++    !lines.some(line => /^a=fingerprint:sha-256 (?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(line)) ||
++    !lines.some(line => /^a=ice-ufrag:[A-Za-z0-9+/]{4,256}$/.test(line)) ||
++    !lines.some(line => /^a=ice-pwd:[A-Za-z0-9+/]{22,256}$/.test(line))) reject();
++  return { type: input.type, sdp: input.sdp };
++}
++
++type Mailbox = {
++  expiresAt: number;
++  ownerHash: Buffer;
++  joinHash: Buffer | null;
++  guestHash: Buffer | null;
++  offer: SignalDescription | null;
++  answer: SignalDescription | null;
++};
++type Side = "owner" | "guest";
++
++/**
++ * Single-process reference only, never listen publicly. Production requires a
++ * durable/atomic per-connection coordinator, real authentication, rate limits
++ * and an independent security review. Expired records are removed on access.
++ */
++export class InMemorySignalingProvider implements SignalingProvider {
++  readonly #connections = new Map<string, Mailbox>();
++  readonly #maxConnections: number;
++  readonly #clock: () => number;
++  constructor(options: { now?: () => number; maxConnections?: number } = {}) {
++    const max = options.maxConnections ?? MAX_CONNECTIONS;
++    if (!Number.isInteger(max) || max < 1 || max > MAX_CONNECTIONS) reject();
++    this.#maxConnections = max;
++    this.#clock = options.now ?? Date.now;
++  }
++  #now(): number {
++    const now = this.#clock();
++    if (!Number.isSafeInteger(now) || !Number.isSafeInteger(now + TTL_MS)) reject();
++    return now;
++  }
++  #prune(now: number): void {
++    for (const [id, entry] of this.#connections) {
++      if (entry.expiresAt <= now) this.#connections.delete(id);
++    }
++  }
++  async create() {
++    const now = this.#now();
++    this.#prune(now);
++    if (this.#connections.size >= this.#maxConnections) reject();
++    let connectionId: string;
++    do { connectionId = randomBytes(16).toString("hex"); }
++    while (this.#connections.has(connectionId));
++    const token = randomToken(), ticket = randomToken(), expiresAt = now + TTL_MS;
++    this.#connections.set(connectionId, {
++      expiresAt, ownerHash: hashToken(token), joinHash: hashToken(ticket),
++      guestHash: null, offer: null, answer: null,
++    });
++    return { owner: { connectionId, token }, join: { connectionId, ticket }, expiresAt };
++  }
++  #entry(id: unknown): Mailbox {
++    this.#prune(this.#now());
++    if (!validId(id)) reject();
++    const entry = this.#connections.get(id);
++    if (!entry) reject();
++    return entry;
++  }
++  async join(request: SignalingJoin): Promise<SignalingCapability> {
++    if (!exact(request, ["connectionId", "ticket"])) reject();
++    const entry = this.#entry(request.connectionId);
++    if (!matches(request.ticket, entry.joinHash) || entry.guestHash) reject();
++    const token = randomToken();
++    entry.guestHash = hashToken(token);
++    entry.joinHash = null; // A join ticket is consumed exactly once.
++    return { connectionId: request.connectionId, token };
++  }
++  #authorized(capability: SignalingCapability): { entry: Mailbox; side: Side } {
++    if (!exact(capability, ["connectionId", "token"])) reject();
++    const entry = this.#entry(capability.connectionId);
++    if (matches(capability.token, entry.ownerHash)) return { entry, side: "owner" };
++    if (matches(capability.token, entry.guestHash)) return { entry, side: "guest" };
++    reject();
++  }
++  async publish(capability: SignalingCapability, description: SignalDescription): Promise<void> {
++    const { entry, side } = this.#authorized(capability);
++    const signal = cleanSignal(description);
++    if (side === "owner") {
++      if (signal.type !== "offer" || (entry.offer && entry.offer.sdp !== signal.sdp)) reject();
++      entry.offer ??= signal; // Identical retry is harmless.
++    } else {
++      if (signal.type !== "answer" || !entry.offer ||
++        (entry.answer && entry.answer.sdp !== signal.sdp)) reject();
++      entry.answer ??= signal;
++    }
++  }
++  async poll(capability: SignalingCapability): Promise<SignalDescription | null> {
++    const { entry, side } = this.#authorized(capability);
++    const result = side === "owner" ? entry.answer : entry.offer;
++    return result ? { ...result } : null;
++  }
++  async close(capability: SignalingCapability): Promise<void> {
++    this.#authorized(capability);
++    this.#connections.delete(capability.connectionId);
++  }
++}
+diff --git a/src/platform/security.ts b/src/platform/security.ts
+index 15960f5..79c9b64 100644
+--- a/src/platform/security.ts
++++ b/src/platform/security.ts
+@@ -69,6 +69,23 @@ export interface ActionRecord {
+   errorCode: string | null;
+ }
+ 
++export interface BeginActionInput {
++  roomId: string;
++  actorUserId: string;
++  principalType: PrincipalType;
++  principalId: string;
++  resourceType: string;
++  resourceId: string;
++  operation: string;
++  idempotencyKey: string;
++}
++
++export interface BeginActionResult {
++  action: ActionRecord;
++  /** True only for the request that created the record and may dispatch it. */
++  created: boolean;
++}
++
+ export interface AuditEvent {
+   readonly eventId: string;
+   readonly roomId: string;
+@@ -294,16 +311,11 @@ export class ActionPolicy {
+     return { allowed, reason, auditEventId };
+   }
+ 
+-  beginAction(params: {
+-    roomId: string;
+-    actorUserId: string;
+-    principalType: PrincipalType;
+-    principalId: string;
+-    resourceType: string;
+-    resourceId: string;
+-    operation: string;
+-    idempotencyKey: string;
+-  }): ActionRecord {
++  beginAction(params: BeginActionInput): ActionRecord {
++    return this.beginActionOnce(params).action;
++  }
++
++  beginActionOnce(params: BeginActionInput): BeginActionResult {
+     const roomId = requiredText("room_id", params.roomId, 128);
+     const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+     const principalType = validatePrincipalType(params.principalType);
+@@ -327,7 +339,7 @@ export class ActionPolicy {
+         if (!sameRequest) {
+           throw new ConflictError("idempotency key was already used for a different request");
+         }
+-        return { ...existing };
++        return { action: { ...existing }, created: false };
+       }
+     }
+ 
+@@ -368,7 +380,7 @@ export class ActionPolicy {
+       reason,
+       idempotency_key: idempotencyKey,
+     });
+-    return { ...record };
++    return { action: { ...record }, created: true };
+   }
+ 
+   finishAction(params: {
+@@ -377,6 +389,8 @@ export class ActionPolicy {
+     status: ActionStatus;
+     evidenceRef?: string | null;
+     errorCode?: string | null;
++    /** The generic HTTP endpoint cannot finalize runtime-managed tool calls. */
++    clientReported?: boolean;
+   }): ActionRecord {
+     const actionId = requiredText("action_id", params.actionId, 128);
+     const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+@@ -407,6 +421,9 @@ export class ActionPolicy {
+     if (record.requestedByUserId !== actorUserId) {
+       this.store.requireRoomRole(record.roomId, actorUserId, new Set([RoomRole.OWNER]));
+     }
++    if (params.clientReported && record.resourceType === "mcp_tool") {
++      throw new AccessDeniedError("MCP tool actions can only be finalized by the local runtime.");
++    }
+     if (record.status !== ActionStatus.RUNNING) {
+       if (
+         record.status === params.status &&
+diff --git a/src/platform/sqlite.ts b/src/platform/sqlite.ts
+index 3918d20..cb00ebf 100644
+--- a/src/platform/sqlite.ts
++++ b/src/platform/sqlite.ts
+@@ -17,7 +17,7 @@ import type {
+   Room,
+   Workspace,
+ } from "./models.js";
+-import { InMemoryPlatformStore } from "./store.js";
++import { InMemoryPlatformStore, newId, nowIso } from "./store.js";
+ import type { PlatformStoreSnapshot, RoomCreationInput } from "./store.js";
+ import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
+ import type {
+@@ -25,6 +25,8 @@ import type {
+   ActionPolicySnapshot,
+   ActionRecord,
+   AuditEvent,
++  BeginActionInput,
++  BeginActionResult,
+ } from "./security.js";
+ 
+ type SqlRow = Record<string, unknown>;
+@@ -49,33 +51,61 @@ function withTransaction<T>(database: DatabaseSync, operation: () => T): T {
+   }
+ }
+ 
+-function createSchema(database: DatabaseSync): void {
++const SCHEMA_TABLES = [
++  "schema_migrations", "workspaces", "workspace_members", "rooms", "room_members",
++  "agent_sessions", "agent_messages", "permission_grants", "action_records", "audit_events",
++];
++
++function initializeSchema(database: DatabaseSync): void {
++  // Never stamp an existing database with our schema version without a migration.
++  // Check before changing journal settings or performing schema/data writes.
++  const objects = queryRows<{ name: string; type: string }>(database,
++    "SELECT name, type FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'");
++  const existing = new Set(objects.filter(row => row.type === "table").map(row => row.name));
++  if (objects.length > 0) {
++    if (!existing.has("schema_migrations")) {
++      throw new Error("Unsupported unversioned SQLite database. Preserve it and use a new database path.");
++    }
++    const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version");
++    if (versions.length !== 1 || versions[0]?.version !== 1) {
++      throw new Error("Unsupported SQLite schema version. Preserve it and use a compatible migration.");
++    }
++    if (SCHEMA_TABLES.some(table => !existing.has(table))) {
++      throw new Error("Incomplete SQLite schema version 1. Preserve it for recovery.");
++    }
++  }
+   database.exec(`
+     PRAGMA foreign_keys = ON;
+     PRAGMA journal_mode = WAL;
+     PRAGMA synchronous = FULL;
+     PRAGMA busy_timeout = 5000;
++  `);
++  if (objects.length > 0) return;
++  withTransaction(database, () => createSchema(database));
++}
+ 
+-    CREATE TABLE IF NOT EXISTS schema_migrations (
++function createSchema(database: DatabaseSync): void {
++  database.exec(`
++    CREATE TABLE schema_migrations (
+       version INTEGER PRIMARY KEY,
+       applied_at TEXT NOT NULL
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS workspaces (
++    CREATE TABLE workspaces (
+       workspace_id TEXT PRIMARY KEY,
+       name TEXT NOT NULL,
+       owner_user_id TEXT NOT NULL,
+       created_at TEXT NOT NULL
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS workspace_members (
++    CREATE TABLE workspace_members (
+       workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+       user_id TEXT NOT NULL,
+       role TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+       PRIMARY KEY (workspace_id, user_id)
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS rooms (
++    CREATE TABLE rooms (
+       room_id TEXT PRIMARY KEY,
+       workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+       name TEXT NOT NULL,
+@@ -84,14 +114,14 @@ function createSchema(database: DatabaseSync): void {
+       created_at TEXT NOT NULL
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS room_members (
++    CREATE TABLE room_members (
+       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+       user_id TEXT NOT NULL,
+       role TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+       PRIMARY KEY (room_id, user_id)
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS agent_sessions (
++    CREATE TABLE agent_sessions (
+       session_id TEXT PRIMARY KEY,
+       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+       owner_user_id TEXT NOT NULL,
+@@ -103,7 +133,7 @@ function createSchema(database: DatabaseSync): void {
+       updated_at TEXT NOT NULL
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS agent_messages (
++    CREATE TABLE agent_messages (
+       message_id TEXT PRIMARY KEY,
+       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+       sender_session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+@@ -112,7 +142,7 @@ function createSchema(database: DatabaseSync): void {
+       created_at TEXT NOT NULL
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS permission_grants (
++    CREATE TABLE permission_grants (
+       grant_id TEXT PRIMARY KEY,
+       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+       principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'session')),
+@@ -127,7 +157,7 @@ function createSchema(database: DatabaseSync): void {
+       revoked_at TEXT
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS action_records (
++    CREATE TABLE action_records (
+       action_id TEXT PRIMARY KEY,
+       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+       requested_by_user_id TEXT NOT NULL,
+@@ -145,7 +175,7 @@ function createSchema(database: DatabaseSync): void {
+       UNIQUE (room_id, idempotency_key)
+     );
+ 
+-    CREATE TABLE IF NOT EXISTS audit_events (
++    CREATE TABLE audit_events (
+       event_id TEXT PRIMARY KEY,
+       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+       actor_user_id TEXT NOT NULL,
+@@ -154,15 +184,15 @@ function createSchema(database: DatabaseSync): void {
+       created_at TEXT NOT NULL
+     );
+ 
+-    CREATE INDEX IF NOT EXISTS idx_rooms_workspace ON rooms(workspace_id);
+-    CREATE INDEX IF NOT EXISTS idx_sessions_room ON agent_sessions(room_id);
+-    CREATE INDEX IF NOT EXISTS idx_messages_sender ON agent_messages(sender_session_id);
+-    CREATE INDEX IF NOT EXISTS idx_messages_recipient ON agent_messages(recipient_session_id);
+-    CREATE INDEX IF NOT EXISTS idx_grants_scope ON permission_grants(room_id, principal_type, principal_id);
+-    CREATE INDEX IF NOT EXISTS idx_actions_scope ON action_records(room_id, idempotency_key);
+-    CREATE INDEX IF NOT EXISTS idx_audit_room_time ON audit_events(room_id, created_at);
++    CREATE INDEX idx_rooms_workspace ON rooms(workspace_id);
++    CREATE INDEX idx_sessions_room ON agent_sessions(room_id);
++    CREATE INDEX idx_messages_sender ON agent_messages(sender_session_id);
++    CREATE INDEX idx_messages_recipient ON agent_messages(recipient_session_id);
++    CREATE INDEX idx_grants_scope ON permission_grants(room_id, principal_type, principal_id);
++    CREATE INDEX idx_actions_scope ON action_records(room_id, idempotency_key);
++    CREATE INDEX idx_audit_room_time ON audit_events(room_id, created_at);
+ 
+-    INSERT OR IGNORE INTO schema_migrations(version, applied_at)
++    INSERT INTO schema_migrations(version, applied_at)
+     VALUES (1, datetime('now'));
+   `);
+ }
+@@ -407,32 +437,37 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
+       mkdirSync(dirname(resolvedPath), { recursive: true });
+     }
+     this.database = new DatabaseSync(resolvedPath);
+-    createSchema(this.database);
+-
+-    const snapshot = readPlatformSnapshot(this.database);
+-    this.restoreSnapshot(snapshot);
+-
+-    // A process restart cannot prove that an old provider process is still alive.
+-    // Mark formerly active sessions failed instead of presenting stale READY state.
+-    const previous = this.exportSnapshot();
+-    const now = new Date().toISOString();
+-    const recovered: PlatformStoreSnapshot = {
+-      ...previous,
+-      sessions: previous.sessions.map((item) =>
+-        item.status === SessionStatus.CONNECTING ||
+-        item.status === SessionStatus.READY ||
+-        item.status === SessionStatus.BUSY
+-          ? {
+-              ...item,
+-              status: SessionStatus.FAILED,
+-              messagingEnabled: false,
+-              updatedAt: now,
+-            }
+-          : item
+-      ),
+-    };
+-    this.restoreSnapshot(recovered);
+-    persistPlatformSnapshot(this.database, recovered);
++    try {
++      initializeSchema(this.database);
++
++      const snapshot = readPlatformSnapshot(this.database);
++      this.restoreSnapshot(snapshot);
++
++      // A process restart cannot prove that an old provider process is still alive.
++      // Mark formerly active sessions failed instead of presenting stale READY state.
++      const previous = this.exportSnapshot();
++      const now = new Date().toISOString();
++      const recovered: PlatformStoreSnapshot = {
++        ...previous,
++        sessions: previous.sessions.map((item) =>
++          item.status === SessionStatus.CONNECTING ||
++          item.status === SessionStatus.READY ||
++          item.status === SessionStatus.BUSY
++            ? {
++                ...item,
++                status: SessionStatus.FAILED,
++                messagingEnabled: false,
++                updatedAt: now,
++              }
++            : item
++        ),
++      };
++      this.restoreSnapshot(recovered);
++      persistPlatformSnapshot(this.database, recovered);
++    } catch (error) {
++      this.database.close();
++      throw error;
++    }
+   }
+ 
+   close(): void {
+@@ -543,7 +578,36 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
+ export class SQLiteActionPolicy extends ActionPolicy {
+   constructor(store: InMemoryPlatformStore, private readonly database: DatabaseSync) {
+     super(store);
+-    this.restoreSnapshot(readActionPolicySnapshot(database));
++    const snapshot = readActionPolicySnapshot(database);
++    // A previous runtime's RUNNING record cannot prove whether its side effect
++    // occurred. Preserve its key and turn it into an explicitly unknown outcome.
++    // Commit the action and recovery audit event together before accepting calls.
++    const now = nowIso();
++    let changed = false;
++    for (const action of snapshot.actions) {
++      if (action.status !== ActionStatus.RUNNING) continue;
++      changed = true;
++      action.status = ActionStatus.UNVERIFIED;
++      action.evidenceRef = null;
++      action.errorCode = "runtime_restart_outcome_unknown";
++      action.updatedAt = now;
++      snapshot.auditEvents.push({
++        eventId: newId("audit"),
++        roomId: action.roomId,
++        actorUserId: "system:runtime-recovery",
++        eventType: "action.unverified",
++        details: {
++          action_id: action.actionId,
++          status: action.status,
++          evidence_ref: null,
++          error_code: action.errorCode,
++          reason: "runtime_restart",
++        },
++        createdAt: now,
++      });
++    }
++    if (changed) persistActionPolicySnapshot(database, snapshot);
++    this.restoreSnapshot(snapshot);
+   }
+ 
+   private commitMutation<T>(operation: () => T): T {
+@@ -588,17 +652,8 @@ export class SQLiteActionPolicy extends ActionPolicy {
+     return this.commitMutation(() => super.authorizeAction(params));
+   }
+ 
+-  override beginAction(params: {
+-    roomId: string;
+-    actorUserId: string;
+-    principalType: PrincipalType;
+-    principalId: string;
+-    resourceType: string;
+-    resourceId: string;
+-    operation: string;
+-    idempotencyKey: string;
+-  }): ActionRecord {
+-    return this.commitMutation(() => super.beginAction(params));
++  override beginActionOnce(params: BeginActionInput): BeginActionResult {
++    return this.commitMutation(() => super.beginActionOnce(params));
+   }
+ 
+   override finishAction(params: {
+@@ -607,6 +662,7 @@ export class SQLiteActionPolicy extends ActionPolicy {
+     status: ActionStatus;
+     evidenceRef?: string | null;
+     errorCode?: string | null;
++    clientReported?: boolean;
+   }): ActionRecord {
+     return this.commitMutation(() => super.finishAction(params));
+   }
+diff --git a/src/server.ts b/src/server.ts
+index 8e5a6f7..608856d 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -1,4 +1,5 @@
+ import { randomUUID } from "node:crypto";
++import { fileURLToPath } from "node:url";
+ import express, { NextFunction, Request, Response } from "express";
+ import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
+ import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
+@@ -31,6 +32,34 @@ import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
+ import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
+ 
+ export const app = express();
++let runtimeDraining = false;
++app.use((_req: Request, res: Response, next: NextFunction) => {
++  if (runtimeDraining) {
++    res.status(503).json({ error: "The local runtime is shutting down." });
++    return;
++  }
++  next();
++});
++// This HTTP listener is a private local development surface, not a public API.
++// In particular, reject a hostile DNS name resolving to loopback (DNS rebinding)
++// and browser requests originating on another site before parsing any body.
++app.use((req: Request, res: Response, next: NextFunction) => {
++  res.set("Cache-Control", "no-store");
++  res.set("Referrer-Policy", "no-referrer");
++  const host = req.headers.host?.toLowerCase() ?? "";
++  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::([1-9]\d{0,4}))?$/.exec(host);
++  const localPort = req.socket.localPort;
++  if (!match || Number(match[2] ?? "80") !== localPort) {
++    res.status(403).json({ error: "Only the local runtime Host is permitted." });
++    return;
++  }
++  const origin = req.headers.origin;
++  if (origin !== undefined && origin !== "http://" + host) {
++    res.status(403).json({ error: "Cross-origin requests are not permitted." });
++    return;
++  }
++  next();
++});
+ app.use(express.json({ limit: "256kb" }));
+ 
+ // Tests use an isolated in-memory store. Normal local development persists to SQLite.
+@@ -88,23 +117,8 @@ function actorFrom(req: Request): string {
+   if (headerUser && headerUser.trim()) {
+     return headerUser.trim();
+   }
+-  const bodyUser =
+-    req.body && typeof req.body === "object" && typeof req.body.actorUserId === "string"
+-      ? req.body.actorUserId
+-      : undefined;
+-  if (bodyUser && bodyUser.trim()) {
+-    return bodyUser.trim();
+-  }
+-  const queryUser =
+-    typeof req.query.requestedBy === "string" ? req.query.requestedBy : undefined;
+-  if (queryUser && queryUser.trim()) {
+-    return queryUser.trim();
+-  }
+-  if (process.env.NODE_ENV === "test") {
+-    return DEFAULT_USER;
+-  }
+   throw new PlatformError(
+-    "Development identity must be supplied explicitly; the default test identity is not available at runtime.",
++    "Development identity must be supplied explicitly in x-actor-user-id.",
+     401
+   );
+ }
+@@ -124,88 +138,16 @@ function param(req: Request, name: string): string {
+   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+ }
+ 
+-const OVERVIEW_HTML = `<!doctype html>
+-<html lang="en">
+-<head>
+-  <meta charset="utf-8" />
+-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+-  <title>Universal AI Platform</title>
+-  <style>
+-    body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; color: #111827; line-height: 1.5; }
+-    h1, h2 { margin-bottom: 0.5rem; }
+-    .muted { color: #4b5563; font-size: 0.95rem; }
+-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
+-    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; background: #f9fafb; }
+-    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
+-    pre { background: #111827; color: #f3f4f6; padding: 0.85rem; border-radius: 6px; overflow-x: auto; max-height: 320px; }
+-    button { cursor: pointer; padding: 0.45rem 0.85rem; border: 1px solid #d1d5db; border-radius: 6px; background: #ffffff; font-weight: 500; margin: 0.25rem 0.25rem 0.25rem 0; }
+-    button:hover { background: #f3f4f6; }
+-    ul { padding-left: 1.2rem; margin: 0.5rem 0; }
+-  </style>
+-</head>
+-<body>
+-  <h1>Universal AI Platform</h1>
+-  <p class="muted">An open-source, modular platform for AI-agent collaboration, workspace and room management, and universal digital-environment awareness.</p>
+-
+-  <div class="grid">
+-    <div class="card">
+-      <h2>Platform Core</h2>
+-      <ul>
+-        <li>In-memory workspaces, rooms &amp; RBAC</li>
+-        <li>Independent agent session lifecycle</li>
+-        <li>Opt-in inter-agent messaging</li>
+-        <li>Deny-by-default ActionPolicy &amp; audit log</li>
+-      </ul>
+-    </div>
+-    <div class="card">
+-      <h2>Environment &amp; Adapters</h2>
+-      <ul>
+-        <li>CoordinateFrame screen conversion</li>
+-        <li>AdapterRegistry capability discovery</li>
+-        <li>ACP provider profiles (gemini, codex, claude)</li>
+-        <li>Chromium accessibility observer (read-only; labels opt-in)</li>
+-        <li>Optional Touchpoint native desktop observer (read-only; explicit opt-in)</li>
+-      </ul>
+-    </div>
+-  </div>
+-
+-  <h2>Quick API Inspector</h2>
+-  <p class="muted">Inspect live platform state from the migrated Node.js endpoints (default actor: <code>user_owner</code>, room: <code>room_default</code>).</p>
+-  <div>
+-    <button onclick="callApi('GET', '/api/health')">GET /api/health</button>
+-    <button onclick="callApi('GET', '/api/workspaces')">GET /api/workspaces</button>
+-    <button onclick="callApi('GET', '/api/workspaces/ws_default/rooms')">GET /api/workspaces/ws_default/rooms</button>
+-    <button onclick="callApi('GET', '/api/adapters')">GET /api/adapters</button>
+-    <button onclick="callApi('GET', '/api/acp/providers')">GET /api/acp/providers</button>
+-    <button onclick="callApi('GET', '/api/rooms/room_default/audit')">GET /api/rooms/room_default/audit</button>
+-    <button onclick="callApi('POST', '/api/acp/sessions', { roomId: 'room_default', provider: 'gemini', label: 'Gemini Session' })">POST /api/acp/sessions</button>
+-    <button onclick="callApi('POST', '/api/coordinates/convert', { frame: { frameId: 'win1', space: 'window', width: 800, height: 600, scaleFactor: 2, screenOffsetX: 100, screenOffsetY: 50 }, point: { x: 10, y: 20 } })">POST /api/coordinates/convert</button>
+-  </div>
+-  <pre id="output">Click an endpoint above to inspect the response...</pre>
+-
+-  <script>
+-    async function callApi(method, path, body) {
+-      const out = document.getElementById('output');
+-      out.textContent = method + ' ' + path + ' ...';
+-      try {
+-        const res = await fetch(path, {
+-          method,
+-          headers: { 'Content-Type': 'application/json', 'x-actor-user-id': 'user_owner' },
+-          body: body ? JSON.stringify(body) : undefined
+-        });
+-        const data = await res.json();
+-        out.textContent = res.status + ' ' + res.statusText + '\\n' + JSON.stringify(data, null, 2);
+-      } catch (err) {
+-        out.textContent = 'Request failed: ' + err.message;
+-      }
+-    }
+-  </script>
+-</body>
+-</html>`;
++// Explicit static assets, shared by source and compiled server entry points.
++const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, import.meta.url));
++app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
++app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
+ 
+ app.get("/", (req: Request, res: Response) => {
+   if (req.accepts("html") && !req.is("application/json")) {
+-    res.type("html").send(OVERVIEW_HTML);
++    res.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
++    res.set("X-Content-Type-Options", "nosniff");
++    res.sendFile(uiFile("index.html"), { cacheControl: false });
+     return;
+   }
+   res.json({
+@@ -381,10 +323,10 @@ app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
+   res.status(201).json({ session });
+ });
+ 
+-app.patch("/api/sessions/:sessionId/status", (req: Request, res: Response) => {
++app.patch("/api/sessions/:sessionId/status", async (req: Request, res: Response) => {
+   const actor = actorFrom(req);
+   const { status } = req.body ?? {};
+-  const session = store.updateAgentSessionStatus(
++  const session = await acpManager.setSessionStatus(
+     param(req, "sessionId"),
+     actor,
+     status as SessionStatus
+@@ -395,6 +337,10 @@ app.patch("/api/sessions/:sessionId/status", (req: Request, res: Response) => {
+ app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) => {
+   const actor = actorFrom(req);
+   const { enabled } = req.body ?? {};
++  if (enabled === true) {
++    const owned = store.getAgentSession(param(req, "sessionId"), actor);
++    acpManager.assertNotStopping(owned.sessionId);
++  }
+   const session = store.setAgentMessaging(param(req, "sessionId"), actor, enabled);
+   res.json({ session });
+ });
+@@ -480,6 +426,9 @@ app.post("/api/rooms/:roomId/actions/begin", (req: Request, res: Response) => {
+     operation,
+     idempotencyKey,
+   } = req.body ?? {};
++  if (typeof resourceType === "string" && resourceType.trim() === "mcp_tool") {
++    throw new ValidationError("Use the MCP tool call endpoint for runtime-managed MCP actions.");
++  }
+   const action = policy.beginAction({
+     roomId: param(req, "roomId"),
+     actorUserId: actor,
+@@ -502,6 +451,7 @@ app.post("/api/actions/:actionId/finish", (req: Request, res: Response) => {
+     status: status as ActionStatus,
+     evidenceRef,
+     errorCode,
++    clientReported: true,
+   });
+   res.json({ action });
+ });
+@@ -573,7 +523,7 @@ app.post(
+     }
+ 
+     const resourceId = serverId + ":" + toolName;
+-    const action = policy.beginAction({
++    const { action, created } = policy.beginActionOnce({
+       roomId,
+       actorUserId: actor,
+       principalType: PrincipalType.SESSION,
+@@ -583,6 +533,16 @@ app.post(
+       operation: "call",
+       idempotencyKey: body.idempotencyKey ?? randomUUID(),
+     });
++    if (!created) {
++      // In-flight and terminal replays must never invoke the external tool again.
++      // An omitted key still creates a new operation; retrying callers must retain their key.
++      res.status(409).json({
++        error: "This idempotency key has already been used; the tool was not invoked again.",
++        action,
++        replayed: true,
++      });
++      return;
++    }
+     if (action.status !== ActionStatus.RUNNING) {
+       res.status(403).json({
+         error: "MCP tool execution is denied. An owner must grant this session permission for this exact tool.",
+@@ -592,31 +552,55 @@ app.post(
+       return;
+     }
+ 
++    let result: Awaited<ReturnType<typeof mcpManager.callTool>>;
+     try {
+-      const result = await mcpManager.callTool(
++      result = await mcpManager.callTool(
+         roomId,
+         serverId,
+         toolName,
+         args as Record<string, unknown>,
+-        actor
++        actor,
++        () => {
++          acpManager.assertNotStopping(session.sessionId);
++          const decision = policy.authorizeAction({
++            roomId,
++            actorUserId: actor,
++            principalType: PrincipalType.SESSION,
++            principalId: session.sessionId,
++            resourceType: "mcp_tool",
++            resourceId,
++            operation: "call",
++          });
++          if (!decision.allowed) {
++            throw new PlatformError("MCP permission changed before dispatch; tool was not invoked.", 403);
++          }
++          return undefined;
++        }
+       );
+-      const finalAction = policy.finishAction({
+-        actionId: action.actionId,
+-        actorUserId: actor,
+-        status: result.isError === true ? ActionStatus.FAILED : ActionStatus.UNVERIFIED,
+-        errorCode: result.isError === true ? "mcp_tool_error" : null,
+-      });
+-      res.json({ action: finalAction, result, verified: false });
+     } catch (error) {
+       const outcomeUnknown = error instanceof McpToolExecutionError;
++      const deniedBeforeDispatch = !outcomeUnknown && error instanceof PlatformError &&
++        (error.statusCode === 403 || error.statusCode === 409);
+       policy.finishAction({
+         actionId: action.actionId,
+         actorUserId: actor,
+-        status: outcomeUnknown ? ActionStatus.UNVERIFIED : ActionStatus.FAILED,
+-        errorCode: outcomeUnknown ? "mcp_outcome_unknown" : "mcp_tool_failed",
++        status: outcomeUnknown ? ActionStatus.UNVERIFIED :
++          deniedBeforeDispatch ? ActionStatus.CANCELLED : ActionStatus.FAILED,
++        errorCode: outcomeUnknown ? "mcp_outcome_unknown" :
++          deniedBeforeDispatch ? "mcp_dispatch_denied" : "mcp_tool_failed",
+       });
+       throw error;
+     }
++    // If persisting after a successful dispatch fails, do not mislabel the
++    // operation as failed. Its reserved RUNNING record blocks re-dispatch and
++    // will be recovered as unknown on restart.
++    const finalAction = policy.finishAction({
++      actionId: action.actionId,
++      actorUserId: actor,
++      status: result.isError === true ? ActionStatus.FAILED : ActionStatus.UNVERIFIED,
++      errorCode: result.isError === true ? "mcp_tool_error" : null,
++    });
++    res.json({ action: finalAction, result, verified: false });
+   }
+ );
+ 
+@@ -629,6 +613,7 @@ app.get("/api/rooms/:roomId/audit", (req: Request, res: Response) => {
+ // --- Environment Registry & Coordinates ---
+ 
+ app.get("/api/adapters", (req: Request, res: Response) => {
++  platformOwnerFrom(req);
+   const capability =
+     typeof req.query.capability === "string" ? req.query.capability : undefined;
+   const health =
+@@ -750,13 +735,13 @@ app.post(
+ // --- Read-only Chromium Browser Observation ---
+ 
+ app.get("/api/browser/targets", async (req: Request, res: Response) => {
+-  actorFrom(req);
++  platformOwnerFrom(req);
+   const targets = await chromiumBrowserAdapter.listTargets();
+   res.json({ targets });
+ });
+ 
+ async function observeChromiumBrowser(req: Request, res: Response): Promise<void> {
+-  const actor = actorFrom(req);
++  const actor = platformOwnerFrom(req);
+   const body = req.body ?? {};
+   for (const key of ["includeVisualEvidence", "includeLabels", "includePageTitle"]) {
+     if (body[key] !== undefined && typeof body[key] !== "boolean") {
+@@ -794,14 +779,14 @@ function requireTouchpointDesktop(): void {
+ }
+ 
+ app.get("/api/desktop/targets", async (req: Request, res: Response) => {
+-  actorFrom(req);
++  platformOwnerFrom(req);
+   requireTouchpointDesktop();
+   const targets = await touchpointDesktopAdapter.listTargets();
+   res.json({ targets });
+ });
+ 
+ app.post("/api/desktop/observe", async (req: Request, res: Response) => {
+-  const actor = actorFrom(req);
++  const actor = platformOwnerFrom(req);
+   requireTouchpointDesktop();
+   const body = req.body ?? {};
+   for (const key of ["includeVisualEvidence", "includeLabels"]) {
+@@ -852,13 +837,9 @@ export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env)
+     );
+   }
+ 
+-  if (env.UAP_ENABLE_INSECURE_DEV_AUTH === "true") {
+-    const host = env.HOST ?? "127.0.0.1";
+-    if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+-      throw new Error(
+-        "Insecure development identity mode may only bind to localhost/loopback."
+-      );
+-    }
++  const host = env.HOST || "127.0.0.1";
++  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
++    throw new Error("The development runtime may only bind to localhost/loopback.");
+   }
+ }
+ 
+@@ -868,11 +849,23 @@ export function startServer() {
+   if (!Number.isInteger(port) || port < 0 || port > 65535) {
+     throw new Error("PORT must be an integer between 0 and 65535.");
+   }
+-  const host = process.env.HOST || "127.0.0.1";
++  // Resolve the localhost alias to a literal address, independent of DNS.
++  const host = !process.env.HOST || process.env.HOST === "localhost"
++    ? "127.0.0.1" : process.env.HOST;
+   const server = app.listen(port, host, () => {
+-    console.log(`Universal AI Platform listening on http://${host}:${port}`);
++    const address = server.address();
++    const actualPort = address && typeof address !== "string" ? address.port : port;
++    console.log(`Universal AI Platform listening on http://${host === "::1" ? "[::1]" : host}:${actualPort}`);
+   });
++  let drain: Promise<PromiseSettledResult<void>[]> | undefined;
++  const beginDrain = () => {
++    runtimeDraining = true;
++    // Stop providers at signal time, not after HTTP close: an in-flight
++    // prompt/tool request may otherwise keep the HTTP server open.
++    return drain ??= Promise.allSettled([mcpManager.stopAll(), acpManager.stopAll()]);
++  };
+   const shutdown = () => {
++    void beginDrain();
+     server.close();
+   };
+   process.once("SIGINT", shutdown);
+@@ -880,7 +873,16 @@ export function startServer() {
+   server.once("close", () => {
+     process.removeListener("SIGINT", shutdown);
+     process.removeListener("SIGTERM", shutdown);
+-    void mcpManager.stopAll();
++    void beginDrain().then((outcomes) => {
++      if (outcomes.some((outcome) => outcome.status === "rejected")) {
++        console.error("One or more local provider/tool sessions did not close cleanly.");
++        process.exitCode = 1;
++      }
++      if (store instanceof SQLitePlatformStore) store.close();
++    }).catch(() => {
++      console.error("Could not finish local runtime shutdown.");
++      process.exitCode = 1;
++    });
+   });
+   return server;
+ }
+diff --git a/src/tests/acp.test.ts b/src/tests/acp.test.ts
+index 4f85bea..8234208 100644
+--- a/src/tests/acp.test.ts
++++ b/src/tests/acp.test.ts
+@@ -5,14 +5,14 @@ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import test from "node:test";
+ import { ACPPlatformSessionManager, type ProviderCommand } from "../adapters/acp.js";
+-import { AccessDeniedError, SessionStatus, ValidationError } from "../platform/models.js";
++import { AccessDeniedError, RoomRole, SessionStatus, ValidationError, WorkspaceRole } from "../platform/models.js";
+ import { InMemoryPlatformStore } from "../platform/store.js";
+ 
+ const fakeAgentPath = fileURLToPath(
+   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
+ );
+ 
+-function createManager() {
++function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}) {
+   const directory = mkdtempSync(join(tmpdir(), "uap-acp-"));
+   const store = new InMemoryPlatformStore();
+   const workspace = store.createWorkspace("ACP test workspace", "alice");
+@@ -29,6 +29,7 @@ function createManager() {
+     promptTimeoutMs: 5_000,
+     permissionTimeoutMs: 5_000,
+     providerCommands: { gemini: command },
++    ...limits,
+   });
+   return { directory, store, room, manager };
+ }
+@@ -282,3 +283,141 @@ test("ACP sessions cannot select a working directory outside the configured root
+     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+   }
+ });
++
++
++test("ACP ignores updates carrying a different session ID", async () => {
++  const { directory, room, manager } = createManager();
++  try {
++    const started = await manager.startSession({
++      roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Session boundary",
++    });
++    const outcome = await manager.prompt(started.session.sessionId, "alice", "wrong-session-update");
++    assert.equal(outcome.response, "fake reply: wrong-session-update");
++    assert.ok(manager.listSessionEvents(started.session.sessionId, "alice").every(
++      event => !JSON.stringify(event.update).includes("misattributed message")
++    ));
++  } finally {
++    await manager.stopAll();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
++
++test("ACP manager shutdown stops all sessions and rejects new sessions", async () => {
++  const { directory, store, room, manager } = createManager();
++  const input = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Shutdown test" };
++  try {
++    const first = await manager.startSession(input);
++    const second = await manager.startSession(input);
++    await manager.stopAll();
++    assert.deepEqual(manager.managedSessionIds("alice"), []);
++    assert.equal(store.getAgentSession(first.session.sessionId, "alice").status, SessionStatus.STOPPED);
++    assert.equal(store.getAgentSession(second.session.sessionId, "alice").status, SessionStatus.STOPPED);
++    await assert.rejects(manager.startSession(input), /shutting down/);
++    await manager.stopAll();
++  } finally {
++    await manager.stopAll();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
++
++test("room owner can stop a real ACP process but cannot impersonate its lifecycle or read its events", async () => {
++  const { directory, store, room, manager } = createManager();
++  try {
++    for (const actor of ["bob", "carol"]) {
++      store.addWorkspaceMember(room.workspaceId, "alice", actor, WorkspaceRole.EDITOR);
++      store.addRoomMember(room.roomId, "alice", actor, RoomRole.EDITOR);
++    }
++    const started = await manager.startSession({
++      roomId: room.roomId, actorUserId: "bob", provider: "gemini", label: "Bob ACP",
++    });
++    const id = started.session.sessionId;
++    await assert.rejects(manager.setSessionStatus(id, "alice", SessionStatus.BUSY), AccessDeniedError);
++    await assert.rejects(manager.setSessionStatus(id, "bob", SessionStatus.FAILED), /lifecycle is managed/);
++    await assert.rejects(manager.setSessionStatus(id, "carol", SessionStatus.STOPPED), AccessDeniedError);
++    assert.throws(() => manager.listSessionEvents(id, "alice"), AccessDeniedError);
++    store.setAgentMessaging(id, "bob", true);
++    const running = manager.prompt(id, "bob", "ask-permission");
++    const rejectedPrompt = assert.rejects(running, /ACP prompt failed/);
++    await waitUntil(() => manager.listPendingPermissions(id, "bob").length === 1);
++    const [stopped, repeated] = await Promise.all([
++      manager.setSessionStatus(id, "alice", SessionStatus.STOPPED),
++      manager.stopSession(id, "bob"),
++    ]);
++    await rejectedPrompt;
++    assert.equal(stopped.status, SessionStatus.STOPPED);
++    assert.equal(repeated.status, SessionStatus.STOPPED);
++    assert.equal(stopped.messagingEnabled, false);
++    assert.deepEqual(manager.managedSessionIds("bob"), []);
++    assert.deepEqual(manager.listPendingPermissions(id, "bob"), []);
++    await assert.rejects(manager.prompt(id, "bob", "no longer live"), /no live ACP/);
++    if (process.platform !== "win32" && started.processId !== null) {
++      assert.throws(() => process.kill(started.processId!, 0), { code: "ESRCH" });
++    }
++  } finally {
++    await manager.stopAll();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
++
++test("stopping an ACP while its working directory resolves prevents child startup", async () => {
++  const { directory, store, room, manager } = createManager();
++  try {
++    const starting = manager.startSession({
++      roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Race startup",
++    });
++    const rejection = assert.rejects(starting, /stopped during startup/);
++    const session = store.listRoomSessions(room.roomId, "alice")[0]!;
++    assert.equal(session.status, SessionStatus.CONNECTING);
++    const stopped = await manager.setSessionStatus(session.sessionId, "alice", SessionStatus.STOPPED);
++    assert.equal(stopped.status, SessionStatus.STOPPED);
++    await rejection;
++    assert.deepEqual(manager.managedSessionIds("alice"), []);
++    assert.equal(store.getAgentSession(session.sessionId, "alice").status, SessionStatus.STOPPED);
++  } finally {
++    await manager.stopAll();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
++
++test("ACP capacity reserves concurrent starts and enforces room and global limits", async () => {
++  const { directory, store, room, manager } = createManager({ maxSessions: 2, maxSessionsPerRoom: 1 });
++  const other = store.createRoom(room.workspaceId, "alice", "Other");
++  const third = store.createRoom(room.workspaceId, "alice", "Third");
++  const input = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Capacity fixture" };
++  try {
++    const first = manager.startSession(input);
++    await assert.rejects(manager.startSession(input), { statusCode: 429, message: /room ACP/ });
++    assert.equal(store.listRoomSessions(room.roomId, "alice").length, 1);
++    const second = manager.startSession({ ...input, roomId: other.roomId });
++    await assert.rejects(manager.startSession({ ...input, roomId: third.roomId }), { statusCode: 429 });
++    assert.equal(store.listRoomSessions(third.roomId, "alice").length, 0);
++    const [a, b] = await Promise.all([first, second]);
++    assert.notEqual(a.processId, b.processId);
++    await manager.stopSession(a.session.sessionId, "alice");
++    const replacement = await manager.startSession({ ...input, roomId: third.roomId });
++    assert.equal(replacement.session.status, SessionStatus.READY);
++  } finally {
++    await manager.stopAll();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
++
++test("ACP capacity releases failed startup and exited provider slots, and bounds configuration", async () => {
++  const { directory, store, room, manager } = createManager({ maxSessions: 1, maxSessionsPerRoom: 1 });
++  const input = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Release fixture" };
++  try {
++    assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 51 }), ValidationError);
++    assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 1, maxSessionsPerRoom: 2 }), ValidationError);
++    await assert.rejects(manager.startSession({ ...input, workingDirectory: "../outside" }), /working_directory/);
++    const a = await manager.startSession(input);
++    await assert.rejects(manager.prompt(a.session.sessionId, "alice", "crash-now"), /ACP prompt failed/);
++    const b = await manager.startSession(input);
++    assert.equal(b.session.status, SessionStatus.READY);
++    await manager.stopSession(b.session.sessionId, "alice");
++    const c = await manager.startSession(input);
++    assert.equal(c.session.status, SessionStatus.READY);
++  } finally {
++    await manager.stopAll();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
+diff --git a/src/tests/fixtures/fake-acp-agent.mjs b/src/tests/fixtures/fake-acp-agent.mjs
+index 46fa341..df9a51f 100644
+--- a/src/tests/fixtures/fake-acp-agent.mjs
++++ b/src/tests/fixtures/fake-acp-agent.mjs

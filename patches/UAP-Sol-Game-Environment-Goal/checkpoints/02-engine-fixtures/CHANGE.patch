@@ -1,0 +1,339 @@
+diff --git a/integrations/luanti/publisher.lua b/integrations/luanti/publisher.lua
+new file mode 100644
+index 0000000..33070e7
+--- /dev/null
++++ b/integrations/luanti/publisher.lua
+@@ -0,0 +1,86 @@
++-- Opt-in server-side Luanti publisher. Holds no filesystem or network capability.
++local M = {}
++
++local roles = { player = true, npc = true, object = true, obstacle = true, zone = true }
++local function valid_id(value)
++    return type(value) == "string" and #value <= 120 and value:match("^[A-Za-z0-9:_%-]+$") ~= nil
++end
++
++local function bounded(value)
++    return type(value) == "number" and value == value and math.abs(value) <= 1e9
++end
++
++local function geometry(object)
++    local position = object:get_pos()
++    local properties = object:get_properties()
++    local box = properties and properties.collisionbox
++    if not position or type(box) ~= "table" then return nil end
++    if not bounded(position.x) or not bounded(position.y) or not bounded(position.z) then return nil end
++    for i = 1, 6 do
++        if not bounded(box[i]) then return nil end
++    end
++    if box[1] > box[4] or box[2] > box[5] or box[3] > box[6] then return nil end
++    -- Luanti is left-handed. Reflect Z and use the reflected minimum corner.
++    local x, y, z = position.x + box[1], position.y + box[2], -(position.z + box[6])
++    local width, height, depth = box[4] - box[1], box[5] - box[2], box[6] - box[3]
++    if not (bounded(x) and bounded(y) and bounded(z) and bounded(width) and bounded(height) and bounded(depth)) then
++        return nil
++    end
++    return { x = x, y = y, z = z, width = width, height = height, depth = depth }
++end
++
++function M.new(api, environment_id, instance_id, can_share, utc_now)
++    assert(valid_id(environment_id) and valid_id(instance_id) and type(can_share) == "function")
++    utc_now = utc_now or function() return os.date("!%Y-%m-%dT%H:%M:%S.000Z", os.time()) end
++    local previous = {}
++    local last_tick = -1
++    local last_timestamp = ""
++
++    return function(tick, entries, paused)
++        assert(type(tick) == "number" and tick % 1 == 0 and tick > last_tick and tick <= 9007199254740991)
++        assert(type(entries) == "table" and type(paused) == "boolean")
++        local timestamp = utc_now()
++        assert(type(timestamp) == "string" and timestamp > last_timestamp)
++        local entities, events, current, seen = {}, {}, {}, {}
++        local truncated = #entries > 512
++        for i = 1, math.min(512, #entries) do
++            local entry = entries[i]
++            assert(valid_id(entry.id) and roles[entry.role] and not seen[entry.id] and entry.object)
++            seen[entry.id] = true
++            local box
++            if can_share(entry.object) == true then box = geometry(entry.object) end
++            if box then
++                box.id, box.role = entry.id, entry.role
++                entities[#entities + 1] = box
++                current[entry.id] = { object = entry.object, box = box }
++                local prior = previous[entry.id]
++                if prior and prior.object == entry.object and
++                    (box.x ~= prior.box.x or box.y ~= prior.box.y or box.z ~= prior.box.z) then
++                    if #events < 128 then
++                        events[#events + 1] = { kind = "entity_moved", tick = tick,
++                            occurredAt = timestamp, id = "move-" .. tick .. "-" .. #events }
++                    else
++                        truncated = true
++                    end
++                end
++            else
++                truncated = true
++            end
++        end
++        -- Some supported Luanti JSON writers encode an empty Lua table as null.
++        -- Keep the V2 array contract without interpreting or changing object payloads.
++        local entity_json = #entities > 0 and api.write_json(entities) or "[]"
++        local event_json = #events > 0 and api.write_json(events) or "[]"
++        local payload = assert(api.write_json({
++            schemaVersion = 2, basis = "right_handed_y_up", environmentId = environment_id,
++            instanceId = instance_id, tick = tick, capturedAt = timestamp,
++            paused = paused, truncated = truncated,
++        }))
++        local result = payload:sub(1, -2) .. ',"entities":' .. assert(entity_json) .. ',"events":' .. assert(event_json) .. '}'
++        assert(#result <= 256 * 1024)
++        previous, last_tick, last_timestamp = current, tick, timestamp
++        return "UAP_LUANTI_V1 " .. result
++    end
++end
++
++return M
+diff --git a/integrations/luanti/fixture/game.conf b/integrations/luanti/fixture/game.conf
+new file mode 100644
+index 0000000..24745b9
+--- /dev/null
++++ b/integrations/luanti/fixture/game.conf
+@@ -0,0 +1,3 @@
++title = UAP Luanti Adapter Test
++name = UAP Luanti Adapter Test
++allowed_mapgens = singlenode
+diff --git a/integrations/luanti/fixture/mods/uap_fixture/mod.conf b/integrations/luanti/fixture/mods/uap_fixture/mod.conf
+new file mode 100644
+index 0000000..a7755d0
+--- /dev/null
++++ b/integrations/luanti/fixture/mods/uap_fixture/mod.conf
+@@ -0,0 +1,2 @@
++name = uap_fixture
++description = Isolated real-engine adapter fixture
+diff --git a/integrations/luanti/fixture/mods/uap_fixture/init.lua b/integrations/luanti/fixture/mods/uap_fixture/init.lua
+new file mode 100644
+index 0000000..e864eff
+--- /dev/null
++++ b/integrations/luanti/fixture/mods/uap_fixture/init.lua
+@@ -0,0 +1,34 @@
++local publisher = dofile(core.get_modpath("uap_fixture") .. "/publisher.lua")
++local permitted
++local sample = publisher.new(core, "luanti-demo", "fixture-world", function(object)
++    return object == permitted
++end)
++
++core.register_entity("uap_fixture:object", {
++    initial_properties = {
++        physical = false,
++        pointable = false,
++        visual = "cube",
++        collisionbox = { -0.5, -1, -0.25, 0.5, 1, 0.75 },
++        static_save = false,
++    }
++})
++
++core.after(0, function()
++    permitted = assert(core.add_entity({ x = 2, y = 4, z = 6 }, "uap_fixture:object"))
++    local hidden = assert(core.add_entity({ x = 0, y = 2, z = 0 }, "uap_fixture:object"))
++    local entries = {
++        { id = "fixture-object", role = "object", object = permitted },
++        { id = "fixture-private", role = "npc", object = hidden },
++    }
++    print(sample(1, entries, false))
++    core.after(1.15, function()
++        permitted:move_to({ x = 2, y = 4, z = 9 }, false)
++        print(sample(2, entries, false))
++        core.after(1.15, function()
++            permitted:remove()
++            print(sample(3, entries, false))
++            core.request_shutdown("Fixture complete", false, 0)
++        end)
++    end)
++end)
+diff --git a/scripts/game-stream-engine-smoke.mjs b/scripts/game-stream-engine-smoke.mjs
+new file mode 100644
+index 0000000..6d0760a
+--- /dev/null
++++ b/scripts/game-stream-engine-smoke.mjs
+@@ -0,0 +1,123 @@
++import assert from "node:assert/strict";
++import { spawn } from "node:child_process";
++import { once } from "node:events";
++import { cp, mkdtemp, rm, writeFile } from "node:fs/promises";
++import { createSocket } from "node:dgram";
++import { tmpdir } from "node:os";
++import { isAbsolute, join } from "node:path";
++import { fileURLToPath } from "node:url";
++import { readLocalGameLines } from "../dist/adapters/game-stream/engine-lines.js";
++import { createLocalGameStream } from "../dist/adapters/game-stream/local.js";
++import { createGamePublisher, godotGameSample, legacyGameSample } from "../dist/adapters/game-stream/publisher.js";
++import { StructuralContextSession } from "../dist/environment/context.js";
++
++const integrations = fileURLToPath(new URL("../integrations/", import.meta.url));
++const scratch = await mkdtemp(join(tmpdir(), "uap-game-engines-"));
++const safeEnv = Object.fromEntries(["PATH", "LANG", "LC_ALL", "LD_LIBRARY_PATH", "SYSTEMROOT", "WINDIR"]
++  .flatMap(key => typeof process.env[key] === "string" ? [[key, process.env[key]]] : []));
++const env = { ...safeEnv, HOME: scratch, USERPROFILE: scratch, XDG_DATA_HOME: join(scratch, "data"),
++  XDG_CACHE_HOME: join(scratch, "cache"), XDG_CONFIG_HOME: join(scratch, "config") };
++
++function approvedExecutable(variable, fallback) {
++  const value = process.env[variable] ?? fallback;
++  if (value !== fallback && !isAbsolute(value)) throw new Error(variable + " must be an absolute trusted path");
++  return value;
++}
++
++async function runSource(binary, args, scope, prefix, parse, processEnv = env, gameCwd = scratch) {
++  const child = spawn(binary, args, { cwd: gameCwd, env: processEnv, stdio: ["ignore", "pipe", "pipe"], timeout: 12_000 });
++  const completed = once(child, "close");
++  // Attach an early handler so spawn failures are surfaced by awaiting completed.
++  completed.catch(() => {});
++  let stderr = "";
++  child.stderr.on("data", chunk => {
++    if (stderr.length < 32_000) stderr += chunk.toString("utf8").slice(0, 32_000 - stderr.length);
++  });
++  const stream = createLocalGameStream({ scope, canPublish: () => true, canShareEntity: () => true,
++    canObserve: actor => actor === "fixture-agent" });
++  const publisher = createGamePublisher(scope, stream.attach());
++  const context = new StructuralContextSession({ environmentId: scope.environmentId, adapterId: stream.adapter.descriptor.adapterId });
++  const samples = [];
++  try {
++    for await (const line of readLocalGameLines(child.stdout, prefix)) {
++      assert.ok(samples.length < 16, "fixture emitted too many frames");
++      assert.doesNotMatch(line, /private_(player|input)|fixture-private/);
++      assert.ok(publisher.publish(parse(line, scope)));
++      const observation = await stream.adapter.observe({ environmentId: scope.environmentId, requestedBy: "fixture-agent" });
++      samples.push({ observation, update: context.accept(observation) });
++    }
++    const [code, signal] = await completed;
++    assert.equal(code, 0, `engine exit ${signal}: ${stderr}`);
++    assert.doesNotMatch(stderr, /SCRIPT ERROR|Parse Error|ERROR\[/);
++    return samples;
++  } finally {
++    stream.close();
++    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
++    await completed.catch(() => {});
++  }
++}
++
++async function godot() {
++  for (const three of [false, true]) {
++    const scope = {
++      environmentId: three ? "godot-3d-demo" : "godot-demo", instanceId: "world-1",
++      frame: three ? { id: "world-3d", basis: "right_handed_y_up", unit: "world" }
++        : { id: "world-2d", basis: "x_right_y_down", unit: "world", width: 100, height: 100 },
++    };
++    const project = join(integrations, "godot");
++    const samples = await runSource(approvedExecutable("GODOT_EXECUTABLE", "godot"),
++      ["--headless", "--path", project, "--script", three ? "res://demo/fixture_3d.gd" : "res://demo/fixture.gd"],
++      scope, three ? "UAP_GAME_V2 " : "UAP_GAME_V1 ", godotGameSample);
++    assert.equal(samples.length, 7);
++    for (const [index, kind] of [[1, "entity_moved"], [2, "collision_reported"], [3, "game_paused"], [5, "game_resumed"]]) {
++      assert.deepEqual(samples[index].update.eventSummary.counts, [{ kind, count: 1 }]);
++    }
++    assert.equal(samples[0].observation.frames.length, three ? 0 : 1);
++    const player = observation => observation.elements.find(element => element.role === "player");
++    const geometry = sample => three ? player(sample.observation).worldGeometry3D.bounds.z : player(sample.observation).bounds.x;
++    assert.ok(geometry(samples[1]) > geometry(samples[0]));
++    assert.ok(samples[6].update.delta.changes.some(change => change.kind === "no_longer_observed"));
++    console.log(`PASS real Godot ${three ? "3D" : "2D"}: 7 samples, process pipe, permissions, geometry, movement, collision, pause/resume and removed-node coverage`);
++  }
++}
++
++async function luanti() {
++  const portReservation = createSocket("udp4");
++  portReservation.bind(0, "127.0.0.1");
++  await once(portReservation, "listening");
++  const port = portReservation.address().port;
++  await new Promise(resolve => portReservation.close(resolve));
++  const game = join(scratch, "games", "uap_fixture");
++  const config = join(scratch, "luanti.conf");
++  await cp(join(integrations, "luanti", "fixture"), game, { recursive: true });
++  await cp(join(integrations, "luanti", "publisher.lua"), join(game, "mods", "uap_fixture", "publisher.lua"));
++  await writeFile(config, "bind_address = 127.0.0.1\nserver_announce = false\nenable_ipv6 = false\nmg_name = singlenode\n");
++  const scope = {
++    environmentId: "luanti-demo", instanceId: "fixture-world",
++    frame: { id: "luanti-world", basis: "right_handed_y_up", unit: "node" },
++  };
++  const prefix = "UAP_LUANTI_V1 ";
++  const samples = await runSource(approvedExecutable("LUANTI_EXECUTABLE", "luantiserver"),
++    ["--gameid", "uap_fixture", "--world", join(scratch, "world"), "--config", config,
++      "--port", String(port), "--logfile", "", "--color", "never"],
++    scope, prefix, (line, binding) => legacyGameSample(JSON.parse(line.slice(prefix.length)), binding),
++    { ...env, MINETEST_GAME_PATH: join(scratch, "games"), MINETEST_USER_PATH: scratch },
++    process.env.LUANTI_SHARED_CWD ?? scratch);
++  assert.equal(samples.length, 3);
++  const bounds = index => samples[index].observation.elements[0].worldGeometry3D.bounds;
++  assert.deepEqual(bounds(0), { x: 1.5, y: 3, z: -6.75, width: 1, height: 2, depth: 1 });
++  assert.equal(bounds(1).z, -9.75);
++  assert.deepEqual(samples[1].update.eventSummary.counts, [{ kind: "entity_moved", count: 1 }]);
++  assert.equal(samples[2].observation.elements.length, 0);
++  assert.ok(samples[2].update.delta.changes.some(change => change.kind === "no_longer_observed"));
++  console.log("PASS real Luanti: 3 samples, reflected collision box, movement, private entity excluded and removed-object coverage");
++}
++
++try {
++  const choices = process.argv.slice(2);
++  if (choices.some(name => name !== "godot" && name !== "luanti")) throw new Error("Expected godot and/or luanti");
++  if (!choices.length || choices.includes("godot")) await godot();
++  if (!choices.length || choices.includes("luanti")) await luanti();
++} finally {
++  await rm(scratch, { recursive: true, force: true });
++}
+diff --git a/scripts/game-stream-bedrock-smoke.mjs b/scripts/game-stream-bedrock-smoke.mjs
+new file mode 100644
+index 0000000..34daaf9
+--- /dev/null
++++ b/scripts/game-stream-bedrock-smoke.mjs
+@@ -0,0 +1,55 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { createBedrockPublisher } from "../integrations/minecraft-bedrock/publisher.mjs";
++import { MINECRAFT_BEDROCK_PREFIX } from "../dist/adapters/minecraft-bedrock.js";
++import { createLocalGameStream } from "../dist/adapters/game-stream/local.js";
++import { createGamePublisher, legacyGameSample } from "../dist/adapters/game-stream/publisher.js";
++import { StructuralContextSession } from "../dist/environment/context.js";
++
++test("simulated Bedrock SDK through the stream, including fresh reconnect and dimension isolation", async () => {
++  const scope = { environmentId: "bedrock-demo", instanceId: "world-1",
++    frame: { id: "overworld", unit: "block", basis: "right_handed_y_up" } };
++  const dimension = { id: "minecraft:overworld" };
++  let now = Date.now();
++  let canObserve = true;
++  let canShare = true;
++  const source = createBedrockPublisher({ ...scope, dimensionId: dimension.id,
++    canShare: () => canShare, now: () => now });
++  const stream = createLocalGameStream({ scope, canPublish: () => true, canShareEntity: id => id === "opaque-1",
++    canObserve: actor => canObserve && actor === "fixture-agent", now: () => now });
++  const actor = { environmentId: scope.environmentId, requestedBy: "fixture-agent" };
++  const tested = { dimension, isValid: true, location: { x: 4, y: 62, z: 1 },
++    getAABB() { return { center: this.location, extent: { x: 0.5, y: 1, z: 0.5 } }; } };
++  const differentDimension = { ...tested, dimension: { id: "minecraft:nether" } };
++  const entries = [{ id: "opaque-1", role: "player", entity: tested },
++    { id: "disallowed-dimension", role: "player", entity: differentDimension }];
++  const context = new StructuralContextSession({ environmentId: scope.environmentId,
++    adapterId: stream.adapter.descriptor.adapterId });
++  let publisher = createGamePublisher(scope, stream.attach());
++  const publish = (tick, collided) => {
++    now += 50;
++    const line = source({ tick, entries, collided });
++    return publisher.publish(legacyGameSample(JSON.parse(line.slice(MINECRAFT_BEDROCK_PREFIX.length)), scope));
++  };
++  assert.ok(publish(1, []));
++  const initial = await stream.adapter.observe(actor);
++  assert.equal(initial.elements.length, 1);
++  context.accept(initial);
++  tested.location = { ...tested.location, z: 5 };
++  assert.ok(publish(2, [tested, differentDimension]));
++  const position = await stream.adapter.observe(actor);
++  assert.equal(position.elements[0].worldGeometry3D.bounds.z, 4.5);
++  assert.deepEqual(context.accept(position).eventSummary.counts,
++    [{ kind: "entity_moved", count: 1 }, { kind: "collision_reported", count: 1 }]);
++  publisher.close();
++  publisher = createGamePublisher(scope, stream.attach());
++  canShare = false;
++  assert.ok(publish(3, [tested]));
++  canObserve = false;
++  await assert.rejects(stream.adapter.observe(actor), { statusCode: 403 });
++  canObserve = true;
++  const revoked = await stream.adapter.observe(actor);
++  assert.equal(revoked.elements.length, 0);
++  assert.equal(revoked.events.length, 0);
++  stream.close();
++});

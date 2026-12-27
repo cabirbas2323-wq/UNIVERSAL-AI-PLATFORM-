@@ -1,0 +1,13 @@
++# Do not collect application-level Worker invocation logs or traces here.
++# These settings cannot guarantee provider-level metadata/retention behavior.
++[observability.logs]
++enabled = false
++
++[observability.traces]
++enabled = false
++
++# Only an explicitly requested local dev session would use this stanza.
++# Worker requires HTTPS; do not disable TLS verification to work around a cert.
++[dev]
++ip = "127.0.0.1"
++local_protocol = "https"

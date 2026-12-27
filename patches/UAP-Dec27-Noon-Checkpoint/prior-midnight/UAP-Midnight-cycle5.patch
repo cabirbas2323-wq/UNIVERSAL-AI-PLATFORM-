@@ -1,0 +1,368 @@
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -45,6 +45,8 @@
+ 
+       - name: Set up Bun (lockfile installer)
+         uses: oven-sh/setup-bun@v2
++        with:
++          bun-version: "1.5.0"
+ 
+       - name: Install locked dependencies
+         run: bun install --frozen-lockfile
+--- a/README.md
++++ b/README.md
+@@ -158,3 +158,6 @@
+ Tüm bu değişiklikler yerel kaynak kopyasında doğrulanmıştır. Başka kullanıcıların bilgisayarına/hesabına erişim, sunucuda AI çalıştırma, merkezi sonuç deposu, gerçek Cloudflare dağıtımı ve üretim güvenliği uygulanmış gibi değerlendirilmemelidir.
+ - [Cloudflare sinyalleşme referansı](docs/CLOUDFLARE_SIGNALING_TR.md) ve [deneysel P2P oda sayfası](docs/PEER_ROOM_UI_TR.md): yerel tarayıcı WebCrypto, yalnız SDP/ICE ve capability'den oluşan HTTP sinyal hizmeti; hiçbir dağıtım veya gerçek cihazlar arası bağlantı iddiası yoktur. Misafir Cloudflare hesabı kullanmaz; pilot oda açma açık operatör provisioning yetkisi ister. [Cloudflare fiyatlandırma kaynağı](https://developers.cloudflare.com/workers/platform/pricing/) Free Worker için 100.000 günlük istek bildirir; DO, yazma, CPU ve diğer kotalar ayrıca uygulanır. Uygulamanın ücretsiz çalışacağı henüz ölçülmedi.
+ - [SQLite yerel yedek/geri yükleme](docs/SQLITE_SNAPSHOT_TR.md): kaynak veritabanını değiştirmeden yeni, şema ve bütünlük kontrolünden geçmiş dosya oluşturur. Yedek hassas veriler içerebilir.
++
++## Night development checkpoint (26 Dec 2026)
++Independent local prototype continued from the 17:30 checkpoint. CDP document identity avoids stale IDs across reloads; bounded event samples contain only recognized notification kinds. P2P transport stops accepting new messages during disconnection and closes on persistent failure. Room viewer demotion withdraws consent and the HTTP runtime stops affected ACP sessions; messages are owner-only and paged. Local ACP/MCP RPC envelope handling rejects malformed data without crashing sibling sessions. Cloudflare is a signaling-only pilot; real device pairs, TURN, Cloudflare deployment, actual provider accounts and native Windows were not validated. See `docs/SECURITY.md`, `docs/STRUCTURAL_CONTEXT_API_TR.md`, `docs/PEER_BROWSER_SDK_TR.md` and `docs/PROJECT_VISION_TR.md`.
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -89,3 +89,6 @@
+ Changing an existing room member to `viewer` atomically withdraws its sessions' messaging consent; a later editor role does not restore consent. The local HTTP role-change route then stops affected sessions in that room, including live managed ACP subprocesses, and reports 503 if cleanup is not confirmed. Other owners/rooms are not stopped. A new role check blocks new prompts, positive generic lifecycle transitions, messaging, and permission approval; outstanding approval is cancelled if authorization is gone. Previously shared private message history remains visible to its session owner. The direct store SDK withdraws consent but a host using it without the HTTP manager must explicitly stop the runtime processes; a role change is not OS sandboxing and cannot reverse effects already performed. Workspace and room roles are distinct; this behavior is specifically room-level demotion.
+ 
+ `GET /api/sessions/:sessionId/messages` is owner-only, latest 100 messages maximum. Optional `limit=1..100` and `before=<nextBefore>` page older entries exclusively in the same owner/session. `nextBefore: null` means no older entries. The query does not request a snapshot and new concurrent messages can move the latest page. No cross-room messages, server-hosted peer data or automatic agent prompts are created. Local SQLite still retains local history and the current SDK reads the full local collection to form a page; scalable storage retention/query indexing remain future work.
++
++### Local ACP/MCP stdio protocol failure containment
++Shared JSON-RPC envelope validation rejects null, arrays, wrong versions, invalid IDs, ambiguous result/error/method fields, and malformed error values before dispatch or coercion. ACP stdout limits count UTF-8 bytes. Invalid envelopes fail pending calls and retire the offending local process; later buffered notifications are discarded while closing. Provider error text and data are not returned in generic RPC faults. Fixture tests verify that an independent sibling process still responds after malformed output. This is protocol containment, not protection against arbitrary local code running as the same OS user.
+--- a/src/adapters/acp.ts
++++ b/src/adapters/acp.ts
+@@ -23,6 +23,7 @@
+   ValidationError,
+ } from "../platform/models.js";
+ import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
++import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
+ 
+ export interface ProviderCommand {
+   readonly providerId: string;
+@@ -75,17 +76,6 @@
+   return supportedProviderIds().map((id) => getProviderCommand(id));
+ }
+ 
+-type RpcId = string | number;
+-
+-interface JsonRpcMessage {
+-  jsonrpc?: string;
+-  id?: RpcId;
+-  method?: string;
+-  params?: unknown;
+-  result?: unknown;
+-  error?: { code?: number; message?: string; data?: unknown };
+-}
+-
+ interface JsonRpcPendingRequest {
+   resolve(value: unknown): void;
+   reject(error: Error): void;
+@@ -261,15 +251,17 @@
+   ) {
+     child.stdout.setEncoding("utf8");
+     child.stdout.on("data", (chunk: string) => {
++      if (this.stopping || this.closed) return;
+       this.stdoutBuffer += chunk;
+       let newlineIndex = this.stdoutBuffer.indexOf("\n");
+       while (newlineIndex >= 0) {
+         const line = this.stdoutBuffer.slice(0, newlineIndex);
+         this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
+         this.handleLine(line);
++        if (this.stopping) { this.stdoutBuffer = ""; return; }
+         newlineIndex = this.stdoutBuffer.indexOf("\n");
+       }
+-      if (this.stdoutBuffer.length > 1_000_000) {
++      if (Buffer.byteLength(this.stdoutBuffer, "utf8") > 1_000_000) {
+         this.failPending(new Error("ACP agent exceeded the 1MB newline-free output limit."));
+         this.terminationPromise ??= this.stop().catch(() => undefined);
+       }
+@@ -519,68 +511,32 @@
+   }
+ 
+   private handleLine(line: string): void {
+-    if (!line.trim()) return;
+-    if (line.length > 1_000_000) {
+-      this.failPending(new Error("ACP message exceeded the 1MB line limit."));
+-      void this.stop();
+-      return;
+-    }
+-
+-    let message: JsonRpcMessage;
+-    try {
+-      message = JSON.parse(line) as JsonRpcMessage;
+-    } catch {
+-      this.failPending(new Error("ACP agent emitted invalid JSON on stdout."));
+-      void this.stop();
+-      return;
+-    }
+-
+-    if (message.jsonrpc !== "2.0") return;
+-
+-    if (message.id !== undefined && (message.result !== undefined || message.error !== undefined)) {
++    if (!line.trim() || this.stopping) return;
++    const terminate = () => {
++      this.failPending(new Error("ACP agent emitted an invalid or oversized JSON-RPC message."));
++      this.terminationPromise ??= this.stop().catch(() => undefined);
++    };
++    if (Buffer.byteLength(line, "utf8") > 1_000_000) { terminate(); return; }
++    let message;
++    try { message = decodeRpcEnvelope(line); } catch { terminate(); return; }
++    if (message.kind === "result" || message.kind === "error") {
+       const pending = this.pending.get(message.id);
+       if (!pending) return;
+-      clearTimeout(pending.timer);
+-      this.pending.delete(message.id);
+-      if (message.error) {
+-        pending.reject(
+-          new Error(
+-            `ACP error ${String(message.error.code ?? "unknown")}: ${safeString(
+-              message.error.message,
+-              1000
+-            )}`
+-          )
+-        );
+-      } else {
+-        pending.resolve(message.result);
+-      }
++      clearTimeout(pending.timer); this.pending.delete(message.id);
++      if (message.kind === "error") pending.reject(new Error(`ACP protocol error ${message.code}.`));
++      else pending.resolve(message.result);
+       return;
+     }
+-
+-    if (message.method === "session/update" && isRecord(message.params)) {
++    if (message.kind === "notification" && message.method === "session/update" && isRecord(message.params)) {
+       const update = message.params.update;
+-      if (typeof message.params.sessionId === "string" && isRecord(update)) {
+-        this.handlers.onUpdate(message.params.sessionId, update);
+-      }
++      if (typeof message.params.sessionId === "string" && isRecord(update)) this.handlers.onUpdate(message.params.sessionId, update);
+       return;
+     }
+-
+-    if (
+-      message.method === "session/request_permission" &&
+-      message.id !== undefined &&
+-      isRecord(message.params)
+-    ) {
+-      void this.handlers
+-        .onPermissionRequest(message.params)
+-        .then((result) => this.respond(message.id!, result))
+-        .catch(() =>
+-          this.respond(message.id!, { outcome: { outcome: "cancelled" } })
+-        );
+-      return;
+-    }
+-
+-    if (message.id !== undefined && message.method) {
+-      this.respondWithError(message.id, -32601, "Unsupported client capability.");
++    if (message.kind === "request") {
++      if (message.method === "session/request_permission" && isRecord(message.params)) {
++        const id = message.id;
++        void this.handlers.onPermissionRequest(message.params).then(result => this.respond(id, result)).catch(() => this.respond(id,{outcome:{outcome:"cancelled"}}));
++      } else this.respondWithError(message.id,-32601,"Unsupported client capability.");
+     }
+   }
+ 
+--- /dev/null
++++ b/src/adapters/json-rpc-shape.ts
+@@ -0,0 +1,27 @@
++/** Safe local stdio JSON-RPC envelope decoder. Reject batches and malformed
++ * shapes before callbacks, coercion or dispatch; consumers own their lifecycle. */
++export type RpcId = number | string;
++export type RpcEnvelope =
++  | {kind:"request"; id:RpcId; method:string; params:unknown}
++  | {kind:"notification"; method:string; params:unknown}
++  | {kind:"result"; id:RpcId; result:unknown}
++  | {kind:"error"; id:RpcId; code:number};
++function record(v:unknown):v is Record<string,unknown>{return typeof v==="object"&&v!==null&&!Array.isArray(v);}
++function validId(v:unknown):v is RpcId {return (typeof v==="string"&&v.length>0&&v.length<=256)|| (typeof v==="number"&&Number.isSafeInteger(v));}
++export function decodeRpcEnvelope(line:string):RpcEnvelope {
++  const parsed:unknown=JSON.parse(line);
++  const invalid=():never=>{throw new Error("Invalid JSON-RPC envelope.")};
++  if(!record(parsed)||parsed.jsonrpc!=="2.0")return invalid();
++  const hasId=Object.hasOwn(parsed,"id"),hasMethod=Object.hasOwn(parsed,"method"),hasResult=Object.hasOwn(parsed,"result"),hasError=Object.hasOwn(parsed,"error");
++  if(hasId&&!validId(parsed.id))return invalid();
++  if(hasMethod){
++    if(typeof parsed.method!=="string"||!parsed.method||parsed.method.length>256||hasResult||hasError)return invalid();
++    return hasId?{kind:"request",id:parsed.id as RpcId,method:parsed.method,params:parsed.params}:{kind:"notification",method:parsed.method,params:parsed.params};
++  }
++  if(!hasId||hasResult===hasError)return invalid();
++  if(hasResult)return {kind:"result",id:parsed.id as RpcId,result:parsed.result};
++  const error=parsed.error;
++  if(!record(error)||typeof error.code!=="number"||!Number.isSafeInteger(error.code)||typeof error.message!=="string")return invalid();
++  // Error messages/data may contain secrets; never surface provider strings or coerce objects.
++  return {kind:"error",id:parsed.id as RpcId,code:error.code};
++}
+--- a/src/adapters/mcp-stdio.ts
++++ b/src/adapters/mcp-stdio.ts
+@@ -1,3 +1,4 @@
++import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
+ /**
+  * Local MCP stdio client and room-scoped server registry.
+  *
+@@ -65,7 +66,7 @@
+ ]);
+ 
+ type JsonRecord = Record<string, unknown>;
+-type RpcId = number | string;
++
+ 
+ interface RpcMessage {
+   readonly jsonrpc?: string;
+@@ -426,6 +427,7 @@
+   }
+ 
+   private handleStdout(chunk: string): void {
++    if (this.stopping || this.closed) return;
+     this.stdoutBuffer += chunk;
+     if (Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_LINE_BYTES && !this.stdoutBuffer.includes("\n")) {
+       this.failPending(new Error("MCP server exceeded the 1MB newline-free output limit."));
+@@ -443,6 +445,7 @@
+         return;
+       }
+       if (line.trim()) this.handleLine(line);
++      if (this.stopping) { this.stdoutBuffer = ""; return; }
+       newline = this.stdoutBuffer.indexOf("\n");
+     }
+     if (Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_LINE_BYTES) {
+@@ -452,51 +455,24 @@
+   }
+ 
+   private handleLine(line: string): void {
+-    let parsed: unknown;
+-    try {
+-      parsed = JSON.parse(line) as unknown;
+-    } catch {
+-      this.failPending(new Error("MCP server emitted malformed JSON-RPC."));
+-      void this.stop().catch(() => undefined);
+-      return;
+-    }
+-    if (!isRecord(parsed) || parsed.jsonrpc !== "2.0") {
++    if (this.stopping) return;
++    let message;
++    try { message = decodeRpcEnvelope(line); }
++    catch {
+       this.failPending(new Error("MCP server emitted an invalid JSON-RPC message."));
+-      void this.stop().catch(() => undefined);
+-      return;
+-    }
+-
+-    const hasId = typeof parsed.id === "number" || typeof parsed.id === "string";
+-    const id = hasId ? parsed.id as RpcId : undefined;
+-    const method = typeof parsed.method === "string" ? parsed.method : undefined;
+-
+-    // Server-initiated requests are not implemented yet (sampling/elicitation/
+-    // roots). Reply with Method Not Found instead of leaving the request hanging.
+-    if (method && id !== undefined) {
+-      this.writeResponseError(id, -32601, "Client-initiated feature is not supported.");
+-      return;
+-    }
+-    if (method) {
+-      if (method === "notifications/tools/list_changed") this.onToolsChanged();
+-      return;
+-    }
+-    if (id === undefined) return;
+-
+-    const pending = this.pending.get(id);
++      void this.stop().catch(() => undefined); return;
++    }
++    if (message.kind === "request") {
++      this.writeResponseError(message.id,-32601,"Client-initiated feature is not supported.");return;
++    }
++    if (message.kind === "notification") {
++      if (message.method === "notifications/tools/list_changed") this.onToolsChanged();return;
++    }
++    const pending=this.pending.get(message.id);
+     if (!pending) return;
+-    clearTimeout(pending.timer);
+-    this.pending.delete(id);
+-    if (isRecord(parsed.error)) {
+-      pending.reject(new PlatformError(
+-        "MCP protocol error " + String(parsed.error.code ?? "unknown") + ": " +
+-        String(parsed.error.message ?? "request failed").slice(0, 500),
+-        502
+-      ));
+-    } else if (parsed.result !== undefined) {
+-      pending.resolve(parsed.result);
+-    } else {
+-      pending.reject(new PlatformError("MCP response contained neither result nor error.", 502));
+-    }
++    clearTimeout(pending.timer);this.pending.delete(message.id);
++    if (message.kind === "error") pending.reject(new PlatformError(`MCP protocol error ${message.code}.`,502));
++    else pending.resolve(message.result);
+   }
+ 
+   private writeResponseError(id: RpcId, code: number, message: string): void {
+--- a/src/tests/acp.test.ts
++++ b/src/tests/acp.test.ts
+@@ -435,3 +435,16 @@
+  assert.equal(store.getAgentSession(started.session.sessionId,"bob").messagingEnabled,false);
+  }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+ });
++
++test("malformed ACP JSON-RPC kills only the offending fixture, not the host or sibling",async()=>{
++ const {directory,store,room,manager}=createManager();const params={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"fixture"};
++ try{const sibling=await manager.startSession(params);
++ for(const text of ["malformed-rpc-null","malformed-rpc-error","malformed-rpc-mixed"]){
++ const bad=await manager.startSession(params);
++ await assert.rejects(manager.prompt(bad.session.sessionId,"alice",text));
++ assert.equal(store.getAgentSession(bad.session.sessionId,"alice").status,SessionStatus.FAILED);
++ assert.throws(()=>process.kill(bad.processId!,0),{code:"ESRCH"});
++ assert.equal((await manager.prompt(sibling.session.sessionId,"alice","still alive")).response,"fake reply: still alive");
++ }
++ }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
+--- a/src/tests/fixtures/fake-acp-agent.mjs
++++ b/src/tests/fixtures/fake-acp-agent.mjs
+@@ -37,6 +37,9 @@
+       ? message.params.prompt.map((block) => block.text ?? "").join("")
+       : "";
+ 
++    if (prompt === "malformed-rpc-null") { send(null); return; }
++    if (prompt === "malformed-rpc-error") { send({jsonrpc:"2.0",id:message.id,error:{code:{toString:"bad"},message:"private malformed error"}});return; }
++    if (prompt === "malformed-rpc-mixed") { send({jsonrpc:"2.0",id:message.id,result:{stopReason:"end_turn"},error:{code:-1,message:"private malformed error"}});return; }
+     if (prompt === "crash-now") {
+       process.exit(42);
+     }
+--- a/src/tests/fixtures/fake-mcp-server.mjs
++++ b/src/tests/fixtures/fake-mcp-server.mjs
+@@ -76,6 +76,9 @@
+     const name = message.params?.name;
+     const args = message.params?.arguments ?? {};
+     if (name === "echo") {
++      if (args.text === "malformed-rpc-null") { send(null);return; }
++      if (args.text === "malformed-rpc-error") {send({jsonrpc:"2.0",id:message.id,error:{code:{toString:"bad"},message:"private malformed error"}});return;}
++      if (args.text === "malformed-rpc-mixed") {send({jsonrpc:"2.0",id:message.id,result:{content:[]},error:{code:-1,message:"private malformed error"}});return;}
+       // Test-only tool which deliberately receives but never responds.
+       if (args.text === "hold-open") {
+         appendFileSync("hold-open.started", "started\n");
+--- /dev/null
++++ b/src/tests/json-rpc-shape.test.ts
+@@ -0,0 +1,9 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import {decodeRpcEnvelope} from "../adapters/json-rpc-shape.js";
++test("RPC envelopes reject nonobject, batches, wrong versions, ambiguous responses and unsafe error values",()=>{
++ for(const value of [null,[],42,"text",{jsonrpc:"1.0",id:1,result:{}},{jsonrpc:"2.0",id:{},result:{}},{jsonrpc:"2.0",id:1,result:1,error:{code:1,message:"x"}},{jsonrpc:"2.0",id:1,method:"call",result:1},{jsonrpc:"2.0",id:1,error:{code:{toString:"bad"},message:"x"}},{jsonrpc:"2.0",id:1,error:{code:1,message:{toString:"bad"}}}])assert.throws(()=>decodeRpcEnvelope(JSON.stringify(value)));
++ assert.deepEqual(decodeRpcEnvelope('{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"secret","data":"secret"}}'),{kind:"error",id:1,code:-1});
++ assert.deepEqual(decodeRpcEnvelope('{"jsonrpc":"2.0","id":1,"result":null}'),{kind:"result",id:1,result:null});
++ assert.deepEqual(decodeRpcEnvelope('{"jsonrpc":"2.0","id":"id","method":"x","params":{}}'),{kind:"request",id:"id",method:"x",params:{}});
++});
+--- a/src/tests/mcp.test.ts
++++ b/src/tests/mcp.test.ts
+@@ -147,3 +147,16 @@
+     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+   }
+ });
++
++test("malformed MCP RPC cannot crash host or sibling and does not expose provider error",async()=>{
++ const {directory,room,manager}=createManager();const input={name:"fixture",command:process.execPath,args:[fixturePath]};
++ try{const good=await manager.registerServer(room.roomId,"alice",input);
++ for(const text of ["malformed-rpc-null","malformed-rpc-error","malformed-rpc-mixed"]){
++ const bad=await manager.registerServer(room.roomId,"alice",input);
++ await assert.rejects(manager.callTool(room.roomId,bad.serverId,"echo",{text},"alice",()=>undefined),e=>{assert.doesNotMatch(String(e),/private malformed error/);return true;});
++ const reply=await manager.callTool(room.roomId,good.serverId,"echo",{text:"still alive"},"alice",()=>undefined);
++ assert.deepEqual(reply.content,[{type:"text",text:"echo: still alive"}]);
++ await manager.removeServer(room.roomId,bad.serverId,"alice");
++ }
++ }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});

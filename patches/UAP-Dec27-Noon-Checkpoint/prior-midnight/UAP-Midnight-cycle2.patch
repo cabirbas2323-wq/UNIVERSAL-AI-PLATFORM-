@@ -1,0 +1,369 @@
+--- a/docs/BROWSER_OBSERVATION_SETUP.md
++++ b/docs/BROWSER_OBSERVATION_SETUP.md
+@@ -108,3 +108,6 @@
+ CDP `Page.getFrameTree` ile örneklemenin öncesinde ve sonrasında ana frame/loader kimliğini alır. Başka belgeye geçiş veya HTTP(S) dışına yönelme örneklemeyi reddeder; aynı origin'deki yeni belge de eski eleman kimlikleriyle eşlenmez. Raw loader, frame ve URL yerine yalnız SHA-256 belge parmak izi adapter metadata içinde kullanılır; bağlam API'si bu değeri dışarı vermez. Eylem doğrulaması böyle bir sınırda `unverified` döner. Bu top-level belge kontrolü, iframe/SPA değişikliklerinin tamamını veya kesintisiz olay gözlemini garanti etmez. Kaynak: https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-getFrameTree ; https://chromedevtools.github.io/devtools-protocol/tot/Page/#type-Frame
+ 
+ Eleman kimlikleri yeni belgede yeniden üretilen opak `cdp:<sha256>` referanslarıdır; eski backend ID yeniden kullanılsa bile eski referans yeni belgeyle eşleşmez. AX `hidden`/`disabled` boolean değerleri bildirilmediyse `visible`/`enabled` null (bilinmiyor), true varsayılmaz.
++
++### Sınırlı olay örneklemesi
++Yalnız açık, yetkilendirilmiş ve read-only CDP örnek bağlantısı sırasında dört tanınmış Page/DOM/AX bildiriminin türü kaydedilir. Ham parametreler saklanmaz, 256 olay sınırı ve `eventsTruncated` vardır. WebSocket kapandığında toplama biter; uzun süreli event stream, iframe ve Windows kapsamı henüz yok.
+--- a/docs/STRUCTURAL_CONTEXT_API_TR.md
++++ b/docs/STRUCTURAL_CONTEXT_API_TR.md
+@@ -54,7 +54,9 @@
+     "schemaVersion": 1,
+     "observation": {"observationId": "sample-1", "capturedAt": "2026-01-01T00:00:00Z"},
+     "delta": null,
+-    "diagnoses": []
++    "diagnoses": [],
++    "sampleSequence": 1,
++    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false}
+   }
+ }
+ ```
+@@ -79,3 +81,8 @@
+ - Bu HTTP modülü için sahte adaptör ve gerçek loopback Express HTTP istemcisi ile test yapılmıştır. Üretim auth, canlı Chrome/Windows/oyun gözlemi, action doğrulaması ya da otomatik polling kapsamda değildir. Mevcut ham browser/desktop observe API'leri değiştirilmemiştir.
+ 
+ Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
++
++### Olay özeti (gece turu 2)
++Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını, `sample_only` veya `unknown` kapsamını ve kesilme bayrağını içerir. Ham bildirim parametreleri, event ID, sayfa adresi ve adaptörün kendi sequence değeri cevapta yoktur. En çok 256 giriş incelenir; 1024 yakın event ID digest'i oturuma özgü tutulur. Önceki örnek zamanından eski/eşit, gelecekteki, geçersiz ve tekrar ID'li olaylar sayılmaz; ilk örnekte 120 saniyelik üst sınır vardır. Aynı observation ID ile tekrar örnek kabul edilmez. Belge sınırında event dedup kapsamı resetlenir.
++
++Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, Page.loadEventFired, DOM.documentUpdated ve Accessibility.nodesUpdated bildirimlerini toplar; payload tutulmaz. Erişim kapalıyken veya örnekler arasında sürekli takip yok. Diğer adaptörler event desteği bildirmediğinde kapsam `unknown` kalır. Sıfır olay değişiklik olmadığı anlamına gelmez, bir olay da beklenen kullanıcı eyleminin başarı kanıtı değildir. Olaylar ve sayaçlar otomatik P2P/oda paylaşımına gönderilmez.
+--- a/public/dashboard.js
++++ b/public/dashboard.js
+@@ -375,6 +375,17 @@
+       lines.push(item.subject + " · " + item.id + " · " + item.kind + " · " + item.fields.filter(field => changeFields.has(field)).join(", "));
+     }
+   }
++  if (context.eventSummary !== undefined) {
++    const e = context.eventSummary, kinds = new Set(["viewport_resized","page_loaded","document_updated","accessibility_updated","window_activated","window_visibility_changed"]);
++    if (!e || !["sample_only","unknown"].includes(e.coverage) || !Array.isArray(e.counts) || e.counts.length > 6 || !Number.isSafeInteger(context.sampleSequence) || context.sampleSequence < 1) throw new Error("Geçersiz olay özeti.");
++    lines.push("Örnek sıra: " + context.sampleSequence + "; olay kapsamı: " + (e.coverage === "sample_only" ? "yalnız gözlem aralığı" : "bilinmiyor"));
++    for (const row of e.counts) {
++      if (!row || !kinds.has(row.kind) || !Number.isSafeInteger(row.count) || row.count < 1 || row.count > 256) throw new Error("Geçersiz olay sayısı.");
++      lines.push("Olay · " + row.kind + " · " + row.count);
++    }
++    if (e.truncated === true) lines.push("Olay özeti sınırlandı.");
++    lines.push("Olay görülmemesi, değişiklik olmadığını kanıtlamaz.");
++  }
+   for (const diagnosis of context.diagnoses) {
+     if (!diagnosis || !boundedContextId(diagnosis.elementId) || !Array.isArray(diagnosis.findings) || diagnosis.findings.length > 20) throw new Error("Geçersiz tanı kaydı.");
+     lines.push("Eleman: " + diagnosis.elementId);
+--- a/src/adapters/chromium-cdp.ts
++++ b/src/adapters/chromium-cdp.ts
+@@ -24,6 +24,7 @@
+   type AdapterDescriptor,
+   type ElementSnapshot,
+   type EnvironmentObservation,
++  type EnvironmentEvent,
+   type ObservationRequest,
+   type ReadOnlyEnvironmentAdapter,
+ } from "../environment/models.js";
+@@ -67,6 +68,7 @@
+ }
+ 
+ interface CdpMessage {
++  readonly method?: string;
+   readonly id?: number;
+   readonly result?: Record<string, unknown>;
+   readonly error?: { readonly message?: string };
+@@ -277,10 +279,21 @@
+   return new globalThis.WebSocket(url) as unknown as CdpSocket;
+ }
+ 
++// Never retain notification params; a DOM/AX notification can include page data.
++const EVENT_METHODS = new Map<string, string>([
++  ["Page.frameResized", "viewport_resized"], ["Page.loadEventFired", "page_loaded"],
++  ["DOM.documentUpdated", "document_updated"], ["Accessibility.nodesUpdated", "accessibility_updated"],
++]);
++const MAX_SAMPLE_EVENTS = 256;
+ class CdpConnection {
+   private readonly pending = new Map<number, PendingCommand>();
+   private nextCommandId = 1;
+   private closed = false;
++  private readonly sampleEvents: EnvironmentEvent[] = [];
++  private eventsTruncated = false;
++  getEventSample(): { events: EnvironmentEvent[]; truncated: boolean } {
++    return {events: [...this.sampleEvents], truncated: this.eventsTruncated};
++  }
+ 
+   constructor(private readonly socket: CdpSocket) {
+     socket.addEventListener("message", this.handleMessage);
+@@ -398,15 +411,25 @@
+       return;
+     }
+ 
+-    if (typeof message.id !== "number") return;
++    if (!isRecord(message)) { this.failAll(new Error("Invalid Chrome DevTools message.")); this.close(); return; }
++    if (typeof message.id !== "number") {
++      if (typeof message.method === "string" && EVENT_METHODS.has(message.method)) {
++        if (this.sampleEvents.length >= MAX_SAMPLE_EVENTS) this.eventsTruncated = true;
++        else this.sampleEvents.push({ eventId: randomUUID(), eventType: EVENT_METHODS.get(message.method)!,
++          occurredAt: new Date().toISOString(), payload: {}, schemaVersion: 1, sequence: this.sampleEvents.length + 1 });
++      }
++      return;
++    }
+     const pending = this.pending.get(message.id);
+     if (!pending) return;
+     clearTimeout(pending.timer);
+     this.pending.delete(message.id);
+-    if (message.error) {
+-      pending.reject(new Error(message.error.message ?? "Chrome DevTools command failed."));
++    if (message.error !== undefined) {
++      pending.reject(new Error("Chrome DevTools command failed."));
++    } else if (isRecord(message.result)) {
++      pending.resolve(message.result);
+     } else {
+-      pending.resolve(message.result ?? {});
++      pending.reject(new Error("Chrome DevTools command returned an invalid result."));
+     }
+   };
+ 
+@@ -431,13 +454,14 @@
+   public readonly descriptor: AdapterDescriptor = {
+     adapterId: "chromium-cdp-browser",
+     displayName: "Chromium Accessibility Observer",
+-    version: "0.3.0",
++    version: "0.4.0",
+     supportedSpaces: [CoordinateSpace.VIEWPORT],
+     capabilities: [
+       "observe.dom.interactive-elements",
+       "observe.viewport-geometry",
+       "observe.page-origin",
+       "observe.accessibility-tree",
++      "observe.events.sample-only",
+     ],
+     metadata: {
+       access_mode: "read_only",
+@@ -588,6 +612,7 @@
+       if (documentAfter.identity !== documentBefore.identity || documentAfter.origin !== documentBefore.origin) {
+         throw new PlatformError("Chrome document changed during observation; retry.", 409);
+       }
++      const eventSample = connection.getEventSample();
+       const capturedAt = new Date().toISOString();
+       const frame = new CoordinateFrame({
+         frameId: "viewport:" + selected.id,
+@@ -610,7 +635,7 @@
+         capturedAt,
+         frames: [frame],
+         elements: elements.filter((element): element is ElementSnapshot => element !== null),
+-        events: [],
++        events: eventSample.events,
+         evidence: [
+           {
+             source: EvidenceSource.STRUCTURAL,
+@@ -624,6 +649,8 @@
+           viewportUnits: "css_pixels",
+           pageOrigin: documentBefore.origin,
+           documentIdentity: documentBefore.identity,
++          eventCoverage: "sample_only",
++          eventsTruncated: eventSample.truncated,
+           pageTitleIncluded: request.includePageTitle === true,
+           ...(request.includePageTitle === true && selected.title
+             ? { pageTitle: selected.title.slice(0, 128) }
+--- /dev/null
++++ b/src/environment/context-events.ts
+@@ -0,0 +1,47 @@
++/** Bounded, payload-free event projection. Only explicitly recognized local adapter
++ * event kinds can enter the context response; no remote actions or storage. */
++import { createHash } from "node:crypto";
++import type { EnvironmentObservation } from "./models.js";
++
++export const CONTEXT_EVENT_KINDS = ["viewport_resized", "page_loaded", "document_updated", "accessibility_updated", "window_activated", "window_visibility_changed"] as const;
++export type ContextEventKind = typeof CONTEXT_EVENT_KINDS[number];
++const allowed = new Set<string>(CONTEXT_EVENT_KINDS);
++const MAX_EVENTS = 256;
++const MAX_RECENT = 1024;
++const MAX_AGE_MS = 120_000;
++export interface ContextEventSummary {
++  readonly coverage: "sample_only" | "unknown";
++  readonly counts: readonly { readonly kind: ContextEventKind; readonly count: number }[];
++  /** True when adapter or projection capped input/output. Not a complete event history. */
++  readonly truncated: boolean;
++}
++export function summarizeContextEvents(observation: EnvironmentObservation, previousCapturedAt: string | null,
++  prior: readonly string[]): { summary: ContextEventSummary; recent: string[] } {
++  const captured = Date.parse(observation.capturedAt);
++  // Strict lower bound on successive samples; equal-clock events from the older
++  // sample are suppressed rather than double-counted. Never claim completeness.
++  const lower = Math.max(captured - MAX_AGE_MS, previousCapturedAt ? Date.parse(previousCapturedAt) : -Infinity);
++  const recent = new Set(prior.slice(-MAX_RECENT));
++  const counts = new Map<ContextEventKind, number>();
++  const events = Array.isArray(observation.events) ? observation.events : [];
++  const truncated = observation.metadata.eventsTruncated === true || events.length > MAX_EVENTS;
++  for (const e of events.slice(0, MAX_EVENTS)) {
++    if (!e || e.schemaVersion !== 1 || typeof e.eventType !== "string" || !allowed.has(e.eventType) ||
++        typeof e.eventId !== "string" || !e.eventId.trim() || e.eventId.length > 512 ||
++        typeof e.occurredAt !== "string" || e.occurredAt.length > 64) continue;
++    const t = Date.parse(e.occurredAt);
++    if (!Number.isFinite(t) || t <= lower || t > captured) continue;
++    // IDs are retained as fixed-length digests only, within this owner/scope.
++    // Neither IDs, sequence supplied by an adapter, timestamps nor payload escape.
++    const digest = createHash("sha256").update(e.eventId).digest("hex");
++    if (recent.has(digest)) continue;
++    recent.add(digest);
++    const kind = e.eventType as ContextEventKind;
++    counts.set(kind, (counts.get(kind) ?? 0) + 1);
++  }
++  return { summary: {
++    coverage: observation.metadata.eventCoverage === "sample_only" ? "sample_only" : "unknown",
++    counts: CONTEXT_EVENT_KINDS.filter(kind => counts.has(kind)).map(kind => ({kind, count: counts.get(kind)!})),
++    truncated,
++  }, recent: [...recent].slice(-MAX_RECENT) };
++}
+--- a/src/environment/context.ts
++++ b/src/environment/context.ts
+@@ -6,6 +6,7 @@
+ import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, CoordinateUnit, type Rect } from "./coordinates.js";
+ import type { ElementSnapshot, EnvironmentObservation } from "./models.js";
+ import { ValidationError } from "../platform/models.js";
++import { summarizeContextEvents, type ContextEventSummary } from "./context-events.js";
+ 
+ const MAX_ITEMS = 5_000;
+ const MAX_CHANGES = 1_000;
+@@ -250,6 +251,9 @@
+   /** Null on the first sample after construction or reset. */
+   readonly delta: StructuralDelta | null;
+   readonly diagnoses: readonly ElementDiagnosis[];
++  /** Monotonic within this sampling session; reset starts a new sequence. */
++  readonly sampleSequence: number;
++  readonly eventSummary: ContextEventSummary;
+ }
+ 
+ /**
+@@ -262,6 +266,8 @@
+   readonly #adapterId: string;
+   readonly #environmentId: string;
+   #last: EnvironmentObservation | null = null;
++  #recentEvents: string[] = [];
++  #sequence = 0;
+ 
+   constructor(scope: { adapterId: string; environmentId: string }) {
+     requireId(scope.adapterId);
+@@ -270,7 +276,7 @@
+     this.#environmentId = scope.environmentId;
+   }
+ 
+-  reset(): void { this.#last = null; }
++  reset(): void { this.#last = null; this.#recentEvents = []; this.#sequence = 0; }
+ 
+   accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = []): StructuralContextUpdate {
+     validateObservation(observation);
+@@ -315,9 +321,14 @@
+       })),
+       metadata, events: [], evidence: [],
+     };
++    if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
+     const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
++    const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged;
++    const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
+     const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
+     this.#last = snapshot;
+-    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses };
+-  }
+-}
++    this.#recentEvents = eventUpdate.recent;
++    this.#sequence++;
++    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
++  }
++}
+--- a/src/tests/chromium-cdp.test.ts
++++ b/src/tests/chromium-cdp.test.ts
+@@ -68,6 +68,7 @@
+ class FakeCdpSocket extends EventTarget {
+   public readyState = 0;
+   public frameReads = 0;
++  public notifications: Record<string, unknown>[] = [];
+   public loaders = ["loader-a", "loader-a"];
+   public readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+ 
+@@ -111,6 +112,11 @@
+     }
+ 
+     queueMicrotask(() => {
++      if (message.method === "Page.getLayoutMetrics") for (const notification of this.notifications) {
++        const ev = new Event("message");
++        Object.defineProperty(ev,"data",{value:JSON.stringify(notification)});
++        this.dispatchEvent(ev);
++      }
+       const event = new Event("message");
+       Object.defineProperty(event, "data", {
+         value: JSON.stringify({ id: message.id, result }),
+@@ -324,3 +330,25 @@
+   assert.equal(a.elements[1].enabled,null);
+   assert.ok(!a.elements[0].elementId.includes(String(a.metadata.documentIdentity)));
+ });
++
++test("CDP captures only allowlisted notification kinds during a sample, never params", async () => {
++  const { adapter,socket } = makeAdapter();
++  socket.notifications = [
++    {method:"Page.frameResized",params:{secret:"secret-content"}},
++    {method:"Accessibility.nodesUpdated",params:{nodes:[{name:"secret-ax"}]}},
++    {method:"Network.webSocketFrameReceived",params:{secret:"secret-ignored"}},
++  ];
++  const observation = await adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  assert.deepEqual(observation.events.map(e=>[e.eventType,e.sequence,e.payload]), [["viewport_resized",1,{}],["accessibility_updated",2,{}]]);
++  assert.equal(observation.metadata.eventCoverage,"sample_only");
++  assert.equal(observation.metadata.eventsTruncated,false);
++  assert.doesNotMatch(JSON.stringify(observation.events),/secret|Network/);
++});
++test("CDP event flood caps recorded notifications and reports truncation", async () => {
++  const {adapter,socket}=makeAdapter();
++  socket.notifications=Array.from({length:300},()=>({method:"DOM.documentUpdated",params:{secret:"not-retained"}}));
++  const observation=await adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
++  assert.equal(observation.events.length,256);
++  assert.equal(observation.metadata.eventsTruncated,true);
++  assert.ok(observation.events.every(e=>Object.keys(e.payload).length===0));
++});
+--- a/src/tests/structural-context-api.test.ts
++++ b/src/tests/structural-context-api.test.ts
+@@ -217,3 +217,18 @@
+     assert.equal((await f.send("observe", scope, "owner")).status, 404);
+   } finally { await f.close(); }
+ });
++
++test("event summaries use the existing owner-only scope and never expose event payloads",async()=>{
++ const f=await fixture();
++ try {
++  f.setObserve(async(req,serial)=>{const o=sample(req,serial);return {...o,metadata:{...o.metadata,eventCoverage:"sample_only"},events:[{eventId:"private-id",eventType:"page_loaded",occurredAt:o.capturedAt,schemaVersion:1,payload:{secret:"private content"}}]};});
++  const first=await(await f.send("observe",scope,"owner")).json();
++  assert.deepEqual(first.context.eventSummary.counts,[{kind:"page_loaded",count:1}]);
++  const next=await(await f.send("observe",scope,"owner")).json();
++  assert.equal(next.context.sampleSequence,2);assert.deepEqual(next.context.eventSummary.counts,[]);
++  const other=await(await f.send("observe",scope,"owner2")).json();
++  assert.equal(other.context.sampleSequence,1);assert.deepEqual(other.context.eventSummary.counts,[{kind:"page_loaded",count:1}]);
++  assert.equal((await f.send("observe",scope,"guest")).status,403);
++  assert.doesNotMatch(JSON.stringify([first,next,other]),/private-id|private content/);
++ }finally{await f.close();}
++});
+--- a/src/tests/structural-context.test.ts
++++ b/src/tests/structural-context.test.ts
+@@ -224,3 +224,28 @@
+   assert.doesNotMatch(JSON.stringify(update), /a{64}|b{64}/);
+   assert.equal(compareStructuralObservations(a, observation()).documentBoundaryChanged,true);
+ });
++
++test("context summarizes bounded fresh known events without payloads, and suppresses replay", () => {
++  const session=new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
++  const ev=(eventId:string,eventType:string,occurredAt:string)=>({eventId,eventType,occurredAt,schemaVersion:1 as const,payload:{secret:"private event"}});
++  const t0="2026-01-01T00:00:00.000Z", t1="2026-01-01T00:00:01.000Z",t2="2026-01-01T00:00:02.000Z";
++  const first=session.accept(observation({capturedAt:t0,metadata:{eventCoverage:"sample_only"},events:[ev("private-id","page_loaded",t0),ev("private-id","page_loaded",t0),ev("other","private-unknown",t0),ev("future","document_updated",t2)]}));
++  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[{kind:"page_loaded",count:1}],truncated:false});
++  assert.equal(first.sampleSequence,1);
++  const second=session.accept(observation({observationId:"o2",capturedAt:t1,events:[ev("private-id","page_loaded",t1),ev("stale","window_activated",t0),ev("new","viewport_resized",t1)]}));
++  assert.deepEqual(second.eventSummary.counts,[{kind:"viewport_resized",count:1}]);
++  assert.equal(second.eventSummary.coverage,"unknown");
++  assert.equal(second.sampleSequence,2);
++  assert.doesNotMatch(JSON.stringify([first,second]),/private|secret|future|stale/);
++  assert.throws(()=>session.accept(observation({observationId:"o2",capturedAt:t2})),ValidationError);
++  session.reset();
++  const after=session.accept(observation({capturedAt:t1,events:[ev("private-id","page_loaded",t1)]}));
++  assert.equal(after.sampleSequence,1);
++  assert.deepEqual(after.eventSummary.counts,[{kind:"page_loaded",count:1}]);
++});
++test("context event projection always bounds per-sample input",()=>{
++  const session=new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
++  const sample=observation();
++  const update=session.accept({...sample,events:Array.from({length:300},(_,i)=>({eventId:"event"+i,eventType:"document_updated",occurredAt:sample.capturedAt,schemaVersion:1,payload:{}}))});
++  assert.deepEqual(update.eventSummary,{coverage:"unknown",counts:[{kind:"document_updated",count:256}],truncated:true});
++});

@@ -1,0 +1,1099 @@
++  if (!frame || !validLocalFrame(frame) || !bounds || !rectValid(bounds)) {
++    add("geometry_unavailable", "unknown", "No suitable matching frame and finite local rectangle.");
++  } else if (bounds.width === 0 || bounds.height === 0) {
++    add("zero_area", "derived", "Reported rectangle has zero width or height.");
++  } else {
++    // Same-frame comparison only; dimensions and rectangle are in the same
++    // logical units, so applying physical scale/offset to one side is incorrect.
++    const convertX = (x: number) => (frame.xAxis === AxisDirection.POSITIVE_RIGHT ? x : -x) +
++      (frame.origin === CoordinateOrigin.CENTER ? frame.width / 2 : 0);
++    const convertY = (y: number) => (frame.yAxis === AxisDirection.POSITIVE_DOWN ? y : -y) +
++      (frame.origin === CoordinateOrigin.CENTER ? frame.height / 2 : 0);
++    const xs = [convertX(bounds.x), convertX(bounds.x + bounds.width)];
++    const ys = [convertY(bounds.y), convertY(bounds.y + bounds.height)];
++    const left = Math.min(...xs), right = Math.max(...xs);
++    const top = Math.min(...ys), bottom = Math.max(...ys);
++    const evidence = "Rectangle intersects declared " + frame.space + " extent in local units";
++    if (![left, right, top, bottom].every(Number.isFinite)) add("geometry_unavailable", "unknown", "Coordinate conversion overflow");
++    else if (right <= 0 || bottom <= 0 || left >= frame.width || top >= frame.height) add("outside_frame", "derived", evidence + ": no positive-area intersection.");
++    else if (left < 0 || top < 0 || right > frame.width || bottom > frame.height) add("partly_outside_frame", "derived", evidence + ": partially intersecting; occlusion unknown.");
++    else add("inside_frame", "derived", evidence + ": fully inside; actual visibility/clickability unknown.");
++  }
++  return { schemaVersion: 1, elementId, observation: ref(observation), findings };
++}
++
++export interface StructuralContextUpdate {
++  readonly schemaVersion: 1;
++  readonly observation: ObservationReference;
++  /** Null on the first sample after construction or reset. */
++  readonly delta: StructuralDelta | null;
++  readonly diagnoses: readonly ElementDiagnosis[];
++}
++
++/**
++ * One caller-owned context sampler. It has no timer, adapter, global cache,
++ * network, or implicit permissions. The owning authorized session supplies
++ * its own snapshots and MUST discard/reset this on access revocation or close.
++ * Only its latest minimal structural projection is retained.
++ */
++export class StructuralContextSession {
++  readonly #adapterId: string;
++  readonly #environmentId: string;
++  #last: EnvironmentObservation | null = null;
++
++  constructor(scope: { adapterId: string; environmentId: string }) {
++    requireId(scope.adapterId);
++    requireId(scope.environmentId);
++    this.#adapterId = scope.adapterId;
++    this.#environmentId = scope.environmentId;
++  }
++
++  reset(): void { this.#last = null; }
++
++  accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = []): StructuralContextUpdate {
++    validateObservation(observation);
++    if (observation.adapterId !== this.#adapterId || observation.environmentId !== this.#environmentId) {
++      throw new ValidationError("Observation is outside this context session's scope");
++    }
++    if (!Array.isArray(diagnoseIds) || diagnoseIds.length > 64) {
++      throw new ValidationError("At most 64 element diagnoses can be requested per context update");
++    }
++    if (new Set(diagnoseIds).size !== diagnoseIds.length) {
++      throw new ValidationError("Duplicate element diagnosis request");
++    }
++    // Validate limits before cloning, and keep inputs detached from later mutations.
++    boundedMap(observation.frames, f => f.frameId);
++    boundedMap(observation.elements, e => e.elementId);
++    const metadata: Record<string, unknown> = {};
++    for (const key of ["elementsTruncated", "accessibilityTreeTruncated", "windowActive", "windowVisible"] as const) {
++      if (typeof observation.metadata[key] === "boolean") metadata[key] = observation.metadata[key];
++    }
++    // A private bounded origin value is used only to detect a known scope
++    // boundary. It is discarded on reset and never appears in context output.
++    if (typeof observation.metadata.pageOrigin === "string" && observation.metadata.pageOrigin.length <= 2048) {
++      metadata.pageOrigin = observation.metadata.pageOrigin;
++    }
++    const snapshot: EnvironmentObservation = {
++      observationId: observation.observationId, capturedAt: observation.capturedAt,
++      adapterId: observation.adapterId, environmentId: observation.environmentId,
++      frames: observation.frames.map(f => new CoordinateFrame({
++        frameId: f.frameId, space: f.space, width: f.width, height: f.height,
++        unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis,
++        scaleFactor: f.scaleFactor, screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY,
++      })),
++      elements: observation.elements.map(e => ({
++        elementId: e.elementId, role: e.role, frameId: e.frameId,
++        bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
++        visible: e.visible, enabled: e.enabled,
++      })),
++      metadata, events: [], evidence: [],
++    };
++    const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
++    const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
++    this.#last = snapshot;
++    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses };
++  }
++}
+diff --git a/src/environment/verified-action-runner.ts b/src/environment/verified-action-runner.ts
+new file mode 100644
+index 0000000..afbf7c1
+--- /dev/null
++++ b/src/environment/verified-action-runner.ts
+@@ -0,0 +1,239 @@
++/** Host-only orchestration. No browser/native executor or HTTP routes. */
++import { createHash } from "node:crypto";
++import { ActionStatus, type ActionPolicy, type ActionRecord, type BeginActionInput } from "../platform/security.js";
++import { ValidationError } from "../platform/models.js";
++import { EnvironmentActionStatus, EvidenceSource, type EnvironmentObservation, type ObservationRequest } from "./models.js";
++import { verifyStructuralAction, type StructuralExpectation } from "./action-verification.js";
++
++export const STRUCTURAL_ACTION_RESOURCE_TYPE = "structural_action";
++const MAX_TIMEOUT_MS = 30_000;
++
++/** Trusted host selects the executor; these are deliberately not network DTOs. */
++export interface HostStructuralTarget {
++  readonly adapterId: string;
++  readonly environmentId: string;
++  readonly expectation: StructuralExpectation;
++  /** A host-defined, specifically permissioned operation identifier. */
++  readonly operation: string;
++}
++export interface HostStructuralAdapter {
++  readonly adapterId: string;
++  observe(request: ObservationRequest, signal: AbortSignal): Promise<EnvironmentObservation>;
++  dispatch(target: HostStructuralTarget, signal: AbortSignal): Promise<void>;
++}
++export type HostStructuralActionInput = Omit<BeginActionInput, "resourceType" | "resourceId" | "operation"> &
++  HostStructuralTarget & { readonly signal?: AbortSignal; readonly timeoutMs?: number };
++
++export interface HostStructuralActionResult {
++  readonly action: ActionRecord;
++  readonly replayed: boolean;
++  /** Dispatch was attempted, not a claim that the side effect occurred. */
++  readonly dispatchAttempted: boolean;
++}
++
++function validId(value: unknown, max: number): value is string {
++  return typeof value === "string" && value.length > 0 && value.length <= max && value.trim() === value;
++}
++function normalizeTarget(target: HostStructuralTarget): Readonly<HostStructuralTarget> {
++  const e = target.expectation;
++  if (!validId(target.adapterId, 512) || !validId(target.environmentId, 512) ||
++    !validId(target.operation, 128) || !/^[a-z][a-z0-9_.:-]*$/.test(target.operation) ||
++    !e || !validId(e.elementId, 512)) throw new ValidationError("Invalid structural action target.");
++  let expectation: StructuralExpectation;
++  if ((e.kind === "visibility" || e.kind === "enabled") && typeof e.expected === "boolean") {
++    expectation = { kind: e.kind, elementId: e.elementId, expected: e.expected };
++  } else if (e.kind === "position_changed" && Number.isFinite(e.minDistance) && e.minDistance > 0) {
++    expectation = { kind: e.kind, elementId: e.elementId, minDistance: e.minDistance };
++  } else throw new ValidationError("Invalid structural expectation.");
++  return Object.freeze({ adapterId: target.adapterId, environmentId: target.environmentId,
++    operation: target.operation, expectation: Object.freeze(expectation) });
++}
++
++/** Stable exact grant resource, bound to adapter/environment/element and expected transition. */
++export function structuralActionResourceId(target: HostStructuralTarget): string {
++  const t = normalizeTarget(target);
++  const e = t.expectation;
++  return "structural:v1:" + createHash("sha256").update(JSON.stringify([
++    t.adapterId, t.environmentId, e.elementId, e.kind,
++    e.kind === "position_changed" ? e.minDistance : e.expected,
++  ])).digest("hex");
++}
++
++class HostAbort extends Error {}
++function checkAbort(signal: AbortSignal): void {
++  if (signal.aborted) throw new HostAbort();
++}
++async function bounded<T>(signal: AbortSignal, begin: () => Promise<T>): Promise<T> {
++  checkAbort(signal);
++  // Register before invoking trusted host code; race and detach even when host ignores cancellation.
++  let onAbort!: () => void;
++  const abort = new Promise<never>((_, reject) => {
++    onAbort = () => reject(new HostAbort());
++    signal.addEventListener("abort", onAbort, { once: true });
++  });
++  try {
++    checkAbort(signal);
++    return await Promise.race([abort, new Promise<T>((resolve) => resolve(begin()))]);
++  } finally {
++    signal.removeEventListener("abort", onAbort);
++  }
++}
++
++/** Copy only fields the verifier needs; host adapters may recycle mutable objects. */
++function captureProjection(o: EnvironmentObservation): EnvironmentObservation {
++  if (!o || !Array.isArray(o.elements) || o.elements.length > 5000 ||
++    !Array.isArray(o.frames) || o.frames.length > 5000 ||
++    !Array.isArray(o.evidence) || o.evidence.length > 5000) throw new ValidationError("Invalid structural snapshot.");
++  return {
++    observationId: o.observationId, adapterId: o.adapterId,
++    environmentId: o.environmentId, capturedAt: o.capturedAt,
++    frames: o.frames.map(f => ({ frameId: f.frameId, space: f.space, width: f.width, height: f.height,
++      unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis, scaleFactor: f.scaleFactor,
++      screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY }) as typeof f),
++    elements: o.elements.map(e => ({ elementId: e.elementId, role: e.role,
++      bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
++      frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
++    evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "" })),
++    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin },
++  };
++}
++
++type BeforeState = "ready" | "already_satisfied" | "invalid";
++function validateBefore(observation: EnvironmentObservation, target: HostStructuralTarget, now: number): BeforeState {
++  if (!observation || observation.adapterId !== target.adapterId || observation.environmentId !== target.environmentId ||
++    !validId(observation.observationId, 512) || !Array.isArray(observation.elements) || observation.elements.length > 5000 ||
++    !Array.isArray(observation.evidence) || observation.evidence.length > 5000) return "invalid";
++  const captured = Date.parse(observation.capturedAt);
++  if (!Number.isFinite(captured) || captured > now || now - captured > 60_000 ||
++    !observation.evidence.some(e => e?.source === EvidenceSource.STRUCTURAL && Date.parse(e.capturedAt) === captured)) return "invalid";
++  const matches = observation.elements.filter(e => e?.elementId === target.expectation.elementId);
++  if (matches.length !== 1 || !validId(matches[0].role, 512)) return "invalid";
++  const e = matches[0];
++  if (target.expectation.kind !== "position_changed") {
++    const v = target.expectation.kind === "visibility" ? e.visible : e.enabled;
++    if (typeof v !== "boolean") return "invalid";
++    return v === target.expectation.expected ? "already_satisfied" : "ready";
++  }
++  const rect = e.bounds;
++  if (!rect || ![rect.x, rect.y, rect.width, rect.height, rect.x + rect.width, rect.y + rect.height].every(Number.isFinite) ||
++    rect.width <= 0 || rect.height <= 0 || !e.frameId || !Array.isArray(observation.frames) || observation.frames.length > 5000) return "invalid";
++  const frames = observation.frames.filter(f => f?.frameId === e.frameId);
++  if (frames.length !== 1) return "invalid";
++  const f = frames[0];
++  if (!["screen", "window", "viewport", "document", "application"].includes(f.space) ||
++    !["pixel", "dip"].includes(f.unit) || !["center", "top_left"].includes(f.origin) ||
++    !["positive_left", "positive_right"].includes(f.xAxis) || !["positive_up", "positive_down"].includes(f.yAxis) ||
++    ![f.width, f.height, f.scaleFactor].every(v => Number.isFinite(v) && v > 0) ||
++    !((f.screenOffsetX === null && f.screenOffsetY === null) ||
++      (Number.isFinite(f.screenOffsetX) && Number.isFinite(f.screenOffsetY)))) return "invalid";
++  return "ready";
++}
++
++/**
++ * Reserve (and respect denied/duplicate actions), capture precondition, recheck
++ * permission, dispatch once through injected host, recheck before fresh after
++ * capture, then verify. Unknown outcomes after dispatch remain UNVERIFIED.
++ * Persistence failures propagate: never claim a terminal state not recorded.
++ */
++export async function runVerifiedStructuralAction(
++  policy: ActionPolicy, adapter: HostStructuralAdapter, input: HostStructuralActionInput,
++): Promise<HostStructuralActionResult> {
++  const target = normalizeTarget(input);
++  if (adapter.adapterId !== target.adapterId) throw new ValidationError("Structural adapter does not match target.");
++  const timeoutMs = input.timeoutMs ?? 10_000;
++  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) throw new ValidationError("Invalid action timeout.");
++  // Bind snapshots and authorization to the immutable normalized request.
++  const params: BeginActionInput = {
++    roomId: input.roomId, actorUserId: input.actorUserId,
++    principalType: input.principalType, principalId: input.principalId,
++    resourceType: STRUCTURAL_ACTION_RESOURCE_TYPE, resourceId: structuralActionResourceId(target),
++    operation: target.operation, idempotencyKey: input.idempotencyKey,
++  };
++  const { action, created } = policy.beginActionOnce(params);
++  if (!created || action.status !== ActionStatus.RUNNING) return { action, replayed: !created, dispatchAttempted: false };
++
++  const controller = new AbortController();
++  const signal = controller.signal;
++  const externalSignal = input.signal;
++  const onAbort = () => controller.abort();
++  externalSignal?.addEventListener("abort", onAbort, { once: true });
++  if (externalSignal?.aborted) onAbort();
++  const deadline = performance.now() + timeoutMs;
++  const timer = setTimeout(onAbort, timeoutMs);
++  const ensureActive = () => {
++    if (performance.now() >= deadline) controller.abort();
++    checkAbort(signal);
++  };
++  let dispatchAttempted = false;
++  let status: ActionStatus = ActionStatus.FAILED;
++  let errorCode: string | null = "structural_observation_failed";
++  let evidenceRef: string | null = null;
++  const request: ObservationRequest = Object.freeze({
++    environmentId: target.environmentId, requestedBy: action.requestedByUserId,
++    includeLabels: false, includePageTitle: false, includeVisualEvidence: false,
++  });
++  try {
++    ensureActive();
++    // beginActionOnce has already performed policy authorization synchronously.
++    const before = captureProjection(await bounded(signal, () => adapter.observe(request, signal)));
++    ensureActive();
++    const state = validateBefore(before, target, Date.now());
++    if (state !== "ready") {
++      status = state === "already_satisfied" ? ActionStatus.CANCELLED : ActionStatus.FAILED;
++      errorCode = state === "already_satisfied" ? "structural_already_satisfied" : "structural_precondition_invalid";
++    } else {
++      ensureActive();
++      // No await between this permission decision and invocation.
++      const decision = policy.authorizeAction(params);
++      if (!decision.allowed) {
++        status = ActionStatus.CANCELLED;
++        errorCode = "structural_dispatch_denied";
++      } else {
++        const startedAtMs = Date.now();
++        await bounded(signal, () => {
++          ensureActive();
++          dispatchAttempted = true;
++          return adapter.dispatch(target, signal);
++        });
++        const completedAtMs = Date.now();
++        ensureActive();
++        // Revocation after dispatch also forbids collecting a second snapshot.
++        if (!policy.authorizeAction(params).allowed) {
++          status = ActionStatus.UNVERIFIED;
++          errorCode = "structural_verification_denied";
++        } else {
++          const after = captureProjection(await bounded(signal, () => { ensureActive(); return adapter.observe(request, signal); }));
++          ensureActive();
++          // Avoid publishing evidence when authorization was revoked during asynchronous capture.
++          if (!policy.authorizeAction(params).allowed) {
++            status = ActionStatus.UNVERIFIED;
++            errorCode = "structural_verification_denied";
++          } else {
++            ensureActive();
++            const verification = verifyStructuralAction(before, after, target.expectation, {
++              actionId: action.actionId, startedAtMs, completedAtMs, verifiedAtMs: Date.now(),
++            });
++            status = verification.status === EnvironmentActionStatus.SUCCEEDED ? ActionStatus.SUCCEEDED :
++              verification.status === EnvironmentActionStatus.FAILED ? ActionStatus.FAILED : ActionStatus.UNVERIFIED;
++            errorCode = status === ActionStatus.SUCCEEDED ? null : "structural_" + verification.reason;
++            evidenceRef = verification.evidenceRef;
++          }
++        }
++      }
++    }
++  } catch (error) {
++    status = dispatchAttempted ? ActionStatus.UNVERIFIED :
++      error instanceof HostAbort || signal.aborted ? ActionStatus.CANCELLED : ActionStatus.FAILED;
++    errorCode = dispatchAttempted ? "structural_outcome_unknown" :
++      status === ActionStatus.CANCELLED ? "structural_cancelled" : "structural_observation_failed";
++    evidenceRef = null;
++  } finally {
++    clearTimeout(timer);
++    externalSignal?.removeEventListener("abort", onAbort);
++  }
++  return {
++    action: policy.finishAction({ actionId: action.actionId, actorUserId: action.requestedByUserId,
++      status, evidenceRef, errorCode }),
++    replayed: false, dispatchAttempted,
++  };
++}
+diff --git a/src/platform/local-identity.ts b/src/platform/local-identity.ts
+new file mode 100644
+index 0000000..4d50e0b
+--- /dev/null
++++ b/src/platform/local-identity.ts
+@@ -0,0 +1,118 @@
++/**
++ * Opt-in, static loopback bearer identity. NOT production authentication.
++ * Tokens are independently generated 256-bit values; configuration stores only
++ * their SHA-256 fingerprints. No credential or config contents enter errors.
++ */
++import { createHash, timingSafeEqual } from "node:crypto";
++import { PlatformError } from "./models.js";
++
++const ENV_KEY = "UAP_LOCAL_AUTH_JSON";
++const MAX_CONFIG_BYTES = 16_384;
++const MAX_USERS = 64;
++const USER_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
++const SHA256 = /^[0-9a-f]{64}$/;
++const TOKEN = /^[A-Za-z0-9_-]{43}$/;
++const LOOPBACK = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
++const PROXY_HEADERS = new Set([
++  "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto",
++  "x-forwarded-port", "x-real-ip", "via", "proxy-authorization",
++]);
++
++type Credential = { actorId: string; digest: Buffer };
++type LocalRequest = {
++  readonly rawHeaders: readonly string[];
++  readonly socket: { readonly remoteAddress?: string };
++};
++export interface LocalIdentityProvider {
++  /** Throws generic 401 on malformed, conflicting or absent credentials. */
++  resolve(req: LocalRequest): string;
++}
++
++function invalidConfig(): never {
++  throw new Error("Invalid UAP_LOCAL_AUTH_JSON configuration.");
++}
++function denied(): never {
++  throw new PlatformError("Local bearer authentication required.", 401);
++}
++function hashToken(token: string): Buffer | undefined {
++  if (!TOKEN.test(token)) return undefined;
++  const bytes = Buffer.from(token, "base64url");
++  if (bytes.length !== 32 || bytes.toString("base64url") !== token) return undefined;
++  // Fingerprint the canonical bearer string so operators can reproduce it.
++  return createHash("sha256").update(token, "utf8").digest();
++}
++
++/** Fingerprint an independently generated canonical token during local setup. */
++export function localBearerFingerprint(token: string): string {
++  const digest = hashToken(token);
++  if (!digest) throw new Error("Token must be canonical base64url of 32 random bytes.");
++  return digest.toString("hex");
++}
++
++function parse(raw: string): Credential[] {
++  if (Buffer.byteLength(raw, "utf8") > MAX_CONFIG_BYTES) invalidConfig();
++  let value: unknown;
++  try { value = JSON.parse(raw); } catch { invalidConfig(); }
++  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_USERS) invalidConfig();
++  const actors = new Set<string>();
++  const digests = new Set<string>();
++  const credentials: Credential[] = [];
++  for (const entry of value) {
++    if (!entry || typeof entry !== "object" || Array.isArray(entry)) invalidConfig();
++    const keys = Object.keys(entry);
++    if (keys.length !== 2 || !keys.includes("actorId") || !keys.includes("sha256")) invalidConfig();
++    const { actorId, sha256 } = entry;
++    if (typeof actorId !== "string" || !USER_ID.test(actorId) ||
++        typeof sha256 !== "string" || !SHA256.test(sha256) ||
++        actors.has(actorId) || digests.has(sha256)) invalidConfig();
++    actors.add(actorId);
++    digests.add(sha256);
++    credentials.push({ actorId, digest: Buffer.from(sha256, "hex") });
++  }
++  return credentials;
++}
++
++/**
++ * The presence of UAP_LOCAL_AUTH_JSON opts in. Empty/malformed configuration
++ * is fatal, never a signal to fall back to the insecure development identity.
++ * Call once before runtime startup. The provider captures a static map.
++ */
++export function loadLocalIdentity(env: NodeJS.ProcessEnv = process.env): LocalIdentityProvider | undefined {
++  const raw = env[ENV_KEY];
++  if (raw === undefined) return undefined;
++  if (env.NODE_ENV === "production" || env.UAP_ENABLE_INSECURE_DEV_AUTH === "true") {
++    throw new Error("Local bearer identity cannot be combined with production or insecure development authentication.");
++  }
++  const host = env.HOST || "127.0.0.1";
++  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
++    throw new Error("Local bearer identity requires a loopback listener.");
++  }
++  const credentials = parse(raw);
++  return {
++    resolve(req: LocalRequest): string {
++      if (!req.socket.remoteAddress || !LOOPBACK.has(req.socket.remoteAddress)) denied();
++      if (!Array.isArray(req.rawHeaders) || req.rawHeaders.length % 2 !== 0) denied();
++      let authorization: string | undefined;
++      for (let i = 0; i < req.rawHeaders.length; i += 2) {
++        const name = req.rawHeaders[i].toLowerCase();
++        const value = req.rawHeaders[i + 1];
++        if (name === "x-actor-user-id" || PROXY_HEADERS.has(name)) denied();
++        if (name === "authorization") {
++          if (authorization !== undefined) denied();
++          authorization = value;
++        }
++      }
++      if (!authorization) denied();
++      const match = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(authorization);
++      if (!match) denied();
++      const digest = hashToken(match[1]);
++      if (!digest) denied();
++      // Compare all entries: no data-dependent early return by credential index.
++      let actorId: string | undefined;
++      for (const credential of credentials) {
++        if (timingSafeEqual(digest, credential.digest)) actorId = credential.actorId;
++      }
++      return actorId ?? denied();
++    },
++  };
++}
+diff --git a/src/platform/mcp-room-api.ts b/src/platform/mcp-room-api.ts
+new file mode 100644
+index 0000000..f648c20
+--- /dev/null
++++ b/src/platform/mcp-room-api.ts
+@@ -0,0 +1,146 @@
++/** Registration helper for the existing authenticated, loopback-only API. */
++import type { Express, Request, Response } from "express";
++import type { McpToolDefinition } from "../adapters/mcp-stdio.js";
++import { classifyMcpToolCatalog, type McpCapabilityDeclaration } from "./mcp-room-classification.js";
++import { recommendRoomTemplates } from "./room-recommendations.js";
++import { AccessDeniedError, PlatformError, RoomRole, ValidationError } from "./models.js";
++
++export interface McpRoomRecommendationDependencies {
++  /** Existing application authentication gate; must throw on rejected identity. */
++  readonly actorFrom: (request: Request) => string;
++  /** Existing same-room membership check, synchronously returns an allowed role. */
++  readonly requireRoomRole: (roomId: string, actor: string, allowed: ReadonlySet<RoomRole>) => RoomRole;
++  /** Existing manager's checked listTools: room membership + registered room/server lookup. */
++  readonly listTools: (roomId: string, serverId: string, actor: string) => Promise<McpToolDefinition[]>;
++}
++
++const SERVER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
++const CAPABILITY = /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/;
++const RESOURCE = /^[a-z][a-z0-9-]{0,63}$/;
++const ALL_ROOM_ROLES = new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]);
++
++function record(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== "object" || Array.isArray(value) ||
++      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
++    throw new ValidationError(`${label} must be an object`);
++  }
++  return value as Record<string, unknown>;
++}
++function onlyKeys(input: Record<string, unknown>, allowed: readonly string[], label: string): void {
++  if (Object.keys(input).some(key => !allowed.includes(key))) {
++    throw new ValidationError(`${label} contains unsupported fields`);
++  }
++}
++function list(value:unknown, max:number, pattern:RegExp, label:string): string[] {
++  if (!Array.isArray(value) || value.length > max ||
++      value.some(item => typeof item !== "string" || !pattern.test(item))) {
++    throw new ValidationError(`${label} must contain at most ${max} valid identifiers`);
++  }
++  return [...new Set(value as string[])].sort();
++}
++function parseBody(raw: unknown): {
++  declarations: readonly McpCapabilityDeclaration[];
++  resources: readonly string[];
++} {
++  // An empty POST is allowed; no caller-supplied catalog, server or room IDs,
++  // actor identity, execution argument, permission or arbitrary fields.
++  const body = record(raw === undefined ? {} : raw, "recommendation body");
++  onlyKeys(body, ["declarations", "resources"], "recommendation body");
++  const rawDeclarations = body.declarations === undefined ? [] : body.declarations;
++  if (!Array.isArray(rawDeclarations) || rawDeclarations.length > 200) {
++    throw new ValidationError("declarations must contain at most 200 entries");
++  }
++  const names = new Set<string>();
++  const declarations: McpCapabilityDeclaration[] = rawDeclarations.map(item => {
++    const declaration = record(item, "capability declaration");
++    onlyKeys(declaration, ["toolName", "capabilities"], "capability declaration");
++    const name = declaration.toolName;
++    if (typeof name !== "string" || !name || name.length > 128 ||
++        name.trim() !== name || /[\u0000-\u001f\u007f]/u.test(name) || names.has(name)) {
++      throw new ValidationError("tool declaration must contain a unique valid tool name");
++    }
++    names.add(name);
++    return { toolName: name, capabilities: list(declaration.capabilities, 32, CAPABILITY, "capabilities") };
++  });
++  const resources = list(body.resources === undefined ? [] : body.resources, 64, RESOURCE, "resources");
++  return { declarations, resources };
++}
++
++export function registerMcpRoomRecommendationApi(
++  app: Pick<Express, "post">,
++  deps: McpRoomRecommendationDependencies
++): void {
++  if (!deps || typeof deps.actorFrom !== "function" || typeof deps.requireRoomRole !== "function" ||
++      typeof deps.listTools !== "function") {
++    throw new TypeError("authenticated MCP room recommendation dependencies are required");
++  }
++
++  function authorize(roomId:string, actor:string): void {
++    // Require the actual synchronous role; a miswired no-op/async function
++    // cannot accidentally authorize this endpoint.
++    const role = deps.requireRoomRole(roomId, actor, new Set(ALL_ROOM_ROLES));
++    if (!ALL_ROOM_ROLES.has(role)) throw new AccessDeniedError("room membership required");
++  }
++
++  app.post("/api/rooms/:roomId/mcp/servers/:serverId/room-template-recommendations",
++    async (req: Request, res: Response) => {
++      const actor = deps.actorFrom(req);
++      if (typeof actor !== "string" || !actor.trim() || actor.length > 128) {
++        throw new PlatformError("explicit authenticated actor is required", 401);
++      }
++      const roomId = req.params.roomId;
++      const serverId = req.params.serverId;
++      if (typeof roomId !== "string" || !roomId || roomId.length > 128 || roomId.trim() !== roomId ||
++          /[\u0000-\u001f\u007f]/u.test(roomId) || typeof serverId !== "string" || !SERVER_ID.test(serverId)) {
++        throw new ValidationError("invalid room or registered MCP server identifier");
++      }
++      authorize(roomId, actor);
++      const input = parseBody(req.body);
++      let tools: McpToolDefinition[];
++      try {
++        // Existing registered server lookup must use these exact route IDs
++        // and authenticated actor, not a caller's supplied catalog.
++        tools = await deps.listTools(roomId, serverId, actor);
++      } catch (error) {
++        // Avoid exposing underlying server errors/descriptions in this API.
++        const status = error instanceof PlatformError && [403,404,503].includes(error.statusCode) ? error.statusCode : 502;
++        throw new PlatformError("registered MCP catalog unavailable", status);
++      }
++      // Recheck membership after the async catalog read before exposing
++      // candidate evidence; no stale authorization is reused.
++      authorize(roomId, actor);
++      try {
++        classifyMcpToolCatalog({ serverId, tools }); // validate trusted route/catalog shape
++      } catch {
++        throw new PlatformError("registered MCP catalog cannot be classified safely", 502);
++      }
++      const classified = classifyMcpToolCatalog({ serverId, tools, ...input });
++      const recommendation = recommendRoomTemplates(classified.recommendationInput);
++
++      // Do not return raw tools, their descriptions, schema, annotations,
++      // tool names or arbitrary server-side values. Candidate IDs are
++      // hashed, display-only evidence, not usable MCP execution IDs.
++      res.set("Cache-Control", "no-store");
++      res.json({
++        source: classified.source,
++        rulesetVersion: classified.rulesetVersion,
++        verified: false,
++        candidates: classified.candidates.map(candidate => ({
++          toolId: candidate.toolId,
++          capability: candidate.capability,
++          source: candidate.source,
++          supportedByRoomCatalog: candidate.supportedByRoomCatalog,
++          verified: false,
++        })),
++        unclassifiedToolCount: classified.unclassifiedToolNames.length,
++        unknownDeclaredCapabilities: classified.unknownDeclaredCapabilities,
++        recommendations: recommendation.recommendations,
++        toolsExecuted: false,
++        permissionsGranted: false,
++        roomsCreated: false,
++        resourcesBound: false,
++        agentSessionsCreated: false,
++      });
++    }
++  );
++}
+diff --git a/src/platform/mcp-room-classification.ts b/src/platform/mcp-room-classification.ts
+new file mode 100644
+index 0000000..7217d3f
+--- /dev/null
++++ b/src/platform/mcp-room-classification.ts
+@@ -0,0 +1,199 @@
++/**
++ * A bounded, non-executing bridge from MCP tools/list metadata to room
++ * recommendations. A name match is only a candidate, never proof of ability.
++ */
++import { createHash } from "node:crypto";
++import type { McpToolDefinition } from "../adapters/mcp-stdio.js";
++import { ValidationError } from "./models.js";
++import { listRoomTemplates } from "./room-templates.js";
++import type { RoomRecommendationInput } from "./room-recommendations.js";
++
++export interface McpCapabilityDeclaration {
++  readonly toolName: string;
++  readonly capabilities: readonly string[];
++}
++
++export interface McpRoomClassificationInput {
++  readonly serverId: string;
++  readonly tools: readonly McpToolDefinition[];
++  /** Caller-supplied claims; name must refer to an advertised tool. */
++  readonly declarations?: readonly McpCapabilityDeclaration[];
++  readonly resources?: readonly string[];
++}
++
++export type CapabilityCandidateSource = "exact-canonical-name" | "exact-known-alias" | "caller-declaration";
++
++export interface McpRoomCapabilityCandidate {
++  readonly serverId: string;
++  readonly toolName: string;
++  readonly toolId: string;
++  readonly capability: string;
++  readonly source: CapabilityCandidateSource;
++  readonly supportedByRoomCatalog: boolean;
++  readonly verified: false;
++}
++export interface McpRoomClassification {
++  readonly source: "mcp-tools-list-metadata";
++  readonly rulesetVersion: 1;
++  readonly serverId: string;
++  readonly verified: false;
++  readonly candidates: readonly McpRoomCapabilityCandidate[];
++  readonly unclassifiedToolNames: readonly string[];
++  readonly unknownDeclaredCapabilities: readonly string[];
++  /** This payload is caller-declared metadata, not a permission object. */
++  readonly recommendationInput: RoomRecommendationInput;
++  readonly toolsExecuted: false;
++  readonly permissionsGranted: false;
++  readonly roomsCreated: false;
++  readonly resourcesBound: false;
++  readonly agentSessionsCreated: false;
++}
++
++const SERVER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
++const CAPABILITY = /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/;
++const RESOURCE = /^[a-z][a-z0-9-]{0,63}$/;
++// Current MCP stdio manager bound is 200. Recommendation API accepts at most
++// 128 declared tools, so refuse an overly broad matching catalog explicitly.
++const MAX_MCP_TOOLS = 200;
++const MAX_MATCHED_TOOLS = 128;
++const MAX_CAPABILITIES_PER_TOOL = 32;
++const MAX_RESOURCES = 64;
++
++/** Fixed v1 naming convention hints; no substring, fuzzy or semantic matching. */
++const KNOWN_ALIASES = new Map<string, string>([
++  ["read_repository", "repository.read"],
++  ["write_repository", "repository.write"],
++  ["run_tests", "test.run"],
++  ["review_diff", "diff.review"],
++  ["read_issue", "issue.read"],
++  ["read_logs", "logs.read"],
++  ["search_web", "web.search"],
++  ["read_document", "document.read"],
++  ["verify_citation", "citation.verify"],
++  ["inspect_media", "media.inspect"],
++  ["read_media", "media.read"],
++  ["edit_video", "video.edit"],
++  ["render_video", "video.render"],
++  ["preview_video", "video.preview"],
++  ["edit_audio", "audio.edit"],
++  ["create_design", "design.create"],
++  ["inspect_design", "design.inspect"],
++  ["edit_image", "image.edit"],
++  ["review_accessibility", "accessibility.review"],
++  ["plan_tests", "test.plan"],
++  ["report_tests", "test.report"],
++  ["read_task", "task.read"],
++  ["plan_task", "task.plan"],
++  ["prepare_report", "report.prepare"],
++]);
++
++function plain(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== "object" || Array.isArray(value) ||
++      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
++    throw new ValidationError(`${label} must be a plain object`);
++  }
++  return value as Record<string, unknown>;
++}
++function keys(value: Record<string, unknown>, allowed: readonly string[], label: string): void {
++  if (Object.keys(value).some((key) => !allowed.includes(key))) {
++    throw new ValidationError(`${label} contains unsupported fields`);
++  }
++}
++function boundedList(value: unknown, max: number, pattern: RegExp, label: string): string[] {
++  if (!Array.isArray(value) || value.length > max) {
++    throw new ValidationError(`${label} must be an array with at most ${max} entries`);
++  }
++  for (const item of value) {
++    if (typeof item !== "string" || !pattern.test(item)) {
++      throw new ValidationError(`${label} contains an invalid identifier`);
++    }
++  }
++  return [...new Set(value as string[])].sort();
++}
++function toolName(value: unknown): string {
++  // Match current MCP manager's 128-character limit. Reject controls to
++  // prevent ambiguous records; preserve ordinary unknown names as data.
++  if (typeof value !== "string" || !value || value.length > 128 ||
++      value.trim() !== value || /[\u0000-\u001f\u007f]/u.test(value)) {
++    throw new ValidationError("tool catalog contains an invalid tool name");
++  }
++  return value;
++}
++function recommendationToolId(serverId: string, name: string): string {
++  // Avoid concatenation ambiguity and proposal-ID length overflow. This ID
++  // is for recommendation evidence only, never an MCP call resource ID.
++  return "mcp." + createHash("sha256").update(JSON.stringify([serverId, name])).digest("hex");
++}
++
++export function classifyMcpToolCatalog(raw: unknown): McpRoomClassification {
++  const input = plain(raw, "MCP classification input");
++  keys(input, ["serverId", "tools", "declarations", "resources"], "MCP classification input");
++  if (typeof input.serverId !== "string" || !SERVER_ID.test(input.serverId)) {
++    throw new ValidationError("serverId must be a bounded identifier");
++  }
++  const serverId = input.serverId;
++  if (!Array.isArray(input.tools) || input.tools.length > MAX_MCP_TOOLS) {
++    throw new ValidationError(`tools must be an array with at most ${MAX_MCP_TOOLS} entries`);
++  }
++  const resources = boundedList(input.resources === undefined ? [] : input.resources,
++    MAX_RESOURCES, RESOURCE, "resources");
++  const names = new Set<string>();
++  for (const rawTool of input.tools) {
++    const tool = plain(rawTool, "MCP tool");
++    const name = toolName(tool.name);
++    // The actual MCP manager validates inputSchema; require its shape here,
++    // but never inspect or interpret its content, description or annotations.
++    plain(tool.inputSchema, "MCP inputSchema");
++    if (names.has(name)) throw new ValidationError("duplicate advertised MCP tool name");
++    names.add(name);
++  }
++  const declarations = new Map<string, string[]>();
++  const rawDeclarations = input.declarations === undefined ? [] : input.declarations;
++  if (!Array.isArray(rawDeclarations) || rawDeclarations.length > MAX_MCP_TOOLS) {
++    throw new ValidationError(`declarations must be an array with at most ${MAX_MCP_TOOLS} entries`);
++  }
++  for (const rawDeclaration of rawDeclarations) {
++    const declaration = plain(rawDeclaration, "MCP capability declaration");
++    keys(declaration, ["toolName", "capabilities"], "MCP capability declaration");
++    const name = toolName(declaration.toolName);
++    if (!names.has(name) || declarations.has(name)) {
++      throw new ValidationError("declaration must refer to one unique advertised MCP tool");
++    }
++    declarations.set(name, boundedList(declaration.capabilities, MAX_CAPABILITIES_PER_TOOL, CAPABILITY, "capabilities"));
++  }
++  const supported = new Set(listRoomTemplates().flatMap(template =>
++    template.rooms.flatMap(room => room.capabilityHints)));
++  const candidates: McpRoomCapabilityCandidate[] = [];
++  const unclassifiedToolNames: string[] = [];
++  const unknownDeclaredCapabilities = new Set<string>();
++  const recommendationTools: {toolId:string; capabilities:string[]}[] = [];
++  for (const name of [...names].sort()) {
++    const id = recommendationToolId(serverId, name);
++    const hints = new Set<string>();
++    const add = (capability:string, source:CapabilityCandidateSource) => {
++      const supportedByRoomCatalog = supported.has(capability);
++      candidates.push({serverId,toolName:name,toolId:id,capability,source,supportedByRoomCatalog,verified:false});
++      if (source === "caller-declaration" && !supportedByRoomCatalog) unknownDeclaredCapabilities.add(capability);
++      hints.add(capability);
++    };
++    if (supported.has(name)) add(name, "exact-canonical-name");
++    const alias = KNOWN_ALIASES.get(name);
++    if (alias && supported.has(alias)) add(alias, "exact-known-alias");
++    for (const declared of declarations.get(name) ?? []) add(declared, "caller-declaration");
++    if (hints.size > MAX_CAPABILITIES_PER_TOOL) {
++      throw new ValidationError("combined candidate capabilities exceed recommendation per-tool limit");
++    }
++    if (!hints.size) unclassifiedToolNames.push(name);
++    else recommendationTools.push({toolId:id,capabilities:[...hints].sort()});
++  }
++  if (recommendationTools.length > MAX_MATCHED_TOOLS) {
++    throw new ValidationError("matching tools exceed recommendation input limit; provide a smaller catalog subset");
++  }
++  return {
++    source:"mcp-tools-list-metadata", rulesetVersion:1, serverId, verified:false,
++    candidates, unclassifiedToolNames, unknownDeclaredCapabilities:[...unknownDeclaredCapabilities].sort(),
++    recommendationInput:{tools:recommendationTools,resources},
++    toolsExecuted:false, permissionsGranted:false, roomsCreated:false,
++    resourcesBound:false, agentSessionsCreated:false,
++  };
++}
+diff --git a/src/platform/room-recommendations.ts b/src/platform/room-recommendations.ts
+new file mode 100644
+index 0000000..8f16b57
+--- /dev/null
++++ b/src/platform/room-recommendations.ts
+@@ -0,0 +1,170 @@
++import { ValidationError } from "./models.js";
++import { listRoomTemplates } from "./room-templates.js";
++
++/**
++ * Caller-declared metadata only. Discovery is intentionally not inferred
++ * from tool names, descriptions, schema content or natural-language prompts.
++ * Claims cannot authorize calls nor prove that a tool/resource exists.
++ */
++export interface DeclaredToolCapabilities {
++  readonly toolId: string;
++  readonly capabilities: readonly string[];
++}
++
++export interface RoomRecommendationInput {
++  readonly tools: readonly DeclaredToolCapabilities[];
++  readonly resources?: readonly string[];
++}
++
++export interface CapabilityEvidence {
++  readonly capability: string;
++  readonly declaredToolIds: readonly string[];
++}
++
++export interface RoomRecommendation {
++  readonly templateId: string;
++  readonly templateVersion: number;
++  readonly templateVersionId: string;
++  readonly templateName: string;
++  readonly matches: readonly CapabilityEvidence[];
++  readonly matchedCapabilityCount: number;
++  readonly totalCapabilityHints: number;
++  readonly missingCapabilityHints: readonly string[];
++  readonly missingDeclaredResources: readonly string[];
++  readonly rooms: readonly {
++    readonly roomKey: string;
++    readonly matches: readonly CapabilityEvidence[];
++    readonly missingCapabilityHints: readonly string[];
++  }[];
++}
++
++export interface RoomRecommendations {
++  readonly source: "caller-declared-metadata";
++  readonly verified: false;
++  readonly recommendations: readonly RoomRecommendation[];
++  readonly unmatchedDeclaredCapabilities: readonly string[];
++  readonly permissionsGranted: false;
++  readonly resourcesBound: false;
++  readonly agentSessionsCreated: false;
++  readonly roomsCreated: false;
++  readonly toolsExecuted: false;
++}
++
++const MAX_TOOLS = 128;
++const MAX_CAPABILITIES_PER_TOOL = 32;
++const MAX_RESOURCES = 64;
++// Tool IDs are opaque identifiers, not executable paths or natural language.
++const ID = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/;
++const CAPABILITY = /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/;
++const RESOURCE = /^[a-z][a-z0-9-]{0,63}$/;
++
++function record(value: unknown, label: string): Record<string, unknown> {
++  if (!value || typeof value !== "object" || Array.isArray(value) ||
++      ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
++    throw new ValidationError(`${label} must be a plain object`);
++  }
++  return value as Record<string, unknown>;
++}
++
++function onlyKeys(value: Record<string, unknown>, allowed: readonly string[], label: string) {
++  if (Object.keys(value).some((key) => !allowed.includes(key))) {
++    throw new ValidationError(`${label} contains unsupported fields`);
++  }
++}
++
++function idList(value: unknown, maximum: number, pattern: RegExp, label: string): string[] {
++  if (!Array.isArray(value) || value.length > maximum) {
++    throw new ValidationError(`${label} must be an array with at most ${maximum} entries`);
++  }
++  const unique = new Set<string>();
++  for (const entry of value) {
++    if (typeof entry !== "string" || !pattern.test(entry)) {
++      throw new ValidationError(`${label} contains an invalid identifier`);
++    }
++    unique.add(entry);
++  }
++  return [...unique].sort();
++}
++
++export function recommendRoomTemplates(input: unknown): RoomRecommendations {
++  const request = record(input, "recommendation input");
++  onlyKeys(request, ["tools", "resources"], "recommendation input");
++  if (!Array.isArray(request.tools) || request.tools.length > MAX_TOOLS) {
++    throw new ValidationError(`tools must be an array with at most ${MAX_TOOLS} entries`);
++  }
++  const declaredResources = new Set(idList(request.resources === undefined ? [] : request.resources, MAX_RESOURCES, RESOURCE, "resources"));
++  const declaredToolIds = new Set<string>();
++  const declarations = new Map<string, Set<string>>();
++
++  for (const item of request.tools) {
++    const tool = record(item, "tool declaration");
++    onlyKeys(tool, ["toolId", "capabilities"], "tool declaration");
++    if (typeof tool.toolId !== "string" || !ID.test(tool.toolId)) {
++      throw new ValidationError("toolId must be a bounded, opaque identifier");
++    }
++    if (declaredToolIds.has(tool.toolId)) {
++      throw new ValidationError("duplicate toolId");
++    }
++    declaredToolIds.add(tool.toolId);
++    for (const hint of idList(tool.capabilities, MAX_CAPABILITIES_PER_TOOL, CAPABILITY, "capabilities")) {
++      const tools = declarations.get(hint) ?? new Set<string>();
++      tools.add(tool.toolId);
++      declarations.set(hint, tools);
++    }
++  }
++
++  const allTemplates = listRoomTemplates();
++  // Only recommend the latest revision of each catalog item.
++  const templates = allTemplates.filter(
++    (candidate) => !allTemplates.some((other) => other.templateId === candidate.templateId && other.version > candidate.version)
++  );
++  const supportedHints = new Set(allTemplates.flatMap((template) =>
++    template.rooms.flatMap((room) => room.capabilityHints)
++  ));
++  const evidence = (hints: readonly string[]): CapabilityEvidence[] =>
++    [...new Set(hints)].sort().filter((hint) => declarations.has(hint)).map(
++      (capability) => ({ capability, declaredToolIds: [...declarations.get(capability)!].sort() })
++    );
++  const missing = (hints: readonly string[]) => [...new Set(hints)].sort().filter((hint) => !declarations.has(hint));
++
++  const recommendations: RoomRecommendation[] = templates.flatMap((template) => {
++    const hints = [...new Set(template.rooms.flatMap((room) => room.capabilityHints))];
++    const matches = evidence(hints);
++    if (!matches.length) return []; // Never guess on absent metadata.
++    return [{
++      templateId: template.templateId,
++      templateVersion: template.version,
++      templateVersionId: `${template.templateId}@${template.version}`,
++      templateName: template.name,
++      matches,
++      matchedCapabilityCount: matches.length,
++      totalCapabilityHints: hints.length,
++      missingCapabilityHints: missing(hints),
++      missingDeclaredResources: template.requiredResources.filter((resource) => !declaredResources.has(resource)),
++      rooms: template.rooms.map((room) => ({
++        roomKey: room.key,
++        matches: evidence(room.capabilityHints),
++        missingCapabilityHints: missing(room.capabilityHints),
++      })),
++    }];
++  });
++
++  // Prefer coverage across unique hints, then number of matched hints,
++  // then stable template IDs. This is not statistical confidence.
++  recommendations.sort((a, b) =>
++    b.matchedCapabilityCount * a.totalCapabilityHints - a.matchedCapabilityCount * b.totalCapabilityHints ||
++    b.matchedCapabilityCount - a.matchedCapabilityCount ||
++    (a.templateId < b.templateId ? -1 : a.templateId > b.templateId ? 1 : 0)
++  );
++  return {
++    source: "caller-declared-metadata",
++    verified: false,
++    recommendations,
++    unmatchedDeclaredCapabilities: [...declarations.keys()].filter((hint) => !supportedHints.has(hint)).sort(),
++    permissionsGranted: false,
++    resourcesBound: false,
++    agentSessionsCreated: false,
++    roomsCreated: false,
++    toolsExecuted: false,
++  };
++}
+diff --git a/src/platform/room-templates.ts b/src/platform/room-templates.ts
+index 8f10331..39fa1a5 100644
+--- a/src/platform/room-templates.ts
++++ b/src/platform/room-templates.ts
+@@ -52,6 +52,73 @@ const TEMPLATES: readonly RoomTemplate[] = [
+       },
+     ],
+   },
++  {
++    templateId: "troubleshooting",
++    version: 1,
++    name: "Troubleshooting",
++    description: "Separate diagnosis, remediation planning and validation; no changes are made by the template.",
++    requiredResources: ["problem-report", "diagnostic-evidence"],
++    rooms: [
++      { key: "diagnosis", name: "Diagnosis", purpose: "Inspect approved evidence and reproduce the issue.", recommendedAgentRole: "diagnostician", capabilityHints: ["diagnostics.read", "issue.read", "logs.read"] },
++      { key: "remediation", name: "Remediation", purpose: "Propose focused corrections and validate only approved changes.", recommendedAgentRole: "debugger", capabilityHints: ["diagnostics.read", "test.run", "diff.review"] },
++    ],
++  },
++  {
++    templateId: "research",
++    version: 1,
++    name: "Research",
++    description: "Separate collection, source verification and synthesis.",
++    requiredResources: ["research-question"],
++    rooms: [
++      { key: "research", name: "Source Research", purpose: "Collect relevant sources within approved access limits.", recommendedAgentRole: "researcher", capabilityHints: ["web.search", "document.read"] },
++      { key: "synthesis", name: "Evidence Review", purpose: "Check sources and synthesize evidence without inventing certainty.", recommendedAgentRole: "reviewer", capabilityHints: ["document.read", "citation.verify"] },
++    ],
++  },
++  {
++    templateId: "video-editing",
++    version: 1,
++    name: "Video Editing",
++    description: "Prepare original or authorized media, edit a separate copy and review exports.",
++    requiredResources: ["media-files", "editing-brief"],
++    rooms: [
++      { key: "assets", name: "Media Assets", purpose: "Inspect and organize approved media assets.", recommendedAgentRole: "asset-reviewer", capabilityHints: ["media.read", "media.inspect"] },
++      { key: "editing", name: "Video Editing", purpose: "Prepare edits and preview exports only within granted permissions.", recommendedAgentRole: "editor", capabilityHints: ["video.edit", "video.render", "audio.edit"] },
++      { key: "review", name: "Export Review", purpose: "Verify timing, framing and export quality.", recommendedAgentRole: "reviewer", capabilityHints: ["media.inspect", "video.preview"] },
++    ],
++  },
++  {
++    templateId: "design",
++    version: 1,
++    name: "Design",
++    description: "Explore concepts, create approved designs and review accessibility and quality.",
++    requiredResources: ["design-brief"],
++    rooms: [
++      { key: "design", name: "Design Studio", purpose: "Create concepts and designs based on the brief.", recommendedAgentRole: "designer", capabilityHints: ["design.create", "image.edit"] },
++      { key: "review", name: "Design Review", purpose: "Evaluate design and accessibility evidence.", recommendedAgentRole: "reviewer", capabilityHints: ["design.inspect", "accessibility.review"] },
++    ],
++  },
++  {
++    templateId: "testing",
++    version: 1,
++    name: "Testing",
++    description: "Prepare checks, execute approved tests and record results independently.",
++    requiredResources: ["test-target", "acceptance-criteria"],
++    rooms: [
++      { key: "test-planning", name: "Test Planning", purpose: "Define independent acceptance checks and fixtures.", recommendedAgentRole: "test-planner", capabilityHints: ["test.plan", "repository.read"] },
++      { key: "execution", name: "Test Execution", purpose: "Execute only explicitly granted test operations.", recommendedAgentRole: "tester", capabilityHints: ["test.run", "test.report"] },
++    ],
++  },
++  {
++    templateId: "administration",
++    version: 1,
++    name: "Administration",
++    description: "Plan tasks and review status without sharing private accounts or automatically sending messages.",
++    requiredResources: ["work-brief"],
++    rooms: [
++      { key: "planning", name: "Planning", purpose: "Organize assigned work; the connected AI retains coordination.", recommendedAgentRole: "coordinator", capabilityHints: ["task.read", "task.plan"] },
++      { key: "review", name: "Status Review", purpose: "Review permitted status and prepare reports.", recommendedAgentRole: "reporter", capabilityHints: ["task.read", "report.prepare"] },
++    ],
++  },
+ ];
+ 
+ export function listRoomTemplates(): RoomTemplate[] {
+@@ -65,8 +132,9 @@ export function listRoomTemplates(): RoomTemplate[] {
+   }));
+ }
+ 
+-export function getRoomTemplate(templateId: string): RoomTemplate | undefined {
+-  const template = TEMPLATES.find((item) => item.templateId === templateId);
+-  if (!template) return undefined;
+-  return listRoomTemplates().find((item) => item.templateId === templateId);
++/** Resolve the newest version, or an explicitly pinned version when requested. */
++export function getRoomTemplate(templateId: string, version?: number): RoomTemplate | undefined {
++  return listRoomTemplates()
++    .filter((item) => item.templateId === templateId && (version === undefined || item.version === version))
++    .sort((a, b) => b.version - a.version)[0];
+ }
+diff --git a/src/platform/security.ts b/src/platform/security.ts
+index 79c9b64..2535959 100644
+--- a/src/platform/security.ts
++++ b/src/platform/security.ts
+@@ -389,7 +389,7 @@ export class ActionPolicy {
+     status: ActionStatus;
+     evidenceRef?: string | null;
+     errorCode?: string | null;
+-    /** The generic HTTP endpoint cannot finalize runtime-managed tool calls. */

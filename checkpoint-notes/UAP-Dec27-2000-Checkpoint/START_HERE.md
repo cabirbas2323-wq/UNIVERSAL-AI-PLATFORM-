@@ -1,0 +1,2 @@
+# Başlangıç
+UAP-Source dizinindeki README.md ve docs/PROJECT_VISION_TR.md proje hedefi ve durumunu açıklar. Node >=22.13, Bun 1.5.0 ile `bun install --frozen-lockfile`, ardından `node scripts/verify-local.mjs`. Godot örnekleri: `node scripts/godot-state-smoke.mjs` ve `node scripts/godot-state-3d-smoke.mjs` (güvenilir Godot kurulumu gerekir). CHECKPOINT.md yeni çalışma kapsamı, BLOCKERS.md eksikler, verification/ test kayıtları ve kaynak hash'leri; yama 12.00 teslim kaynaklarına göre. Gerçek AI hesabı, kullanıcı bilgisayarı veya Cloudflare deployment yapılmadı.

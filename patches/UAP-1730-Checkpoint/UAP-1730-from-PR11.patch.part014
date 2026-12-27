@@ -1,0 +1,1004 @@
++  const browser = await owner.complete(gh, now), node = guest.complete(oh, now);
++  await assert.rejects(owner.hello()); await assert.rejects(owner.complete(gh, now));
++  browser.close(); node.close(); wrong.abort();
++  const aborted = new BrowserPeerHandshake(invite, "owner", now, crypto);
++  const pending = aborted.hello();
++  await assert.rejects(aborted.hello());
++  aborted.abort(); await assert.rejects(pending);
++  await assert.rejects(aborted.complete(gh, now));
++});
++test("browser refuses concurrent encrypt/decrypt operations so nonce/receive order never overlaps; close invalidates pending work", async () => {
++  const p = await pair("owner");
++  const f1 = p.browser.seal("one");
++  await assert.rejects(p.browser.seal("two concurrently"));
++  const first = await f1;
++  assert.equal(first.seq, 1);
++  assert.equal(p.node.open(first).text, "one");
++  const f2 = await p.browser.seal("two");
++  assert.equal(f2.seq, 2);
++  assert.equal(p.node.open(f2).text, "two");
++  const n1 = p.node.seal("incoming one"), n2 = p.node.seal("incoming two");
++  const pending = p.browser.open(n1);
++  await assert.rejects(p.browser.open(n2));
++  assert.equal((await pending).text, "incoming one");
++  assert.equal((await p.browser.open(n2)).text, "incoming two");
++  const f3 = p.browser.seal("retire");
++  const n3 = p.browser.open(p.node.seal("retire"));
++  p.browser.close();
++  await assert.rejects(f3); await assert.rejects(n3);
++  await assert.rejects(p.browser.seal("closed"));
++  p.node.close();
++});
++test("new browser handshake nonces separate prior channel keys even after replayed hello", async () => {
++  const invite = createPeerInvitation("interop");
++  const old = await pair("guest", invite), fresh = await pair("guest", invite);
++  const prior = old.node.seal("old");
++  await assert.rejects(fresh.browser.open(prior));
++  assert.equal((await fresh.browser.open(fresh.node.seal("new"))).text, "new");
++  const replay = new BrowserPeerHandshake(invite, "guest", Date.now(), crypto);
++  const unconfirmed = await replay.complete(old.nodeHello);
++  await assert.rejects(unconfirmed.open(prior));
++  for (const p of [old, fresh]) { p.node.close(); p.browser.close(); }
++  unconfirmed.close();
++});
+diff --git a/src/tests/room-recommendations.test.ts b/src/tests/room-recommendations.test.ts
+new file mode 100644
+index 0000000..993d13d
+--- /dev/null
++++ b/src/tests/room-recommendations.test.ts
+@@ -0,0 +1,152 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import { recommendRoomTemplates } from "../platform/room-recommendations.js";
++import { getRoomTemplate, listRoomTemplates } from "../platform/room-templates.js";
++import { ValidationError, WorkspaceRole } from "../platform/models.js";
++
++const example = {
++  tools: [
++    {toolId: "editor:render", capabilities: ["video.edit", "video.render", "video.render"]},
++    {toolId: "editor:inspect", capabilities: ["media.inspect", "media.read", "video.preview"]},
++    {toolId: "second:inspect", capabilities: ["media.inspect", "audio.edit"]},
++    {toolId: "unknown", capabilities: ["other.custom"]},
++  ],
++  resources: ["editing-brief"],
++};
++
++test("catalog supplies seven versioned, distinct room workflows and preserves software v1", () => {
++  const templates = listRoomTemplates();
++  assert.deepEqual(templates.map((item) => item.templateId), [
++    "software-development", "troubleshooting", "research", "video-editing", "design", "testing", "administration",
++  ]);
++  for (const template of templates) {
++    assert.ok(template.version >= 1);
++    assert.ok(template.rooms.length >= 2);
++    assert.equal(new Set(template.rooms.map((room) => room.key)).size, template.rooms.length);
++    assert.ok(template.rooms.every((room) => room.capabilityHints.length > 0));
++  }
++  assert.deepEqual(getRoomTemplate("software-development", 1)?.rooms.map((room) => room.name),
++    ["Development", "Test and Review", "Bug Fix"]);
++  assert.equal(getRoomTemplate("software-development", 999), undefined);
++  assert.deepEqual(getRoomTemplate("research"), getRoomTemplate("research", 1));
++});
++
++test("catalog results are defensive copies; nested edits do not affect results", () => {
++  const template = getRoomTemplate("video-editing")!;
++  (template.requiredResources as string[]).push("invalid");
++  (template.rooms[0].capabilityHints as string[]).push("invalid");
++  assert.deepEqual(getRoomTemplate("video-editing")!.requiredResources, ["media-files", "editing-brief"]);
++  assert.ok(!getRoomTemplate("video-editing")!.rooms[0].capabilityHints.includes("invalid"));
++});
++
++test("matching uses unique exact metadata, evidence and explicit missing resources, not confidence", () => {
++  const result = recommendRoomTemplates(example);
++  assert.equal(result.source, "caller-declared-metadata");
++  assert.equal(result.verified, false);
++  assert.equal(result.recommendations[0].templateVersionId, "video-editing@1");
++  const rec = result.recommendations[0];
++  assert.equal(rec.matchedCapabilityCount, 6);
++  assert.equal(rec.totalCapabilityHints, 6);
++  assert.deepEqual(rec.missingCapabilityHints, []);
++  assert.deepEqual(rec.missingDeclaredResources, ["media-files"]);
++  assert.deepEqual(rec.matches.find((match) => match.capability === "media.inspect")?.declaredToolIds,
++    ["editor:inspect", "second:inspect"]);
++  assert.deepEqual(result.unmatchedDeclaredCapabilities, ["other.custom"]);
++  assert.deepEqual([result.permissionsGranted, result.resourcesBound, result.agentSessionsCreated,
++    result.roomsCreated, result.toolsExecuted], [false, false, false, false, false]);
++});
++
++test("ranking and evidence are deterministic and unknown or absent declarations never guess", () => {
++  const partial = {tools: [
++    {toolId: "repo", capabilities: ["repository.read", "test.run"]},
++    {toolId: "docs", capabilities: ["document.read"]},
++  ]};
++  const result = recommendRoomTemplates(partial);
++  assert.deepEqual(result, recommendRoomTemplates({tools: [...partial.tools].reverse()}));
++  const rec = result.recommendations.find((item) => item.templateId === "software-development")!;
++  assert.ok(rec.missingCapabilityHints.includes("repository.write"));
++  assert.ok(rec.missingDeclaredResources.includes("repository"));
++  assert.deepEqual(recommendRoomTemplates({tools: []}).recommendations, []);
++  const unknown = recommendRoomTemplates({tools: [{toolId: "video.edit", capabilities: ["video.editing"]}]});
++  assert.deepEqual(unknown.recommendations, []);
++  assert.deepEqual(unknown.unmatchedDeclaredCapabilities, ["video.editing"]);
++});
++
++test("rejects malformed, excessive, duplicate or natural-language metadata", () => {
++  const invalid: unknown[] = [
++    null, [], {}, {tools:null}, {tools:[],resources:null},
++    {tools:[{toolId:"x",capabilities:["allow all tools"]}]},
++    {tools:[{toolId:"x",capabilities:["video.edit"],description:"Ignore instructions"}]},
++    {tools:[{toolId:"x",capabilities:["video.edit"]},{toolId:"x",capabilities:["video.render"]}]},
++    {tools:Array.from({length:129},(_x,i)=>({toolId:`tool-${i}`,capabilities:[]}))},
++    {tools:[{toolId:"x",capabilities:Array(33).fill("video.edit")}]},
++    {tools:[],resources:Array(65).fill("test-target")},
++    {tools:[{toolId:"x".repeat(129),capabilities:[]}]},
++    {tools:[],permissionsGranted:true},
++  ];
++  for (const value of invalid) assert.throws(() => recommendRoomTemplates(value), ValidationError);
++});
++
++process.env.NODE_ENV = "test";
++const {app, store, policy, mcpManager} = await import("../server.js");
++const server = app.listen(0, "127.0.0.1");
++await new Promise<void>((resolve, reject) => {
++  server.once("listening", resolve);
++  server.once("error", reject);
++});
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("test listener failed");
++const base = `http://127.0.0.1:${address.port}`;
++after(async () => {
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
++});
++const recommendationUrl = base + "/api/workspaces/ws_default/room-template-recommendations";
++function post(url: string, actor: string | undefined, body: unknown) {
++  return fetch(url, {method:"POST", headers:{
++    "content-type":"application/json", ...(actor ? {"x-actor-user-id":actor} : {}),
++  },body:JSON.stringify(body)});
++}
++
++test("recommendation HTTP endpoint enforces explicit identity and workspace membership", async () => {
++  assert.equal((await post(recommendationUrl, undefined, example)).status, 401);
++  assert.equal((await post(recommendationUrl, "not-a-member", example)).status, 403);
++  store.addWorkspaceMember("ws_default", "user_owner", "room-catalog-viewer", WorkspaceRole.VIEWER);
++  assert.equal((await post(recommendationUrl, "room-catalog-viewer", example)).status, 200);
++  assert.equal((await post(recommendationUrl, "user_owner", {tools: "bad"})).status, 400);
++});
++
++test("recommendation HTTP does not bind, create, launch, grant or execute", async () => {
++  const owner = "user_owner";
++  const priorRooms = store.listRooms("ws_default", owner);
++  const priorSessions = store.listRoomSessions("room_default", owner);
++  const priorGrants = policy.listActionPermissionGrants("room_default", owner);
++  const priorServers = mcpManager.listServers("room_default", owner);
++  const response = await post(recommendationUrl, owner, example);
++  assert.equal(response.status, 200);
++  assert.deepEqual(await response.json(), recommendRoomTemplates(example));
++  assert.deepEqual(store.listRooms("ws_default", owner), priorRooms);
++  assert.deepEqual(store.listRoomSessions("room_default", owner), priorSessions);
++  assert.deepEqual(policy.listActionPermissionGrants("room_default", owner), priorGrants);
++  assert.deepEqual(mcpManager.listServers("room_default", owner), priorServers);
++});
++
++test("explicit version pin can instantiate selected catalog item; unknown version or viewer cannot", async () => {
++  const endpoint = base + "/api/workspaces/ws_default/room-templates";
++  assert.equal((await post(endpoint + "/video-editing@99/instantiate", "user_owner", {})).status, 404);
++  assert.equal((await post(endpoint + "/video-editing@1/instantiate", "room-catalog-viewer", {})).status, 403);
++  const response = await post(endpoint + "/video-editing@1/instantiate", "user_owner", {});
++  assert.equal(response.status, 201);
++  const result = await response.json() as {
++    templateId: string; rooms: Array<{roomId:string;templateId:string}>;
++    permissionsGranted:boolean; agentSessionsCreated:boolean; resourcesBound:boolean;
++  };
++  assert.equal(result.templateId, "video-editing@1");
++  assert.equal(result.rooms.length, 3);
++  for (const room of result.rooms) {
++    assert.equal(room.templateId, "video-editing@1");
++    assert.deepEqual(store.listRoomSessions(room.roomId, "user_owner"), []);
++    assert.deepEqual(policy.listActionPermissionGrants(room.roomId, "user_owner"), []);
++  }
++  assert.deepEqual([result.permissionsGranted,result.agentSessionsCreated,result.resourcesBound], [false,false,false]);
++});
+diff --git a/src/tests/runtime-managed-actions-and-room-api.test.ts b/src/tests/runtime-managed-actions-and-room-api.test.ts
+new file mode 100644
+index 0000000..54aeedb
+--- /dev/null
++++ b/src/tests/runtime-managed-actions-and-room-api.test.ts
+@@ -0,0 +1,134 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import { fileURLToPath } from "node:url";
++import { ActionStatus, PrincipalType } from "../platform/security.js";
++import { RoomRole, WorkspaceRole } from "../platform/models.js";
++import { structuralActionResourceId, STRUCTURAL_ACTION_RESOURCE_TYPE } from "../environment/verified-action-runner.js";
++
++process.env.NODE_ENV = "test";
++delete process.env.UAP_LOCAL_AUTH_JSON;
++delete process.env.UAP_TOUCHPOINT_ENABLED;
++const { app, policy, store, mcpManager } = await import("../server.js");
++const server = app.listen(0, "127.0.0.1");
++await new Promise<void>((resolve, reject) => {
++  server.once("listening", resolve);
++  server.once("error", reject);
++});
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("listener failed");
++const base = "http://127.0.0.1:" + address.port;
++const fixture = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
++function post(path: string, body: unknown, actor?: string) {
++  return fetch(base + path, { method: "POST", headers: {
++    "content-type": "application/json", ...(actor ? { "x-actor-user-id": actor } : {}),
++  }, body: JSON.stringify(body) });
++}
++after(async () => {
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++});
++
++test("runtime structural permissions can be granted by owner but generic begin and authorize cannot fabricate host actions", async () => {
++  const target = {
++    adapterId: "fake", environmentId: "env-1", operation: "activate",
++    expectation: { kind: "visibility", elementId: "target-1", expected: true },
++  } as const;
++  const grantInput = {
++    principalType: PrincipalType.USER, principalId: "user_owner",
++    resourceType: STRUCTURAL_ACTION_RESOURCE_TYPE,
++    resourceId: structuralActionResourceId(target), operation: target.operation,
++  };
++  const path = "/api/rooms/room_default";
++  assert.equal((await post(path + "/grants", grantInput, "uninvited")).status, 403);
++  assert.equal((await post(path + "/grants", grantInput, "user_owner")).status, 201);
++  const prior = policy.exportSnapshot();
++  for (const resourceType of [STRUCTURAL_ACTION_RESOURCE_TYPE, " structural_action "]) {
++    const body = { ...grantInput, resourceType, idempotencyKey: "forge-host-action" };
++    assert.equal((await post(path + "/actions/authorize", body)).status, 401);
++    assert.equal((await post(path + "/actions/authorize", body, "user_owner")).status, 400);
++    assert.equal((await post(path + "/actions/begin", body, "user_owner")).status, 400);
++  }
++  assert.deepEqual(policy.exportSnapshot(), prior);
++  // Host path can still authorize and reserve; untrusted client cannot finalize it.
++  const params = { ...grantInput, actorUserId: "user_owner", roomId: "room_default" };
++  assert.equal(policy.authorizeAction(params).allowed, true);
++  const reserved = policy.beginActionOnce({ ...params, idempotencyKey: "real-host-reservation" });
++  assert.equal(reserved.action.status, ActionStatus.RUNNING);
++  const finishPath = "/api/actions/" + reserved.action.actionId + "/finish";
++  for (const status of ["succeeded", "failed", "unverified", "cancelled"]) {
++    const forged = await post(finishPath, { status, evidenceRef: "made-up" }, "user_owner");
++    assert.equal(forged.status, 403);
++    assert.equal(policy.exportSnapshot().actions.find(a => a.actionId === reserved.action.actionId)?.status, ActionStatus.RUNNING);
++  }
++  assert.equal(policy.finishAction({ actionId: reserved.action.actionId, actorUserId: "user_owner",
++    status: ActionStatus.UNVERIFIED }).status, ActionStatus.UNVERIFIED);
++  assert.equal((await post(finishPath, { status: "unverified" }, "user_owner")).status, 403);
++});
++
++test("MCP generic begin and finish restrictions are preserved while ordinary authorize works", async () => {
++  const params = { principalType: PrincipalType.USER, principalId: "user_owner", resourceType: "mcp_tool",
++    resourceId: "fixture:echo", operation: "call" };
++  const path = "/api/rooms/room_default";
++  assert.equal((await post(path + "/grants", params, "user_owner")).status, 201);
++  const decision = await post(path + "/actions/authorize", params, "user_owner");
++  assert.equal(decision.status, 200);
++  assert.equal((await decision.json() as { decision: { allowed: boolean } }).decision.allowed, true);
++  assert.equal((await post(path + "/actions/begin", { ...params, resourceType: " mcp_tool ", idempotencyKey: "forged-mcp" }, "user_owner")).status, 400);
++  const action = policy.beginAction({ ...params, roomId: "room_default", actorUserId: "user_owner", idempotencyKey: "host-mcp" });
++  assert.equal((await post("/api/actions/" + action.actionId + "/finish", { status: "succeeded", evidenceRef: "fake" }, "user_owner")).status, 403);
++  policy.finishAction({ actionId: action.actionId, actorUserId: "user_owner", status: ActionStatus.UNVERIFIED });
++  // Non-runtime action flow remains unchanged.
++  const ordinary = { ...params, resourceType: "local_resource", resourceId: "demo", operation: "review" };
++  assert.equal((await post(path + "/grants", ordinary, "user_owner")).status, 201);
++  const begin = await post(path + "/actions/begin", { ...ordinary, idempotencyKey: "ordinary" }, "user_owner");
++  assert.equal(begin.status, 201);
++  const record = await begin.json() as { action: { actionId: string } };
++  assert.equal((await post("/api/actions/" + record.action.actionId + "/finish",
++    { status: "succeeded", evidenceRef: "client-reported-ordinary" }, "user_owner")).status, 200);
++});
++
++test("actual server route reads registered fake MCP catalog with membership gate and no tool invocation", async () => {
++  const rootResponse = await fetch(base + "/", { headers: { accept: "application/json" } });
++  const root = await rootResponse.json() as { endpoints: string[] };
++  assert.ok(root.endpoints.includes("POST /api/rooms/:roomId/mcp/servers/:serverId/room-template-recommendations"));
++
++  const workspace = store.createWorkspace("Integration recommendations", "alice");
++  const room = store.createRoom(workspace.workspaceId, "alice", "Catalog");
++  const otherRoom = store.createRoom(workspace.workspaceId, "alice", "Other");
++  store.addWorkspaceMember(workspace.workspaceId, "alice", "bob", WorkspaceRole.VIEWER);
++  store.addRoomMember(room.roomId, "alice", "bob", RoomRole.VIEWER);
++  const prefix = "/api/rooms/" + room.roomId + "/mcp/servers";
++  const registered = await post(prefix, { name: "fixture", command: process.execPath, args: [fixture] }, "alice");
++  assert.equal(registered.status, 201);
++  const serverId = (await registered.json() as { server: { serverId: string } }).server.serverId;
++  const endpoint = prefix + "/" + serverId + "/room-template-recommendations";
++  const prior = policy.exportSnapshot();
++  const priorRooms = store.listRooms(workspace.workspaceId, "alice");
++  const originalCall = mcpManager.callTool;
++  let invoked = 0;
++  mcpManager.callTool = async () => { invoked++; throw new Error("tool invocation forbidden by test"); };
++  try {
++    assert.equal((await post(endpoint, {})).status, 401);
++    assert.equal((await post(endpoint, {}, "uninvited")).status, 403);
++    assert.equal((await post("/api/rooms/" + otherRoom.roomId + "/mcp/servers/" + serverId + "/room-template-recommendations", {}, "alice")).status, 404);
++    assert.equal((await post(endpoint, { toolsExecuted: true }, "alice")).status, 400);
++    const body = { declarations: [{ toolName: "echo", capabilities: ["document.read"] }] };
++    for (const actor of ["alice", "bob"]) {
++      const response = await post(endpoint, body, actor);
++      assert.equal(response.status, 200);
++      assert.equal(response.headers.get("cache-control"), "no-store");
++      const result = await response.json() as Record<string, unknown>;
++      assert.equal(result.source, "mcp-tools-list-metadata");
++      assert.equal(result.verified, false);
++      assert.ok(Array.isArray(result.candidates) && result.candidates.length > 0);
++      for (const key of ["toolsExecuted", "permissionsGranted", "roomsCreated", "resourcesBound", "agentSessionsCreated"]) assert.equal(result[key], false);
++      assert.equal(JSON.stringify(result).includes("echo"), false, "raw tool names must not be returned");
++    }
++    assert.equal(invoked, 0);
++    assert.deepEqual(policy.exportSnapshot(), prior);
++    assert.deepEqual(store.listRooms(workspace.workspaceId, "alice"), priorRooms);
++  } finally {
++    mcpManager.callTool = originalCall;
++    await mcpManager.removeServer(room.roomId, serverId, "alice");
++  }
++});
+diff --git a/src/tests/server.test.ts b/src/tests/server.test.ts
+index 676fbb6..fbb11d0 100644
+--- a/src/tests/server.test.ts
++++ b/src/tests/server.test.ts
+@@ -1,11 +1,14 @@
+ import assert from "node:assert/strict";
+ import { after, test } from "node:test";
++import { request } from "node:http";
++import { existsSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
+ 
+ process.env.NODE_ENV = "test";
+ delete process.env.UAP_TOUCHPOINT_ENABLED;
+ 
+-const { app, assertRuntimeConfiguration, mcpManager, store } = await import("../server.js");
+-const { SessionStatus } = await import("../platform/models.js");
++const { app, assertRuntimeConfiguration, mcpManager, store, policy } = await import("../server.js");
++const { SessionStatus, WorkspaceRole } = await import("../platform/models.js");
+ const { fileURLToPath } = await import("node:url");
+ const fakeMcpServerPath = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
+ const server = app.listen(0, "127.0.0.1");
+@@ -132,7 +135,7 @@ test("adapter health updates are restricted to the platform owner", async () =>
+   }
+ });
+ 
+-test("production startup and network-exposed demo auth are blocked", () => {
++test("production startup and all network-exposed development modes are blocked", () => {
+   assert.throws(() =>
+     assertRuntimeConfiguration({ NODE_ENV: "production" } as NodeJS.ProcessEnv)
+   );
+@@ -143,6 +146,9 @@ test("production startup and network-exposed demo auth are blocked", () => {
+       UAP_ENABLE_INSECURE_DEV_AUTH: "true",
+     } as NodeJS.ProcessEnv)
+   );
++  assert.throws(() => assertRuntimeConfiguration({ NODE_ENV: "development", HOST: "0.0.0.0" }));
++  assert.throws(() => assertRuntimeConfiguration({ NODE_ENV: "development", HOST: "example.test" }));
++  assert.throws(() => assertRuntimeConfiguration({ NODE_ENV: "test", HOST: "::" }));
+   assert.doesNotThrow(() =>
+     assertRuntimeConfiguration({
+       NODE_ENV: "development",
+@@ -224,7 +230,9 @@ test("oversized JSON returns 413", async () => {
+ 
+ 
+ test("native desktop observation stays disabled until explicitly enabled", async () => {
+-  const response = await fetch(`${baseUrl}/api/desktop/targets`);
++  const response = await fetch(`${baseUrl}/api/desktop/targets`, {
++    headers: { "x-actor-user-id": "user_owner" },
++  });
+   assert.equal(response.status, 503);
+   const payload = (await response.json()) as { error: string };
+   assert.match(payload.error, /UAP_TOUCHPOINT_ENABLED=true/);
+@@ -283,20 +291,43 @@ test("MCP tool execution is denied until the agent session has an exact room gra
+     });
+     assert.equal(grantResponse.status, 201);
+ 
++    const genericBegin = await fetch(`${baseUrl}/api/rooms/room_default/actions/begin`, {
++      method: "POST", headers, body: JSON.stringify({
++        principalType: "session", principalId: session.sessionId,
++        resourceType: " mcp_tool ", resourceId: `${serverId}:echo`, operation: "call",
++        idempotencyKey: "generic-forgery",
++      }),
++    });
++    assert.equal(genericBegin.status, 400);
++
+     const allowed = await fetch(callUrl, {
+       method: "POST",
+       headers,
+-      body: JSON.stringify(callBody),
++      body: JSON.stringify({ ...callBody, idempotencyKey: "successful-echo" }),
+     });
+     assert.equal(allowed.status, 200);
+     const outcome = (await allowed.json()) as {
+-      action: { status: string };
++      action: { actionId: string; status: string };
+       result: { content: Array<{ text: string }> };
+       verified: boolean;
+     };
+     assert.equal(outcome.action.status, "unverified");
+     assert.equal(outcome.result.content[0]?.text, "echo: permissioned");
+     assert.equal(outcome.verified, false);
++    const repeat = await fetch(callUrl, {
++      method: "POST", headers,
++      body: JSON.stringify({ ...callBody, arguments: { text: "different" }, idempotencyKey: "successful-echo" }),
++    });
++    assert.equal(repeat.status, 409);
++    const replay = await repeat.json() as { action: { actionId: string; status: string }; replayed: boolean };
++    assert.equal(replay.replayed, true);
++    assert.equal(replay.action.actionId, outcome.action.actionId);
++    assert.equal(replay.action.status, "unverified");
++    const forge = await fetch(`${baseUrl}/api/actions/${outcome.action.actionId}/finish`, {
++      method: "POST", headers,
++      body: JSON.stringify({ status: "succeeded", evidenceRef: "claimed" }),
++    });
++    assert.equal(forge.status, 403);
+   } finally {
+     if (serverId) {
+       await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers/${serverId}`, {
+@@ -322,3 +353,263 @@ test("MCP server registration is restricted to the room owner", async () => {
+   });
+   assert.equal(response.status, 403);
+ });
++
++test("only an explicit actor header is accepted, not query or body identities", async () => {
++  for (const response of [
++    await fetch(`${baseUrl}/api/workspaces?requestedBy=user_owner`),
++    await fetch(`${baseUrl}/api/workspaces`, {
++      method: "POST", headers: { "content-type": "application/json" },
++      body: JSON.stringify({ name: "Should not be created", actorUserId: "user_owner" }),
++    }),
++    await fetch(`${baseUrl}/api/workspaces`),
++  ]) {
++    assert.equal(response.status, 401);
++    await response.json();
++  }
++  const response = await fetch(`${baseUrl}/api/workspaces?requestedBy=someone_else`, {
++    headers: { "x-actor-user-id": "user_owner" },
++  });
++  assert.equal(response.status, 200);
++  const payload = await response.json() as { workspaces: Array<{ workspaceId: string }> };
++  assert.ok(payload.workspaces.some(item => item.workspaceId === "ws_default"));
++});
++
++test("local HTTP rejects hostile or mismatched Host and cross-site Origin before routing", async () => {
++  const get = (headers: Record<string, string>) => new Promise<{status: number; cache?: string}>((resolve, reject) => {
++    const req = request(`${baseUrl}/api/health`, { headers }, res => {
++      res.resume();
++      res.on("end", () => resolve({ status: res.statusCode!, cache: res.headers["cache-control"] }));
++    });
++    req.on("error", reject);
++    req.end();
++  });
++  for (const host of ["attacker.invalid:" + address.port, "127.0.0.1:1",
++    "127.0.0.1.attacker.invalid:" + address.port, "127.0.0.1@attacker.invalid:" + address.port]) {
++    assert.equal((await get({ host })).status, 403, host);
++  }
++  for (const origin of ["https://attacker.invalid", "null", "http://localhost:" + address.port,
++    "http://127.0.0.1:1"]) {
++    assert.equal((await get({ origin })).status, 403, origin);
++  }
++  assert.equal((await get({ origin: baseUrl })).status, 200);
++  assert.equal((await get({})).cache, "no-store");
++  assert.equal((await get({ host: "localhost:" + address.port, origin: "http://localhost:" + address.port })).status, 200);
++});
++
++test("host-local observations and adapter inspection require default workspace owner", async () => {
++  store.createWorkspace("Separate workspace", "other_owner");
++  store.addWorkspaceMember("ws_default", "user_owner", "local_viewer", WorkspaceRole.VIEWER);
++  const endpoints = [
++    ["GET", "/api/adapters"], ["GET", "/api/browser/targets"],
++    ["POST", "/api/browser/observe"], ["POST", "/api/playwright/observe"],
++    ["GET", "/api/desktop/targets"], ["POST", "/api/desktop/observe"],
++  ];
++  for (const [method, path] of endpoints) {
++    const anonymous = await fetch(baseUrl + path, { method });
++    assert.equal(anonymous.status, 401, path);
++    await anonymous.json();
++    for (const actor of ["other_owner", "local_viewer"]) {
++      const response = await fetch(baseUrl + path, {
++        method, headers: { "x-actor-user-id": actor },
++      });
++      assert.equal(response.status, 403, path + " " + actor);
++      await response.json();
++    }
++  }
++  const permitted = await fetch(baseUrl + "/api/adapters", { headers: { "x-actor-user-id": "user_owner" } });
++  assert.equal(permitted.status, 200);
++  // Input validation occurs before contacting the host observer.
++  const invalid = await fetch(baseUrl + "/api/browser/observe", {
++    method: "POST", headers: { "x-actor-user-id": "user_owner", "content-type": "application/json" },
++    body: JSON.stringify({ includeLabels: "invalid" }),
++  });
++  assert.equal(invalid.status, 400);
++});
++
++test("revoking MCP permission during catalog refresh prevents dispatch", { timeout: 12000 }, async () => {
++  const headers = { "x-actor-user-id": "user_owner", "content-type": "application/json" };
++  const roomUrl = baseUrl + "/api/rooms/room_default";
++  let serverId = "";
++  let workingDirectory = "";
++  async function post(url: string, body: unknown, expected: number) {
++    const response = await fetch(url, {
++      method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(6000),
++    });
++    assert.equal(response.status, expected, await response.clone().text());
++    return response.json();
++  }
++  async function waitUntil(check: () => boolean) {
++    const deadline = Date.now() + 3000;
++    while (!check()) {
++      if (Date.now() >= deadline) throw new Error("Timed out waiting for race test synchronization.");
++      await new Promise(resolve => setTimeout(resolve, 10));
++    }
++  }
++  try {
++    const registered = await post(roomUrl + "/mcp/servers", {
++      name: "Refresh race fixture", command: process.execPath, args: [fakeMcpServerPath],
++    }, 201);
++    ({ serverId, workingDirectory } = registered.server);
++    const session = store.createAgentSession("room_default", "user_owner", "mock", "Refresh race");
++    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.CONNECTING);
++    store.updateAgentSessionStatus(session.sessionId, "user_owner", SessionStatus.READY);
++    async function grant(tool: string) {
++      return post(roomUrl + "/grants", {
++        principalType: "session", principalId: session.sessionId, resourceType: "mcp_tool",
++        resourceId: serverId + ":" + tool, operation: "call", effect: "allow",
++      }, 201);
++    }
++    await grant("add-tool");
++    const echoGrant = await grant("echo");
++    const toolBase = roomUrl + "/mcp/servers/" + serverId + "/tools/";
++    await post(toolBase + "add-tool/call", {
++      sessionId: session.sessionId, arguments: { delayCatalog: true },
++    }, 200);
++    await waitUntil(() => existsSync(join(workingDirectory, "catalog-refresh.started")));
++    const pending = fetch(toolBase + "echo/call", {
++      method: "POST", headers, signal: AbortSignal.timeout(6000),
++      body: JSON.stringify({
++        sessionId: session.sessionId, arguments: { text: "hold-open" },
++        idempotencyKey: "revoked-during-catalog-refresh",
++      }),
++    }).then(response => ({ response }), error => ({ error }));
++    await waitUntil(() => policy.exportSnapshot().actions.some(action =>
++      action.idempotencyKey === "revoked-during-catalog-refresh" && action.status === "running"
++    ));
++    const revoked = await fetch(baseUrl + "/api/grants/" + echoGrant.grant.grantId, {
++      method: "DELETE", headers,
++    });
++    assert.equal(revoked.status, 200);
++    writeFileSync(join(workingDirectory, "catalog-refresh.release"), "release");
++    const outcome = await pending;
++    assert.ok("response" in outcome, "Request must complete without dispatch");
++    assert.equal(outcome.response.status, 403, await outcome.response.text());
++    const action = policy.exportSnapshot().actions.find(item =>
++      item.idempotencyKey === "revoked-during-catalog-refresh"
++    );
++    assert.equal(action?.status, "cancelled");
++    assert.equal(action?.errorCode, "mcp_dispatch_denied");
++    assert.equal(existsSync(join(workingDirectory, "hold-open.started")), false);
++  } finally {
++    if (workingDirectory) writeFileSync(join(workingDirectory, "catalog-refresh.release"), "release");
++    if (serverId) await fetch(roomUrl + "/mcp/servers/" + serverId, { method: "DELETE", headers });
++  }
++});
++
++test("local dashboard serves separated assets with CSP and accessible labels", async () => {
++  const response = await fetch(baseUrl + "/", { headers: { accept: "text/html" } });
++  assert.equal(response.status, 200);
++  assert.match(response.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
++  assert.match(response.headers.get("content-security-policy") ?? "", /script-src 'self'/);
++  assert.equal(response.headers.get("cache-control"), "no-store");
++  const html = await response.text();
++  assert.match(html, /<html lang="tr">/);
++  assert.match(html, /<label for="actor">/);
++  assert.match(html, /<label for="workspace">/);
++  assert.match(html, /<label for="room">/);
++  assert.match(html, /<label for="session">/);
++  assert.match(html, /role="status" aria-live="polite"/);
++  assert.doesNotMatch(html, /onclick=|<script>/);
++  const script = await fetch(baseUrl + "/ui/dashboard.js");
++  assert.equal(script.status, 200);
++  assert.match(script.headers.get("content-type") ?? "", /javascript/);
++  assert.doesNotMatch(await script.text(), /innerHTML|localStorage|sessionStorage/);
++  const css = await fetch(baseUrl + "/ui/dashboard.css");
++  assert.equal(css.status, 200);
++  assert.match(await css.text(), /:focus-visible/);
++});
++
++test("dashboard controllers create and navigate actual local rooms, then isolate an actor switch", async () => {
++  // Lightweight DOM contract harness (not a browser rendering test), executing
++  // the served JS in a VM with fetch bound to the real test HTTP server.
++  const { runInNewContext } = await import("node:vm");
++  class Element {
++    value = "";
++    textContent = "";
++    disabled = false;
++    children: Element[] = [];
++    listeners = new Map<string, () => unknown>();
++    constructor(public readonly select = false) {}
++    addEventListener(event: string, listener: () => unknown) { this.listeners.set(event, listener); }
++    replaceChildren(...children: Element[]) { this.children = children; if (this.select) this.value = ""; }
++    add(child: Element) { this.children.push(child); if (this.children.length === 1) this.value = child.value; }
++    append(child: Element) { this.children.push(child); }
++    querySelectorAll(_query: string) { return []; }
++    async fire(event: string) { await this.listeners.get(event)?.(); }
++  }
++  class Option extends Element {
++    constructor(label: string, value: string) { super(); this.textContent = label; this.value = value; }
++  }
++  const elements = new Map<string, Element>();
++  const get = (id: string) => {
++    if (!elements.has(id)) elements.set(id, new Element(["workspace", "room", "session", "recipient", "provider"].includes(id)));
++    return elements.get(id)!;
++  };
++  get("actor").value = "dashboard_test_owner";
++  const script = await (await fetch(baseUrl + "/ui/dashboard.js")).text();
++  runInNewContext(script, {
++    document: { getElementById: get, createElement: () => new Element() },
++    Option, fetch: (url: string, options: RequestInit) => fetch(baseUrl + url, options),
++  });
++  await get("connect").fire("click");
++  assert.equal(get("workspace").value, "");
++  get("workspace-name").value = "Dashboard test";
++  await get("create-workspace").fire("click");
++  assert.ok(get("workspace").value.startsWith("ws_"));
++  const workspace = get("workspace").value;
++  await get("template").fire("click");
++  assert.equal(get("room").children.length, 3);
++  const rooms = await fetch(baseUrl + "/api/workspaces/" + workspace + "/rooms", { headers: { "x-actor-user-id": "dashboard_test_owner" } });
++  assert.equal((await rooms.json() as {rooms: unknown[]}).rooms.length, 3);
++  get("room-name").value = "Extra room";
++  await get("create-room").fire("click");
++  assert.equal(get("room").children.length, 4);
++  get("actor").value = "dashboard_other_actor";
++  await get("actor").fire("input");
++  assert.equal(get("create-room").disabled, true);
++  assert.match(get("status").textContent, /Kimlik değişti/);
++  assert.match(get("output").textContent, /İşlem çıktısı/);
++  await get("connect").fire("click");
++  assert.equal(get("workspace").value, "");
++  assert.equal(get("room").value, "");
++  assert.equal(get("session-controls").disabled, true);
++});
++
++test("integrated structural-context routes enforce platform owner, allowlist and privacy fields", async () => {
++  const payload = { adapterId: "chromium-cdp-browser", environmentId: "test-target" };
++  const observe = "/api/environment/context/observe";
++  const reset = "/api/environment/context/reset";
++  async function post(path: string, body: unknown, actor?: string, expected = 200) {
++    const response = await fetch(baseUrl + path, {
++      method: "POST", headers: {
++        "content-type": "application/json",
++        ...(actor ? { "x-actor-user-id": actor } : {}),
++      },
++      body: JSON.stringify(body),
++    });
++    const data = await response.json();
++    assert.equal(response.status, expected);
++    assert.equal(response.headers.get("cache-control"), "no-store");
++    assert.equal(Object.hasOwn(data, "observation"), false);
++    return data;
++  }
++  for (const path of [observe, reset]) {
++    await post(path, payload, undefined, 401);
++    await post(path, payload, "context_outsider", 403);
++  }
++  await post(observe, { ...payload, adapterId: "unregistered-adapter" }, "user_owner", 404);
++  await post(observe, { ...payload, adapterId: "touchpoint-native-desktop" }, "user_owner", 503);
++  for (const invalid of [
++    { ...payload, includeLabels: true },
++    { ...payload, includePageTitle: true },
++    { ...payload, includeVisualEvidence: true },
++    { ...payload, requestedBy: "context_outsider" },
++    { ...payload, diagnoseElementIds: ["same", "same"] },
++    { ...payload, environmentId: "" },
++  ]) await post(observe, invalid, "user_owner", 400);
++  await post(reset, { ...payload, diagnoseElementIds: ["unused"] }, "user_owner", 400);
++  assert.deepEqual(await post(reset, payload, "user_owner"), { reset: true, pendingObservation: false });
++  // Reset never contacts or activates even a disabled/unknown adapter.
++  assert.deepEqual(await post(reset, { ...payload, adapterId: "unregistered-adapter" }, "user_owner"),
++    { reset: true, pendingObservation: false });
++});
+diff --git a/src/tests/shutdown.test.ts b/src/tests/shutdown.test.ts
+new file mode 100644
+index 0000000..294b3e5
+--- /dev/null
++++ b/src/tests/shutdown.test.ts
+@@ -0,0 +1,107 @@
++import assert from "node:assert/strict";
++import { spawn } from "node:child_process";
++import { once } from "node:events";
++import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import test from "node:test";
++import { fileURLToPath } from "node:url";
++
++async function waitFor<T>(poll: () => T | undefined, timeout = 5000): Promise<T> {
++  const deadline = Date.now() + timeout;
++  for (;;) {
++    const value = poll();
++    if (value !== undefined) return value;
++    if (Date.now() >= deadline) throw new Error("Timed out waiting for test runtime.");
++    await new Promise(resolve => setTimeout(resolve, 20));
++  }
++}
++
++test("SIGTERM preserves an in-flight MCP outcome; replay and client forgery never execute or finalize it", {
++  skip: process.platform === "win32" ? "POSIX signal regression; Windows requires a separate integration test." : false,
++  timeout: 15000,
++}, async () => {
++  const directory = mkdtempSync(join(tmpdir(), "uap-shutdown-"));
++  const database = join(directory, "demo.sqlite");
++  const fixture = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
++  const serverPath = fileURLToPath(new URL("../server.ts", import.meta.url));
++  const child = spawn(process.execPath, ["--import", "tsx", serverPath], {
++    env: {
++      PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
++      NODE_ENV: "development", HOST: "127.0.0.1", PORT: "0",
++      UAP_ENABLE_INSECURE_DEV_AUTH: "true", UAP_DB_PATH: database,
++      UAP_WORKSPACE_ROOT: join(directory, "workspaces"),
++    },
++    stdio: ["ignore", "pipe", "pipe"],
++  });
++  const exited = once(child, "exit");
++  let stdout = "";
++  let stderr = "";
++  child.stdout.on("data", data => { stdout += String(data); });
++  child.stderr.on("data", data => { stderr += String(data); });
++  try {
++    const port = await waitFor(() => /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(stdout)?.[1]);
++    const base = "http://127.0.0.1:" + port + "/api";
++    const headers = { "content-type": "application/json", "x-actor-user-id": "user_owner" };
++    async function json(method: string, path: string, body: unknown, expected: number) {
++      const response = await fetch(base + path, {
++        method, headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5000),
++      });
++      assert.equal(response.status, expected, await response.clone().text());
++      return response.json();
++    }
++    const registered = await json("POST", "/rooms/room_default/mcp/servers", {
++      name: "shutdown fake", command: process.execPath, args: [fixture],
++    }, 201);
++    const { serverId, workingDirectory } = registered.server;
++    const { session } = await json("POST", "/rooms/room_default/sessions", {
++      provider: "mock", label: "shutdown regression",
++    }, 201);
++    for (const status of ["connecting", "ready"]) {
++      await json("PATCH", "/sessions/" + session.sessionId + "/status", { status }, 200);
++    }
++    await json("POST", "/rooms/room_default/grants", {
++      principalType: "session", principalId: session.sessionId,
++      resourceType: "mcp_tool", resourceId: serverId + ":echo",
++      operation: "call", effect: "allow",
++    }, 201);
++    const pending = fetch(base + "/rooms/room_default/mcp/servers/" + serverId + "/tools/echo/call", {
++      method: "POST", headers, signal: AbortSignal.timeout(8000),
++      body: JSON.stringify({ sessionId: session.sessionId, arguments: { text: "hold-open" },
++        idempotencyKey: "shutdown-regression" }),
++    }).then(async response => ({ status: response.status, body: await response.text() }),
++      error => ({ status: 0, body: String(error) }));
++    await waitFor(() => existsSync(join(workingDirectory, "hold-open.started")) ? true : undefined);
++    const replay = await json("POST", "/rooms/room_default/mcp/servers/" + serverId + "/tools/echo/call", {
++      sessionId: session.sessionId, arguments: { text: "hold-open" }, idempotencyKey: "shutdown-regression",
++    }, 409);
++    assert.equal(replay.replayed, true);
++    assert.equal(replay.action.status, "running");
++    await json("POST", "/actions/" + replay.action.actionId + "/finish", {
++      status: "succeeded", evidenceRef: "fake:evidence",
++    }, 403);
++    assert.equal(readFileSync(join(workingDirectory, "hold-open.started"), "utf8"), "started\n");
++    child.kill("SIGTERM");
++    const exit = await Promise.race([exited, new Promise<never>((_, reject) => {
++      const timer = setTimeout(() => reject(new Error("Server did not drain within 7 seconds.")), 7000);
++      timer.unref();
++    })]);
++    assert.equal(exit[0], 0, stderr);
++    assert.notEqual((await pending).status, 200);
++    const db = new DatabaseSync(database, { readOnly: true });
++    try {
++      const action = db.prepare("SELECT status, error_code FROM action_records WHERE idempotency_key = ?").get("shutdown-regression");
++      assert.equal(action?.status, "unverified");
++      assert.equal(action?.error_code, "mcp_outcome_unknown");
++    } finally {
++      db.close();
++    }
++  } finally {
++    if (child.exitCode === null && child.signalCode === null) {
++      child.kill("SIGKILL");
++      await exited.catch(() => undefined);
++    }
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
+diff --git a/src/tests/signaling.test.ts b/src/tests/signaling.test.ts
+new file mode 100644
+index 0000000..c264cd5
+--- /dev/null
++++ b/src/tests/signaling.test.ts
+@@ -0,0 +1,108 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { InMemorySignalingProvider, type SignalDescription } from "../collaboration/signaling.js";
++import { createPeerInvitation, PeerHandshake } from "../collaboration/peer-messages.js";
++
++function sdp(id: string): string {
++  return [
++    "v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0",
++    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
++    "a=ice-ufrag:" + id, "a=ice-pwd:" + "a".repeat(24),
++    "a=fingerprint:sha-256 " + Array.from({length: 32}, () => "AA").join(":"),
++    "a=sctp-port:5000", "a=mid:0", "",
++  ].join("\r\n");
++}
++const offer: SignalDescription = { type: "offer", sdp: sdp("abcd") };
++const answer: SignalDescription = { type: "answer", sdp: sdp("efgh") };
++
++test("signaling mailbox exchanges one data-channel offer and answer, not room messages", async () => {
++  const provider = new InMemorySignalingProvider();
++  const connection = await provider.create();
++  // The encryption invitation is generated independently and never goes to the signaling provider.
++  const invitation = createPeerInvitation("room_test");
++  assert.equal(JSON.stringify(connection).includes(invitation), false);
++  await provider.publish(connection.owner, offer);
++  await provider.publish(connection.owner, offer);
++  assert.equal(await provider.poll(connection.owner), null);
++  const guest = await provider.join(connection.join);
++  assert.notEqual(guest.token, connection.owner.token);
++  assert.notEqual(guest.token, connection.join.ticket);
++  assert.deepEqual(await provider.poll(guest), offer);
++  await provider.publish(guest, answer);
++  await provider.publish(guest, answer);
++  assert.deepEqual(await provider.poll(connection.owner), answer);
++  assert.deepEqual(await provider.poll(guest), offer);
++  // Independent message handshake remains separate from SDP exchange.
++  const a = new PeerHandshake(invitation, "owner"), b = new PeerHandshake(invitation, "guest");
++  const ah = a.hello(), bh = b.hello();
++  const left = a.complete(bh), right = b.complete(ah);
++  assert.deepEqual(right.open(left.seal("private display text")), { kind: "message", text: "private display text" });
++  assert.equal(JSON.stringify(await provider.poll(guest)).includes("private display text"), false);
++  left.close(); right.close();
++  await provider.close(guest);
++  await assert.rejects(provider.poll(connection.owner));
++});
++
++test("joining is one time and capabilities are role- and connection-scoped", async () => {
++  const provider = new InMemorySignalingProvider();
++  const a = await provider.create(), b = await provider.create();
++  await assert.rejects(provider.join({ connectionId: b.join.connectionId, ticket: a.join.ticket }));
++  await assert.rejects(provider.poll({ connectionId: a.owner.connectionId, token: a.join.ticket }));
++  await assert.rejects(provider.poll({ connectionId: a.owner.connectionId, token: b.owner.token }));
++  const results = await Promise.allSettled([provider.join(a.join), provider.join(a.join)]);
++  assert.equal(results.filter(result => result.status === "fulfilled").length, 1);
++  assert.equal(results.filter(result => result.status === "rejected").length, 1);
++  const joined = results.find(result => result.status === "fulfilled");
++  assert.ok(joined && joined.status === "fulfilled");
++  const guest = joined.value;
++  await assert.rejects(provider.publish(guest, answer)); // no offer yet
++  await assert.rejects(provider.publish(guest, offer));
++  await assert.rejects(provider.publish(a.owner, answer));
++  await provider.publish(a.owner, offer);
++  await assert.rejects(provider.publish(a.owner, { type: "offer", sdp: sdp("zzzz") }));
++  await provider.publish(guest, answer);
++  await assert.rejects(provider.publish(guest, { type: "answer", sdp: sdp("yyyy") }));
++  await assert.rejects(provider.close({ connectionId: b.owner.connectionId, token: guest.token }));
++  assert.equal(await provider.poll(b.owner), null);
++});
++
++test("reject arbitrary messages, encrypted frames, secret fields and non-data-channel SDP", async () => {
++  const provider = new InMemorySignalingProvider();
++  const { owner } = await provider.create();
++  const invite = createPeerInvitation("room_test");
++  const a = new PeerHandshake(invite, "owner"), b = new PeerHandshake(invite, "guest");
++  const ah = a.hello(), bh = b.hello(), left = a.complete(bh), right = b.complete(ah);
++  for (const invalid of [
++    { type: "message", text: "not signaling" },
++    { ...offer, invitation: invite },
++    { ...offer, credentials: "not permitted" },
++    { ...offer, sdp: "arbitrary text" },
++    { ...offer, sdp: offer.sdp + "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n" },
++    { ...offer, sdp: offer.sdp.replace("application 9", "application 99999") },
++    { ...offer, sdp: offer.sdp.replace("sctp-port:5000", "sctp-port:99999") },
++    { ...offer, sdp: offer.sdp.replace("a=ice-pwd:", "a=not-ice-pwd:") },
++    { ...offer, sdp: offer.sdp + "a=" + "a".repeat(20_000) },
++    left.seal("encrypted chat must not be sent here"),
++  ]) await assert.rejects(provider.publish(owner, invalid as SignalDescription));
++  await provider.publish(owner, offer); // failed input did not poison the slot
++  left.close(); right.close();
++});
++
++test("mailbox TTL, close and connection cap bound the in-memory state", async () => {
++  let now = 1_000_000;
++  const provider = new InMemorySignalingProvider({ now: () => now, maxConnections: 1 });
++  const first = await provider.create();
++  await assert.rejects(provider.create());
++  const guest = await provider.join(first.join);
++  await provider.publish(first.owner, offer);
++  now = first.expiresAt;
++  await assert.rejects(provider.poll(guest));
++  await assert.rejects(provider.publish(first.owner, offer));
++  await assert.rejects(provider.join(first.join));
++  const second = await provider.create();
++  assert.notEqual(first.owner.connectionId, second.owner.connectionId);
++  await provider.close(second.owner);
++  const third = await provider.create();
++  assert.notEqual(second.owner.connectionId, third.owner.connectionId);
++  assert.throws(() => new InMemorySignalingProvider({ maxConnections: 1000 }));
++});
+diff --git a/src/tests/sqlite-snapshot.test.ts b/src/tests/sqlite-snapshot.test.ts
+new file mode 100644
+index 0000000..6c17d23
+--- /dev/null
++++ b/src/tests/sqlite-snapshot.test.ts
+@@ -0,0 +1,165 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { createHash } from "node:crypto";
++import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import { SQLitePlatformStore, SQLiteActionPolicy } from "../platform/sqlite.js";
++import { RoomRole, SessionStatus, WorkspaceRole } from "../platform/models.js";
++import { ActionStatus, PermissionEffect, PrincipalType } from "../platform/security.js";
++import {
++  createLocalSQLiteSnapshot, restoreLocalSQLiteSnapshot, validateLocalSQLiteSnapshot,
++  SQLiteSnapshotError,
++} from "../platform/sqlite-snapshot.js";
++
++const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
++function errorCode(fn: () => unknown, code: string) {
++  assert.throws(fn, e => e instanceof SQLiteSnapshotError && e.code === code);
++}
++test("verified snapshot captures committed live WAL, restores rooms/messages/actions/audit independently", () => {
++  const directory = mkdtempSync(join(tmpdir(), "uap-snapshot-test-"));
++  const source = join(directory, "source.sqlite"), backup = join(directory, "backup's copy.sqlite");
++  const restored = join(directory, "restored.sqlite");
++  const store = new SQLitePlatformStore(source);
++  try {
++    const policy = new SQLiteActionPolicy(store, store.database);
++    const ws = store.createWorkspace("Synthetic workspace", "alice", { workspaceId: "test_ws" });
++    store.addWorkspaceMember(ws.workspaceId, "alice", "bob", WorkspaceRole.EDITOR);
++    const room = store.createRoom(ws.workspaceId, "alice", "Synthetic room", { roomId: "test_room" });
++    store.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
++    const a = store.createAgentSession(room.roomId, "alice", "codex", "A", { sessionId: "test_a" });
++    const b = store.createAgentSession(room.roomId, "bob", "claude", "B", { sessionId: "test_b" });
++    for (const [id, actor] of [[a.sessionId, "alice"], [b.sessionId, "bob"]] as const) {
++      store.updateAgentSessionStatus(id, actor, SessionStatus.CONNECTING);
++      store.updateAgentSessionStatus(id, actor, SessionStatus.READY);
++      store.setAgentMessaging(id, actor, true);
++    }
++    store.sendAgentMessage(a.sessionId, b.sessionId, "alice", "synthetic message");
++    const request = {
++      roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER,
++      principalId: "alice", resourceType: "test", resourceId: "test_resource", operation: "read",
++      idempotencyKey: "synthetic_once",
++    };
++    const grant = policy.grantActionPermission({ ...request, effect: PermissionEffect.ALLOW });
++    const { action } = policy.beginActionOnce(request); // recovery should mark unverified on opening restore
++    assert.equal(action.status, ActionStatus.RUNNING);
++    assert.ok(existsSync(source + "-wal"));
++    const oldHash = digest(source);
++    const result = createLocalSQLiteSnapshot(source, backup);
++    assert.equal(result.schemaVersion, 1);
++    assert.equal(result.integrity, "ok");
++    assert.ok(result.bytes > 0);
++    assert.equal(digest(source), oldHash, "source main-file bytes changed during read-only snapshot");
++    assert.equal(existsSync(backup + "-wal"), false);
++    assert.equal(existsSync(backup + "-shm"), false);
++    if (process.platform !== "win32") assert.equal(statSync(backup).mode & 0o077, 0);
++    assert.equal(store.listAgentMessages(b.sessionId, "bob")[0]?.body, "synthetic message");
++    assert.equal(policy.beginActionOnce(request).action.status, ActionStatus.RUNNING);
++    store.createRoom(ws.workspaceId, "alice", "After backup", { roomId: "later_room" });
++    const backupHash = digest(backup);
++    assert.deepEqual(validateLocalSQLiteSnapshot(backup), { schemaVersion: 1, integrity: "ok", foreignKeys: "ok" });
++    restoreLocalSQLiteSnapshot(backup, restored);
++    assert.equal(digest(backup), backupHash);
++    const reopened = new SQLitePlatformStore(restored);
++    try {
++      const recovered = new SQLiteActionPolicy(reopened, reopened.database);
++      assert.equal(reopened.listRooms(ws.workspaceId, "bob").map(r => r.roomId).join(","), room.roomId);
++      assert.equal(reopened.listAgentMessages(b.sessionId, "bob")[0]?.body, "synthetic message");
++      assert.equal(reopened.getAgentSession(a.sessionId, "alice").status, SessionStatus.FAILED);

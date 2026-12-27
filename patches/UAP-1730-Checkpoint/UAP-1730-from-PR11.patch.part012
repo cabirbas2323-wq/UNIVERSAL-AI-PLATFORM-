@@ -1,0 +1,987 @@
++  for (const raw of ["", "{}", "[]", "[null]", "not json", JSON.stringify([{ actorId: "bad id", sha256: localBearerFingerprint(owner) }]),
++    JSON.stringify([{ actorId: "user_owner", sha256: owner }]),
++    JSON.stringify([{ ...entry("user_owner", owner), extra: true }]),
++    JSON.stringify([entry("user_owner", owner), entry("user_owner", guest)]),
++    JSON.stringify([entry("user_owner", owner), entry("guest", owner)]),
++    " ".repeat(16385),
++  ]) assert.throws(() => loadLocalIdentity({ UAP_LOCAL_AUTH_JSON: raw }), { message: "Invalid UAP_LOCAL_AUTH_JSON configuration." });
++  assert.throws(() => loadLocalIdentity({ ...env(), NODE_ENV: "production" }));
++  assert.throws(() => loadLocalIdentity({ ...env(), UAP_ENABLE_INSECURE_DEV_AUTH: "true" }));
++  assert.throws(() => loadLocalIdentity({ ...env(), HOST: "0.0.0.0" }));
++});
++test("configuration errors never reflect candidate values", () => {
++  const privateValue = "private-config-value";
++  assert.throws(() => loadLocalIdentity({ UAP_LOCAL_AUTH_JSON: privateValue }), (err: unknown) =>
++    err instanceof Error && !err.message.includes(privateValue));
++});
++
++test("real local HTTP request raw headers preserve duplicate credential rejection", async () => {
++  const { createServer, request } = await import("node:http");
++  const provider = loadLocalIdentity(env())!;
++  const server = createServer((request, response) => {
++    try {
++      response.end(provider.resolve(request));
++    } catch (e) {
++      response.statusCode = e instanceof PlatformError ? e.statusCode : 500;
++      response.end("denied");
++    }
++  });
++  await new Promise<void>((resolve, reject) => {
++    server.once("error", reject);
++    server.listen(0, "127.0.0.1", resolve);
++  });
++  try {
++    const address = server.address();
++    assert.ok(address && typeof address !== "string");
++    const get = (headers: string[]) => new Promise<{ status: number; body: string }>((resolve, reject) => {
++      const r = request({ host: "127.0.0.1", port: address.port, headers: ["Host", "127.0.0.1:" + address.port, ...headers] }, res => {
++        res.setEncoding("utf8");
++        let body = "";
++        res.on("data", chunk => body += chunk);
++        res.on("end", () => resolve({ status: res.statusCode!, body }));
++      });
++      r.once("error", reject);
++      r.end();
++    });
++    assert.deepEqual(await get(["Authorization", "Bearer " + owner]), { status: 200, body: "user_owner" });
++    assert.deepEqual(await get(["Authorization", "Bearer " + owner, "Authorization", "Bearer " + guest]), { status: 401, body: "denied" });
++    assert.deepEqual(await get(["Authorization", "Bearer " + guest, "x-actor-user-id", "user_owner"]), { status: 401, body: "denied" });
++  } finally {
++    await new Promise<void>((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
++  }
++});
+diff --git a/src/tests/mcp-context-dashboard.test.ts b/src/tests/mcp-context-dashboard.test.ts
+new file mode 100644
+index 0000000..a7ab9e9
+--- /dev/null
++++ b/src/tests/mcp-context-dashboard.test.ts
+@@ -0,0 +1,211 @@
++import assert from "node:assert/strict";
++import { test, after } from "node:test";
++import { runInNewContext } from "node:vm";
++import { fileURLToPath } from "node:url";
++import express, {type Request,type Response,type NextFunction} from "express";
++import { registerStructuralContextRoutes } from "../environment/context-api.js";
++import { CoordinateFrame, CoordinateSpace } from "../environment/coordinates.js";
++import type { ObservationRequest } from "../environment/models.js";
++import { AccessDeniedError, PlatformError } from "../platform/models.js";
++
++process.env.NODE_ENV="test";
++const {app,store,policy,mcpManager}=await import("../server.js");
++const server=app.listen(0,"127.0.0.1");
++await new Promise<void>((resolve,reject)=>{server.once("listening",resolve);server.once("error",reject);});
++const addr=server.address();
++if(!addr || typeof addr==="string")throw new Error("listener failed");
++const base="http://127.0.0.1:"+addr.port;
++after(async()=>{
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve,reject)=>server.close(err=>err?reject(err):resolve()));
++});
++class Element {
++  value=""; textContent=""; disabled=false; children:Element[]=[]; listeners=new Map<string,()=>unknown>();
++  constructor(readonly select=false){}
++  addEventListener(event:string,fn:()=>unknown){this.listeners.set(event,fn);}
++  replaceChildren(...children:Element[]){this.children=children;if(this.select)this.value="";}
++  add(child:Element){this.children.push(child);if(this.children.length===1)this.value=child.value;}
++  append(child:Element){this.children.push(child);}
++  querySelectorAll(_:string){return [];}
++  async fire(event:string){await this.listeners.get(event)?.();}
++}
++class Option extends Element{ constructor(label:string,value:string){super();this.textContent=label;this.value=value;} }
++async function dashboard(actor:string, customFetch?:(url:string,options:RequestInit)=>ReturnType<typeof fetch>) {
++  const elements=new Map<string,Element>();
++  const get=(id:string)=>{
++    if(!elements.has(id))elements.set(id,new Element([
++      "workspace","room","session","recipient","provider","catalog-template","auth-mode","mcp-catalog-server","context-adapter",
++    ].includes(id)));
++    return elements.get(id)!;
++  };
++  get("actor").value=actor;
++  get("auth-mode").value="dev";
++  const calls:Array<{url:string;method:string;body:unknown;headers:Headers}>=[];
++  const js=await(await fetch(base+"/ui/dashboard.js")).text();
++  runInNewContext(js,{document:{getElementById:get,createElement:()=>new Element()},Option,
++    fetch:(url:string,options:RequestInit)=>{
++      calls.push({url,method:String(options.method),body:options.body?JSON.parse(String(options.body)):null,headers:new Headers(options.headers)});
++      return customFetch?customFetch(url,options):fetch(base+url,options);
++    }});
++  await get("connect").fire("click");
++  return {get,calls};
++}
++test("manual MCP/context panel has labelled controls, live statuses, keyboard-accessible text output",async()=>{
++  const html=await(await fetch(base+"/",{headers:{accept:"text/html"}})).text();
++  for(const id of ["mcp-catalog-server","mcp-catalog-input","context-adapter","context-environment","context-elements"])assert.match(html,new RegExp('<label for="'+id+'">'));
++  assert.match(html,/id="mcp-catalog-status"[^>]*role="status"/);
++  assert.match(html,/id="context-status"[^>]*role="status"/);
++  assert.match(html,/id="context-output"[^>]*tabindex="0"/);
++  assert.match(html,/<a class="skip-link" href="#main-content">/);
++  assert.match(html,/<main id="main-content" tabindex="-1">/);
++  for (const match of html.matchAll(/<(?:input|textarea|select)[^>]*\bid="([^"]+)"/g)) {
++    assert.ok(html.includes('<label for="' + match[1] + '">'),"visible control label: " + match[1]);
++  }
++  for (const match of html.matchAll(/aria-describedby="([^"]+)"/g)) {
++    for (const id of match[1].split(/\s+/)) assert.ok(html.includes('id="'+id+'"'),"description target: "+id);
++  }
++});
++test("peer preview is an explicit local navigation link, not automatic connection, and static palette has accessible contrast",async()=>{
++  const html=await(await fetch(base+"/",{headers:{accept:"text/html"}})).text();
++  assert.match(html,/<a class="peer-link" href="\/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git<\/a>/);
++  assert.match(html,/Cloudflare dağıtımı yok/);
++  assert.match(html,/kendiliğinden bağlantı kurmaz/);
++  assert.doesNotMatch(html,/<(?:iframe|object|embed)[^>]*peer-room/i);
++  const js=await(await fetch(base+"/ui/dashboard.js")).text();
++  assert.doesNotMatch(js,/["']\/peer-room["']|RTCPeerConnection/);
++  const css=await(await fetch(base+"/ui/dashboard.css")).text();
++  assert.match(css,/\.peer-preview\s*\{[^}]*background:\s*#e0e7ff;[^}]*color:\s*#1e3a8a/);
++  assert.match(css,/pre:focus-visible\s*\{[^}]*#93c5fd/);
++  assert.match(css,/input::placeholder, textarea::placeholder\s*\{[^}]*#475569/);
++  function luminance(hex:string){
++    const [r,g,b]=[0,2,4].map(i=>parseInt(hex.slice(i,i+2),16)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
++    return 0.2126*r+0.7152*g+0.0722*b;
++  }
++  const contrast=(a:string,b:string)=>{const pair=[luminance(a),luminance(b)].sort((a,b)=>a-b);return(pair[1]+0.05)/(pair[0]+0.05);};
++  for(const [fore,back,min] of [
++    ["1e3a8a","e0e7ff",4.5],["475569","ffffff",4.5],
++    ["64748b","ffffff",3],["1d4ed8","ffffff",3],["93c5fd","172033",3],
++  ] as const)assert.ok(contrast(fore,back)>=min,fore+"/"+back);
++  const page=await fetch(base+"/peer-room");
++  assert.equal(page.status,200);
++  assert.match(page.headers.get("content-type")||"",/text\/html/);
++});
++test("dashboard lists actual registered MCP server, selects exact ID, reads recommendation only and clears room results",async()=>{
++  const actor="mcp_ui_catalog_owner";
++  const ws=store.createWorkspace("MCP UI",actor);
++  const room=store.createRoom(ws.workspaceId,actor,"First");
++  const other=store.createRoom(ws.workspaceId,actor,"Second");
++  const fixture=fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs",import.meta.url));
++  const registered=await mcpManager.registerServer(room.roomId,actor,{name:"Catalog fixture",command:process.execPath,args:[fixture]});
++  try {
++    const {get,calls}=await dashboard(actor);
++    get("room").value=room.roomId;
++    await get("room").fire("change");
++    assert.equal(calls.filter(c=>c.url.includes("/mcp/servers")).length,0);
++    await get("mcp-catalog-load").fire("click");
++    assert.equal(get("mcp-catalog-server").value,"");
++    assert.equal(get("mcp-catalog-recommend").disabled,true);
++    assert.ok(get("mcp-catalog-server").children.some(o=>o.value===registered.serverId));
++    assert.doesNotMatch(get("mcp-catalog-server").children.map(o=>o.textContent).join(" "),/fake-mcp-server\.mjs/);
++    get("mcp-catalog-server").value="not-registered";
++    await get("mcp-catalog-server").fire("change");
++    await get("mcp-catalog-recommend").fire("click");
++    assert.equal(calls.filter(c=>c.url.endsWith("/room-template-recommendations")).length,0);
++    get("mcp-catalog-server").value=registered.serverId;
++    await get("mcp-catalog-server").fire("change");
++    get("mcp-catalog-input").value=JSON.stringify({tools:[{name:"spoof"}]});
++    await get("mcp-catalog-recommend").fire("click");
++    assert.equal(calls.filter(c=>c.url.endsWith("/room-template-recommendations")).length,0);
++    get("mcp-catalog-input").value=JSON.stringify({declarations:[{toolName:"echo",capabilities:["document.read"]}]});
++    await get("mcp-catalog-recommend").fire("click");
++    assert.match(get("mcp-catalog-output").textContent,/research@1/);
++    assert.match(get("mcp-catalog-output").textContent,/Doğrulanmamış/);
++    assert.match(get("mcp-catalog-output").textContent,/Sınıflandırılmamış araç sayısı: 2/);
++    assert.equal(calls.filter(c=>c.url.endsWith("/room-template-recommendations")).length,1);
++    assert.ok(calls.some(c=>c.url.includes(registered.serverId+"/room-template-recommendations")));
++    assert.equal(calls.filter(c=>c.url.includes("/tools/")||c.url.endsWith("/instantiate")||c.url.endsWith("/grants")).length,0);
++    assert.deepEqual(policy.listActionPermissionGrants(room.roomId,actor),[]);
++    assert.deepEqual(store.listRoomSessions(room.roomId,actor),[]);
++    assert.equal(store.listRooms(ws.workspaceId,actor).length,2);
++    get("room").value=other.roomId;
++    await get("room").fire("change");
++    assert.equal(get("mcp-catalog-server").value,"");
++    assert.equal(get("mcp-catalog-input").value,"");
++    assert.match(get("mcp-catalog-output").textContent,/burada gösterilecek/);
++  } finally { await mcpManager.removeServer(room.roomId,registered.serverId,actor); }
++});
++test("dashboard context reset uses integrated owner route, never sends labels/visual/title; non-owner denied",async()=>{
++  const {get,calls}=await dashboard("user_owner");
++  get("context-adapter").value="chromium-cdp-browser";
++  get("context-environment").value="opaque-target";
++  get("context-elements").value="node";
++  await get("context-reset").fire("click");
++  const body=calls.find(c=>c.url==="/api/environment/context/reset")?.body;
++  assert.deepEqual(body,{adapterId:"chromium-cdp-browser",environmentId:"opaque-target"});
++  assert.match(get("context-output").textContent,/tabanı sıfırlandı/);
++  assert.equal(calls.filter(c=>c.url.endsWith("/observe")).length,0);
++  const outsider=await dashboard("context_panel_outsider");
++  outsider.get("context-adapter").value="chromium-cdp-browser";
++  outsider.get("context-environment").value="opaque-target";
++  await outsider.get("context-reset").fire("click");
++  assert.match(outsider.get("context-status").textContent,/403/);
++});
++
++test("manual context observation through actual route helper displays only derived delta/diagnostic fields and blocks stale results",async()=>{
++  const contextApp=express();contextApp.use(express.json());
++  const observations:ObservationRequest[]=[];
++  let defer=false, release:()=>void=()=>{};
++  const context=registerStructuralContextRoutes(contextApp,{
++    authorizeOwner(req){if(req.header("x-actor-user-id")!=="user_owner")throw new AccessDeniedError("owner only");return "user_owner";},
++    resolveAdapter(){return adapter;},
++  });
++  const adapter={
++    descriptor:{adapterId:"chromium-cdp-browser",displayName:"fake",version:"1",supportedSpaces:[CoordinateSpace.VIEWPORT],capabilities:[],metadata:{}},
++    async observe(req:ObservationRequest){
++      observations.push(req);
++      if(defer)await new Promise<void>(resolve=>{release=resolve;});
++      return {
++        observationId:"obs-"+observations.length,capturedAt:new Date(1_700_000_000_000+observations.length).toISOString(),
++        environmentId:req.environmentId,adapterId:"chromium-cdp-browser",
++        frames:[new CoordinateFrame({frameId:"viewport",space:CoordinateSpace.VIEWPORT,width:800,height:600})],
++        elements:[{elementId:"node",role:"button",visible:true,frameId:"viewport",bounds:{x:observations.length*10,y:0,width:20,height:20},
++          label:"SECRET LABEL",attributes:{token:"SECRET ATTRIBUTE"}}],
++        events:[],evidence:[],metadata:{elementsTruncated:false,pageTitle:"SECRET TITLE"},
++      };
++    },
++  };
++  // Keep a stable adapter across requests.
++  contextApp.use((err:unknown,_req:Request,res:Response,_next:NextFunction)=>res.status(err instanceof PlatformError?err.statusCode:500).json({error:"context test error"}));
++  const listener=contextApp.listen(0,"127.0.0.1");
++  await new Promise<void>((resolve,reject)=>{listener.once("listening",resolve);listener.once("error",reject);});
++  const addr=listener.address();
++  if(!addr || typeof addr==="string")throw new Error("fake context listener failed");
++  const contextBase="http://127.0.0.1:"+addr.port;
++  try {
++    const {get,calls}=await dashboard("user_owner",(url,options)=>fetch((url.startsWith("/api/environment/context/")?contextBase:base)+url,options));
++    get("context-adapter").value="chromium-cdp-browser";get("context-environment").value="opaque-tab";
++    get("context-elements").value="node\nnode";
++    await get("context-observe").fire("click");
++    assert.equal(observations.length,0);
++    get("context-elements").value="node";
++    await get("context-observe").fire("click");
++    assert.match(get("context-output").textContent,/İlk örnek/);
++    assert.match(get("context-output").textContent,/inside_frame/);
++    await get("context-observe").fire("click");
++    assert.match(get("context-output").textContent,/node · changed · bounds/);
++    assert.doesNotMatch(get("context-output").textContent,/SECRET|pageTitle|attributes/);
++    assert.deepEqual(observations.map(req=>[req.includeLabels,req.includeVisualEvidence,req.includePageTitle]),[[false,false,false],[false,false,false]]);
++    assert.equal(calls.filter(c=>c.url.endsWith("/observe")).length,2);
++    defer=true;
++    const waiting=get("context-observe").fire("click");
++    for(let i=0;i<100 && observations.length<3;i++)await new Promise(resolve=>setTimeout(resolve,5));
++    assert.equal(observations.length,3);
++    await get("disconnect").fire("click");
++    release(); await waiting;
++    assert.equal(get("context-environment").value,"");
++    assert.match(get("context-output").textContent,/burada gösterilecek/);
++  } finally {
++    release();context.close();
++    await new Promise<void>((resolve,reject)=>listener.close(err=>err?reject(err):resolve()));
++  }
++});
+diff --git a/src/tests/mcp-room-api.test.ts b/src/tests/mcp-room-api.test.ts
+new file mode 100644
+index 0000000..41db082
+--- /dev/null
++++ b/src/tests/mcp-room-api.test.ts
+@@ -0,0 +1,174 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import express from "express";
++import type { NextFunction, Request, Response } from "express";
++import { mkdtempSync, rmSync } from "node:fs";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++import { fileURLToPath } from "node:url";
++import { registerMcpRoomRecommendationApi } from "../platform/mcp-room-api.js";
++import { PlatformError, RoomRole, WorkspaceRole } from "../platform/models.js";
++import { InMemoryPlatformStore } from "../platform/store.js";
++import { ActionPolicy } from "../platform/security.js";
++import { McpPlatformManager } from "../adapters/mcp-stdio.js";
++
++const dir=mkdtempSync(join(tmpdir(),"uap-mcp-room-api-"));
++const store=new InMemoryPlatformStore(), policy=new ActionPolicy(store);
++const workspace=store.createWorkspace("MCP recommendation test","alice");
++const room=store.createRoom(workspace.workspaceId,"alice","Catalog");
++const otherRoom=store.createRoom(workspace.workspaceId,"alice","Other");
++store.addWorkspaceMember(workspace.workspaceId,"alice","bob",WorkspaceRole.VIEWER);
++store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
++const manager=new McpPlatformManager(store,{workspaceRoot:join(dir,"workspaces")});
++const fixture=fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs",import.meta.url));
++const registered=await manager.registerServer(room.roomId,"alice",{
++  name:"fixture",command:process.execPath,args:[fixture],
++});
++let listCalls=0, forbiddenToolCalls=0;
++manager.callTool=async () => { forbiddenToolCalls++; throw new Error("test forbids tool execution"); };
++const app=express();
++app.use(express.json({limit:"256kb"}));
++registerMcpRoomRecommendationApi(app,{
++  actorFrom:(req:Request) => {
++    const actor=req.header("x-actor-user-id");
++    if(!actor)throw new PlatformError("identity required",401);
++    return actor;
++  },
++  requireRoomRole:(roomId,actor,roles)=>store.requireRoomRole(roomId,actor,roles),
++  listTools:async (roomId,serverId,actor)=>{
++    listCalls++;
++    // Normal production wiring delegates exactly to the checked manager.
++    if(serverId==="secret-error-fixture")throw new PlatformError("raw plugin secret TOKEN-123",503);
++    if(serverId==="redaction-fixture")return [
++      {name:"render_video",description:"raw description TOKEN-DESC",inputSchema:{secret:"TOKEN-SCHEMA"}},
++      {name:"unclassified-TOKEN-NAME",description:"TOKEN-UNKNOWN",inputSchema:{}},
++    ];
++    return manager.listTools(roomId,serverId,actor);
++  },
++});
++app.use((error:unknown,_req:Request,res:Response,_next:NextFunction)=>{
++  res.status(error instanceof PlatformError ? error.statusCode : error instanceof SyntaxError ? 400 : 500)
++    .json({error:error instanceof Error?error.message:"unknown"});
++});
++const server=app.listen(0,"127.0.0.1");
++await new Promise<void>((resolve,reject)=>{
++  server.once("listening",resolve);server.once("error",reject);
++});
++const address=server.address();
++if(!address || typeof address==="string")throw new Error("listener failed");
++const base=`http://127.0.0.1:${address.port}`;
++const endpoint=(r=room.roomId,s=registered.serverId)=>base+"/api/rooms/"+r+"/mcp/servers/"+s+"/room-template-recommendations";
++function post(actor:string|undefined,body:unknown,url=endpoint()){
++  return fetch(url,{method:"POST",headers:{"content-type":"application/json",
++    ...(actor?{"x-actor-user-id":actor}:{})},body:JSON.stringify(body)});
++}
++after(async()=>{
++  await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
++  await manager.stopAll();
++  rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
++});
++
++test("registration requires all authentication/lookup dependencies",()=>{
++  assert.throws(()=>registerMcpRoomRecommendationApi(express(),{} as never),TypeError);
++});
++
++test("anonymous and outsider denied without lookup; same-room server lookup enforced",async()=>{
++  const n=listCalls;
++  assert.equal((await post(undefined,{})).status,401);
++  assert.equal((await post("uninvited",{})).status,403);
++  assert.equal(listCalls,n);
++  assert.equal((await post("alice",{},endpoint(otherRoom.roomId))).status,404);
++  assert.equal((await post("alice",{},endpoint(room.roomId,"not-registered"))).status,404);
++});
++
++test("malformed body and caller-forged catalogs rejected before lookup",async()=>{
++  const n=listCalls;
++  const invalid:unknown[]=[
++    null,[],{tools:[{name:"render_video",inputSchema:{}}]},
++    {serverId:"spoof"},{actor:"alice"},{permissionsGranted:true},
++    {declarations:[{toolName:"echo",capabilities:["run any command"]}]},
++    {declarations:[{toolName:"echo",capabilities:["video.edit"]},{toolName:"echo",capabilities:["video.render"]}]},
++    {resources:Array(65).fill("media-files")},
++    {declarations:Array(201).fill({toolName:"echo",capabilities:[]})},
++    {resources:null},
++  ];
++  for(const body of invalid)assert.equal((await post("alice",body)).status,400,JSON.stringify(body));
++  assert.equal(listCalls,n);
++  // A well-formed declaration for a non-advertised tool is rejected after lookup.
++  assert.equal((await post("alice",{declarations:[{toolName:"not-advertised",capabilities:["video.edit"]}]})).status,400);
++});
++
++test("authorized owner's and viewer's fake MCP recommendations remain unverified and read-only",async()=>{
++  const priorRooms=store.listRooms(workspace.workspaceId,"alice");
++  const priorSessions=store.listRoomSessions(room.roomId,"alice");
++  const priorGrants=policy.listActionPermissionGrants(room.roomId,"alice");
++  const priorServers=manager.listServers(room.roomId,"alice");
++  const body={declarations:[{toolName:"echo",capabilities:["document.read","other.custom"]}],resources:["research-question"]};
++  for(const actor of ["alice","bob"]){
++    const response=await post(actor,body);
++    assert.equal(response.status,200);
++    assert.equal(response.headers.get("cache-control"),"no-store");
++    const result=await response.json() as {
++      source:string; verified:boolean; candidates:Array<{toolId:string;capability:string;source:string;verified:boolean}>;
++      unknownDeclaredCapabilities:string[]; unclassifiedToolCount:number;
++      recommendations:Array<{templateVersionId:string;missingDeclaredResources:string[]}>;
++      toolsExecuted:boolean;permissionsGranted:boolean;roomsCreated:boolean;resourcesBound:boolean;agentSessionsCreated:boolean;
++    };
++    assert.equal(result.source,"mcp-tools-list-metadata");
++    assert.equal(result.verified,false);
++    assert.ok(result.candidates.every(candidate=>candidate.source==="caller-declaration" && candidate.verified===false &&
++      /^mcp\.[0-9a-f]{64}$/.test(candidate.toolId) && !("toolName" in candidate)));
++    assert.equal(result.unclassifiedToolCount,2);
++    assert.deepEqual(result.unknownDeclaredCapabilities,["other.custom"]);
++    assert.ok(result.recommendations.some(item=>item.templateVersionId==="research@1" &&
++      item.missingDeclaredResources.length===0));
++    assert.deepEqual([result.toolsExecuted,result.permissionsGranted,result.roomsCreated,
++      result.resourcesBound,result.agentSessionsCreated],[false,false,false,false,false]);
++  }
++  assert.deepEqual(store.listRooms(workspace.workspaceId,"alice"),priorRooms);
++  assert.deepEqual(store.listRoomSessions(room.roomId,"alice"),priorSessions);
++  assert.deepEqual(policy.listActionPermissionGrants(room.roomId,"alice"),priorGrants);
++  assert.deepEqual(manager.listServers(room.roomId,"alice"),priorServers);
++  assert.equal(forbiddenToolCalls,0);
++});
++
++test("redact raw tool metadata/name and server error details",async()=>{
++  const response=await post("alice",{},endpoint(room.roomId,"redaction-fixture"));
++  assert.equal(response.status,200);
++  const text=await response.text();
++  assert.ok(!text.includes("TOKEN"));
++  assert.ok(!text.includes("render_video"));
++  assert.match(text,/exact-known-alias/);
++  assert.match(text,/video\.render/);
++  const error=await post("alice",{},endpoint(room.roomId,"secret-error-fixture"));
++  assert.equal(error.status,503);
++  assert.doesNotMatch(await error.text(),/TOKEN|raw plugin secret/);
++});
++
++test("membership is rechecked after asynchronous listTools",async()=>{
++  let allowed=true;
++  const secondary=express();
++  secondary.use(express.json());
++  registerMcpRoomRecommendationApi(secondary,{
++    actorFrom:()=>"alice",
++    requireRoomRole:()=>{
++      if(!allowed)throw new PlatformError("membership revoked",403);
++      return RoomRole.OWNER;
++    },
++    listTools:async()=>{allowed=false;return [{name:"render_video",inputSchema:{}}];},
++  });
++  secondary.use((error:PlatformError,_req:Request,res:Response,_next:NextFunction)=>res.status(error.statusCode).json({error:error.message}));
++  const listener=secondary.listen(0,"127.0.0.1");
++  await new Promise<void>((resolve,reject)=>{
++    listener.once("listening",resolve); listener.once("error",reject);
++  });
++  const addr=listener.address();
++  try {
++    if(!addr || typeof addr==="string")throw new Error("listener failed");
++    const response=await fetch("http://127.0.0.1:"+addr.port+
++      "/api/rooms/room/mcp/servers/server/room-template-recommendations",{method:"POST"});
++    assert.equal(response.status,403);
++  } finally {
++    await new Promise<void>((resolve,reject)=>listener.close(error=>error?reject(error):resolve()));
++  }
++});
+diff --git a/src/tests/mcp-room-classification.test.ts b/src/tests/mcp-room-classification.test.ts
+new file mode 100644
+index 0000000..f476888
+--- /dev/null
++++ b/src/tests/mcp-room-classification.test.ts
+@@ -0,0 +1,138 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { mkdtempSync, rmSync } from "node:fs";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++import { fileURLToPath } from "node:url";
++import { classifyMcpToolCatalog } from "../platform/mcp-room-classification.js";
++import { recommendRoomTemplates } from "../platform/room-recommendations.js";
++import { InMemoryPlatformStore } from "../platform/store.js";
++import { ValidationError } from "../platform/models.js";
++import { McpPlatformManager } from "../adapters/mcp-stdio.js";
++
++const tool = (name:string, description = "", inputSchema:Record<string,unknown> = {type:"object"}) =>
++  ({name, description,inputSchema});
++
++test("MCP classifier accepts exact canonical capability and fixed aliases as unverified candidates", () => {
++  const result = classifyMcpToolCatalog({
++    serverId:"mcp-server",
++    tools:[tool("video.edit"),tool("render_video"),tool("read_media"),tool("inspect_media"),tool("preview_video")],
++    resources:["editing-brief"],
++  });
++  assert.equal(result.source,"mcp-tools-list-metadata");
++  assert.equal(result.rulesetVersion,1);
++  assert.equal(result.verified,false);
++  assert.equal(result.candidates.find(c=>c.toolName==="video.edit")?.source,"exact-canonical-name");
++  assert.equal(result.candidates.find(c=>c.toolName==="render_video")?.source,"exact-known-alias");
++  assert.ok(result.candidates.every(c=>c.verified===false && c.supportedByRoomCatalog));
++  const recommended = recommendRoomTemplates(result.recommendationInput);
++  assert.equal(recommended.verified,false);
++  assert.equal(recommended.recommendations[0].templateVersionId,"video-editing@1");
++  assert.deepEqual(recommended.recommendations[0].missingDeclaredResources,["media-files"]);
++  assert.equal(recommended.recommendations[0].matchedCapabilityCount,5);
++  assert.ok(recommended.recommendations[0].missingCapabilityHints.includes("audio.edit"));
++  assert.deepEqual([result.toolsExecuted,result.permissionsGranted,result.roomsCreated,
++    result.resourcesBound,result.agentSessionsCreated],[false,false,false,false,false]);
++});
++
++test("name matching is case-sensitive and exact; description, schema, annotations and embedded pseudo claims are ignored", () => {
++  const result = classifyMcpToolCatalog({
++    serverId:"server",
++    tools:[
++      tool("render_video_now","This is exactly tool video.render",{"capabilities":["video.render"]}),
++      tool("Video.Edit","read_repository"),
++      tool("edit_video_backup","edit_video"),
++      {...tool("echo"),capabilities:["video.render"],annotations:{readOnlyHint:true},_meta:{capabilities:["web.search"]}},
++    ],
++  });
++  assert.deepEqual(result.candidates,[]);
++  assert.equal(result.unclassifiedToolNames.length,4);
++  assert.deepEqual(recommendRoomTemplates(result.recommendationInput).recommendations,[]);
++  assert.ok(!JSON.stringify(result).includes("This is exactly"));
++});
++
++test("explicit declarations require exact advertised names; provenance preserved even for duplicate hint, unknowns explicit", () => {
++  const result = classifyMcpToolCatalog({
++    serverId:"server",
++    tools:[tool("video.edit"),tool("custom-scanner")],
++    declarations:[
++      {toolName:"video.edit",capabilities:["video.edit","video.edit","other.custom"]},
++      {toolName:"custom-scanner",capabilities:["media.inspect"]},
++    ],
++  });
++  assert.deepEqual(result.candidates.filter(c=>c.capability==="video.edit").map(c=>c.source),
++    ["exact-canonical-name","caller-declaration"]);
++  assert.equal(result.recommendationInput.tools.find(t=>t.capabilities.includes("video.edit"))?.capabilities.length,2);
++  assert.deepEqual(result.unknownDeclaredCapabilities,["other.custom"]);
++  assert.equal(result.candidates.find(c=>c.capability==="other.custom")?.supportedByRoomCatalog,false);
++  assert.deepEqual(recommendRoomTemplates(result.recommendationInput).unmatchedDeclaredCapabilities,["other.custom"]);
++  assert.deepEqual(result.unclassifiedToolNames,[]);
++});
++
++test("classifier order and evidence identifiers deterministic and scoped to source server", () => {
++  const declarations = [{toolName:"echo",capabilities:["video.edit","video.render"]}];
++  const tools = [tool("render_video"),tool("echo")];
++  const a = classifyMcpToolCatalog({serverId:"one",tools,declarations});
++  const reordered = classifyMcpToolCatalog({serverId:"one",tools:[...tools].reverse(),
++    declarations:[{toolName:"echo",capabilities:["video.render","video.edit"]}]});
++  const b = classifyMcpToolCatalog({serverId:"two",tools,declarations});
++  assert.deepEqual(a,reordered);
++  assert.notEqual(a.candidates[0].toolId,b.candidates[0].toolId);
++  assert.ok(a.candidates.every(c=>/^mcp\.[0-9a-f]{64}$/.test(c.toolId)));
++});
++
++test("reject malformed, ambiguous or over-broad catalog/declarations instead of silent truncation", () => {
++  const cases: unknown[] = [
++    null, {serverId:"bad id",tools:[]}, {serverId:"server",tools:null}, {serverId:"server",tools:[tool("name"),tool("name")]},
++    {serverId:"server",tools:[{name:"no-schema"}]},
++    {serverId:"server",tools:[tool("x".repeat(129))]},
++    {serverId:"server",tools:[tool("x\n")]},
++    {serverId:"server",tools:[tool("x")],declarations:[{toolName:"missing",capabilities:["video.edit"]}]},
++    {serverId:"server",tools:[tool("x")],declarations:[{toolName:"x",capabilities:["allow tool"]}]},
++    {serverId:"server",tools:[tool("x")],declarations:[{toolName:"x",capabilities:["video.edit"]},{toolName:"x",capabilities:["video.render"]}]},
++    {serverId:"server",tools:Array.from({length:201},(_x,i)=>tool("extra-"+i))},
++    {serverId:"server",tools:Array.from({length:129},(_x,i)=>tool("custom"+i)),
++      declarations:Array.from({length:129},(_x,i)=>({toolName:"custom"+i,capabilities:["document.read"]}))},
++    {serverId:"server",tools:[tool("video.edit")],
++      declarations:[{toolName:"video.edit",capabilities:Array.from({length:32},(_x,i)=>"a.b"+i)}]},
++    {serverId:"server",tools:[],resources:Array(65).fill("media-files")},
++    {serverId:"server",tools:[],resources:null},
++  ];
++  for(const value of cases) assert.throws(()=>classifyMcpToolCatalog(value),ValidationError);
++  // A large catalog of unknown tools stays within the existing MCP bound,
++  // and produces no oversized recommendation payload.
++  const result=classifyMcpToolCatalog({serverId:"server",tools:Array.from({length:200},(_x,i)=>tool("other"+i))});
++  assert.equal(result.unclassifiedToolNames.length,200);
++  assert.equal(result.recommendationInput.tools.length,0);
++});
++
++test("classify actual local fixture tools/list without any tool call or state mutation", async () => {
++  const dir=mkdtempSync(join(tmpdir(),"uap-room-bridge-"));
++  const store=new InMemoryPlatformStore();
++  const workspace=store.createWorkspace("fixture workspace","alice");
++  const room=store.createRoom(workspace.workspaceId,"alice","fixture room");
++  const manager=new McpPlatformManager(store,{workspaceRoot:join(dir,"workspaces")});
++  const fixture=fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs",import.meta.url));
++  try {
++    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixture]});
++    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
++    const names=tools.map(t=>t.name).sort();
++    const baseline=classifyMcpToolCatalog({serverId:server.serverId,tools});
++    assert.deepEqual(baseline.unclassifiedToolNames,names);
++    assert.deepEqual(baseline.candidates,[]);
++    // Pure caller claim associated with an actual advertised identifier,
++    // not proof that this echo fixture can edit or read a document.
++    const declared=classifyMcpToolCatalog({serverId:server.serverId,tools,
++      declarations:[{toolName:"echo",capabilities:["document.read"]}]});
++    assert.equal(declared.candidates[0].source,"caller-declaration");
++    assert.equal(declared.candidates[0].verified,false);
++    assert.equal(declared.toolsExecuted,false);
++    assert.ok(recommendRoomTemplates(declared.recommendationInput).recommendations.some(t=>t.templateId==="research"));
++    assert.equal(store.listRooms(workspace.workspaceId,"alice").length,1);
++    assert.deepEqual(store.listRoomSessions(room.roomId,"alice"),[]);
++    assert.deepEqual((await manager.listTools(room.roomId,server.serverId,"alice")).map(t=>t.name).sort(),names);
++  } finally {
++    await manager.stopAll();
++    rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
++  }
++});
+diff --git a/src/tests/mcp-summary-privacy.test.ts b/src/tests/mcp-summary-privacy.test.ts
+new file mode 100644
+index 0000000..fe4451d
+--- /dev/null
++++ b/src/tests/mcp-summary-privacy.test.ts
+@@ -0,0 +1,76 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import { fileURLToPath } from "node:url";
++import { RoomRole, WorkspaceRole } from "../platform/models.js";
++import { mkdtempSync, rmSync } from "node:fs";
++import { join } from "node:path";
++import { tmpdir } from "node:os";
++
++process.env.NODE_ENV = "test";
++delete process.env.UAP_LOCAL_AUTH_JSON;
++const directory = mkdtempSync(join(tmpdir(), "uap-mcp-summary-"));
++process.env.UAP_WORKSPACE_ROOT = directory;
++process.env.UAP_TEST_PRIVATE_ENV_NAME = "SYNTHETIC-ENV-VALUE";
++const { app, store, mcpManager } = await import("../server.js");
++const server = app.listen(0, "127.0.0.1");
++await new Promise<void>((resolve, reject) => {
++  server.once("listening", resolve);
++  server.once("error", reject);
++});
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("listener failed");
++const base = "http://127.0.0.1:" + address.port;
++const fixture = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
++after(async () => {
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++  delete process.env.UAP_TEST_PRIVATE_ENV_NAME;
++  rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++});
++test("MCP listing keeps owner launch config private from editor and viewer over real HTTP", async () => {
++  const ws = store.createWorkspace("Catalog privacy", "alice");
++  const room = store.createRoom(ws.workspaceId, "alice", "Shared");
++  for (const [member, workspaceRole, roomRole] of [
++    ["bob", WorkspaceRole.VIEWER, RoomRole.VIEWER],
++    ["carol", WorkspaceRole.EDITOR, RoomRole.EDITOR],
++  ] as const) {
++    store.addWorkspaceMember(ws.workspaceId, "alice", member, workspaceRole);
++    store.addRoomMember(room.roomId, "alice", member, roomRole);
++  }
++  const baseEndpoint = base + "/api/rooms/" + room.roomId + "/mcp/servers";
++  const registration = await fetch(baseEndpoint, {
++    method: "POST", headers: { "content-type": "application/json", "x-actor-user-id": "alice" },
++    body: JSON.stringify({ name: "Local fixture", command: process.execPath,
++      args: [fixture, "--test-marker=SECRET-ARG-MARKER"], envKeys: ["UAP_TEST_PRIVATE_ENV_NAME"],
++      workingDirectory: "private-local-workdir" }),
++  });
++  assert.equal(registration.status, 201);
++  const registered = (await registration.json() as { server: Record<string, unknown> }).server;
++  assert.equal(registered.command, process.execPath);
++  assert.ok((registered.args as string[]).includes("--test-marker=SECRET-ARG-MARKER"));
++  assert.deepEqual(registered.envKeys, ["UAP_TEST_PRIVATE_ENV_NAME"]);
++  assert.match(registered.workingDirectory as string, /private-local-workdir/);
++  assert.deepEqual(registered.serverInfo, { name: "fake-mcp-server", version: "1.0.0" });
++  const get = (actor: string) => fetch(baseEndpoint, { headers: { "x-actor-user-id": actor } });
++  const owner = await get("alice");
++  assert.equal(owner.status, 200);
++  assert.deepEqual((await owner.json() as { servers: unknown[] }).servers, [registered]);
++  assert.equal((await get("uninvited")).status, 403);
++  for (const actor of ["bob", "carol"]) {
++    const response = await get(actor);
++    assert.equal(response.status, 200);
++    const body = await response.text();
++    for (const marker of ["SECRET-ARG-MARKER", "private-local-workdir", "UAP_TEST_PRIVATE_ENV_NAME",
++      "SYNTHETIC-ENV-VALUE", "fake-mcp-server", fixture]) assert.equal(body.includes(marker), false);
++    const summary = (JSON.parse(body) as { servers: Record<string, unknown>[] }).servers[0];
++    assert.deepEqual(Object.keys(summary).sort(), [
++      "serverId", "roomId", "name", "state", "protocolVersion", "toolCount", "createdAt",
++    ].sort());
++    assert.equal(summary.serverId, registered.serverId);
++    assert.equal(summary.state, "connected");
++    assert.equal(summary.name, "Local fixture");
++    // Authorized catalog read still works; no MCP tool invocation in this test.
++    const tools = await fetch(baseEndpoint + "/" + registered.serverId + "/tools", { headers: { "x-actor-user-id": actor } });
++    assert.equal(tools.status, 200);
++  }
++});
+diff --git a/src/tests/mcp.test.ts b/src/tests/mcp.test.ts
+index 91027fe..5107d28 100644
+--- a/src/tests/mcp.test.ts
++++ b/src/tests/mcp.test.ts
+@@ -40,18 +40,18 @@ test("MCP starts a local stdio server, negotiates, lists tools, calls tools and
+     const tools = await manager.listTools(room.roomId, serverId, "alice");
+     assert.deepEqual(tools.map((tool) => tool.name), ["echo", "fail", "add-tool"]);
+ 
+-    const echo = await manager.callTool(room.roomId, serverId, "echo", { text: "hello" }, "alice");
++    const echo = await manager.callTool(room.roomId, serverId, "echo", { text: "hello" }, "alice", () => undefined);
+     assert.deepEqual(echo.content, [{ type: "text", text: "echo: hello" }]);
+ 
+     await assert.rejects(
+-      manager.callTool(room.roomId, serverId, "echo", { text: "x".repeat(65 * 1024) }, "alice"),
++      manager.callTool(room.roomId, serverId, "echo", { text: "x".repeat(65 * 1024) }, "alice", () => undefined),
+       ValidationError
+     );
+ 
+-    const failed = await manager.callTool(room.roomId, serverId, "fail", {}, "alice");
++    const failed = await manager.callTool(room.roomId, serverId, "fail", {}, "alice", () => undefined);
+     assert.equal(failed.isError, true);
+ 
+-    await manager.callTool(room.roomId, serverId, "add-tool", {}, "alice");
++    await manager.callTool(room.roomId, serverId, "add-tool", {}, "alice", () => undefined);
+     const updatedTools = await manager.listTools(room.roomId, serverId, "alice");
+     assert.ok(updatedTools.some((tool) => tool.name === "new-tool"));
+ 
+@@ -130,3 +130,20 @@ test("MCP environment passthrough exposes names but not secret values", async ()
+     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+   }
+ });
++
++test("MCP shutdown closes servers and rejects a registration racing with shutdown", async () => {
++  const { directory, room, manager } = createManager();
++  const input = { name: "Fake MCP", command: process.execPath, args: [fixturePath] };
++  try {
++    await manager.registerServer(room.roomId, "alice", input);
++    const raced = manager.registerServer(room.roomId, "alice", input);
++    const rejection = assert.rejects(raced, /shutting down/);
++    await manager.stopAll();
++    await rejection;
++    assert.deepEqual(manager.listServers(room.roomId, "alice"), []);
++    await assert.rejects(manager.registerServer(room.roomId, "alice", input), /shutting down/);
++  } finally {
++    await manager.stopAll();
++    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
++  }
++});
+diff --git a/src/tests/peer-browser-room.test.ts b/src/tests/peer-browser-room.test.ts
+new file mode 100644
+index 0000000..36e0ff7
+--- /dev/null
++++ b/src/tests/peer-browser-room.test.ts
+@@ -0,0 +1,140 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { webcrypto } from "node:crypto";
++import { InMemorySignalingProvider, type SignalingCapability, type SignalDescription } from "../collaboration/signaling.js";
++import { createOwnerPeerRoom, joinGuestPeerRoom } from "../collaboration/peer-room.js";
++import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "../collaboration/peer-browser-room.js";
++
++const crypto = webcrypto as unknown as Crypto;
++function sdp(type: "offer" | "answer"): SignalDescription {
++  return { type, sdp: [
++    "v=0", "o=- 1 2 IN IP4 127.0.0.1", "s=-", "t=0 0",
++    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
++    "a=ice-ufrag:abcd", "a=ice-pwd:" + "a".repeat(24),
++    "a=fingerprint:sha-256 " + Array.from({ length: 32 }, () => "AA").join(":"),
++    "a=sctp-port:5000", "a=mid:0", "",
++  ].join("\r\n") };
++}
++class Wire extends EventTarget {
++  label = "uap-peer-v1"; protocol = "uap-peer-v1"; ordered = true;
++  maxRetransmits: number | null = null; maxPacketLifeTime: number | null = null;
++  readyState: RTCDataChannelState = "connecting"; bufferedAmount = 0;
++  peer?: Wire;
++  send(data: string) {
++    assert.equal(this.readyState, "open");
++    queueMicrotask(() => {
++      if (this.peer?.readyState === "open") this.peer.dispatchEvent(new MessageEvent("message", { data }));
++    });
++  }
++  open() { this.readyState = "open"; this.dispatchEvent(new Event("open")); }
++  close() {
++    if (this.readyState === "closed") return;
++    this.readyState = "closed"; this.dispatchEvent(new Event("close"));
++    queueMicrotask(() => this.peer?.close());
++  }
++}
++class FakePeer extends EventTarget {
++  iceGatheringState: RTCIceGatheringState = "new";
++  connectionState: RTCPeerConnectionState = "new";
++  localDescription: RTCSessionDescriptionInit | null = null;
++  readonly wire = new Wire();
++  peer?: FakePeer;
++  createDataChannel(label: string, options: RTCDataChannelInit) {
++    assert.equal(label, "uap-peer-v1"); assert.equal(options.ordered, true); assert.equal(options.protocol, label);
++    return this.wire;
++  }
++  async createOffer() { return sdp("offer"); }
++  async createAnswer() { return sdp("answer"); }
++  async setLocalDescription(desc: RTCSessionDescriptionInit) {
++    this.localDescription = desc; this.iceGatheringState = "complete";
++  }
++  async setRemoteDescription(desc: RTCSessionDescriptionInit) {
++    if (desc.type === "offer") this.dispatchEvent(Object.assign(new Event("datachannel"), { channel: this.wire }));
++    else {
++      this.connectionState = "connected"; this.peer!.connectionState = "connected";
++      this.wire.open(); this.peer!.wire.open();
++    }
++  }
++  close() {
++    if (this.connectionState === "closed") return;
++    this.connectionState = "closed"; this.wire.close(); this.dispatchEvent(new Event("connectionstatechange"));
++  }
++  rtc(): RTCPeerConnection { return this as unknown as RTCPeerConnection; }
++}
++class RecordingProvider extends InMemorySignalingProvider {
++  wire: SignalDescription[] = [];
++  capability?: SignalingCapability;
++  override async create() {
++    const value = await super.create(); this.capability = value.owner; return value;
++  }
++  override async publish(capability: SignalingCapability, description: SignalDescription) {
++    this.wire.push(description); return super.publish(capability, description);
++  }
++}
++function setup() {
++  const owner = new FakePeer(), guest = new FakePeer();
++  owner.peer = guest; guest.peer = owner;
++  owner.wire.peer = guest.wire; guest.wire.peer = owner.wire;
++  const signaling = new RecordingProvider(), messages: string[] = [];
++  const options = { signaling, crypto, timeoutMs: 2000, pollIntervalMs: 100,
++    onMessage: (m: { text: string }) => messages.push(m.text) };
++  return { owner, guest, signaling, messages,
++    ownerOptions: { ...options, rtcFactory: (cfg: RTCConfiguration) => {
++      assert.deepEqual(cfg, { iceCandidatePoolSize: 0 }); return owner.rtc();
++    }},
++    guestOptions: { ...options, rtcFactory: () => guest.rtc() },
++  };
++}
++async function until(condition: () => boolean) {
++  for (let i = 0; i < 200; i++) {
++    if (condition()) return;
++    await delay(5);
++  }
++  assert.fail("condition timed out");
++}
++test("browser-native room API completes signaling, encrypted Web Crypto handshake and display-only messaging; owner close shuts peer and mailbox", async () => {
++  const p = setup();
++  const owner = await createBrowserOwnerPeerRoom(p.ownerOptions);
++  assert.equal(owner.state, "connecting");
++  await assert.rejects(owner.send("not ready"));
++  await assert.rejects(joinBrowserGuestPeerRoom({ ...owner.invite, connectionId: "0".repeat(32) }, p.guestOptions));
++  const guest = await joinBrowserGuestPeerRoom(owner.invite, p.guestOptions);
++  try {
++    await Promise.all([owner.ready, guest.ready]);
++    assert.equal(owner.state, "ready"); assert.equal(guest.state, "ready");
++    await owner.send("private result"); await guest.send("private response");
++    await until(() => p.messages.length === 2);
++    assert.deepEqual(p.messages.sort(), ["private response", "private result"].sort());
++    assert.equal(JSON.stringify(p.signaling.wire).includes(owner.invite.invitation), false);
++    assert.equal(JSON.stringify(p.signaling.wire).includes("private result"), false);
++    await owner.close();
++    await until(() => guest.state === "closed");
++    assert.equal(p.owner.connectionState, "closed");
++    await assert.rejects(p.signaling.poll(p.signaling.capability!));
++    await assert.rejects(joinBrowserGuestPeerRoom(owner.invite, p.guestOptions));
++  } finally { await owner.close(); await guest.close(); }
++});
++test("browser-native and existing Node host room APIs interoperate at room level in both roles", async () => {
++  for (const browserOwner of [true, false]) {
++    const p = setup();
++    const owner = browserOwner ? await createBrowserOwnerPeerRoom(p.ownerOptions) : await createOwnerPeerRoom(p.ownerOptions);
++    const guest = browserOwner ? await joinGuestPeerRoom(owner.invite, p.guestOptions) : await joinBrowserGuestPeerRoom(owner.invite, p.guestOptions);
++    try {
++      await Promise.all([owner.ready, guest.ready]);
++      await owner.send("owner"); await guest.send("guest");
++      await until(() => p.messages.length === 2);
++      assert.deepEqual(p.messages.sort(), ["guest", "owner"]);
++      await owner.close(); await until(() => guest.state === "closed");
++    } finally { await owner.close(); await guest.close(); }
++  }
++});
++test("browser room cancellation before guest joins rejects ready and revokes the one-time ticket", async () => {
++  const p = setup(), controller = new AbortController();
++  const owner = await createBrowserOwnerPeerRoom({ ...p.ownerOptions, signal: controller.signal });
++  controller.abort();
++  await assert.rejects(owner.ready);
++  await owner.close();
++  assert.equal(owner.state, "closed");
++  await assert.rejects(p.signaling.join({ connectionId: owner.invite.connectionId, ticket: owner.invite.ticket }));
++});
+diff --git a/src/tests/peer-browser-session.test.ts b/src/tests/peer-browser-session.test.ts
+new file mode 100644
+index 0000000..af4f208
+--- /dev/null
++++ b/src/tests/peer-browser-session.test.ts
+@@ -0,0 +1,139 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { setTimeout as delay } from "node:timers/promises";
++import { webcrypto } from "node:crypto";
++import { BrowserPeerDataSession } from "../collaboration/peer-browser-session.js";
++import { PeerDataSession, type PeerDataTransport } from "../collaboration/peer-data-channel.js";
++import { createBrowserPeerInvitation } from "../collaboration/peer-webcrypto.js";
++const crypto = webcrypto as unknown as Crypto;
++class Wire extends EventTarget implements PeerDataTransport {
++  label = "uap-peer-v1"; protocol = "uap-peer-v1"; ordered = true;
++  maxRetransmits: number | null = null; maxPacketLifeTime: number | null = null;
++  readyState: RTCDataChannelState = "connecting";
++  bufferedAmount = 0; fail = false;
++  peer?: Wire; sent: string[] = [];
++  send(data: string) {
++    if (this.fail || this.readyState !== "open") throw new Error("broken");
++    this.sent.push(data);
++    queueMicrotask(() => {
++      if (this.peer?.readyState === "open") this.peer.dispatchEvent(new MessageEvent("message", { data }));
++    });
++  }
++  open() { this.readyState = "open"; this.dispatchEvent(new Event("open")); }
++  close() {
++    if (this.readyState === "closed") return;
++    this.readyState = "closed"; this.dispatchEvent(new Event("close"));
++    queueMicrotask(() => this.peer?.close());
++  }
++}
++function wires() {
++  const owner = new Wire(), guest = new Wire();
++  owner.peer = guest; guest.peer = owner;
++  return { owner, guest };
++}
++async function until(condition: () => boolean) {
++  for (let i = 0; i < 200; i++) {
++    if (condition()) return;
++    await delay(5);
++  }
++  assert.fail("condition timed out");
++}
++function pair(mixed: boolean) {
++  const wire = wires(), invitation = createBrowserPeerInvitation("browser-room", Date.now(), crypto);
++  const ownerMessages: string[] = [], guestMessages: string[] = [];
++  const owner = new BrowserPeerDataSession({ invitation, role: "owner", transport: wire.owner, crypto,
++    onMessage: m => ownerMessages.push(m.text) });
++  const options = { invitation, role: "guest" as const, transport: wire.guest, onMessage: (m: { text: string }) => guestMessages.push(m.text) };
++  const guest = mixed ? new PeerDataSession(options) : new BrowserPeerDataSession({ ...options, crypto });
++  return { wire, owner, guest, ownerMessages, guestMessages,
++    async open() {
++      owner.start(); guest.start(); wire.owner.open(); wire.guest.open();
++      await until(() => owner.state === "ready" && guest.state === "ready");
++    },
++  };
++}
++test("browser session with real Web Crypto exchanges encrypted v1 records with both browser and Node session", async () => {
++  for (const mixed of [true, false]) {
++    const p = pair(mixed);
++    try {
++      await assert.rejects(p.owner.send("not ready"));
++      await p.open();
++      await p.owner.send("private browser message 🔒");
++      await p.guest.send("reply");
++      await until(() => p.ownerMessages.length === 1 && p.guestMessages.length === 1);
++      assert.deepEqual(p.ownerMessages, ["reply"]);
++      assert.deepEqual(p.guestMessages, ["private browser message 🔒"]);
++      assert.equal(p.wire.owner.sent.some(x => x.includes("private browser")), false);
++      await p.owner.close();
++      await until(() => p.guest.state === "closed");
++      await assert.rejects(p.owner.send("closed"));
++    } finally { await p.owner.close(); await p.guest.close(); }
++  }
++});
++test("browser async inbound records are serialized; bounded burst is received in order and overflow fails closed", async () => {
++  const p = pair(true);
++  try {
++    await p.open();
++    for (let i = 0; i < 20; i++) p.guest.send("ordered " + i);
++    await until(() => p.ownerMessages.length === 20);
++    assert.deepEqual(p.ownerMessages, Array.from({ length: 20 }, (_, i) => "ordered " + i));
++    // Synchronous Node sends can outrun browser crypto; excess pending work
++    // must close the session instead of buffering arbitrarily.
++    for (let i = 0; i < 40; i++) p.guest.send("burst " + i);
++    await until(() => p.owner.state === "closed");
++    assert.ok(p.ownerMessages.length < 60);
++    await until(() => p.guest.state === "closed");
++  } finally { await p.owner.close(); await p.guest.close(); }
++});
++test("browser concurrent sends and transport backpressure do not consume a second nonce; pending send is retired on close", async () => {
++  const p = pair(false);
++  try {
++    await p.open();
++    p.wire.owner.bufferedAmount = 256 * 1024;
++    await assert.rejects(p.owner.send("blocked"));
++    p.wire.owner.bufferedAmount = 0;
++    const pending = p.owner.send("one");
++    await assert.rejects(p.owner.send("concurrent"));
++    await pending;
++    await p.owner.send("two");
++    await until(() => p.guestMessages.length === 2);
++    assert.deepEqual(p.guestMessages, ["one", "two"]);
++    const closePending = p.owner.send("must not send after close");
++    await p.owner.close();
++    await assert.rejects(closePending);
++    await until(() => p.guest.state === "closed");
++    assert.deepEqual(p.guestMessages, ["one", "two"]);
++  } finally { await p.owner.close(); await p.guest.close(); }
++});
++test("browser session rejects malformed/replayed frames, never exposes them as messages", async () => {
++  const p = pair(true);
++  try {
++    await p.open();
++    p.guest.send("first");

@@ -1,0 +1,376 @@
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -84,3 +84,8 @@
+ - P2P v1 is a possession-based pre-shared secret prototype (not authenticated platform identity, not forward secrecy); private invitation should be shared only with intended peer, not through signaling. JS key/clipboard memory clearing is best effort. WebRTC discovery exposes network metadata and ICE connectivity is not OS/network isolation.
+ - Cloudflare reference is a signaling-only pilot (default 8, max 16 temporary two-peer mailboxes; unrelated to local mock ACP 50 capacity). SQLite-backed Durable Object stores only short-lived SDP/ICE and capability hashes; transactional roles, one-time join and logical expiry are fixture-tested, not cloud-verified. Storage snapshots/PITR and infrastructure logs may retain network metadata; TTL isn't forensic deletion. No result/chat/tool/AI credential routes. Rate limits include a bounded reserved close lane, still require edge rate control, WAF, secure scoped owner provisioning and independent review before a real deployment.
+ - Real browser/network/Windows/provided-account validation and formal threat-model/review remain open. No remote deployment or paid services were created by this local development delivery.
++
++### Room role downgrade and bounded local message history
++Changing an existing room member to `viewer` atomically withdraws its sessions' messaging consent; a later editor role does not restore consent. The local HTTP role-change route then stops affected sessions in that room, including live managed ACP subprocesses, and reports 503 if cleanup is not confirmed. Other owners/rooms are not stopped. A new role check blocks new prompts, positive generic lifecycle transitions, messaging, and permission approval; outstanding approval is cancelled if authorization is gone. Previously shared private message history remains visible to its session owner. The direct store SDK withdraws consent but a host using it without the HTTP manager must explicitly stop the runtime processes; a role change is not OS sandboxing and cannot reverse effects already performed. Workspace and room roles are distinct; this behavior is specifically room-level demotion.
++
++`GET /api/sessions/:sessionId/messages` is owner-only, latest 100 messages maximum. Optional `limit=1..100` and `before=<nextBefore>` page older entries exclusively in the same owner/session. `nextBefore: null` means no older entries. The query does not request a snapshot and new concurrent messages can move the latest page. No cross-room messages, server-hosted peer data or automatic agent prompts are created. Local SQLite still retains local history and the current SDK reads the full local collection to form a page; scalable storage retention/query indexing remain future work.
+--- a/public/index.html
++++ b/public/index.html
+@@ -107,7 +107,7 @@
+             <label for="recipient">Mesaj alıcısı (aynı oda)</label><select id="recipient"><option value="">Oturum seçin</option></select>
+             <label for="message">Mesaj</label><textarea id="message" maxlength="4000" rows="3"></textarea>
+             <button id="send" type="button">Mesajı gönder</button>
+-            <p class="hint">İki tarafın mesajlaşmaya izin vermesi gerekir. Otomatik AI iletimi yoktur.</p>
++            <p class="hint">İki taraf oda sahibi veya düzenleyici olmalı ve mesajlaşmaya izin vermeli. Otomatik AI iletimi yoktur. Geçmiş en son 100 mesajı gösterir.</p>
+           </div>
+         </div>
+       </fieldset>
+--- a/scripts/local-smoke.mjs
++++ b/scripts/local-smoke.mjs
+@@ -193,6 +193,18 @@
+   await bob("POST", "/acp/sessions/" + b + "/prompt", { text: "must not resume" }, 404);
+   stage("room owner can stop managed ACP and process really exits; metadata forgery rejected");
+ 
++  const demoted = await bob("POST", "/acp/sessions", {roomId,provider:"codex",label:"Role downgrade fixture"},201);
++  await bob("PATCH","/sessions/"+demoted.session.sessionId+"/messaging",{enabled:true});
++  await alice("POST", room + "/members", {memberUserId:"smoke_bob",role:"viewer"},204);
++  assert.throws(()=>process.kill(demoted.processId,0),{code:"ESRCH"});
++  const remaining=await alice("GET",room+"/sessions");
++  assert.equal(remaining.sessions.find(s=>s.sessionId===demoted.session.sessionId).status,"stopped");
++  assert.equal(remaining.sessions.find(s=>s.sessionId===a).status,"ready");
++  await bob("POST","/acp/sessions/"+demoted.session.sessionId+"/prompt",{text:"not allowed"},403);
++  await bob("PATCH","/sessions/"+demoted.session.sessionId+"/messaging",{enabled:true},403);
++  await bob("GET","/sessions/"+b+"/messages");
++  stage("room viewer downgrade withdraws messaging and terminates only affected live mock ACP process");
++
+   await stop();
+   base = await start();
+   alice = client(base, "smoke_alice");
+--- a/src/adapters/acp.ts
++++ b/src/adapters/acp.ts
+@@ -761,10 +761,19 @@
+     }
+   }
+ 
++  private requireCurrentOperator(sessionId: string): AgentSession {
++    const current = this.store.getSessionInternal(sessionId);
++    if (!current) throw new NotFoundError("ACP session was not found.");
++    this.store.requireRoomRole(current.roomId, current.ownerUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
++    return current;
++  }
++  private canOperate(sessionId: string): boolean {
++    try { this.requireCurrentOperator(sessionId); return true; } catch { return false; }
++  }
+   private assertStartupAllowed(sessionId: string): void {
+     if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
+     if (this.stopping.has(sessionId) ||
+-      this.store.getSessionInternal(sessionId)?.status !== SessionStatus.CONNECTING) {
++      this.requireCurrentOperator(sessionId).status !== SessionStatus.CONNECTING) {
+       throw new ConflictError("ACP session was stopped during startup.");
+     }
+   }
+@@ -810,6 +819,7 @@
+       throw new ValidationError("prompt must be at most 100000 characters");
+     }
+     const current = this.store.getAgentSession(sessionId, actorUserId);
++    this.requireCurrentOperator(sessionId);
+     this.assertNotStopping(sessionId);
+     const managed = this.managed.get(sessionId);
+     if (!managed) {
+@@ -834,6 +844,7 @@
+         this.options.promptTimeoutMs ?? 10 * 60 * 1000
+       );
+       this.assertNotStopping(sessionId);
++      this.requireCurrentOperator(sessionId);
+       if (this.managed.get(sessionId) !== managed ||
+         this.store.getSessionInternal(sessionId)?.status !== SessionStatus.BUSY) {
+         throw new ConflictError("ACP session ended before the prompt completed.");
+@@ -979,6 +990,11 @@
+       this.finishPermission(pending, { outcome: "cancelled" });
+       return { resolved: true };
+     }
++    if (!this.canOperate(sessionId)) {
++      this.finishPermission(pending, { outcome: "cancelled" });
++      throw new AccessDeniedError("Room role no longer allows ACP permission decisions.");
++    }
++    this.assertNotStopping(sessionId);
+     const option = pending.options.find((item) => item.optionId === optionId);
+     if (!option) {
+       throw new ValidationError("option_id is not an available one-time permission option");
+@@ -1055,7 +1071,7 @@
+     const managed = this.managed.get(sessionId);
+     // A provider-provided update is not evidence that it belongs to this session.
+     // Discard mismatched or pre-initialization events rather than attributing them.
+-    if (!managed || this.stopping.has(sessionId) ||
++    if (!managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
+       !managed.acpSessionId || managed.acpSessionId !== acpSessionId) return;
+     if (
+       update.sessionUpdate === "agent_message_chunk" &&
+@@ -1081,7 +1097,7 @@
+   ): Promise<{ outcome: PermissionOutcome }> {
+     const managed = this.managed.get(sessionId);
+     if (
+-      !managed || this.stopping.has(sessionId) ||
++      !managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
+       !managed.acpSessionId || typeof params.sessionId !== "string" ||
+       params.sessionId !== managed.acpSessionId
+     ) {
+--- a/src/platform/store.ts
++++ b/src/platform/store.ts
+@@ -36,6 +36,7 @@
+ }
+ 
+ const PROVIDER_RE = /^[a-z][a-z0-9_-]{0,63}$/;
++const ROOM_OPERATORS = new Set([RoomRole.OWNER, RoomRole.EDITOR]);
+ const ACTIVE_SESSION_STATES = new Set<SessionStatus>([
+   SessionStatus.READY,
+   SessionStatus.BUSY,
+@@ -281,6 +282,13 @@
+       throw new AccessDeniedError("room members must first belong to the workspace");
+     }
+     this.roomMembers.get(cleanRoom)!.set(cleanMember, role);
++    // Downgrade withdraws all existing sharing consent. Promotion never silently
++    // resurrects it. The HTTP runtime separately stops affected live processes.
++    if (role === RoomRole.VIEWER) for (const [id, session] of this.sessions) {
++      if (session.roomId === cleanRoom && session.ownerUserId === cleanMember && session.messagingEnabled) {
++        this.sessions.set(id, { ...session, messagingEnabled: false, updatedAt: nowIso() });
++      }
++    }
+   }
+ 
+   getRoom(roomId: string, requestedBy: string): Room {
+@@ -417,6 +425,9 @@
+         );
+       }
+     }
++    if (status !== SessionStatus.STOPPED && status !== SessionStatus.FAILED) {
++      this.requireRoomRole(current.roomId, current.ownerUserId, ROOM_OPERATORS);
++    }
+     if (!ALLOWED_TRANSITIONS[current.status].has(status)) {
+       throw new InvalidTransitionError(
+         `cannot change session status from ${current.status} to ${status}`
+@@ -453,6 +464,7 @@
+     if (current.ownerUserId !== cleanActor) {
+       throw new AccessDeniedError("only the session owner may change messaging consent");
+     }
++    if (enabled) this.requireRoomRole(current.roomId, cleanActor, ROOM_OPERATORS);
+     if (enabled && !ACTIVE_SESSION_STATES.has(current.status)) {
+       throw new ConflictError("messaging can only be enabled for a ready or busy session");
+     }
+@@ -465,12 +477,12 @@
+     return updated;
+   }
+ 
+-  sendAgentMessage(
++  validateAgentMessage(
+     senderSessionId: string,
+     recipientSessionId: string,
+     actorUserId: string,
+     body: string
+-  ): AgentMessage {
++  ): { senderSessionId: string; recipientSessionId: string; roomId: string; body: string } {
+     const cleanSenderId = requiredText("sender_session_id", senderSessionId, 128);
+     const cleanRecipientId = requiredText("recipient_session_id", recipientSessionId, 128);
+     const cleanActor = requiredText("actor_user_id", actorUserId, 128);
+@@ -489,6 +501,8 @@
+     if (sender.roomId !== recipient.roomId) {
+       throw new AccessDeniedError("agents may only message sessions in the same room");
+     }
++    this.requireRoomRole(sender.roomId, sender.ownerUserId, ROOM_OPERATORS);
++    this.requireRoomRole(recipient.roomId, recipient.ownerUserId, ROOM_OPERATORS);
+     if (!sender.messagingEnabled || !recipient.messagingEnabled) {
+       throw new AccessDeniedError("both agent sessions must opt in to messaging");
+     }
+@@ -498,12 +512,14 @@
+     ) {
+       throw new ConflictError("both agent sessions must be ready or busy");
+     }
++    return {senderSessionId: cleanSenderId, recipientSessionId: cleanRecipientId, roomId: sender.roomId, body: cleanBody};
++  }
++
++  sendAgentMessage(senderSessionId: string, recipientSessionId: string, actorUserId: string, body: string): AgentMessage {
++    const validated = this.validateAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
+     const message: AgentMessage = {
+       messageId: newId("msg"),
+-      roomId: sender.roomId,
+-      senderSessionId: cleanSenderId,
+-      recipientSessionId: cleanRecipientId,
+-      body: cleanBody,
++      ...validated,
+       createdAt: nowIso(),
+     };
+     this.messages.push(message);
+@@ -525,6 +541,23 @@
+         (m) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession
+       )
+       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId));
++  }
++
++  /** Latest page in chronological order, with an exclusive owner-scoped cursor. */
++  listAgentMessagePage(sessionId: string, requestedBy: string, limit = 100, before?: string): {
++    messages: AgentMessage[]; nextBefore: string | null;
++  } {
++    const history = this.listAgentMessages(sessionId, requestedBy);
++    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ValidationError("message page limit must be between 1 and 100");
++    let end = history.length;
++    if (before !== undefined) {
++      const cursor = requiredText("before", before, 128);
++      end = history.findIndex(m => m.messageId === cursor);
++      if (end < 0) throw new ValidationError("message cursor is not in this session history");
++    }
++    const start = Math.max(0, end - limit);
++    const messages = history.slice(start, end).map(m => ({...m}));
++    return {messages, nextBefore: start > 0 ? messages[0].messageId : null};
+   }
+ 
+   requireWorkspaceRole(
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -389,10 +389,20 @@
+   res.status(201).json({ room });
+ });
+ 
+-app.post("/api/rooms/:roomId/members", (req: Request, res: Response) => {
++app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
+   const actor = actorFrom(req);
+   const { memberUserId, role } = req.body ?? {};
+-  store.addRoomMember(param(req, "roomId"), actor, memberUserId, role as RoomRole);
++  const roomId = param(req, "roomId");
++  store.addRoomMember(roomId, actor, memberUserId, role as RoomRole);
++  if (role === RoomRole.VIEWER) {
++    // First commit the role/consent barrier, then retire that user's room
++    // sessions. Do not stop any other owner's session or any other room.
++    const affected = store.listRoomSessions(roomId, actor).filter(s => s.ownerUserId === memberUserId.trim() && s.status !== SessionStatus.STOPPED);
++    const result = await Promise.allSettled(affected.map(s => acpManager.stopSession(s.sessionId, actor)));
++    if (result.some(r => r.status === "rejected")) {
++      throw new PlatformError("Room role changed; at least one old session could not yet be stopped. Retry cleanup.", 503);
++    }
++  }
+   res.status(204).send();
+ });
+ 
+@@ -441,6 +451,11 @@
+ app.post("/api/messages", (req: Request, res: Response) => {
+   const actor = actorFrom(req);
+   const { senderSessionId, recipientSessionId, body } = req.body ?? {};
++  // Owner-authenticated store checks below remain authoritative; this barrier
++  // also prevents new messages entering a managed process being retired.
++  const allowed = store.validateAgentMessage(senderSessionId, recipientSessionId, actor, body);
++  acpManager.assertNotStopping(allowed.senderSessionId);
++  acpManager.assertNotStopping(allowed.recipientSessionId);
+   const message = store.sendAgentMessage(
+     senderSessionId,
+     recipientSessionId,
+@@ -452,7 +467,12 @@
+ 
+ app.get("/api/sessions/:sessionId/messages", (req: Request, res: Response) => {
+   const actor = actorFrom(req);
+-  res.json({ messages: store.listAgentMessages(param(req, "sessionId"), actor) });
++  const { limit, before } = req.query;
++  if (Object.keys(req.query).some(key => key !== "limit" && key !== "before") ||
++      (limit !== undefined && (typeof limit !== "string" || !/^[1-9][0-9]{0,2}$/.test(limit))) ||
++      (before !== undefined && typeof before !== "string")) throw new ValidationError("Invalid message page query");
++  res.json(store.listAgentMessagePage(param(req, "sessionId"), actor,
++    limit === undefined ? 100 : Number(limit), before as string | undefined));
+ });
+ 
+ // --- Action Policy, Grants & Audit ---
+--- a/src/tests/acp.test.ts
++++ b/src/tests/acp.test.ts
+@@ -421,3 +421,17 @@
+     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+   }
+ });
++
++test("a downgraded ACP owner cannot approve a pending request or dispatch a new prompt",async()=>{
++ const {directory,store,room,manager}=createManager();
++ try{store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
++ const started=await manager.startSession({roomId:room.roomId,actorUserId:"bob",provider:"gemini",label:"review"});
++ const prompt=manager.prompt(started.session.sessionId,"bob","ask-permission");void prompt.catch(()=>{});
++ await waitUntil(()=>manager.listPendingPermissions(started.session.sessionId,"bob").length>0);
++ const permission=manager.listPendingPermissions(started.session.sessionId,"bob")[0];
++ store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
++ assert.throws(()=>manager.resolvePermissionRequest(started.session.sessionId,"bob",permission.permissionId,"allow-once"),AccessDeniedError);
++ await assert.rejects(prompt);await assert.rejects(manager.prompt(started.session.sessionId,"bob","new prompt"),AccessDeniedError);
++ assert.equal(store.getAgentSession(started.session.sessionId,"bob").messagingEnabled,false);
++ }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
++});
+--- a/src/tests/platform.test.ts
++++ b/src/tests/platform.test.ts
+@@ -190,3 +190,37 @@
+   assert.equal(denied.allowed, false);
+   assert.equal(denied.reason, "explicit_deny");
+ });
++
++function messageFixture(store = new InMemoryPlatformStore()) {
++ const ws=store.createWorkspace("message test","alice"),room=store.createRoom(ws.workspaceId,"alice","room");
++ store.addWorkspaceMember(ws.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
++ store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
++ const a=store.createAgentSession(room.roomId,"alice","codex","a"),b=store.createAgentSession(room.roomId,"bob","claude","b");
++ for(const s of [a,b]){store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.CONNECTING);store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.READY);store.setAgentMessaging(s.sessionId,s.ownerUserId,true);}
++ return {store,room,a,b};
++}
++test("room viewer downgrade withdraws both incoming/outgoing messaging and does not reactivate old consent",()=>{
++ const {store,room,a,b}=messageFixture();store.sendAgentMessage(a.sessionId,b.sessionId,"alice","prior");
++ store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
++ assert.equal(store.getAgentSession(b.sessionId,"bob").messagingEnabled,false);
++ assert.throws(()=>store.setAgentMessaging(b.sessionId,"bob",true),AccessDeniedError);
++ assert.throws(()=>store.sendAgentMessage(a.sessionId,b.sessionId,"alice","no"),AccessDeniedError);
++ assert.throws(()=>store.sendAgentMessage(b.sessionId,a.sessionId,"bob","no"),AccessDeniedError);
++ assert.throws(()=>store.updateAgentSessionStatus(b.sessionId,"bob",SessionStatus.BUSY),AccessDeniedError);
++ assert.equal(store.listAgentMessages(b.sessionId,"bob").length,1);
++ store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
++ assert.equal(store.getAgentSession(b.sessionId,"bob").messagingEnabled,false);
++ store.setAgentMessaging(b.sessionId,"bob",true);assert.equal(store.sendAgentMessage(b.sessionId,a.sessionId,"bob","new consent").body,"new consent");
++});
++test("bounded message page cursors are exclusive and owner-scoped",()=>{
++ const {store,room,a,b}=messageFixture();
++ for(let i=0;i<103;i++)store.sendAgentMessage(a.sessionId,b.sessionId,"alice",`m${i}`);
++ const expected=store.listAgentMessages(a.sessionId,"alice");
++ const latest=store.listAgentMessagePage(a.sessionId,"alice");assert.equal(latest.messages.length,100);assert.ok(latest.nextBefore);
++ const older=store.listAgentMessagePage(a.sessionId,"alice",100,latest.nextBefore!);assert.equal(older.messages.length,3);assert.equal(older.nextBefore,null);
++ assert.deepEqual([...older.messages,...latest.messages],expected);
++ const c=store.createAgentSession(room.roomId,"alice","gemini","c");
++ assert.throws(()=>store.listAgentMessagePage(c.sessionId,"alice",100,latest.nextBefore!),/cursor/);
++ assert.throws(()=>store.listAgentMessagePage(a.sessionId,"bob"),AccessDeniedError);
++ for(const limit of [0,101,1.5,NaN])assert.throws(()=>store.listAgentMessagePage(a.sessionId,"alice",limit));
++});
+--- a/src/tests/server.test.ts
++++ b/src/tests/server.test.ts
+@@ -613,3 +613,22 @@
+   assert.deepEqual(await post(reset, { ...payload, adapterId: "unregistered-adapter" }, "user_owner"),
+     { reset: true, pendingObservation: false });
+ });
++
++test("HTTP viewer downgrade stops only that member's room sessions and pages private messages",async()=>{
++ const ws=store.createWorkspace("role test","role-alice"),room=store.createRoom(ws.workspaceId,"role-alice","room");
++ store.addWorkspaceMember(ws.workspaceId,"role-alice","role-bob",WorkspaceRole.EDITOR);
++ const {RoomRole}=await import("../platform/models.js");store.addRoomMember(room.roomId,"role-alice","role-bob",RoomRole.EDITOR);
++ const a=store.createAgentSession(room.roomId,"role-alice","codex","a"),b=store.createAgentSession(room.roomId,"role-bob","claude","b");
++ for(const s of [a,b]){store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.CONNECTING);store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.READY);store.setAgentMessaging(s.sessionId,s.ownerUserId,true);}
++ for(let i=0;i<3;i++)store.sendAgentMessage(a.sessionId,b.sessionId,"role-alice",`msg ${i}`);
++ const req=(path:string,actor:string,method="GET",body?:unknown)=>fetch(baseUrl+path,{method,headers:{"x-actor-user-id":actor,"content-type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
++ const url=`/api/sessions/${b.sessionId}/messages`;
++ assert.equal((await req(url,"role-alice")).status,403);assert.equal((await req(url+"?limit=101","role-bob")).status,400);
++ const page=await(await req(url+"?limit=2","role-bob")).json();assert.equal(page.messages.length,2);assert.ok(page.nextBefore);
++ const older=await(await req(url+"?limit=2&before="+page.nextBefore,"role-bob")).json();assert.equal(older.messages.length,1);assert.equal(older.nextBefore,null);
++ assert.equal((await req(`/api/rooms/${room.roomId}/members`,"role-alice","POST",{memberUserId:"role-bob",role:"viewer"})).status,204);
++ assert.equal(store.getAgentSession(b.sessionId,"role-bob").status,SessionStatus.STOPPED);
++ assert.equal(store.getAgentSession(a.sessionId,"role-alice").status,SessionStatus.READY);
++ assert.equal((await req(`/api/sessions/${b.sessionId}/messaging`,"role-bob","PATCH",{enabled:true})).status,403);
++ assert.equal((await req(url,"role-bob")).status,200);
++});
+--- a/src/tests/sqlite.test.ts
++++ b/src/tests/sqlite.test.ts
+@@ -280,3 +280,16 @@
+   assert.doesNotThrow(() => store.close());
+   assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
+ });
++
++test("SQLite commits a viewer downgrade and consent withdrawal atomically",()=>{
++ const dir=mkdtempSync(join(tmpdir(),"uap-demote-")),path=join(dir,"db.sqlite");let store=new SQLitePlatformStore(path);
++ try{const ws=store.createWorkspace("test","alice"),r=store.createRoom(ws.workspaceId,"alice","room");
++ store.addWorkspaceMember(ws.workspaceId,"alice","bob",WorkspaceRole.EDITOR);store.addRoomMember(r.roomId,"alice","bob",RoomRole.EDITOR);
++ const b=store.createAgentSession(r.roomId,"bob","claude","review");store.updateAgentSessionStatus(b.sessionId,"bob",SessionStatus.CONNECTING);store.updateAgentSessionStatus(b.sessionId,"bob",SessionStatus.READY);store.setAgentMessaging(b.sessionId,"bob",true);
++ store.addRoomMember(r.roomId,"alice","bob",RoomRole.VIEWER);
++ const row=store.database.prepare("SELECT messaging_enabled FROM agent_sessions WHERE session_id=?").get(b.sessionId);assert.equal(row?.messaging_enabled,0);
++ store.close();store=new SQLitePlatformStore(path);assert.equal(store.getAgentSession(b.sessionId,"bob").messagingEnabled,false);
++ assert.equal(store.requireRoomRole(r.roomId,"bob",new Set([RoomRole.VIEWER])),RoomRole.VIEWER);
++ assert.throws(()=>store.setAgentMessaging(b.sessionId,"bob",true));
++ }finally{store.close();rmSync(dir,{recursive:true,force:true});}
++});

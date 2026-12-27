@@ -1,0 +1,1048 @@
++  room.setTransportClose(() => owner.close());
++  // On transport failure reject the room-ready promise even if the channel
++  // never opens. The room transport and mailbox are closed by negotiation.
++  void owner.ready.catch(() => room.transportClosed());
++  try {
++    const invite = validateInvite({ v: 1, ...owner.join, invitation }, (options.now ?? Date.now)());
++    const api = room.api();
++    return { ...api, get state() { return room.state; }, invite, signalingExpiresAt: owner.expiresAt };
++  } catch { await room.close(); fail(); }
++}
++
++/** The supplied invite is verified and bound before the one-time signaling
++ * ticket is consumed; only {connectionId,ticket} goes to the provider. */
++export async function joinGuestPeerRoom(input: unknown, options: RoomOptions): Promise<PeerRoom> {
++  const invite = validateInvite(input, (options.now ?? Date.now)());
++  const room = new RoomLifecycle("guest", options);
++  const { connectionId, ticket, invitation } = invite;
++  const transport = await joinGuestNegotiation({ connectionId, ticket }, { ...options,
++    onChannel: (channel, context) => {
++      if (context.connectionId !== connectionId) fail();
++      room.attach(channel, invitation);
++    },
++    onClosed: () => room.transportClosed(),
++  });
++  room.setTransportClose(() => transport.close());
++  return room.api();
++}
+diff --git a/src/collaboration/peer-sdp.ts b/src/collaboration/peer-sdp.ts
+new file mode 100644
+index 0000000..cbe7f25
+--- /dev/null
++++ b/src/collaboration/peer-sdp.ts
+@@ -0,0 +1,60 @@
++/** Shared browser/Node, bounded signaling parser. Not a general SDP parser or DLP. */
++const MAX_BYTES = 16 * 1024;
++const MAX_LINES = 256;
++const MAX_CANDIDATES = 32;
++export type DataChannelDescription = Readonly<{ type: "offer" | "answer"; sdp: string }>;
++function reject(): never { throw new Error("Invalid, expired or unauthorized signaling request."); }
++function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
++  return typeof value === "object" && value !== null && !Array.isArray(value) &&
++    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
++}
++const address = /^[A-Za-z0-9.:-]{1,253}$/;
++function port(value: string): boolean {
++  return /^[1-9][0-9]{0,4}$/.test(value) && Number(value) <= 65535;
++}
++function candidate(line: string): boolean {
++  const fields = line.slice("a=candidate:".length).split(" ");
++  if (fields.length < 8 || fields.length > 32 || (fields.length - 8) % 2 !== 0) return false;
++  const [foundation, component, transport, priority, host, p, typ, kind] = fields;
++  if (!/^[A-Za-z0-9+/]{1,32}$/.test(foundation) || component !== "1" || !/^(?:udp|tcp)$/i.test(transport) ||
++    !/^[0-9]{1,10}$/.test(priority) || Number(priority) > 0xffffffff || !address.test(host) ||
++    !port(p) || typ !== "typ" || !/^(?:host|srflx|prflx|relay)$/.test(kind)) return false;
++  const seen = new Set<string>();
++  for (let i = 8; i < fields.length; i += 2) {
++    const name = fields[i], value = fields[i + 1];
++    if (!/^[A-Za-z0-9_-]{1,32}$/.test(name) || seen.has(name) || !/^[A-Za-z0-9+/_.:-]{1,256}$/.test(value)) return false;
++    seen.add(name);
++    if (name === "raddr" && !address.test(value)) return false;
++    // WebRTC may use related port 0 for privacy-redacted relay candidates.
++    if (name === "rport" && value !== "0" && !port(value)) return false;
++    if (name === "tcptype" && !/^(?:active|passive|so)$/.test(value)) return false;
++  }
++  return !/^tcp$/i.test(transport) || seen.has("tcptype");
++}
++/** Accept exactly one bounded data-channel SDP description with a bounded ICE
++ * candidate list. A real peer connection remains responsible for full SDP/ICE
++ * validation; arbitrary data can still be hidden in allowed SDP fields. */
++export function cleanDataChannelSignal(input: unknown): DataChannelDescription {
++  if (!exact(input, ["type", "sdp"]) ||
++    (input.type !== "offer" && input.type !== "answer") || typeof input.sdp !== "string" ||
++    input.sdp.length > MAX_BYTES || /[^\x20-\x7e\r\n]|\r(?!\n)/.test(input.sdp)) reject();
++  // ASCII-only check above ensures character count equals UTF-8 byte count.
++  const lines = input.sdp.split(/\r?\n/).filter(Boolean);
++  if (lines.length > MAX_LINES || lines.some(line => line.length > 1024 || !/^[a-z]=/.test(line)) ||
++    lines[0] !== "v=0") reject();
++  const media = lines.filter(line => line.startsWith("m="));
++  const application = /^m=application ([1-9][0-9]{0,4}) UDP\/DTLS\/SCTP webrtc-datachannel$/.exec(media[0] ?? "");
++  const sctp = lines.filter(line => line.startsWith("a=sctp-port:"));
++  const sctpPort = /^a=sctp-port:([1-9][0-9]{0,4})$/.exec(sctp[0] ?? "");
++  const fingerprints = lines.filter(line => line.startsWith("a=fingerprint:"));
++  const ufrags = lines.filter(line => line.startsWith("a=ice-ufrag:"));
++  const passwords = lines.filter(line => line.startsWith("a=ice-pwd:"));
++  const candidates = lines.filter(line => line.startsWith("a=candidate:"));
++  if (media.length !== 1 || !application || !port(application[1]) ||
++    sctp.length !== 1 || !sctpPort || !port(sctpPort[1]) ||
++    fingerprints.length !== 1 || !/^a=fingerprint:sha-256 (?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(fingerprints[0]) ||
++    ufrags.length !== 1 || !/^a=ice-ufrag:[A-Za-z0-9+/]{4,256}$/.test(ufrags[0]) ||
++    passwords.length !== 1 || !/^a=ice-pwd:[A-Za-z0-9+/]{22,256}$/.test(passwords[0]) ||
++    candidates.length > MAX_CANDIDATES || !candidates.every(candidate)) reject();
++  return { type: input.type, sdp: input.sdp };
++}
+diff --git a/src/collaboration/peer-webcrypto.ts b/src/collaboration/peer-webcrypto.ts
+new file mode 100644
+index 0000000..a94de92
+--- /dev/null
++++ b/src/collaboration/peer-webcrypto.ts
+@@ -0,0 +1,253 @@
++/**
++ * Browser-native implementation of the existing peer-messages.ts v1 wire
++ * format, using only standard Web Crypto and byte/string APIs. No Node imports,
++ * external scripts, new cryptographic algorithms, signaling or account access.
++ * Keep the v1 interoperability tests whenever the wire format changes.
++ */
++import type { PeerRole, PeerHello, PeerFrame, PeerPacket } from "./peer-messages.js";
++
++type Invite = { v: 1; roomId: string; secret: string; expiresAt: number };
++const MAX_INVITE_LENGTH = 512;
++const MAX_INVITE_TTL = 15 * 60_000;
++const MAX_MESSAGE_CHARS = 4000;
++const MAX_CIPHERTEXT_BYTES = 24_000;
++const MAX_SEQUENCE = Number.MAX_SAFE_INTEGER - 1;
++const DOMAIN = "uap-peer-message-v1";
++const TOKEN = Symbol("webcrypto-channel");
++const encoder = new TextEncoder();
++const decoder = new TextDecoder("utf-8", { fatal: true });
++
++function fail(): never { throw new Error("Invalid, expired, replayed or unauthenticated peer message."); }
++function exact(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
++  return typeof value === "object" && value !== null && !Array.isArray(value) &&
++    Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));
++}
++function room(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value); }
++function role(value: unknown): value is PeerRole { return value === "owner" || value === "guest"; }
++function other(value: PeerRole): PeerRole { return value === "owner" ? "guest" : "owner"; }
++function messageText(value: unknown): value is string {
++  return typeof value === "string" && value.length >= 1 && value.length <= MAX_MESSAGE_CHARS && value.trim().length > 0;
++}
++function encode(value: Uint8Array): string {
++  let text = "";
++  for (let i = 0; i < value.length; i += 4096) text += String.fromCharCode(...value.subarray(i, i + 4096));
++  return btoa(text).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
++}
++function decode(value: unknown, max: number, expected?: number): Uint8Array<ArrayBuffer> {
++  if (typeof value !== "string" || value.length > Math.ceil(max * 4 / 3) + 2 || !/^[A-Za-z0-9_-]+$/.test(value)) fail();
++  let text: string;
++  try { text = atob(value.replace(/-/g, "+").replace(/_/g, "/")); } catch { return fail(); }
++  const buffer = Uint8Array.from(text, c => c.charCodeAt(0));
++  if (buffer.length > max || (expected !== undefined && buffer.length !== expected) || encode(buffer) !== value) fail();
++  return buffer;
++}
++function bytes(values: readonly unknown[]): Uint8Array<ArrayBuffer> { return encoder.encode(JSON.stringify(values)); }
++function checkedCrypto(crypto: Crypto): Crypto {
++  if (!crypto?.subtle || typeof crypto.getRandomValues !== "function") fail();
++  return crypto;
++}
++function parseInvite(code: string, now: number): Invite {
++  if (typeof code !== "string" || code.length > MAX_INVITE_LENGTH || !code.startsWith("uap1.")) fail();
++  let record: unknown;
++  try { record = JSON.parse(decoder.decode(decode(code.slice(5), MAX_INVITE_LENGTH))); } catch { return fail(); }
++  if (!exact(record, ["v", "roomId", "secret", "expiresAt"]) || record.v !== 1 ||
++    !room(record.roomId) || typeof record.expiresAt !== "number" || !Number.isSafeInteger(record.expiresAt) ||
++    !Number.isFinite(now) || record.expiresAt <= now || record.expiresAt - now > MAX_INVITE_TTL) fail();
++  const secret = decode(record.secret, 32, 32);
++  secret.fill(0);
++  return record as Invite;
++}
++function randomBytes(crypto: Crypto, count: number): Uint8Array<ArrayBuffer> {
++  return crypto.getRandomValues(new Uint8Array(count));
++}
++function proofInput(roomId: string, sender: PeerRole, nonce: string, expiresAt: number): Uint8Array<ArrayBuffer> {
++  return bytes([DOMAIN, "hello", roomId, sender, nonce, expiresAt]);
++}
++function nonceFor(seq: number): Uint8Array<ArrayBuffer> {
++  const nonce = new Uint8Array(12);
++  new DataView(nonce.buffer).setBigUint64(4, BigInt(seq), false);
++  return nonce;
++}
++function aad(roomId: string, sender: PeerRole, seq: number): Uint8Array<ArrayBuffer> {
++  return bytes([DOMAIN, "frame", roomId, sender, seq]);
++}
++/** Generate the identical uap1 invitation format, share privately out of band. */
++export function createBrowserPeerInvitation(roomId: string, now = Date.now(), crypto = globalThis.crypto): string {
++  if (!room(roomId) || !Number.isSafeInteger(now) || !Number.isSafeInteger(now + MAX_INVITE_TTL)) fail();
++  const secret = randomBytes(checkedCrypto(crypto), 32);
++  try {
++    const invite: Invite = { v: 1, roomId, secret: encode(secret), expiresAt: now + MAX_INVITE_TTL };
++    return "uap1." + encode(encoder.encode(JSON.stringify(invite)));
++  } finally { secret.fill(0); }
++}
++export function matchesBrowserPeerInvitationRoom(code: string, roomId: string, now = Date.now()): boolean {
++  try { return parseInvite(code, now).roomId === roomId; } catch { return false; }
++}
++
++/** Single-use handshake. Concurrent hello/complete operations fail immediately.
++ * Abort invalidates in-flight work; CryptoKey objects are non-extractable and
++ * retained only as long as needed. JS/Web Crypto memory erasure is best effort.
++ */
++export class BrowserPeerHandshake {
++  readonly #invite: Invite;
++  readonly #secret: Uint8Array<ArrayBuffer>;
++  readonly #role: PeerRole;
++  readonly #nonce: string;
++  readonly #crypto: Crypto;
++  #used = false;
++  #busy = false;
++  constructor(code: string, peerRole: PeerRole, now = Date.now(), crypto = globalThis.crypto) {
++    if (!role(peerRole)) fail();
++    this.#crypto = checkedCrypto(crypto);
++    this.#invite = parseInvite(code, now);
++    this.#secret = decode(this.#invite.secret, 32, 32);
++    this.#invite.secret = "";
++    this.#role = peerRole;
++    this.#nonce = encode(randomBytes(this.#crypto, 32));
++  }
++  #active(): void { if (this.#used) fail(); }
++  #enter(): void { this.#active(); if (this.#busy) fail(); this.#busy = true; }
++  abort(): void { this.#used = true; this.#secret.fill(0); this.#invite.secret = ""; }
++  async #hmac(): Promise<CryptoKey> {
++    const key = await this.#crypto.subtle.importKey("raw", this.#secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
++    this.#active();
++    return key;
++  }
++  async hello(): Promise<PeerHello> {
++    this.#enter();
++    try {
++      const { roomId, expiresAt } = this.#invite;
++      const key = await this.#hmac();
++      const signature = await this.#crypto.subtle.sign("HMAC", key, proofInput(roomId, this.#role, this.#nonce, expiresAt));
++      this.#active();
++      return { v: 1, roomId, role: this.#role, nonce: this.#nonce, proof: encode(new Uint8Array(signature)) };
++    } catch { return fail(); }
++    finally { this.#busy = false; }
++  }
++  async complete(input: unknown, now = Date.now()): Promise<BrowserPeerMessageChannel> {
++    this.#enter();
++    const started = performance.now();
++    try {
++      const { roomId, expiresAt } = this.#invite;
++      if (!Number.isFinite(now) || now >= expiresAt || !exact(input, ["v", "roomId", "role", "nonce", "proof"]) ||
++        input.v !== 1 || input.roomId !== roomId || input.role !== other(this.#role)) fail();
++      const remoteNonce = encode(decode(input.nonce, 32, 32));
++      if (remoteNonce === this.#nonce) fail();
++      const actualProof = decode(input.proof, 32, 32);
++      const hmac = await this.#hmac();
++      const verified = await this.#crypto.subtle.verify("HMAC", hmac, actualProof,
++        proofInput(roomId, other(this.#role), remoteNonce, expiresAt));
++      if (!verified) fail();
++      this.#active();
++      const ownerNonce = this.#role === "owner" ? this.#nonce : remoteNonce;
++      const guestNonce = this.#role === "guest" ? this.#nonce : remoteNonce;
++      const salt = await this.#crypto.subtle.digest("SHA-256", bytes([DOMAIN, roomId, ownerNonce, guestNonce, expiresAt]));
++      this.#active();
++      const hkdf = await this.#crypto.subtle.importKey("raw", this.#secret, "HKDF", false, ["deriveKey"]);
++      this.#active();
++      const derive = (sender: PeerRole, usage: KeyUsage) => this.#crypto.subtle.deriveKey(
++        { name: "HKDF", hash: "SHA-256", salt, info: bytes([DOMAIN, "key", sender]) }, hkdf,
++        { name: "AES-GCM", length: 256 }, false, [usage]);
++      const [sendKey, receiveKey] = await Promise.all([derive(this.#role, "encrypt"), derive(other(this.#role), "decrypt")]);
++      this.#active();
++      if (now + (performance.now() - started) >= expiresAt) fail();
++      const channel = new BrowserPeerMessageChannel(TOKEN, roomId, this.#role, sendKey, receiveKey, this.#crypto);
++      this.abort();
++      return channel;
++    } catch { return fail(); }
++    finally { this.#busy = false; }
++  }
++}
++
++/** Independent send/receive locks reject overlapping operations in the same
++ * direction: a GCM nonce can never be issued twice. No receive sequence advance
++ * on validation failure. Close invalidates in-flight work and key references.
++ */
++export class BrowserPeerMessageChannel {
++  readonly #roomId: string;
++  readonly #role: PeerRole;
++  readonly #crypto: Crypto;
++  #sendKey?: CryptoKey;
++  #receiveKey?: CryptoKey;
++  #sendSeq = 0;
++  #receiveSeq = 0;
++  #sendBusy = false;
++  #receiveBusy = false;
++  #closed = false;
++  constructor(token: typeof TOKEN, roomId: string, peerRole: PeerRole, send: CryptoKey, receive: CryptoKey, crypto: Crypto) {
++    if (token !== TOKEN || !room(roomId) || !role(peerRole)) fail();
++    this.#roomId = roomId; this.#role = peerRole; this.#crypto = crypto;
++    this.#sendKey = send; this.#receiveKey = receive;
++  }
++  async seal(text: string): Promise<PeerFrame> {
++    if (!messageText(text)) fail();
++    return this.#seal({ kind: "message", text });
++  }
++  async sealControl(operation: "confirm" | "close"): Promise<PeerFrame> {
++    if (operation !== "confirm" && operation !== "close") fail();
++    return this.#seal({ kind: "control", operation });
++  }
++  async #seal(packet: PeerPacket): Promise<PeerFrame> {
++    const key = this.#sendKey;
++    if (!key || this.#closed || this.#sendBusy || this.#sendSeq >= MAX_SEQUENCE) fail();
++    this.#sendBusy = true;
++    const seq = this.#sendSeq + 1;
++    const payload = encoder.encode(JSON.stringify(packet));
++    try {
++      if (payload.length > MAX_CIPHERTEXT_BYTES) fail();
++      const encrypted = new Uint8Array(await this.#crypto.subtle.encrypt(
++        { name: "AES-GCM", iv: nonceFor(seq), additionalData: aad(this.#roomId, this.#role, seq), tagLength: 128 }, key, payload));
++      if (this.#closed || !this.#sendKey) fail();
++      const ciphertext = encode(encrypted.subarray(0, encrypted.length - 16));
++      const tag = encode(encrypted.subarray(encrypted.length - 16));
++      this.#sendSeq = seq;
++      return { v: 1, roomId: this.#roomId, sender: this.#role, seq, ciphertext, tag };
++    } catch {
++      // Crypto failure may occur after a nonce was used; retire the keys instead
++      // of risking reuse when the caller retries a legitimate message.
++      if (payload.length <= MAX_CIPHERTEXT_BYTES) this.close();
++      fail();
++    } finally { payload.fill(0); this.#sendBusy = false; }
++  }
++  async open(input: unknown): Promise<{ kind: "message"; text: string }> {
++    const packet = await this.#open(input, false);
++    if (packet.kind !== "message") fail();
++    return packet;
++  }
++  async openPacket(input: unknown): Promise<PeerPacket> { return this.#open(input, true); }
++  async #open(input: unknown, allowControl: boolean): Promise<PeerPacket> {
++    const key = this.#receiveKey;
++    if (!key || this.#closed || this.#receiveBusy || !exact(input, ["v", "roomId", "sender", "seq", "ciphertext", "tag"]) ||
++      input.v !== 1 || input.roomId !== this.#roomId || input.sender !== other(this.#role) ||
++      typeof input.seq !== "number" || !Number.isSafeInteger(input.seq) ||
++      input.seq !== this.#receiveSeq + 1 || input.seq > MAX_SEQUENCE) fail();
++    this.#receiveBusy = true;
++    // Snapshot sequence and wire bytes before yielding to prevent caller mutation.
++    const seq = input.seq;
++    let plaintext: Uint8Array | undefined;
++    try {
++      const ciphertext = decode(input.ciphertext, MAX_CIPHERTEXT_BYTES), tag = decode(input.tag, 16, 16);
++      const data = new Uint8Array(ciphertext.length + tag.length);
++      data.set(ciphertext); data.set(tag, ciphertext.length);
++      plaintext = new Uint8Array(await this.#crypto.subtle.decrypt(
++        { name: "AES-GCM", iv: nonceFor(seq), additionalData: aad(this.#roomId, other(this.#role), seq), tagLength: 128 }, key, data));
++      if (this.#closed || !this.#receiveKey) fail();
++      const payload: unknown = JSON.parse(decoder.decode(plaintext));
++      if (exact(payload, ["kind", "text"]) && payload.kind === "message" && messageText(payload.text)) {
++        this.#receiveSeq = seq;
++        return { kind: "message", text: payload.text };
++      }
++      if (allowControl && exact(payload, ["kind", "operation"]) && payload.kind === "control" &&
++        (payload.operation === "confirm" || payload.operation === "close")) {
++        this.#receiveSeq = seq;
++        return { kind: "control", operation: payload.operation };
++      }
++      return fail();
++    } catch { return fail(); }
++    finally { plaintext?.fill(0); this.#receiveBusy = false; }
++  }
++  get closed(): boolean { return this.#closed; }
++  close(): void {
++    this.#closed = true; this.#sendKey = undefined; this.#receiveKey = undefined;
++  }
++}
+diff --git a/src/collaboration/signaling.ts b/src/collaboration/signaling.ts
+index c62356b..2a61164 100644
+--- a/src/collaboration/signaling.ts
++++ b/src/collaboration/signaling.ts
+@@ -4,10 +4,11 @@
+  * Uses non-trickle negotiation: one data-channel-only offer and answer.
+  */
+ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
++import { cleanDataChannelSignal, type DataChannelDescription } from "./peer-sdp.js";
+ 
+ export type SignalingCapability = Readonly<{ connectionId: string; token: string }>;
+ export type SignalingJoin = Readonly<{ connectionId: string; ticket: string }>;
+-export type SignalDescription = Readonly<{ type: "offer" | "answer"; sdp: string }>;
++export type SignalDescription = DataChannelDescription;
+ export interface SignalingProvider {
+   create(): Promise<{ owner: SignalingCapability; join: SignalingJoin; expiresAt: number }>;
+   join(request: SignalingJoin): Promise<SignalingCapability>;
+@@ -17,7 +18,6 @@ export interface SignalingProvider {
+ }
+ 
+ const TTL_MS = 5 * 60_000;
+-const MAX_SDP_BYTES = 16 * 1024;
+ const MAX_CONNECTIONS = 64;
+ 
+ function reject(): never { throw new Error("Invalid, expired or unauthorized signaling request."); }
+@@ -41,30 +41,6 @@ function matches(value: unknown, hash: Buffer | null): boolean {
+   return validToken(value) && hash !== null && timingSafeEqual(hashToken(value), hash);
+ }
+ 
+-// Intentionally limited to completed SDP offer/answer records for a single
+-// data-channel media section. This is not a general SDP parser or DLP filter:
+-// a malicious peer can encode data into SDP strings, so production requires
+-// stricter negotiation validation and abuse safeguards.
+-function cleanSignal(input: unknown): SignalDescription {
+-  if (!exact(input, ["type", "sdp"]) ||
+-    (input.type !== "offer" && input.type !== "answer") || typeof input.sdp !== "string" ||
+-    input.sdp.length > MAX_SDP_BYTES || Buffer.byteLength(input.sdp, "utf8") > MAX_SDP_BYTES ||
+-    /[^\x20-\x7e\r\n]|\r(?!\n)/.test(input.sdp)) reject();
+-  const lines = input.sdp.split(/\r?\n/).filter(Boolean);
+-  if (lines.length > 256 || lines.some(line => line.length > 1024 || !/^[a-z]=/.test(line)) ||
+-    lines[0] !== "v=0") reject();
+-  const media = lines.filter(line => line.startsWith("m="));
+-  const application = /^m=application ([1-9][0-9]{0,4}) UDP\/DTLS\/SCTP webrtc-datachannel$/.exec(media[0] ?? "");
+-  const sctp = lines.filter(line => line.startsWith("a=sctp-port:"));
+-  const sctpPort = /^a=sctp-port:([1-9][0-9]{0,4})$/.exec(sctp[0] ?? "");
+-  if (media.length !== 1 || !application || Number(application[1]) > 65535 ||
+-    sctp.length !== 1 || !sctpPort || Number(sctpPort[1]) > 65535 ||
+-    !lines.some(line => /^a=fingerprint:sha-256 (?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(line)) ||
+-    !lines.some(line => /^a=ice-ufrag:[A-Za-z0-9+/]{4,256}$/.test(line)) ||
+-    !lines.some(line => /^a=ice-pwd:[A-Za-z0-9+/]{22,256}$/.test(line))) reject();
+-  return { type: input.type, sdp: input.sdp };
+-}
+-
+ type Mailbox = {
+   expiresAt: number;
+   ownerHash: Buffer;
+@@ -139,7 +115,7 @@ export class InMemorySignalingProvider implements SignalingProvider {
+   }
+   async publish(capability: SignalingCapability, description: SignalDescription): Promise<void> {
+     const { entry, side } = this.#authorized(capability);
+-    const signal = cleanSignal(description);
++    const signal = cleanDataChannelSignal(description);
+     if (side === "owner") {
+       if (signal.type !== "offer" || (entry.offer && entry.offer.sdp !== signal.sdp)) reject();
+       entry.offer ??= signal; // Identical retry is harmless.
+diff --git a/src/environment/action-verification.ts b/src/environment/action-verification.ts
+new file mode 100644
+index 0000000..e501ce2
+--- /dev/null
++++ b/src/environment/action-verification.ts
+@@ -0,0 +1,163 @@
++/**
++ * Local structural postcondition checking; no action execution or authorization.
++ * Only a trusted runtime may collect observations and choose the action window.
++ */
++import { createHash } from "node:crypto";
++import { AxisDirection, CoordinateOrigin, CoordinateSpace, CoordinateUnit, type CoordinateFrame, type Rect } from "./coordinates.js";
++import { EvidenceSource, EnvironmentActionStatus, type ElementSnapshot, type EnvironmentObservation } from "./models.js";
++
++export type StructuralExpectation =
++  | { readonly kind: "visibility"; readonly elementId: string; readonly expected: boolean }
++  | { readonly kind: "enabled"; readonly elementId: string; readonly expected: boolean }
++  | { readonly kind: "position_changed"; readonly elementId: string; readonly minDistance: number };
++
++export interface ActionVerificationWindow {
++  readonly actionId: string;
++  readonly startedAtMs: number;
++  readonly completedAtMs: number;
++  readonly verifiedAtMs: number;
++}
++
++export type VerificationReason =
++  | "transition_observed" | "postcondition_not_met" | "already_satisfied"
++  | "invalid_input" | "invalid_time_window" | "stale_or_unordered_observation"
++  | "scope_mismatch" | "origin_changed_or_unknown" | "structural_evidence_missing"
++  | "target_missing_or_ambiguous" | "identity_mismatch" | "state_unreported"
++  | "geometry_unavailable" | "frame_changed";
++
++export interface StructuralVerificationResult {
++  readonly status: EnvironmentActionStatus.SUCCEEDED | EnvironmentActionStatus.FAILED | EnvironmentActionStatus.UNVERIFIED;
++  readonly reason: VerificationReason;
++  /** Deterministic digest of the relevant bounded projection, not persisted evidence or an authentication signature. */
++  readonly evidenceRef: string | null;
++}
++
++const MAX_WINDOW_MS = 60_000;
++const MAX_ITEMS = 5_000;
++const MAX_ID = 512;
++const UNKNOWN = EnvironmentActionStatus.UNVERIFIED;
++const FAILED = EnvironmentActionStatus.FAILED;
++const SUCCESS = EnvironmentActionStatus.SUCCEEDED;
++
++function unsure(reason: VerificationReason): StructuralVerificationResult {
++  return { status: UNKNOWN, reason, evidenceRef: null };
++}
++
++function id(value: unknown): value is string {
++  return typeof value === "string" && value.length > 0 && value.length <= MAX_ID && value.trim() === value;
++}
++function validMs(value: unknown): value is number {
++  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
++}
++function dateMs(value: unknown): number {
++  return typeof value === "string" && value.length <= 64 ? Date.parse(value) : NaN;
++}
++function rectValid(rect: Rect | null | undefined): rect is Rect {
++  return !!rect && [rect.x, rect.y, rect.width, rect.height, rect.x + rect.width, rect.y + rect.height].every(Number.isFinite) &&
++    rect.width > 0 && rect.height > 0;
++}
++function finitePositive(value: number): boolean { return Number.isFinite(value) && value > 0; }
++
++function frameValid(frame: CoordinateFrame): boolean {
++  return id(frame.frameId) &&
++    Object.values(CoordinateSpace).includes(frame.space) &&
++    frame.space !== CoordinateSpace.GAME_WORLD && frame.space !== CoordinateSpace.CUSTOM &&
++    (frame.unit === CoordinateUnit.PIXEL || frame.unit === CoordinateUnit.DIP) &&
++    (frame.origin === CoordinateOrigin.CENTER || frame.origin === CoordinateOrigin.TOP_LEFT) &&
++    (frame.xAxis === AxisDirection.POSITIVE_LEFT || frame.xAxis === AxisDirection.POSITIVE_RIGHT) &&
++    (frame.yAxis === AxisDirection.POSITIVE_UP || frame.yAxis === AxisDirection.POSITIVE_DOWN) &&
++    [frame.width, frame.height, frame.scaleFactor].every(finitePositive) &&
++    ((frame.screenOffsetX === null && frame.screenOffsetY === null) ||
++      (Number.isFinite(frame.screenOffsetX) && Number.isFinite(frame.screenOffsetY)));
++}
++function frameProjection(frame: CoordinateFrame) {
++  return [frame.frameId, frame.space, frame.width, frame.height, frame.unit, frame.origin,
++    frame.xAxis, frame.yAxis, frame.scaleFactor, frame.screenOffsetX, frame.screenOffsetY];
++}
++function evidenceAt(o: EnvironmentObservation, captured: number): boolean {
++  return Array.isArray(o.evidence) && o.evidence.length <= MAX_ITEMS && o.evidence.some(e =>
++    e?.source === EvidenceSource.STRUCTURAL && dateMs(e.capturedAt) === captured
++  );
++}
++function target(o: EnvironmentObservation, elementId: string): ElementSnapshot | undefined {
++  if (!Array.isArray(o.elements) || o.elements.length > MAX_ITEMS) return undefined;
++  const elements = o.elements.filter(e => e?.elementId === elementId);
++  return elements.length === 1 ? elements[0] : undefined;
++}
++function findFrame(o: EnvironmentObservation, frameId: string): CoordinateFrame | undefined {
++  if (!Array.isArray(o.frames) || o.frames.length > MAX_ITEMS) return undefined;
++  const frames = o.frames.filter(f => f?.frameId === frameId);
++  return frames.length === 1 && frameValid(frames[0]) ? frames[0] : undefined;
++}
++
++/**
++ * Verify an explicitly observed transition bracketing an action. A matching
++ * postcondition that already held is unverified, not success. A reported
++ * contrary state in the fresh post-action snapshot means this check failed;
++ * it does not assert that the underlying action never occurred.
++ * No assessment of causation, inferred absence, arbitrary confidence or
++ * labels/attributes/event payloads is made.
++ */
++export function verifyStructuralAction(
++  before: EnvironmentObservation,
++  after: EnvironmentObservation,
++  expectation: StructuralExpectation,
++  window: ActionVerificationWindow,
++): StructuralVerificationResult {
++  if (!before || !after || !window || !expectation ||
++    !id(window.actionId) || !id(expectation.elementId) ||
++    (expectation.kind !== "visibility" && expectation.kind !== "enabled" && expectation.kind !== "position_changed") ||
++    (expectation.kind === "position_changed" ? !finitePositive(expectation.minDistance) : typeof expectation.expected !== "boolean")) {
++    return unsure("invalid_input");
++  }
++  const { startedAtMs: start, completedAtMs: end, verifiedAtMs: now } = window;
++  if (!validMs(start) || !validMs(end) || !validMs(now) || start > end || end > now ||
++    end - start > MAX_WINDOW_MS || now - end > MAX_WINDOW_MS) return unsure("invalid_time_window");
++  if (![before.observationId, after.observationId, before.adapterId, after.adapterId,
++    before.environmentId, after.environmentId].every(id)) return unsure("invalid_input");
++  if (before.adapterId !== after.adapterId || before.environmentId !== after.environmentId) return unsure("scope_mismatch");
++  const bTime = dateMs(before.capturedAt), aTime = dateMs(after.capturedAt);
++  if (!validMs(bTime) || !validMs(aTime) || bTime >= start || aTime <= end || aTime > now ||
++    start - bTime > MAX_WINDOW_MS || now - aTime > MAX_WINDOW_MS || before.observationId === after.observationId) {
++    return unsure("stale_or_unordered_observation");
++  }
++  if (!evidenceAt(before, bTime) || !evidenceAt(after, aTime)) return unsure("structural_evidence_missing");
++  // A known origin boundary is incompatible with stable target identity; no actual origin string is returned.
++  const bOrigin = before.metadata?.pageOrigin, aOrigin = after.metadata?.pageOrigin;
++  if ((bOrigin !== undefined || aOrigin !== undefined) &&
++    (typeof bOrigin !== "string" || typeof aOrigin !== "string" || !bOrigin || bOrigin !== aOrigin)) {
++    return unsure("origin_changed_or_unknown");
++  }
++  const b = target(before, expectation.elementId), a = target(after, expectation.elementId);
++  if (!b || !a) return unsure("target_missing_or_ambiguous");
++  if (!id(b.role) || b.role !== a.role) return unsure("identity_mismatch");
++  // Digest binds the outcome to an action, matched scope and specific observations, without raw private labels.
++  function result(status: typeof SUCCESS | typeof FAILED, reason: VerificationReason, facts: unknown[]): StructuralVerificationResult {
++    const digest = createHash("sha256").update(JSON.stringify([
++      "uap-structural-verification-v1", window.actionId, start, end, now,
++      before.adapterId, before.environmentId, before.observationId, bTime, after.observationId, aTime,
++      expectation.elementId, b!.role, status, reason, facts,
++    ])).digest("hex");
++    return { status, reason, evidenceRef: "structural:v1:sha256:" + digest };
++  }
++  if (expectation.kind === "visibility" || expectation.kind === "enabled") {
++    const prop = expectation.kind === "visibility" ? "visible" : "enabled";
++    const bv = b[prop], av = a[prop];
++    if (typeof bv !== "boolean" || typeof av !== "boolean") return unsure("state_unreported");
++    if (av !== expectation.expected) return result(FAILED, "postcondition_not_met", [prop, bv, av, expectation.expected]);
++    if (bv === expectation.expected) return unsure("already_satisfied");
++    return result(SUCCESS, "transition_observed", [prop, bv, av, expectation.expected]);
++  }
++  if (!rectValid(b.bounds) || !rectValid(a.bounds) || !id(b.frameId) || !id(a.frameId)) return unsure("geometry_unavailable");
++  if (b.frameId !== a.frameId) return unsure("frame_changed");
++  const bf = findFrame(before, b.frameId), af = findFrame(after, a.frameId);
++  if (!bf || !af) return unsure("geometry_unavailable");
++  if (JSON.stringify(frameProjection(bf)) !== JSON.stringify(frameProjection(af))) return unsure("frame_changed");
++  const distance = Math.hypot(a.bounds.x - b.bounds.x, a.bounds.y - b.bounds.y);
++  if (!Number.isFinite(distance)) return unsure("geometry_unavailable");
++  const facts = ["position_changed", frameProjection(bf),
++    [b.bounds.x, b.bounds.y, b.bounds.width, b.bounds.height],
++    [a.bounds.x, a.bounds.y, a.bounds.width, a.bounds.height], expectation.minDistance];
++  return distance >= expectation.minDistance ? result(SUCCESS, "transition_observed", facts)
++    : result(FAILED, "postcondition_not_met", facts);
++}
+diff --git a/src/environment/context-api.ts b/src/environment/context-api.ts
+new file mode 100644
+index 0000000..324c69c
+--- /dev/null
++++ b/src/environment/context-api.ts
+@@ -0,0 +1,233 @@
++/**
++ * Manual, local-only HTTP consumer of structural observation SDK.
++ * Mount behind existing local Host/Origin/body/auth middleware and before the
++ * existing error handler. No automatic observation or action endpoint.
++ */
++import type { Request, Response, Router } from "express";
++import { PlatformError, ValidationError } from "../platform/models.js";
++import { StructuralContextSession } from "./context.js";
++import type { ReadOnlyEnvironmentAdapter, EnvironmentObservation } from "./models.js";
++
++export interface StructuralContextApiOptions {
++  /** Existing platform-owner authorization. Must throw 401/403 on denial. */
++  authorizeOwner(req: Request): string;
++  /** Explicit allowlist of enabled structural adapters; throw for unavailable IDs. */
++  resolveAdapter(adapterId: string, actor: string): ReadOnlyEnvironmentAdapter;
++  /** Idle baseline retention; default 120s, hard ceiling 300s. */
++  ttlMs?: number;
++  maxSessions?: number;
++  maxSessionsPerActor?: number;
++  maxInFlight?: number;
++  /** HTTP observation timeout; default 30s, hard ceiling 60s. */
++  observeTimeoutMs?: number;
++}
++
++interface Entry {
++  readonly session: StructuralContextSession;
++  readonly actor: string;
++  readonly adapter: ReadOnlyEnvironmentAdapter;
++  busy: boolean;
++  cancelled: boolean;
++  timer: NodeJS.Timeout | null;
++}
++const OBSERVE_ROUTE = "/api/environment/context/observe";
++const RESET_ROUTE = "/api/environment/context/reset";
++
++function validLimit(value: number | undefined, defaultValue: number, max: number, label: string): number {
++  const n = value ?? defaultValue;
++  if (!Number.isInteger(n) || n <= 0 || n > max) throw new ValidationError(label + " is out of range");
++  return n;
++}
++function id(value: unknown, field: string): string {
++  if (typeof value !== "string" || !value || value.length > 512 ||
++      value !== value.trim() || /[\u0000-\u001f\u007f]/u.test(value)) {
++    throw new ValidationError(field + " must be a non-empty bounded identity without control characters");
++  }
++  return value;
++}
++function parseBody(raw: unknown, observe: boolean): { adapterId: string; environmentId: string; diagnoseIds: string[] } {
++  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
++    throw new ValidationError("A JSON object is required");
++  }
++  const body = raw as Record<string, unknown>;
++  const keys = observe ? new Set(["adapterId", "environmentId", "diagnoseElementIds"]) :
++    new Set(["adapterId", "environmentId"]);
++  for (const key of Object.keys(body)) if (!keys.has(key)) throw new ValidationError("Unsupported context request field");
++  const adapterId = id(body.adapterId, "adapterId");
++  const environmentId = id(body.environmentId, "environmentId");
++  const requested = body.diagnoseElementIds;
++  if (requested !== undefined && (!Array.isArray(requested) || requested.length > 64)) {
++    throw new ValidationError("diagnoseElementIds must contain at most 64 IDs");
++  }
++  const diagnoseIds = (requested as unknown[] | undefined ?? []).map(value => id(value, "diagnoseElementIds entry"));
++  if (new Set(diagnoseIds).size !== diagnoseIds.length) throw new ValidationError("Duplicate diagnosis identity");
++  return { adapterId, environmentId, diagnoseIds };
++}
++
++/**
++ * Returns cleanup control for application shutdown. Busy adapter work cannot
++ * necessarily be aborted by today's adapter interface. On timeout/reset it is
++ * invalidated immediately and its slot remains reserved until it settles,
++ * preventing unbounded concurrent work and stale baseline replacement.
++ */
++export function registerStructuralContextRoutes(router: Router, options: StructuralContextApiOptions): {
++  close(): void;
++} {
++  const ttl = validLimit(options.ttlMs, 120_000, 300_000, "ttlMs");
++  const cap = validLimit(options.maxSessions, 24, 64, "maxSessions");
++  const actorCap = validLimit(options.maxSessionsPerActor, Math.min(8, cap), cap, "maxSessionsPerActor");
++  const concurrentCap = validLimit(options.maxInFlight, Math.min(4, cap), cap, "maxInFlight");
++  const timeout = validLimit(options.observeTimeoutMs, 30_000, 60_000, "observeTimeoutMs");
++  const entries = new Map<string, Entry>();
++  let inFlight = 0;
++  let closed = false;
++  const scopeKey = (actor: string, adapterId: string, environmentId: string) => JSON.stringify([actor, adapterId, environmentId]);
++
++  function clearTimer(entry: Entry): void {
++    if (entry.timer) clearTimeout(entry.timer);
++    entry.timer = null;
++  }
++  function erase(key: string, entry: Entry): void {
++    clearTimer(entry);
++    entry.session.reset();
++    if (entries.get(key) === entry) entries.delete(key);
++  }
++  function scheduleExpiry(key: string, entry: Entry): void {
++    clearTimer(entry);
++    entry.timer = setTimeout(() => {
++      if (entries.get(key) === entry && !entry.busy) erase(key, entry);
++    }, ttl);
++    entry.timer.unref();
++  }
++  function release(key: string, entry: Entry, successful: boolean): void {
++    entry.busy = false;
++    inFlight--;
++    if (!successful || entry.cancelled || closed) erase(key, entry);
++    else scheduleExpiry(key, entry);
++  }
++  function ensureOpen(): void {
++    if (closed) throw new PlatformError("Structural context service is closed", 503);
++  }
++
++  router.post(OBSERVE_ROUTE, async (req: Request, res: Response) => {
++    res.set("Cache-Control", "no-store");
++    const actor = id(options.authorizeOwner(req), "authenticated actor");
++    ensureOpen();
++    const { adapterId, environmentId, diagnoseIds } = parseBody(req.body, true);
++    const adapter = options.resolveAdapter(adapterId, actor);
++    if (adapter.descriptor.adapterId !== adapterId) throw new PlatformError("Structural adapter identity mismatch", 503);
++    const key = scopeKey(actor, adapterId, environmentId);
++    let entry = entries.get(key);
++    if (entry?.busy) throw new PlatformError("Context observation already in progress for this scope", 409);
++    if (inFlight >= concurrentCap) throw new PlatformError("Structural observation capacity reached", 429);
++    if (entry && entry.adapter !== adapter) {
++      erase(key, entry);
++      entry = undefined;
++    }
++    if (!entry) {
++      if (entries.size >= cap || [...entries.values()].filter(e => e.actor === actor).length >= actorCap) {
++        throw new PlatformError("Context session capacity reached; reset a scope or wait for expiry", 429);
++      }
++      entry = {
++        session: new StructuralContextSession({ adapterId, environmentId }),
++        actor, adapter, busy: false, cancelled: false, timer: null,
++      };
++      entries.set(key, entry);
++    }
++    const active = entry;
++    clearTimer(active);
++    active.busy = true;
++    inFlight++;
++    let timer: NodeJS.Timeout | undefined;
++    let settled = false;
++    let completedSuccessfully = false;
++    let timedOut = false;
++    // Resolve an actual adapter return or sync throw in a Promise microtask.
++    // Only the authorized actor is sent; no labels, page title, visual evidence
++    // or arbitrary polling/cursors/metadata request can be selected by caller.
++    const observationWork = Promise.resolve().then(() => adapter.observe({
++      environmentId, requestedBy: actor,
++      includeVisualEvidence: false, includeLabels: false, includePageTitle: false,
++    })).then((observation: EnvironmentObservation) => {
++      settled = true;
++      if (timedOut) release(key, active, false);
++      return observation;
++    }, () => {
++      settled = true;
++      if (timedOut) release(key, active, false);
++      throw new PlatformError("Structural adapter observation failed", 502);
++    });
++    const deadline = new Promise<never>((_resolve, reject) => {
++      timer = setTimeout(() => {
++        timedOut = true;
++        active.cancelled = true;
++        active.session.reset();
++        reject(new PlatformError("Structural adapter observation timed out", 504));
++      }, timeout);
++    });
++    // A disconnected HTTP client cannot receive an observation and must not
++    // leave a later asynchronous result as a usable baseline.
++    const onDisconnect = () => {
++      if (!res.writableFinished) {
++        active.cancelled = true;
++        active.session.reset();
++      }
++    };
++    res.once("close", onDisconnect);
++    try {
++      const observation = await Promise.race([observationWork, deadline]);
++      if (active.cancelled || closed || res.destroyed) throw new PlatformError("Context observation was reset or closed", 409);
++      // Re-check privilege and the enabled adapter after await, before storing
++      // or returning any derived context. A revoked owner cannot retrieve data.
++      if (id(options.authorizeOwner(req), "authenticated actor") !== actor) {
++        throw new PlatformError("Context owner authorization changed", 403);
++      }
++      if (options.resolveAdapter(adapterId, actor) !== adapter) {
++        throw new PlatformError("Structural adapter changed during observation", 409);
++      }
++      let update;
++      try {
++        update = active.session.accept(observation, diagnoseIds);
++      } catch {
++        throw new PlatformError("Structural adapter returned incompatible observation", 502);
++      }
++      // No raw adapter observation is returned or persisted.
++      res.json({ context: update });
++      completedSuccessfully = true;
++    } finally {
++      if (timer) clearTimeout(timer);
++      res.off("close", onDisconnect);
++      // A timed-out adapter may remain pending: it releases its occupied slot
++      // only on actual settlement. A failed/reset result is never committed.
++      if (settled && !timedOut) release(key, active, completedSuccessfully);
++    }
++  });
++
++  router.post(RESET_ROUTE, (req: Request, res: Response) => {
++    res.set("Cache-Control", "no-store");
++    const actor = id(options.authorizeOwner(req), "authenticated actor");
++    ensureOpen();
++    const { adapterId, environmentId } = parseBody(req.body, false);
++    // Reset does not resolve or call an adapter, including a revoked/disabled one.
++    const key = scopeKey(actor, adapterId, environmentId);
++    const entry = entries.get(key);
++    if (entry?.busy) {
++      entry.cancelled = true;
++      entry.session.reset();
++    } else if (entry) erase(key, entry);
++    res.json({ reset: true, pendingObservation: entry?.busy === true });
++  });
++
++  return {
++    close() {
++      if (closed) return;
++      closed = true;
++      for (const [key, entry] of entries) {
++        if (entry.busy) {
++          entry.cancelled = true;
++          entry.session.reset();
++        } else erase(key, entry);
++      }
++    },
++  };
++}
+diff --git a/src/environment/context.ts b/src/environment/context.ts
+new file mode 100644
+index 0000000..8d60e85
+--- /dev/null
++++ b/src/environment/context.ts
+@@ -0,0 +1,313 @@
++/**
++ * Local, read-only structural context derivation.
++ * No I/O, label matching, action authorization, text capture, or raw metadata relay.
++ * Callers must enforce their own existing environment observation permissions.
++ */
++import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, CoordinateUnit, type Rect } from "./coordinates.js";
++import type { ElementSnapshot, EnvironmentObservation } from "./models.js";
++import { ValidationError } from "../platform/models.js";
++
++const MAX_ITEMS = 5_000;
++const MAX_CHANGES = 1_000;
++const MAX_ID_LENGTH = 512;
++
++type FrameField = "space" | "width" | "height" | "unit" | "origin" | "xAxis" | "yAxis" | "scaleFactor" | "screenOffsetX" | "screenOffsetY";
++type ElementField = "role" | "frameId" | "bounds" | "visible" | "enabled";
++type ChangeKind = "first_observed" | "no_longer_observed" | "changed";
++
++export interface StructuralChange {
++  readonly subject: "frame" | "element";
++  readonly id: string;
++  readonly kind: ChangeKind;
++  /** Names only: never includes captured labels, attribute values or raw payloads. */
++  readonly fields: readonly (FrameField | ElementField)[];
++}
++export interface ObservationReference {
++  readonly observationId: string;
++  readonly capturedAt: string;
++}
++export interface StructuralDelta {
++  readonly schemaVersion: 1;
++  readonly adapterId: string;
++  readonly environmentId: string;
++  readonly previous: ObservationReference;
++  readonly current: ObservationReference;
++  readonly coverage: "bounded_or_unknown" | "adapter_reports_not_truncated";
++  /** A known page-origin boundary prevents element identity matching. */
++  readonly pageOriginChanged: boolean;
++  readonly changes: readonly StructuralChange[];
++  /** True means additional change entries were omitted by this function. */
++  readonly outputTruncated: boolean;
++  readonly windowStateChanged: readonly ("windowActive" | "windowVisible")[];
++}
++
++const FRAME_FIELDS: readonly FrameField[] = [
++  "space", "width", "height", "unit", "origin", "xAxis", "yAxis",
++  "scaleFactor", "screenOffsetX", "screenOffsetY",
++];
++function ref(observation: EnvironmentObservation): ObservationReference {
++  return { observationId: observation.observationId, capturedAt: observation.capturedAt };
++}
++function requireId(id: unknown): asserts id is string {
++  if (typeof id !== "string" || !id.trim() || id.length > MAX_ID_LENGTH) {
++    throw new ValidationError("Structural observation identity is missing or too long");
++  }
++}
++function boundedMap<T>(items: T[], getId: (item: T) => string): Map<string, T> {
++  if (!Array.isArray(items) || items.length > MAX_ITEMS) {
++    throw new ValidationError("Structural context item limit exceeded");
++  }
++  const result = new Map<string, T>();
++  for (const item of items) {
++    const id = getId(item);
++    requireId(id);
++    if (result.has(id)) throw new ValidationError("Duplicate structural observation identity");
++    result.set(id, item);
++  }
++  return result;
++}
++function validateObservation(o: EnvironmentObservation): void {
++  requireId(o.observationId);
++  requireId(o.adapterId);
++  requireId(o.environmentId);
++  if (typeof o.capturedAt !== "string" || !Number.isFinite(Date.parse(o.capturedAt))) {
++    throw new ValidationError("Structural observation timestamp must be valid");
++  }
++}
++function notTruncated(o: EnvironmentObservation): boolean {
++  // A false elementsTruncated flag is only an adapter claim; unknown coverage
++  // in other adapters remains unknown, and even complete AX data isn't all DOM.
++  return o.metadata.elementsTruncated === false &&
++    o.metadata.accessibilityTreeTruncated !== true;
++}
++function rectValid(r: Rect): boolean {
++  return [r.x, r.y, r.width, r.height, r.x + r.width, r.y + r.height]
++    .every(Number.isFinite) && r.width >= 0 && r.height >= 0;
++}
++function sameRect(a?: Rect | null, b?: Rect | null): boolean {
++  if (!a || !b) return !a && !b;
++  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
++}
++function changesForElement(a: ElementSnapshot, b: ElementSnapshot): ElementField[] {
++  const changed: ElementField[] = [];
++  if (a.role !== b.role) changed.push("role");
++  if ((a.frameId ?? null) !== (b.frameId ?? null)) changed.push("frameId");
++  if (!sameRect(a.bounds, b.bounds)) changed.push("bounds");
++  if ((a.visible ?? null) !== (b.visible ?? null)) changed.push("visible");
++  if ((a.enabled ?? null) !== (b.enabled ?? null)) changed.push("enabled");
++  return changed;
++}
++
++/**
++ * Compare two same-scope snapshots; identities are only as stable as the adapter.
++ * Disappearance is NOT proof of deletion. A bounded accessibility snapshot
++ * cannot prove an element no longer exists in the application.
++ */
++export function compareStructuralObservations(
++  previous: EnvironmentObservation,
++  current: EnvironmentObservation,
++): StructuralDelta {
++  validateObservation(previous);
++  validateObservation(current);
++  if (previous.environmentId !== current.environmentId ||
++      previous.adapterId !== current.adapterId) {
++    throw new ValidationError("Cannot compare observations from different scopes");
++  }
++  if (Date.parse(previous.capturedAt) > Date.parse(current.capturedAt)) {
++    throw new ValidationError("Cannot compare observations out of timestamp order");
++  }
++  const changes: StructuralChange[] = [];
++  let outputTruncated = false;
++  function add(change: StructuralChange): void {
++    if (changes.length < MAX_CHANGES) changes.push(change);
++    else outputTruncated = true;
++  }
++  function diff<T>(
++    subject: StructuralChange["subject"],
++    a: Map<string, T>,
++    b: Map<string, T>,
++    fieldDiff: (previous: T, current: T) => readonly (FrameField | ElementField)[],
++  ): void {
++    for (const id of [...new Set([...a.keys(), ...b.keys()])].sort()) {
++      const before = a.get(id), after = b.get(id);
++      if (before === undefined) add({ subject, id, kind: "first_observed", fields: [] });
++      else if (after === undefined) add({ subject, id, kind: "no_longer_observed", fields: [] });
++      else {
++        const fields = fieldDiff(before, after);
++        if (fields.length) add({ subject, id, kind: "changed", fields });
++      }
++    }
++  }
++  diff("frame", boundedMap(previous.frames, f => f.frameId), boundedMap(current.frames, f => f.frameId),
++    (a, b) => FRAME_FIELDS.filter(field => a[field] !== b[field]));
++  const previousElements = boundedMap(previous.elements, e => e.elementId);
++  const currentElements = boundedMap(current.elements, e => e.elementId);
++  const pageOriginChanged = typeof previous.metadata.pageOrigin === "string" &&
++    typeof current.metadata.pageOrigin === "string" && previous.metadata.pageOrigin !== current.metadata.pageOrigin;
++  if (!pageOriginChanged) diff("element", previousElements, currentElements, changesForElement);
++  const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
++    typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
++    previous.metadata[key] !== current.metadata[key]);
++  return {
++    schemaVersion: 1, adapterId: current.adapterId, environmentId: current.environmentId,
++    previous: ref(previous), current: ref(current),
++    coverage: notTruncated(previous) && notTruncated(current) ? "adapter_reports_not_truncated" : "bounded_or_unknown",
++    pageOriginChanged, changes, outputTruncated, windowStateChanged,
++  };
++}
++
++export type DiagnosticFinding =
++  | "not_observed" | "observation_bounded_or_unknown" | "visibility_reported_hidden"
++  | "enabled_reported_false" | "outside_frame" | "partly_outside_frame" | "inside_frame"
++  | "zero_area" | "geometry_unavailable" | "visibility_unreported"
++  | "window_reported_hidden" | "window_reported_inactive";
++export interface StructuralDiagnostic {
++  readonly code: DiagnosticFinding;
++  readonly basis: "reported" | "derived" | "unknown";
++  readonly observation: ObservationReference;
++  readonly evidence: readonly string[];
++}
++export interface ElementDiagnosis {
++  readonly schemaVersion: 1;
++  readonly elementId: string;
++  readonly observation: ObservationReference;
++  /** Independent findings, not a synthesized probability or clickability verdict. */
++  readonly findings: readonly StructuralDiagnostic[];
++}
++
++function validLocalFrame(f: CoordinateFrame): boolean {
++  return (f.space === CoordinateSpace.VIEWPORT || f.space === CoordinateSpace.WINDOW ||
++    f.space === CoordinateSpace.SCREEN || f.space === CoordinateSpace.APPLICATION) &&
++    (f.unit === CoordinateUnit.PIXEL || f.unit === CoordinateUnit.DIP) &&
++    (f.origin === CoordinateOrigin.CENTER || f.origin === CoordinateOrigin.TOP_LEFT) &&
++    (f.xAxis === AxisDirection.POSITIVE_RIGHT || f.xAxis === AxisDirection.POSITIVE_LEFT) &&
++    (f.yAxis === AxisDirection.POSITIVE_DOWN || f.yAxis === AxisDirection.POSITIVE_UP) &&
++    Number.isFinite(f.width) && Number.isFinite(f.height) && f.width > 0 && f.height > 0 &&
++    Number.isFinite(f.scaleFactor) && f.scaleFactor > 0;
++}
++
++/**
++ * Diagnose only a caller-supplied, opaque element ID. Geometry is interpreted
++ * in its declared frame; screen offsets are not needed for same-frame clipping.
++ * No hidden CSS, focus, page loading, occlusion, connectivity or action success
++ * is inferred from absent data.
++ */
++export function diagnoseStructuralElement(observation: EnvironmentObservation, elementId: string): ElementDiagnosis {
++  validateObservation(observation);
++  requireId(elementId);
++  const elements = boundedMap(observation.elements, e => e.elementId);
++  const frames = boundedMap(observation.frames, f => f.frameId);
++  const findings: StructuralDiagnostic[] = [];
++  const add = (code: DiagnosticFinding, basis: StructuralDiagnostic["basis"], ...evidence: string[]) => {
++    findings.push({ code, basis, observation: ref(observation), evidence });
++  };
++  if (observation.metadata.windowVisible === false) add("window_reported_hidden", "reported", "metadata.windowVisible=false");
++  if (observation.metadata.windowActive === false) add("window_reported_inactive", "reported", "metadata.windowActive=false");
++  const element = elements.get(elementId);
++  if (!element) {
++    add("not_observed", "reported", "No matching ID in this observation; absence is not deletion.");
++    if (!notTruncated(observation)) add("observation_bounded_or_unknown", "unknown",
++      "The adapter reports truncation or does not attest to non-truncation.");
++    return { schemaVersion: 1, elementId, observation: ref(observation), findings };
++  }
++  if (element.visible === false) add("visibility_reported_hidden", "reported", "element.visible=false (adapter report)");
++  else if (element.visible !== true) add("visibility_unreported", "unknown", "No explicit visibility report");
++  if (element.enabled === false) add("enabled_reported_false", "reported", "element.enabled=false");
++  const frame = typeof element.frameId === "string" ? frames.get(element.frameId) : undefined;
++  const bounds = element.bounds;

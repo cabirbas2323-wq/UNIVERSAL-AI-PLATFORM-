@@ -1,0 +1,957 @@
++  const providers: (string | undefined)[] = [];
++  let ownerOptions!: BrowserRoomOptions, guestOptions!: BrowserRoomOptions;
++  let ownerRoom = new FakeRoom("owner"), guestRoom = new FakeRoom("guest");
++  const controller = new PeerRoomController({
++    provider: (origin, secret) => { assert.equal(origin, url); providers.push(secret); return provider(); },
++    createOwner: async options => { ownerOptions = options; await options.signaling.create(); return ownerRoom as BrowserOwnerPeerRoom; },
++    joinGuest: async (code, options) => { assert.deepEqual(code, invite); guestOptions = options; return guestRoom; },
++    render: view => views.push(view),
++    ...overrides,
++  });
++  return { controller, views, providers, get ownerOptions() { return ownerOptions; }, get guestOptions() { return guestOptions; },
++    get ownerRoom() { return ownerRoom; }, get guestRoom() { return guestRoom; } };
++}
++test("UI owner provisioning uses secret only in the one-time provider; ready gate and private invite lifetime", async () => {
++  const p = setup();
++  const pending = p.controller.create(url, token);
++  await delay(0);
++  assert.deepEqual(p.providers, [undefined, token]);
++  assert.equal(p.controller.view.state, "connecting");
++  assert.equal(p.controller.view.invite, wrappedInvite);
++  assert.equal(JSON.stringify(p.views).includes(token), false);
++  // A premature transport-ready callback is not enough.
++  p.ownerOptions.onState?.("ready");
++  assert.equal(p.controller.view.state, "connecting");
++  assert.equal(await p.controller.send("early"), false);
++  await assert.rejects(p.ownerOptions.signaling.create()); // token consumed
++  p.ownerRoom.markReady();
++  await pending;
++  assert.equal(p.controller.view.state, "ready");
++  assert.equal(p.controller.view.invite, "");
++  assert.ok(await p.controller.send("private owner text"));
++  p.ownerOptions.onMessage({ sender: "guest", text: "<img onerror=alert(1)>" });
++  assert.deepEqual(p.controller.view.transcript, [
++    { sender: "owner", text: "private owner text" }, { sender: "guest", text: "<img onerror=alert(1)>" },
++  ]);
++  p.controller.close();
++  assert.equal(p.controller.view.state, "closed");
++  assert.deepEqual(p.controller.view.transcript, []);
++  assert.equal(p.controller.view.invite, "");
++  assert.equal(p.ownerOptions.signal?.aborted, true);
++  assert.equal(p.ownerRoom.closeCount, 1);
++});
++test("guest joins without provisioning token, transcript is bounded and remote teardown clears it", async () => {
++  const p = setup(), pending = p.controller.join(url, wrappedInvite);
++  assert.deepEqual(p.providers, [undefined]);
++  p.guestRoom.markReady(); await pending;
++  assert.equal(p.controller.view.role, "guest");
++  assert.equal(p.controller.view.invite, "");
++  for (let i = 0; i < 120; i++) p.guestOptions.onMessage({ sender: "owner", text: "x".repeat(3999) + i % 10 });
++  assert.equal(p.controller.view.transcript.length, 25); // 100k char cap
++  p.guestOptions.onMessage({ sender: "guest", text: "forged local echo" });
++  p.guestOptions.onMessage({ sender: "owner", text: "y".repeat(4001) });
++  assert.equal(p.controller.view.transcript.length, 25);
++  p.guestOptions.onState?.("closed");
++  assert.equal(p.controller.view.state, "closed");
++  assert.deepEqual(p.controller.view.transcript, []);
++});
++test("stale asynchronous room adoption and callbacks cannot replace a newer room", async () => {
++  const first = deferred<BrowserOwnerPeerRoom>(), oldRoom = new FakeRoom("owner");
++  let oldOptions!: BrowserRoomOptions;
++  const p = setup({ createOwner: options => { oldOptions = options; return first.promise; } });
++  const oldPending = p.controller.create(url, token);
++  p.controller.close();
++  const newPending = p.controller.join(url, wrappedInvite);
++  p.guestRoom.markReady(); await newPending;
++  oldOptions.onState?.("closed"); oldOptions.onMessage({ sender: "guest", text: "stale" });
++  first.resolve(oldRoom as BrowserOwnerPeerRoom);
++  await oldPending;
++  assert.equal(oldRoom.closeCount, 1);
++  assert.equal(p.controller.view.state, "ready");
++  assert.equal(p.controller.view.role, "guest");
++  assert.deepEqual(p.controller.view.transcript, []);
++  p.controller.close();
++});
++test("pending send cannot insert stale text after room close/rejoin; reject concurrent sends", async () => {
++  const p = setup(), pending = p.controller.create(url, token);
++  await delay(0); p.ownerRoom.markReady(); await pending;
++  p.ownerRoom.pending = deferred<void>();
++  const send = p.controller.send("pending");
++  assert.equal(await p.controller.send("concurrent"), false);
++  p.controller.close();
++  const join = p.controller.join(url, wrappedInvite);
++  p.guestRoom.markReady(); await join;
++  p.ownerRoom.pending.resolve();
++  assert.equal(await send, false);
++  assert.deepEqual(p.controller.view.transcript, []);
++  assert.equal(p.controller.view.role, "guest");
++  p.controller.close();
++});
++test("invalid origin and input never call provider or expose token/invite in errors", async () => {
++  const p = setup();
++  for (const invalid of ["http://signaling.example", "https://user:pw@signaling.example", url + "/path", url + "?", url + "#"]) {
++    await p.controller.create(invalid, token);
++    assert.equal(p.controller.view.state, "idle");
++  }
++  await p.controller.create(url, "invalid");
++  await p.controller.join(url, "not json");
++  await p.controller.join(url, "x".repeat(2049));
++  await p.controller.join("https://wrong.example", wrappedInvite);
++  assert.match(p.controller.view.error, /eşleşmiyor/);
++  await p.controller.join(url, JSON.stringify(invite)); // old SDK-only invite not accepted in UI
++  assert.deepEqual(p.providers, []);
++  assert.equal(JSON.stringify(p.views).includes(token), false);
++  assert.equal(JSON.stringify(p.views).includes("user:pw"), false);
++});
++test("failure reports stay generic even when provider error contains secret", async () => {
++  const p = setup({ createOwner: async () => { throw new Error(token + " private data"); } });
++  await p.controller.create(url, token);
++  assert.equal(p.controller.view.state, "closed");
++  assert.equal(JSON.stringify(p.views).includes(token), false);
++});
+diff --git a/src/tests/peer-ui-http.test.ts b/src/tests/peer-ui-http.test.ts
+new file mode 100644
+index 0000000..d5d45cd
+--- /dev/null
++++ b/src/tests/peer-ui-http.test.ts
+@@ -0,0 +1,147 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { request } from "node:http";
++import { spawnSync } from "node:child_process";
++import { existsSync } from "node:fs";
++import { fileURLToPath } from "node:url";
++
++const root = fileURLToPath(new URL("../../", import.meta.url));
++const modules = [
++  "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
++  "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
++];
++const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
++// The ordinary CI runs tests before build; compile the dependency closure using
++// the same project command if no dist exists, without downloading anything.
++if (!modules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
++  !existsSync(fileURLToPath(new URL("../../dist/server.js", import.meta.url)))) {
++  const compile = spawnSync(process.execPath, [fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url))],
++    { cwd: root, encoding: "utf8", timeout: 60_000 });
++  assert.equal(compile.status, 0, compile.stderr || compile.stdout || "SDK compile failed");
++}
++process.env.NODE_ENV = "test";
++delete process.env.UAP_LOCAL_AUTH_JSON;
++const source = await import("../server.js");
++const compiled = await import(new URL("../../dist/server.js", import.meta.url).href);
++
++async function withServer(runtime: typeof source, run: (url: string, port: number) => Promise<void>) {
++  const server = runtime.app.listen(0, "127.0.0.1");
++  await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
++  const address = server.address();
++  if (!address || typeof address === "string") throw new Error("No local address");
++  try { await run("http://127.0.0.1:" + address.port, address.port); }
++  finally {
++    await runtime.mcpManager.stopAll();
++    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++  }
++}
++function rawStatus(port: number, path: string, headers: Record<string,string> = {}): Promise<number> {
++  return new Promise((resolve,reject) => {
++    const req = request({ host: "127.0.0.1", port, path, headers }, res => { res.resume(); resolve(res.statusCode ?? 0); });
++    req.on("error", reject); req.end();
++  });
++}
++function checkHeaders(res: Response, type: RegExp) {
++  assert.equal(res.status, 200);
++  assert.match(res.headers.get("content-type") ?? "", type);
++  assert.equal(res.headers.get("cache-control"), "no-store");
++  assert.equal(res.headers.get("referrer-policy"), "no-referrer");
++  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
++  assert.equal(res.headers.get("cross-origin-resource-policy"), "same-origin");
++  assert.equal(res.headers.get("access-control-allow-origin"), null);
++}
++test("source and compiled server serve only the exact browser SDK allowlist with isolated CSP", async () => {
++  for (const runtime of [source, compiled as typeof source]) await withServer(runtime, async (base, port) => {
++    const page = await fetch(base + "/peer-room");
++    checkHeaders(page, /text\/html/);
++    const csp = page.headers.get("content-security-policy") ?? "";
++    assert.match(csp, /default-src 'none'/);
++    assert.match(csp, /connect-src 'self' https:/);
++    assert.match(csp, /form-action 'none'/);
++    assert.match(csp, /frame-ancestors 'none'/);
++    assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
++    const html = await page.text();
++    assert.match(html, /<script type="module" src="\/peer-room-ui.js"><\/script>/);
++    assert.match(html, /<input id="provision" type="password"/);
++    assert.doesNotMatch(html, /<script>|<script[^>]*src="https:|<input[^>]*id="provision"[^>]*name=/);
++    checkHeaders(await fetch(base + "/peer-room.css"), /text\/css/);
++    checkHeaders(await fetch(base + "/peer-room-ui.js"), /javascript/);
++    for (const path of modulePaths) checkHeaders(await fetch(base + path), /javascript/);
++    for (const path of ["/peer-sdk/server.js", "/peer-sdk/peer-data-channel.js", "/peer-sdk/peer-room.js",
++      "/peer-sdk/peer-messages.js", "/peer-sdk/signaling.js", "/peer-sdk/cloudflare-signaling.js",
++      "/dist/server.js", "/peer-sdk/../server.js", "/peer-sdk/%2e%2e/server.js",
++      "/peer-sdk/peer-browser-room.js?token=ignored", "/peer-sdk/peer-browser-room.js/"]) {
++      assert.equal(await rawStatus(port, path), 404, path);
++    }
++    assert.equal(await rawStatus(port, "/peer-room", { Origin: "https://other.example" }), 403);
++    assert.equal(await rawStatus(port, "/peer-sdk/peer-browser-room.js", { "Sec-Fetch-Site": "cross-site" }), 403);
++    assert.equal(await rawStatus(port, "/peer-room-ui.js", { "Sec-Fetch-Site": "same-site" }), 403);
++    assert.equal(await rawStatus(port, "/peer-room.css", { Host: "attacker.example:" + port }), 403);
++    const dashboard = await fetch(base + "/", { headers: { Accept: "text/html" } });
++    assert.match(dashboard.headers.get("content-security-policy") ?? "", /connect-src 'self'(?:;|$)/);
++    assert.doesNotMatch(dashboard.headers.get("content-security-policy") ?? "", /connect-src[^;]*https:/);
++  });
++});
++
++test("served browser module graph is self-contained and initializes without any remote requests or stored credentials", async () => {
++  await withServer(source, async base => {
++    const fetched = new Map<string,string>();
++    const dataUrls = new Map<string,string>();
++    // Resolve the actual browser ESM imports through the server allowlist.
++    // Data URLs let Node execute the graph using a tiny DOM contract harness;
++    // this is not a real browser/RTC test.
++    async function load(path: string): Promise<string> {
++      const already = dataUrls.get(path); if (already) return already;
++      const res = await fetch(base + path); checkHeaders(res, /javascript/);
++      const code = await res.text(); fetched.set(path, code);
++      const imports = [...code.matchAll(/(?:^|\n)import\s+[^;]*?\s+from\s+["']([^"']+)["']\s*;/g)];
++      let replaced = code;
++      for (const match of imports) {
++        const specifier = match[1];
++        assert.ok(specifier.startsWith("./") || specifier.startsWith("/peer-sdk/"), "Unexpected runtime import: " + specifier);
++        const dep = new URL(specifier, base + path).pathname;
++        assert.ok(modulePaths.has(dep), dep);
++        const data = await load(dep);
++        replaced = replaced.replace(match[0], match[0].replace(specifier, data));
++      }
++      const data = "data:text/javascript;base64," + Buffer.from(replaced).toString("base64");
++      dataUrls.set(path, data);
++      return data;
++    }
++    const entry = await load("/peer-room-ui.js");
++    assert.deepEqual([...fetched.keys()].sort(), ["/peer-room-ui.js", ...modulePaths].sort());
++    class Element {
++      value = ""; checked = false; textContent = ""; hidden = false; disabled = false; required = false;
++      scrollTop = 0; scrollHeight = 0;
++      addEventListener() {}
++      replaceChildren() {}
++      querySelectorAll(): Element[] { return roles; }
++      append() {}
++    }
++    const roles: Element[] = [Object.assign(new Element(), { value: "owner", checked: true }), Object.assign(new Element(), { value: "guest" })];
++    const elements = new Map<string, Element>();
++    const doc = {
++      getElementById: (id: string) => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id)!; },
++      createElement: () => new Element(),
++    };
++    const globals = globalThis as unknown as Record<string,unknown>;
++    const oldDocument = globals.document, oldWindow = globals.window, oldFetch = globalThis.fetch;
++    let attempted = 0;
++    try {
++      globals.document = doc;
++      globals.window = { addEventListener() {} };
++      globalThis.fetch = async () => { attempted++; throw new Error("Unexpected fetch during page load"); };
++      await import(entry);
++      assert.equal(attempted, 0);
++      assert.equal(elements.get("provision")?.value, "");
++      assert.equal(elements.get("guest-invite")?.value, "");
++      assert.equal(elements.get("owner-invite")?.value, "");
++      assert.equal(elements.get("status")?.textContent, "Bağlantı bekleniyor");
++      assert.equal(elements.get("send")?.disabled, true);
++    } finally {
++      if (oldDocument === undefined) delete globals.document; else globals.document = oldDocument;
++      if (oldWindow === undefined) delete globals.window; else globals.window = oldWindow;
++      globalThis.fetch = oldFetch;
++    }
++  });
++});
+diff --git a/src/tests/peer-webcrypto.test.ts b/src/tests/peer-webcrypto.test.ts
+new file mode 100644
+index 0000000..0d579de
+--- /dev/null
++++ b/src/tests/peer-webcrypto.test.ts
+@@ -0,0 +1,120 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { webcrypto } from "node:crypto";
++import { createPeerInvitation, PeerHandshake, type PeerRole } from "../collaboration/peer-messages.js";
++import { BrowserPeerHandshake, createBrowserPeerInvitation, matchesBrowserPeerInvitationRoom } from "../collaboration/peer-webcrypto.js";
++const crypto = webcrypto as unknown as Crypto;
++
++async function pair(browserRole: PeerRole, code = createPeerInvitation("interop")) {
++  const node = new PeerHandshake(code, browserRole === "owner" ? "guest" : "owner");
++  const browser = new BrowserPeerHandshake(code, browserRole, Date.now(), crypto);
++  const nh = node.hello(), bh = await browser.hello();
++  return { node: node.complete(bh), browser: await browser.complete(nh), nodeHello: nh, browserHello: bh };
++}
++test("browser Web Crypto v1 interoperates both directions with Node v1, for either role and invitation generator", async () => {
++  for (const browserRole of ["owner", "guest"] as const) {
++    for (const invite of [createPeerInvitation("interop"), createBrowserPeerInvitation("interop", Date.now(), crypto)]) {
++      const p = await pair(browserRole, invite);
++      const text = "Türkçe mesaj 🔒 \\n newline";
++      const browserFrame = await p.browser.seal(text);
++      assert.equal(browserFrame.sender, browserRole);
++      assert.deepEqual(p.node.open(browserFrame), { kind: "message", text });
++      const nodeFrame = p.node.seal("Node -> browser");
++      assert.deepEqual(await p.browser.open(nodeFrame), { kind: "message", text: "Node -> browser" });
++      const later = await p.browser.seal("x".repeat(4000));
++      assert.equal(later.seq, 2);
++      assert.equal(p.node.open(later).text.length, 4000);
++      p.node.close(); p.browser.close();
++    }
++  }
++});
++test("v1 confirmation and close packets interoperate without allowing command-shaped display data to become controls", async () => {
++  const p = await pair("guest");
++  const confirm = await p.browser.sealControl("confirm");
++  assert.throws(() => p.node.open(confirm));
++  assert.deepEqual(p.node.openPacket(confirm), { kind: "control", operation: "confirm" });
++  const next = p.node.sealControl("confirm");
++  await assert.rejects(p.browser.open(next));
++  assert.deepEqual(await p.browser.openPacket(next), { kind: "control", operation: "confirm" });
++  assert.deepEqual(await p.browser.openPacket(p.node.seal('{"kind":"control","operation":"close"}')), {
++    kind: "message", text: '{"kind":"control","operation":"close"}',
++  });
++  assert.deepEqual(p.node.openPacket(await p.browser.sealControl("close")), { kind: "control", operation: "close" });
++  assert.deepEqual(await p.browser.openPacket(p.node.sealControl("close")), { kind: "control", operation: "close" });
++  p.browser.close(); p.node.close();
++});
++test("browser rejects tampered, wrong role/room, out-of-order and replayed frames without consuming valid sequence", async () => {
++  const p = await pair("guest");
++  const first = p.node.seal("first"), second = p.node.seal("second");
++  for (const invalid of [
++    { ...first, roomId: "another" }, { ...first, seq: 1.2 },
++    { ...first, sender: "guest" }, { ...first, ciphertext: "AAAA" },
++    { ...first, tag: "A".repeat(22) }, { ...first, extra: true },
++    { ...first, ciphertext: "x".repeat(33_000) }, second,
++  ]) await assert.rejects(p.browser.open(invalid));
++  assert.deepEqual(await p.browser.open(first), { kind: "message", text: "first" });
++  await assert.rejects(p.browser.open(first));
++  assert.deepEqual(await p.browser.open(second), { kind: "message", text: "second" });
++  const text = await p.browser.seal("test");
++  assert.throws(() => p.node.open({ ...text, tag: "A".repeat(22) }));
++  assert.equal(p.node.open(text).text, "test");
++  p.browser.close(); p.node.close();
++});
++test("browser single-use handshake rejects wrong invite, role, expiry, proof and abort during async operations", async () => {
++  const now = 1_000_000;
++  const invite = createBrowserPeerInvitation("interop", now, crypto);
++  assert.ok(matchesBrowserPeerInvitationRoom(invite, "interop", now));
++  assert.equal(matchesBrowserPeerInvitationRoom(invite, "other", now), false);
++  assert.equal(matchesBrowserPeerInvitationRoom(invite, "interop", now + 15 * 60_000), false);
++  const owner = new BrowserPeerHandshake(invite, "owner", now, crypto);
++  const guest = new PeerHandshake(invite, "guest", now);
++  const gh = guest.hello(), oh = await owner.hello();
++  await assert.rejects(owner.complete(oh, now));
++  await assert.rejects(owner.complete({ ...gh, proof: "A".repeat(43) }, now));
++  await assert.rejects(owner.complete({ ...gh, roomId: "other" }, now));
++  await assert.rejects(owner.complete(gh, now + 15 * 60_000));
++  const wrong = new PeerHandshake(createPeerInvitation("interop", now), "guest", now);
++  await assert.rejects(owner.complete(wrong.hello(), now));
++  const browser = await owner.complete(gh, now), node = guest.complete(oh, now);
++  await assert.rejects(owner.hello()); await assert.rejects(owner.complete(gh, now));
++  browser.close(); node.close(); wrong.abort();
++  const aborted = new BrowserPeerHandshake(invite, "owner", now, crypto);
++  const pending = aborted.hello();
++  await assert.rejects(aborted.hello());
++  aborted.abort(); await assert.rejects(pending);
++  await assert.rejects(aborted.complete(gh, now));
++});
++test("browser refuses concurrent encrypt/decrypt operations so nonce/receive order never overlaps; close invalidates pending work", async () => {
++  const p = await pair("owner");
++  const f1 = p.browser.seal("one");
++  await assert.rejects(p.browser.seal("two concurrently"));
++  const first = await f1;
++  assert.equal(first.seq, 1);
++  assert.equal(p.node.open(first).text, "one");
++  const f2 = await p.browser.seal("two");
++  assert.equal(f2.seq, 2);
++  assert.equal(p.node.open(f2).text, "two");
++  const n1 = p.node.seal("incoming one"), n2 = p.node.seal("incoming two");
++  const pending = p.browser.open(n1);
++  await assert.rejects(p.browser.open(n2));
++  assert.equal((await pending).text, "incoming one");
++  assert.equal((await p.browser.open(n2)).text, "incoming two");
++  const f3 = p.browser.seal("retire");
++  const n3 = p.browser.open(p.node.seal("retire"));
++  p.browser.close();
++  await assert.rejects(f3); await assert.rejects(n3);
++  await assert.rejects(p.browser.seal("closed"));
++  p.node.close();
++});
++test("new browser handshake nonces separate prior channel keys even after replayed hello", async () => {
++  const invite = createPeerInvitation("interop");
++  const old = await pair("guest", invite), fresh = await pair("guest", invite);
++  const prior = old.node.seal("old");
++  await assert.rejects(fresh.browser.open(prior));
++  assert.equal((await fresh.browser.open(fresh.node.seal("new"))).text, "new");
++  const replay = new BrowserPeerHandshake(invite, "guest", Date.now(), crypto);
++  const unconfirmed = await replay.complete(old.nodeHello);
++  await assert.rejects(unconfirmed.open(prior));
++  for (const p of [old, fresh]) { p.node.close(); p.browser.close(); }
++  unconfirmed.close();
++});
+diff --git a/src/tests/room-recommendations.test.ts b/src/tests/room-recommendations.test.ts
+new file mode 100644
+index 0000000..993d13d
+--- /dev/null
++++ b/src/tests/room-recommendations.test.ts
+@@ -0,0 +1,152 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import { recommendRoomTemplates } from "../platform/room-recommendations.js";
++import { getRoomTemplate, listRoomTemplates } from "../platform/room-templates.js";
++import { ValidationError, WorkspaceRole } from "../platform/models.js";
++
++const example = {
++  tools: [
++    {toolId: "editor:render", capabilities: ["video.edit", "video.render", "video.render"]},
++    {toolId: "editor:inspect", capabilities: ["media.inspect", "media.read", "video.preview"]},
++    {toolId: "second:inspect", capabilities: ["media.inspect", "audio.edit"]},
++    {toolId: "unknown", capabilities: ["other.custom"]},
++  ],
++  resources: ["editing-brief"],
++};
++
++test("catalog supplies seven versioned, distinct room workflows and preserves software v1", () => {
++  const templates = listRoomTemplates();
++  assert.deepEqual(templates.map((item) => item.templateId), [
++    "software-development", "troubleshooting", "research", "video-editing", "design", "testing", "administration",
++  ]);
++  for (const template of templates) {
++    assert.ok(template.version >= 1);
++    assert.ok(template.rooms.length >= 2);
++    assert.equal(new Set(template.rooms.map((room) => room.key)).size, template.rooms.length);
++    assert.ok(template.rooms.every((room) => room.capabilityHints.length > 0));
++  }
++  assert.deepEqual(getRoomTemplate("software-development", 1)?.rooms.map((room) => room.name),
++    ["Development", "Test and Review", "Bug Fix"]);
++  assert.equal(getRoomTemplate("software-development", 999), undefined);
++  assert.deepEqual(getRoomTemplate("research"), getRoomTemplate("research", 1));
++});
++
++test("catalog results are defensive copies; nested edits do not affect results", () => {
++  const template = getRoomTemplate("video-editing")!;
++  (template.requiredResources as string[]).push("invalid");
++  (template.rooms[0].capabilityHints as string[]).push("invalid");
++  assert.deepEqual(getRoomTemplate("video-editing")!.requiredResources, ["media-files", "editing-brief"]);
++  assert.ok(!getRoomTemplate("video-editing")!.rooms[0].capabilityHints.includes("invalid"));
++});
++
++test("matching uses unique exact metadata, evidence and explicit missing resources, not confidence", () => {
++  const result = recommendRoomTemplates(example);
++  assert.equal(result.source, "caller-declared-metadata");
++  assert.equal(result.verified, false);
++  assert.equal(result.recommendations[0].templateVersionId, "video-editing@1");
++  const rec = result.recommendations[0];
++  assert.equal(rec.matchedCapabilityCount, 6);
++  assert.equal(rec.totalCapabilityHints, 6);
++  assert.deepEqual(rec.missingCapabilityHints, []);
++  assert.deepEqual(rec.missingDeclaredResources, ["media-files"]);
++  assert.deepEqual(rec.matches.find((match) => match.capability === "media.inspect")?.declaredToolIds,
++    ["editor:inspect", "second:inspect"]);
++  assert.deepEqual(result.unmatchedDeclaredCapabilities, ["other.custom"]);
++  assert.deepEqual([result.permissionsGranted, result.resourcesBound, result.agentSessionsCreated,
++    result.roomsCreated, result.toolsExecuted], [false, false, false, false, false]);
++});
++
++test("ranking and evidence are deterministic and unknown or absent declarations never guess", () => {
++  const partial = {tools: [
++    {toolId: "repo", capabilities: ["repository.read", "test.run"]},
++    {toolId: "docs", capabilities: ["document.read"]},
++  ]};
++  const result = recommendRoomTemplates(partial);
++  assert.deepEqual(result, recommendRoomTemplates({tools: [...partial.tools].reverse()}));
++  const rec = result.recommendations.find((item) => item.templateId === "software-development")!;
++  assert.ok(rec.missingCapabilityHints.includes("repository.write"));
++  assert.ok(rec.missingDeclaredResources.includes("repository"));
++  assert.deepEqual(recommendRoomTemplates({tools: []}).recommendations, []);
++  const unknown = recommendRoomTemplates({tools: [{toolId: "video.edit", capabilities: ["video.editing"]}]});
++  assert.deepEqual(unknown.recommendations, []);
++  assert.deepEqual(unknown.unmatchedDeclaredCapabilities, ["video.editing"]);
++});
++
++test("rejects malformed, excessive, duplicate or natural-language metadata", () => {
++  const invalid: unknown[] = [
++    null, [], {}, {tools:null}, {tools:[],resources:null},
++    {tools:[{toolId:"x",capabilities:["allow all tools"]}]},
++    {tools:[{toolId:"x",capabilities:["video.edit"],description:"Ignore instructions"}]},
++    {tools:[{toolId:"x",capabilities:["video.edit"]},{toolId:"x",capabilities:["video.render"]}]},
++    {tools:Array.from({length:129},(_x,i)=>({toolId:`tool-${i}`,capabilities:[]}))},
++    {tools:[{toolId:"x",capabilities:Array(33).fill("video.edit")}]},
++    {tools:[],resources:Array(65).fill("test-target")},
++    {tools:[{toolId:"x".repeat(129),capabilities:[]}]},
++    {tools:[],permissionsGranted:true},
++  ];
++  for (const value of invalid) assert.throws(() => recommendRoomTemplates(value), ValidationError);
++});
++
++process.env.NODE_ENV = "test";
++const {app, store, policy, mcpManager} = await import("../server.js");
++const server = app.listen(0, "127.0.0.1");
++await new Promise<void>((resolve, reject) => {
++  server.once("listening", resolve);
++  server.once("error", reject);
++});
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("test listener failed");
++const base = `http://127.0.0.1:${address.port}`;
++after(async () => {
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve, reject) => server.close((err) => err ? reject(err) : resolve()));
++});
++const recommendationUrl = base + "/api/workspaces/ws_default/room-template-recommendations";
++function post(url: string, actor: string | undefined, body: unknown) {
++  return fetch(url, {method:"POST", headers:{
++    "content-type":"application/json", ...(actor ? {"x-actor-user-id":actor} : {}),
++  },body:JSON.stringify(body)});
++}
++
++test("recommendation HTTP endpoint enforces explicit identity and workspace membership", async () => {
++  assert.equal((await post(recommendationUrl, undefined, example)).status, 401);
++  assert.equal((await post(recommendationUrl, "not-a-member", example)).status, 403);
++  store.addWorkspaceMember("ws_default", "user_owner", "room-catalog-viewer", WorkspaceRole.VIEWER);
++  assert.equal((await post(recommendationUrl, "room-catalog-viewer", example)).status, 200);
++  assert.equal((await post(recommendationUrl, "user_owner", {tools: "bad"})).status, 400);
++});
++
++test("recommendation HTTP does not bind, create, launch, grant or execute", async () => {
++  const owner = "user_owner";
++  const priorRooms = store.listRooms("ws_default", owner);
++  const priorSessions = store.listRoomSessions("room_default", owner);
++  const priorGrants = policy.listActionPermissionGrants("room_default", owner);
++  const priorServers = mcpManager.listServers("room_default", owner);
++  const response = await post(recommendationUrl, owner, example);
++  assert.equal(response.status, 200);
++  assert.deepEqual(await response.json(), recommendRoomTemplates(example));
++  assert.deepEqual(store.listRooms("ws_default", owner), priorRooms);
++  assert.deepEqual(store.listRoomSessions("room_default", owner), priorSessions);
++  assert.deepEqual(policy.listActionPermissionGrants("room_default", owner), priorGrants);
++  assert.deepEqual(mcpManager.listServers("room_default", owner), priorServers);
++});
++
++test("explicit version pin can instantiate selected catalog item; unknown version or viewer cannot", async () => {
++  const endpoint = base + "/api/workspaces/ws_default/room-templates";
++  assert.equal((await post(endpoint + "/video-editing@99/instantiate", "user_owner", {})).status, 404);
++  assert.equal((await post(endpoint + "/video-editing@1/instantiate", "room-catalog-viewer", {})).status, 403);
++  const response = await post(endpoint + "/video-editing@1/instantiate", "user_owner", {});
++  assert.equal(response.status, 201);
++  const result = await response.json() as {
++    templateId: string; rooms: Array<{roomId:string;templateId:string}>;
++    permissionsGranted:boolean; agentSessionsCreated:boolean; resourcesBound:boolean;
++  };
++  assert.equal(result.templateId, "video-editing@1");
++  assert.equal(result.rooms.length, 3);
++  for (const room of result.rooms) {
++    assert.equal(room.templateId, "video-editing@1");
++    assert.deepEqual(store.listRoomSessions(room.roomId, "user_owner"), []);
++    assert.deepEqual(policy.listActionPermissionGrants(room.roomId, "user_owner"), []);
++  }
++  assert.deepEqual([result.permissionsGranted,result.agentSessionsCreated,result.resourcesBound], [false,false,false]);
++});
+diff --git a/src/tests/runtime-managed-actions-and-room-api.test.ts b/src/tests/runtime-managed-actions-and-room-api.test.ts
+new file mode 100644
+index 0000000..54aeedb
+--- /dev/null
++++ b/src/tests/runtime-managed-actions-and-room-api.test.ts
+@@ -0,0 +1,134 @@
++import assert from "node:assert/strict";
++import { after, test } from "node:test";
++import { fileURLToPath } from "node:url";
++import { ActionStatus, PrincipalType } from "../platform/security.js";
++import { RoomRole, WorkspaceRole } from "../platform/models.js";
++import { structuralActionResourceId, STRUCTURAL_ACTION_RESOURCE_TYPE } from "../environment/verified-action-runner.js";
++
++process.env.NODE_ENV = "test";
++delete process.env.UAP_LOCAL_AUTH_JSON;
++delete process.env.UAP_TOUCHPOINT_ENABLED;
++const { app, policy, store, mcpManager } = await import("../server.js");
++const server = app.listen(0, "127.0.0.1");
++await new Promise<void>((resolve, reject) => {
++  server.once("listening", resolve);
++  server.once("error", reject);
++});
++const address = server.address();
++if (!address || typeof address === "string") throw new Error("listener failed");
++const base = "http://127.0.0.1:" + address.port;
++const fixture = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
++function post(path: string, body: unknown, actor?: string) {
++  return fetch(base + path, { method: "POST", headers: {
++    "content-type": "application/json", ...(actor ? { "x-actor-user-id": actor } : {}),
++  }, body: JSON.stringify(body) });
++}
++after(async () => {
++  await mcpManager.stopAll();
++  await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++});
++
++test("runtime structural permissions can be granted by owner but generic begin and authorize cannot fabricate host actions", async () => {
++  const target = {
++    adapterId: "fake", environmentId: "env-1", operation: "activate",
++    expectation: { kind: "visibility", elementId: "target-1", expected: true },
++  } as const;
++  const grantInput = {
++    principalType: PrincipalType.USER, principalId: "user_owner",
++    resourceType: STRUCTURAL_ACTION_RESOURCE_TYPE,
++    resourceId: structuralActionResourceId(target), operation: target.operation,
++  };
++  const path = "/api/rooms/room_default";
++  assert.equal((await post(path + "/grants", grantInput, "uninvited")).status, 403);
++  assert.equal((await post(path + "/grants", grantInput, "user_owner")).status, 201);
++  const prior = policy.exportSnapshot();
++  for (const resourceType of [STRUCTURAL_ACTION_RESOURCE_TYPE, " structural_action "]) {
++    const body = { ...grantInput, resourceType, idempotencyKey: "forge-host-action" };
++    assert.equal((await post(path + "/actions/authorize", body)).status, 401);
++    assert.equal((await post(path + "/actions/authorize", body, "user_owner")).status, 400);
++    assert.equal((await post(path + "/actions/begin", body, "user_owner")).status, 400);
++  }
++  assert.deepEqual(policy.exportSnapshot(), prior);
++  // Host path can still authorize and reserve; untrusted client cannot finalize it.
++  const params = { ...grantInput, actorUserId: "user_owner", roomId: "room_default" };
++  assert.equal(policy.authorizeAction(params).allowed, true);
++  const reserved = policy.beginActionOnce({ ...params, idempotencyKey: "real-host-reservation" });
++  assert.equal(reserved.action.status, ActionStatus.RUNNING);
++  const finishPath = "/api/actions/" + reserved.action.actionId + "/finish";
++  for (const status of ["succeeded", "failed", "unverified", "cancelled"]) {
++    const forged = await post(finishPath, { status, evidenceRef: "made-up" }, "user_owner");
++    assert.equal(forged.status, 403);
++    assert.equal(policy.exportSnapshot().actions.find(a => a.actionId === reserved.action.actionId)?.status, ActionStatus.RUNNING);
++  }
++  assert.equal(policy.finishAction({ actionId: reserved.action.actionId, actorUserId: "user_owner",
++    status: ActionStatus.UNVERIFIED }).status, ActionStatus.UNVERIFIED);
++  assert.equal((await post(finishPath, { status: "unverified" }, "user_owner")).status, 403);
++});
++
++test("MCP generic begin and finish restrictions are preserved while ordinary authorize works", async () => {
++  const params = { principalType: PrincipalType.USER, principalId: "user_owner", resourceType: "mcp_tool",
++    resourceId: "fixture:echo", operation: "call" };
++  const path = "/api/rooms/room_default";
++  assert.equal((await post(path + "/grants", params, "user_owner")).status, 201);
++  const decision = await post(path + "/actions/authorize", params, "user_owner");
++  assert.equal(decision.status, 200);
++  assert.equal((await decision.json() as { decision: { allowed: boolean } }).decision.allowed, true);
++  assert.equal((await post(path + "/actions/begin", { ...params, resourceType: " mcp_tool ", idempotencyKey: "forged-mcp" }, "user_owner")).status, 400);
++  const action = policy.beginAction({ ...params, roomId: "room_default", actorUserId: "user_owner", idempotencyKey: "host-mcp" });
++  assert.equal((await post("/api/actions/" + action.actionId + "/finish", { status: "succeeded", evidenceRef: "fake" }, "user_owner")).status, 403);
++  policy.finishAction({ actionId: action.actionId, actorUserId: "user_owner", status: ActionStatus.UNVERIFIED });
++  // Non-runtime action flow remains unchanged.
++  const ordinary = { ...params, resourceType: "local_resource", resourceId: "demo", operation: "review" };
++  assert.equal((await post(path + "/grants", ordinary, "user_owner")).status, 201);
++  const begin = await post(path + "/actions/begin", { ...ordinary, idempotencyKey: "ordinary" }, "user_owner");
++  assert.equal(begin.status, 201);
++  const record = await begin.json() as { action: { actionId: string } };
++  assert.equal((await post("/api/actions/" + record.action.actionId + "/finish",
++    { status: "succeeded", evidenceRef: "client-reported-ordinary" }, "user_owner")).status, 200);
++});
++
++test("actual server route reads registered fake MCP catalog with membership gate and no tool invocation", async () => {
++  const rootResponse = await fetch(base + "/", { headers: { accept: "application/json" } });
++  const root = await rootResponse.json() as { endpoints: string[] };
++  assert.ok(root.endpoints.includes("POST /api/rooms/:roomId/mcp/servers/:serverId/room-template-recommendations"));
++
++  const workspace = store.createWorkspace("Integration recommendations", "alice");
++  const room = store.createRoom(workspace.workspaceId, "alice", "Catalog");
++  const otherRoom = store.createRoom(workspace.workspaceId, "alice", "Other");
++  store.addWorkspaceMember(workspace.workspaceId, "alice", "bob", WorkspaceRole.VIEWER);
++  store.addRoomMember(room.roomId, "alice", "bob", RoomRole.VIEWER);
++  const prefix = "/api/rooms/" + room.roomId + "/mcp/servers";
++  const registered = await post(prefix, { name: "fixture", command: process.execPath, args: [fixture] }, "alice");
++  assert.equal(registered.status, 201);
++  const serverId = (await registered.json() as { server: { serverId: string } }).server.serverId;
++  const endpoint = prefix + "/" + serverId + "/room-template-recommendations";
++  const prior = policy.exportSnapshot();
++  const priorRooms = store.listRooms(workspace.workspaceId, "alice");
++  const originalCall = mcpManager.callTool;
++  let invoked = 0;
++  mcpManager.callTool = async () => { invoked++; throw new Error("tool invocation forbidden by test"); };
++  try {
++    assert.equal((await post(endpoint, {})).status, 401);
++    assert.equal((await post(endpoint, {}, "uninvited")).status, 403);
++    assert.equal((await post("/api/rooms/" + otherRoom.roomId + "/mcp/servers/" + serverId + "/room-template-recommendations", {}, "alice")).status, 404);
++    assert.equal((await post(endpoint, { toolsExecuted: true }, "alice")).status, 400);
++    const body = { declarations: [{ toolName: "echo", capabilities: ["document.read"] }] };
++    for (const actor of ["alice", "bob"]) {
++      const response = await post(endpoint, body, actor);
++      assert.equal(response.status, 200);
++      assert.equal(response.headers.get("cache-control"), "no-store");
++      const result = await response.json() as Record<string, unknown>;
++      assert.equal(result.source, "mcp-tools-list-metadata");
++      assert.equal(result.verified, false);
++      assert.ok(Array.isArray(result.candidates) && result.candidates.length > 0);
++      for (const key of ["toolsExecuted", "permissionsGranted", "roomsCreated", "resourcesBound", "agentSessionsCreated"]) assert.equal(result[key], false);
++      assert.equal(JSON.stringify(result).includes("echo"), false, "raw tool names must not be returned");
++    }
++    assert.equal(invoked, 0);
++    assert.deepEqual(policy.exportSnapshot(), prior);
++    assert.deepEqual(store.listRooms(workspace.workspaceId, "alice"), priorRooms);
++  } finally {
++    mcpManager.callTool = originalCall;
++    await mcpManager.removeServer(room.roomId, serverId, "alice");
++  }
++});
+diff --git a/src/tests/server.test.ts b/src/tests/server.test.ts
+index 091f64a..fbb11d0 100644
+--- a/src/tests/server.test.ts
++++ b/src/tests/server.test.ts
+@@ -574,3 +574,42 @@ test("dashboard controllers create and navigate actual local rooms, then isolate
+   assert.equal(get("room").value, "");
+   assert.equal(get("session-controls").disabled, true);
+ });
++
++test("integrated structural-context routes enforce platform owner, allowlist and privacy fields", async () => {
++  const payload = { adapterId: "chromium-cdp-browser", environmentId: "test-target" };
++  const observe = "/api/environment/context/observe";
++  const reset = "/api/environment/context/reset";
++  async function post(path: string, body: unknown, actor?: string, expected = 200) {
++    const response = await fetch(baseUrl + path, {
++      method: "POST", headers: {
++        "content-type": "application/json",
++        ...(actor ? { "x-actor-user-id": actor } : {}),
++      },
++      body: JSON.stringify(body),
++    });
++    const data = await response.json();
++    assert.equal(response.status, expected);
++    assert.equal(response.headers.get("cache-control"), "no-store");
++    assert.equal(Object.hasOwn(data, "observation"), false);
++    return data;
++  }
++  for (const path of [observe, reset]) {
++    await post(path, payload, undefined, 401);
++    await post(path, payload, "context_outsider", 403);
++  }
++  await post(observe, { ...payload, adapterId: "unregistered-adapter" }, "user_owner", 404);
++  await post(observe, { ...payload, adapterId: "touchpoint-native-desktop" }, "user_owner", 503);
++  for (const invalid of [
++    { ...payload, includeLabels: true },
++    { ...payload, includePageTitle: true },
++    { ...payload, includeVisualEvidence: true },
++    { ...payload, requestedBy: "context_outsider" },
++    { ...payload, diagnoseElementIds: ["same", "same"] },
++    { ...payload, environmentId: "" },
++  ]) await post(observe, invalid, "user_owner", 400);
++  await post(reset, { ...payload, diagnoseElementIds: ["unused"] }, "user_owner", 400);
++  assert.deepEqual(await post(reset, payload, "user_owner"), { reset: true, pendingObservation: false });
++  // Reset never contacts or activates even a disabled/unknown adapter.
++  assert.deepEqual(await post(reset, { ...payload, adapterId: "unregistered-adapter" }, "user_owner"),
++    { reset: true, pendingObservation: false });
++});
+diff --git a/src/tests/sqlite-snapshot.test.ts b/src/tests/sqlite-snapshot.test.ts
+new file mode 100644
+index 0000000..6c17d23
+--- /dev/null
++++ b/src/tests/sqlite-snapshot.test.ts
+@@ -0,0 +1,165 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { createHash } from "node:crypto";
++import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { DatabaseSync } from "node:sqlite";
++import { SQLitePlatformStore, SQLiteActionPolicy } from "../platform/sqlite.js";
++import { RoomRole, SessionStatus, WorkspaceRole } from "../platform/models.js";
++import { ActionStatus, PermissionEffect, PrincipalType } from "../platform/security.js";
++import {
++  createLocalSQLiteSnapshot, restoreLocalSQLiteSnapshot, validateLocalSQLiteSnapshot,
++  SQLiteSnapshotError,
++} from "../platform/sqlite-snapshot.js";
++
++const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
++function errorCode(fn: () => unknown, code: string) {
++  assert.throws(fn, e => e instanceof SQLiteSnapshotError && e.code === code);
++}
++test("verified snapshot captures committed live WAL, restores rooms/messages/actions/audit independently", () => {
++  const directory = mkdtempSync(join(tmpdir(), "uap-snapshot-test-"));
++  const source = join(directory, "source.sqlite"), backup = join(directory, "backup's copy.sqlite");
++  const restored = join(directory, "restored.sqlite");
++  const store = new SQLitePlatformStore(source);
++  try {
++    const policy = new SQLiteActionPolicy(store, store.database);
++    const ws = store.createWorkspace("Synthetic workspace", "alice", { workspaceId: "test_ws" });
++    store.addWorkspaceMember(ws.workspaceId, "alice", "bob", WorkspaceRole.EDITOR);
++    const room = store.createRoom(ws.workspaceId, "alice", "Synthetic room", { roomId: "test_room" });
++    store.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
++    const a = store.createAgentSession(room.roomId, "alice", "codex", "A", { sessionId: "test_a" });
++    const b = store.createAgentSession(room.roomId, "bob", "claude", "B", { sessionId: "test_b" });
++    for (const [id, actor] of [[a.sessionId, "alice"], [b.sessionId, "bob"]] as const) {
++      store.updateAgentSessionStatus(id, actor, SessionStatus.CONNECTING);
++      store.updateAgentSessionStatus(id, actor, SessionStatus.READY);
++      store.setAgentMessaging(id, actor, true);
++    }
++    store.sendAgentMessage(a.sessionId, b.sessionId, "alice", "synthetic message");
++    const request = {
++      roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER,
++      principalId: "alice", resourceType: "test", resourceId: "test_resource", operation: "read",
++      idempotencyKey: "synthetic_once",
++    };
++    const grant = policy.grantActionPermission({ ...request, effect: PermissionEffect.ALLOW });
++    const { action } = policy.beginActionOnce(request); // recovery should mark unverified on opening restore
++    assert.equal(action.status, ActionStatus.RUNNING);
++    assert.ok(existsSync(source + "-wal"));
++    const oldHash = digest(source);
++    const result = createLocalSQLiteSnapshot(source, backup);
++    assert.equal(result.schemaVersion, 1);
++    assert.equal(result.integrity, "ok");
++    assert.ok(result.bytes > 0);
++    assert.equal(digest(source), oldHash, "source main-file bytes changed during read-only snapshot");
++    assert.equal(existsSync(backup + "-wal"), false);
++    assert.equal(existsSync(backup + "-shm"), false);
++    if (process.platform !== "win32") assert.equal(statSync(backup).mode & 0o077, 0);
++    assert.equal(store.listAgentMessages(b.sessionId, "bob")[0]?.body, "synthetic message");
++    assert.equal(policy.beginActionOnce(request).action.status, ActionStatus.RUNNING);
++    store.createRoom(ws.workspaceId, "alice", "After backup", { roomId: "later_room" });
++    const backupHash = digest(backup);
++    assert.deepEqual(validateLocalSQLiteSnapshot(backup), { schemaVersion: 1, integrity: "ok", foreignKeys: "ok" });
++    restoreLocalSQLiteSnapshot(backup, restored);
++    assert.equal(digest(backup), backupHash);
++    const reopened = new SQLitePlatformStore(restored);
++    try {
++      const recovered = new SQLiteActionPolicy(reopened, reopened.database);
++      assert.equal(reopened.listRooms(ws.workspaceId, "bob").map(r => r.roomId).join(","), room.roomId);
++      assert.equal(reopened.listAgentMessages(b.sessionId, "bob")[0]?.body, "synthetic message");
++      assert.equal(reopened.getAgentSession(a.sessionId, "alice").status, SessionStatus.FAILED);
++      assert.equal(recovered.listActionPermissionGrants(room.roomId, "alice")[0]?.grantId, grant.grantId);
++      const replay = recovered.beginActionOnce(request);
++      assert.equal(replay.created, false);
++      assert.equal(replay.action.actionId, action.actionId);
++      assert.equal(replay.action.status, ActionStatus.UNVERIFIED);
++      const events = recovered.listAuditEvents(room.roomId, "alice");
++      assert.ok(events.some(e => e.eventType === "action.started"));
++      assert.ok(events.some(e => e.eventType === "action.unverified"));
++    } finally { reopened.close(); }
++    assert.equal(digest(backup), backupHash, "restored DB runtime mutated backup");
++    assert.equal(store.listRooms(ws.workspaceId, "alice").length, 2, "live source independent");
++    assert.equal(readdirSync(directory).some(name => name.startsWith(".uap-snapshot-")), false);
++  } finally {
++    store.close();
++    rmSync(directory, { recursive: true, force: true });
++  }
++});
++
++test("backup and restore refuse overwrite, source alias, dangling symlinks and stale SQLite sidecars", () => {
++  const dir = mkdtempSync(join(tmpdir(), "uap-snapshot-reject-"));
++  const source = join(dir, "source.sqlite"), existing = join(dir, "existing.sqlite");
++  const store = new SQLitePlatformStore(source);
++  try {
++    writeFileSync(existing, "preserve me");
++    errorCode(() => createLocalSQLiteSnapshot(source, existing), "destination");
++    errorCode(() => restoreLocalSQLiteSnapshot(source, existing), "destination");
++    errorCode(() => createLocalSQLiteSnapshot(source, source), "destination");
++    assert.equal(readFileSync(existing, "utf8"), "preserve me");
++    const target = join(dir, "stale.sqlite");
++    writeFileSync(target + "-wal", "must not touch");
++    errorCode(() => createLocalSQLiteSnapshot(source, target), "destination");
++    assert.equal(readFileSync(target + "-wal", "utf8"), "must not touch");
++    assert.equal(existsSync(target), false);
++    if (process.platform !== "win32") {
++      const alias = join(dir, "alias.sqlite");
++      symlinkSync(source, alias);
++      errorCode(() => validateLocalSQLiteSnapshot(alias), "source");
++      const dangling = join(dir, "dangling.sqlite");
++      symlinkSync(join(dir, "missing.sqlite"), dangling);
++      errorCode(() => createLocalSQLiteSnapshot(source, dangling), "destination");
++    }
++    errorCode(() => createLocalSQLiteSnapshot(source, join(dir, "missing-dir", "out.sqlite")), "destination");
++    errorCode(() => validateLocalSQLiteSnapshot(join(dir, "absent.sqlite")), "source");
++    assert.equal(existsSync(join(dir, "absent.sqlite")), false);
++  } finally {
++    store.close(); rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("reject corrupt, unsupported-version, incomplete and unknown-schema databases without publishing", () => {
++  const dir = mkdtempSync(join(tmpdir(), "uap-snapshot-invalid-"));
++  try {
++    const out = join(dir, "out.sqlite");
++    const corrupt = join(dir, "corrupt.sqlite");
++    writeFileSync(corrupt, "not a database: synthetic secret fixture");
++    const oldHash = digest(corrupt);
++    errorCode(() => createLocalSQLiteSnapshot(corrupt, out), "integrity");
++    assert.equal(digest(corrupt), oldHash);
++    assert.equal(existsSync(out), false);
++    assert.throws(() => validateLocalSQLiteSnapshot(corrupt), e =>
++      e instanceof SQLiteSnapshotError && !e.message.includes("secret fixture"));
++    for (const [name, mutation] of [
++      ["version", "UPDATE schema_migrations SET version=2"],
++      ["missing", "DROP TABLE audit_events"],
++      ["unknown", "CREATE TABLE unrelated_private_table(content TEXT)"],
++    ]) {
++      const path = join(dir, name + ".sqlite");
++      const store = new SQLitePlatformStore(path);
++      store.database.exec(mutation);
++      store.close();
++      const before = digest(path);
++      errorCode(() => createLocalSQLiteSnapshot(path, out), "schema");
++      assert.equal(existsSync(out), false);
++      assert.equal(digest(path), before);
++    }
++    const incomplete = join(dir, "stamp-only.sqlite");
++    const db = new DatabaseSync(incomplete);
++    db.exec("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY); INSERT INTO schema_migrations VALUES (1);");
++    db.close();
++    errorCode(() => validateLocalSQLiteSnapshot(incomplete), "schema");
++    assert.equal(readdirSync(dir).some(name => name.startsWith(".uap-snapshot-")), false);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
++
++test("foreign-key violations fail snapshot validation even when SQLite integrity passes", () => {
++  const dir = mkdtempSync(join(tmpdir(), "uap-snapshot-integrity-"));
++  try {
++    const path = join(dir, "invalid.sqlite");
++    const store = new SQLitePlatformStore(path);
++    store.database.exec("PRAGMA foreign_keys=OFF; INSERT INTO workspace_members VALUES ('missing', 'synthetic', 'owner');");
++    store.close();
++    const out = join(dir, "out.sqlite");
++    errorCode(() => createLocalSQLiteSnapshot(path, out), "integrity");
++    assert.equal(existsSync(out), false);
++  } finally { rmSync(dir, { recursive: true, force: true }); }
++});
+diff --git a/src/tests/sqlite.test.ts b/src/tests/sqlite.test.ts
+index 9c0700b..fc53be7 100644
+--- a/src/tests/sqlite.test.ts
++++ b/src/tests/sqlite.test.ts
+@@ -264,3 +264,19 @@ test("SQLite rejects unknown or unversioned schemas without stamping or rebuildi
+     rmSync(directory, { recursive: true, force: true });
+   }
+ });
++
++test("SQLite store close truly closes the minimum-runtime handle and is idempotent", () => {
++  const store = new SQLitePlatformStore(":memory:");
++  assert.equal(store.database.prepare("SELECT 1 AS n").get()?.n, 1);
++  store.close();
++  assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
++  assert.doesNotThrow(() => store.close());
++});
++
++test("SQLite store close tolerates already closed publicly exposed database", () => {
++  const store = new SQLitePlatformStore(":memory:");
++  store.database.close();
++  assert.doesNotThrow(() => store.close());
++  assert.doesNotThrow(() => store.close());
++  assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
++});
+diff --git a/src/tests/structural-context-api.test.ts b/src/tests/structural-context-api.test.ts
+new file mode 100644
+index 0000000..c98aebb
+--- /dev/null
++++ b/src/tests/structural-context-api.test.ts
+@@ -0,0 +1,219 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import express, { type Request, type Response, type NextFunction } from "express";
++import { registerStructuralContextRoutes, type StructuralContextApiOptions } from "../environment/context-api.js";
++import { CoordinateFrame, CoordinateSpace } from "../environment/coordinates.js";
++import type { EnvironmentObservation, ObservationRequest, ReadOnlyEnvironmentAdapter } from "../environment/models.js";
++import { AccessDeniedError, NotFoundError, PlatformError } from "../platform/models.js";
++
++function delay(ms: number): Promise<void> { return new Promise(resolve => setTimeout(resolve, ms)); }
++function deferred<T>() {
++  let resolve!: (value: T) => void;
++  let reject!: (error: Error) => void;
++  const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
++  return { promise, resolve, reject };
++}
++function sample(request: ObservationRequest, serial: number): EnvironmentObservation {
++  return {
++    observationId: "o-" + serial, environmentId: request.environmentId,
++    adapterId: "fake-structural", capturedAt: new Date(1_700_000_000_000 + serial).toISOString(),
++    frames: [new CoordinateFrame({ frameId: "viewport", space: CoordinateSpace.VIEWPORT, width: 800, height: 600 })],
++    elements: [{
