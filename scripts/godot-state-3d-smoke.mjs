@@ -1,0 +1,60 @@
+/** Real local headless Godot engine + opt-in exporter + compiled UAP adapter.
+ * No external game, network, real inputs or user data. */
+import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {dirname,isAbsolute,join,resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
+import {GameStateAdapter} from "../dist/adapters/game-state.js";
+import {GODOT_STATE_3D_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-state-line.js";
+import {StructuralContextSession} from "../dist/environment/context.js";
+
+const executable=process.env.GODOT_EXECUTABLE??"godot";
+if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
+const project=resolve(dirname(fileURLToPath(import.meta.url)),"../integrations/godot");
+const scratch=await mkdtemp(join(tmpdir(),"uap-godot-smoke-"));
+try{
+ const safeEnv=Object.fromEntries(["PATH","LANG","LC_ALL","SYSTEMROOT","SystemRoot","WINDIR","TEMP","TMP","LD_LIBRARY_PATH"].flatMap(key=>typeof process.env[key]==="string"?[[key,process.env[key]]]:[]));
+ const {stdout,stderr}=await promisify(execFile)(executable,["--headless","--path",project,"--script","res://demo/fixture_3d.gd"],{
+   timeout:12000,maxBuffer:512*1024,cwd:project,windowsHide:true,
+   env:{...safeEnv,HOME:scratch,USERPROFILE:scratch,XDG_DATA_HOME:join(scratch,"data"),XDG_CACHE_HOME:join(scratch,"cache"),XDG_CONFIG_HOME:join(scratch,"config")}
+ });
+ assert.doesNotMatch(stderr,/SCRIPT ERROR|Parse Error|ERROR:/);
+ const lines=stdout.split(/\r?\n/).filter(line=>line.startsWith(GODOT_STATE_3D_PREFIX));
+ assert.equal(lines.length,7);
+ let payload;
+ const adapter=new GameStateAdapter({dimension:"3d",environmentId:"godot-3d-demo",readState:async()=>payload,authorize:actor=>actor==="fixture-owner"});
+ const context=new StructuralContextSession({adapterId:adapter.descriptor.adapterId,environmentId:"godot-3d-demo"});
+ const samples=[];
+ for(const line of lines){
+   payload=parseGodotStateLine(line,"3d");
+   const sample=await adapter.observe({environmentId:"godot-3d-demo",requestedBy:"fixture-owner"});
+   samples.push({sample,update:context.accept(sample)});
+ }
+ const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
+ const obj=samples[0].sample.elements.find(e=>e.role==="object");
+ const counts=(i)=>samples[i].update.eventSummary.counts;
+ const b=obj.worldGeometry3D.bounds;
+ assert.ok([b.x-50,b.y-20,b.z+38,b.width-2,b.height-3,b.depth-8].every(n=>Math.abs(n)<1e-4),JSON.stringify(b));
+ assert.equal(obj.bounds,undefined); assert.equal(obj.frameId,undefined);
+ assert.equal(obj.worldGeometry3D.basis,"right_handed_y_up");
+ assert.equal(player(0).worldGeometry3D.bounds.z,8);
+ assert.equal(player(1).worldGeometry3D.bounds.z,14);
+ assert.ok(samples[1].update.delta.changes.some(c=>c.id===player(1).elementId&&c.fields.includes("worldGeometry3D")));
+ assert.deepEqual(counts(1),[{kind:"entity_moved",count:1}]);
+ assert.ok(player(2).worldGeometry3D.bounds.z>player(1).worldGeometry3D.bounds.z&&player(2).worldGeometry3D.bounds.z+player(2).worldGeometry3D.bounds.depth<=28);
+ assert.deepEqual(counts(2),[{kind:"collision_reported",count:1}]);
+ assert.equal(samples[3].sample.metadata.gamePaused,true);
+ assert.deepEqual(counts(3),[{kind:"game_paused",count:1}]);
+ assert.deepEqual(player(3).worldGeometry3D.bounds,player(4).worldGeometry3D.bounds);
+ assert.equal(samples[5].sample.metadata.gamePaused,false);
+ assert.deepEqual(counts(5),[{kind:"game_resumed",count:1}]);
+ assert.equal(samples[6].sample.metadata.elementsTruncated,true);
+ assert.ok(samples[6].update.delta.changes.some(c=>c.id===obj.elementId&&c.kind==="no_longer_observed"));
+ assert.equal(samples[0].sample.frames.length,0); assert.equal(samples[0].sample.metadata.screenProjectionAvailable,false);
+ assert.doesNotMatch(JSON.stringify(samples),/private_player_name_not_exported/);
+ console.log(stdout.split(/\r?\n/).find(line=>line.startsWith("Godot Engine"))??"Godot version unreported");
+ console.log("PASS 7 fresh real Godot 3D samples: eight-corner transformed world AABB, movement, engine collision, pause/resume, removed-node incomplete coverage; context event counts and no screen projection");
+}finally{await rm(scratch,{recursive:true,force:true});}

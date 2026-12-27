@@ -4,7 +4,7 @@
  * Callers must enforce their own existing environment observation permissions.
  */
 import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, CoordinateUnit, type Rect } from "./coordinates.js";
-import type { ElementSnapshot, EnvironmentObservation } from "./models.js";
+import type { ElementSnapshot, EnvironmentObservation, WorldGeometry3D } from "./models.js";
 import { ValidationError } from "../platform/models.js";
 import { summarizeContextEvents, type ContextEventSummary } from "./context-events.js";
 
@@ -13,7 +13,7 @@ const MAX_CHANGES = 1_000;
 const MAX_ID_LENGTH = 512;
 
 type FrameField = "space" | "width" | "height" | "unit" | "origin" | "xAxis" | "yAxis" | "scaleFactor" | "screenOffsetX" | "screenOffsetY";
-type ElementField = "role" | "frameId" | "bounds" | "visible" | "enabled";
+type ElementField = "role" | "frameId" | "bounds" | "visible" | "enabled" | "worldGeometry3D";
 type ChangeKind = "first_observed" | "no_longer_observed" | "changed";
 
 export interface StructuralChange {
@@ -93,11 +93,28 @@ function sameRect(a?: Rect | null, b?: Rect | null): boolean {
   if (!a || !b) return !a && !b;
   return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
 }
+/** Retain only the typed, bounded world data; never raw host metadata. */
+function cloneWorldGeometry(value?: WorldGeometry3D | null): WorldGeometry3D | null {
+  if (value == null) return null;
+  requireId(value.frameId);
+  if (value.basis !== "right_handed_y_up" || value.unit !== "world" || !value.bounds) {
+    throw new ValidationError("Invalid 3D world geometry");
+  }
+  const {x,y,z,width,height,depth}=value.bounds;
+  if (![x,y,z,width,height,depth].every(n=>typeof n==="number"&&Number.isFinite(n)&&Math.abs(n)<=1e9) ||
+      width<0 || height<0 || depth<0) throw new ValidationError("Invalid 3D world bounds");
+  return {frameId:value.frameId,basis:value.basis,unit:value.unit,bounds:{x,y,z,width,height,depth}};
+}
+function sameWorldGeometry(a?:WorldGeometry3D|null,b?:WorldGeometry3D|null):boolean {
+  const first=cloneWorldGeometry(a),second=cloneWorldGeometry(b);
+  return JSON.stringify(first)===JSON.stringify(second);
+}
 function changesForElement(a: ElementSnapshot, b: ElementSnapshot): ElementField[] {
   const changed: ElementField[] = [];
   if (a.role !== b.role) changed.push("role");
   if ((a.frameId ?? null) !== (b.frameId ?? null)) changed.push("frameId");
   if (!sameRect(a.bounds, b.bounds)) changed.push("bounds");
+  if (!sameWorldGeometry(a.worldGeometry3D,b.worldGeometry3D)) changed.push("worldGeometry3D");
   if ((a.visible ?? null) !== (b.visible ?? null)) changed.push("visible");
   if ((a.enabled ?? null) !== (b.enabled ?? null)) changed.push("enabled");
   return changed;
@@ -326,6 +343,7 @@ export class StructuralContextSession {
       elements: observation.elements.map(e => ({
         elementId: e.elementId, role: e.role, frameId: e.frameId,
         bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
+        worldGeometry3D: cloneWorldGeometry(e.worldGeometry3D),
         visible: e.visible, enabled: e.enabled,
       })),
       metadata, events: [], evidence: [],

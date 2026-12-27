@@ -40,10 +40,12 @@ script("50 mock ACP processes","acp-load-smoke.mjs",["--sessions=50"]);
 if(extended){
   script("Game state grid fixture","game-state-smoke.mjs");
   script("Headless Godot real engine fixture","godot-state-smoke.mjs");
+  script("Headless Godot 3D real engine fixture","godot-state-3d-smoke.mjs");
   script("Local workerd SQLite DO","cloudflare-local-runtime-smoke.mjs");
   script("Local RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   script("Local workerd + real RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1"});
   script("Local owner + 3 guest RTC pairs","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
+  script("Local owner group UI + 2 guest + workerd","peer-group-ui-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   script("Synthetic visual fallback","visual-fallback-browser-smoke.mjs");
   script("CDP structural + visual fallback","chromium-cdp-visual-smoke.mjs");
   script("Real local dashboard","dashboard-browser-smoke.mjs");

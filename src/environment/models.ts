@@ -23,11 +23,24 @@ export interface Evidence {
   readonly capturedAt: string;
 }
 
+/** A world-axis AABB, never a screen-space rectangle or camera projection.
+ * The engine's local origin and world identity are represented by frameId. */
+export interface WorldGeometry3D {
+  readonly frameId: string;
+  readonly basis: "right_handed_y_up";
+  readonly unit: "world";
+  readonly bounds: {
+    readonly x: number; readonly y: number; readonly z: number;
+    readonly width: number; readonly height: number; readonly depth: number;
+  };
+}
+
 export interface ElementSnapshot {
   readonly elementId: string;
   readonly role: string;
   readonly label?: string | null;
   readonly bounds?: Rect | null;
+  readonly worldGeometry3D?: WorldGeometry3D | null;
   readonly frameId?: string | null;
   readonly visible?: boolean | null;
   readonly enabled?: boolean | null;

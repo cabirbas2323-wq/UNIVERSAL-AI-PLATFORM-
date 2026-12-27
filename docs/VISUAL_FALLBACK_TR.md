@@ -1,5 +1,7 @@
 # Yerel görsel fallback SDK (deneysel)
 
+**Proje ilkesi (27 Aralık 2026):** görüntünün anlamsal yorumunu kullanıcının bağladığı AI yapar. UAP yeni OCR, nesne tanıma, görsel AI modeli veya planlayıcı geliştirmez. Platformun birincil işi izinli yapısal/olay/koordinat bilgisi sunmak; gerekirse kullanıcının AI'ına sınırlı görsel kanıt sağlamak üzere host altyapısını hazırlamaktır. Mevcut fallback yalnız kaba değişim metaverisi döndürür, AI'ın görüntü girdisine otomatik erişim sağlamaz.
+
 `VisualFallbackSession` (`src/environment/visual-fallback.ts`) yapısal gözlemin bir hedef için yetersiz kaldığı durumda yerel host kontrolünde **isteğe bağlı** kaba görsel değişim kanıtı üretir. Her gözlemde ekran görüntüsü almaz. Kullanıcının izni ve `includeVisualEvidence:true` şarttır; aynı sahip, ortam ve yapısal adaptör kapsamı gerekir. Yapısal olarak görünürlüğü açıklanmış veya yeterli hedef için yakalama yapılmaz. Erişim iptali/reset sırasında geç kalan yakalama sonucu reddedilir; her oturumda tek in-flight capture.
 
 Host tarafından sağlanan izinli `capture({actor,environmentId})` çağrısı opak bir yüzey kimliği, taze UTC tarih, genişlik/yükseklik ve byte dizisi (RGBA8 row-major) döndürür. 8x8–4096x4096 ve en fazla 8.388.608 piksel (32 MiB); saydam örnek noktaları kabul edilmez, host gerekirse önceden kompozit yapmalı. Kaynak güvenilir ve yerel olmalı, bu SDK ekran erişimini otomatik açmaz. Varsayılan HTTP API'ye kayıt edilmez.

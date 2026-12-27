@@ -164,10 +164,13 @@ const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string;
   "/peer-room": { file: uiFile("peer-room.html"), mime: "text/html", page: true },
   "/peer-room.css": { file: uiFile("peer-room.css"), mime: "text/css" },
   "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },
+  "/peer-group": { file: uiFile("peer-group.html"), mime: "text/html", page: true },
+  "/peer-group-ui.js": { file: uiFile("peer-group-ui.js"), mime: "text/javascript" },
 };
 const peerModules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
+  "peer-owner-group.js", "peer-group-controller.js",
 ] as const;
 function servePeerAsset(route: string, file: string, mime: string, page = false): void {
   app.get(route, (req, res, next) => {
