@@ -156,11 +156,13 @@ test("dispatch timeout or exception is unknown even if adapter later changes sta
   let called = 0;
   s.adapter.dispatch = async (_target, signal) => {
     called++;
-    await sleep(50);
-    assert.equal(signal.aborted, true);
+    if (!signal.aborted) {
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
     s.setVisible(true);
   };
-  const timeout = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 25 });
+  // Leave substantial margin for pre-dispatch checks on loaded CI runners.
+  const timeout = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 1000 });
   assert.equal(timeout.action.status, ActionStatus.UNVERIFIED);
   assert.equal(timeout.dispatchAttempted, true);
   const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);

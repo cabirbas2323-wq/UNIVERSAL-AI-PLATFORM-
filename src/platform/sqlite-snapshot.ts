@@ -134,7 +134,8 @@ export function createLocalSQLiteSnapshot(sourcePath: string, destinationPath: s
     finally { snapshot.close(); }
     // SQLite documentation requires caller fsync if the snapshot should be
     // durable; fsync the complete staged file before publishing.
-    const fd = openSync(temporary, "r");
+    // Windows FlushFileBuffers requires a writable handle. Only the private staging file is opened for writing.
+    const fd = openSync(temporary, "r+");
     try { fsyncSync(fd); } finally { closeSync(fd); }
     const bytes = statSync(temporary).size;
     verifyAbsent(destination);
