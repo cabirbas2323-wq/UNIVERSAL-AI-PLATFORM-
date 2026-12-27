@@ -132,3 +132,22 @@ test("actual server route reads registered fake MCP catalog with membership gate
     await mcpManager.removeServer(room.roomId, serverId, "alice");
   }
 });
+
+test("a downgraded requester cannot finalize an ordinary action, and audit limits select recent entries", () => {
+  const workspace = store.createWorkspace("Action scope", "owner");
+  const room = store.createRoom(workspace.workspaceId, "owner", "Action scope");
+  store.addWorkspaceMember(workspace.workspaceId, "owner", "editor", WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId, "owner", "editor", RoomRole.EDITOR);
+  const scope = { roomId: room.roomId, principalType: PrincipalType.USER, principalId: "editor",
+    resourceType: "local_resource", resourceId: "fixture", operation: "review" };
+  policy.grantActionPermission({ ...scope, actorUserId: "owner" });
+  const action = policy.beginAction({ ...scope, actorUserId: "editor", idempotencyKey: "isolated" });
+  assert.equal(action.status, ActionStatus.RUNNING);
+  store.addRoomMember(room.roomId, "owner", "editor", RoomRole.VIEWER);
+  assert.throws(() => policy.finishAction({ actionId: action.actionId, actorUserId: "editor",
+    status: ActionStatus.UNVERIFIED, clientReported: true }), { statusCode: 403 });
+  policy.finishAction({ actionId: action.actionId, actorUserId: "owner", status: ActionStatus.CANCELLED, clientReported: true });
+  const audit = policy.listAuditEvents(room.roomId, "owner");
+  assert.ok(audit.length > 1);
+  assert.deepEqual(policy.listAuditEvents(room.roomId, "owner", 1), audit.slice(-1));
+});

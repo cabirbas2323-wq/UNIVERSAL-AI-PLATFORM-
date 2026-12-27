@@ -1,3 +1,4 @@
+import { mkdirInside } from "../platform/safe-dir.js";
 /**
  * Real ACP stdio subprocess manager.
  *
@@ -850,12 +851,12 @@ export class ACPPlatformSessionManager {
     }
 
     const promptRunId = randomUUID();
+    this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
     managed.busy = true;
     managed.promptRunId = promptRunId;
     managed.clientRequestId = clientRequestId ?? null;
     managed.cancelRequested = false;
     managed.responseText = "";
-    this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
     try {
       const result = await managed.client.prompt(
         managed.acpSessionId,
@@ -1113,12 +1114,7 @@ export class ACPPlatformSessionManager {
     if (!isPathInside(root, target)) {
       throw new ValidationError("working_directory escapes the configured workspace root");
     }
-    await mkdir(target, { recursive: true });
-    const actual = await realpath(target);
-    if (!isPathInside(root, actual)) {
-      throw new ValidationError("working_directory resolves outside the configured workspace root");
-    }
-    return actual;
+    return mkdirInside(root, target);
   }
 
   private handleProcessExit(sessionId: string, ownerUserId: string): void {

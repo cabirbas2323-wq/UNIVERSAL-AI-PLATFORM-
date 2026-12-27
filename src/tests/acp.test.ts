@@ -596,3 +596,26 @@ test("a forced ACP stop by the room owner cannot be undone through resume", asyn
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("a failed BUSY status write does not wedge the managed prompt slot", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    const { session } = await manager.startSession({
+      roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "retry",
+    });
+    const update = store.updateAgentSessionStatus.bind(store);
+    let failed = false;
+    store.updateAgentSessionStatus = (id, actor, status) => {
+      if (!failed && status === SessionStatus.BUSY) {
+        failed = true;
+        throw new Error("fixture status write failed");
+      }
+      return update(id, actor, status);
+    };
+    await assert.rejects(manager.prompt(session.sessionId, "alice", "one"), /fixture status write failed/);
+    await manager.prompt(session.sessionId, "alice", "retry prompt");
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

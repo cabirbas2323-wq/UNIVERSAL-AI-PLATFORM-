@@ -20,6 +20,12 @@ tag = "v1"
 new_sqlite_classes = ["SignalMailboxDurableObject"]
 
 # Names only: no secret values. Inject in an authorized private environment.
+# Additional per-client admission limit for create/join. Mailbox limits still apply.
+[[ratelimits]]
+name = "SIGNAL_LIMIT"
+namespace_id = "1001"
+simple = { limit = 30, period = 60 }
+
 [secrets]
 required = ["SIGNALING_OPERATOR_TOKEN"]
 

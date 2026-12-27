@@ -347,6 +347,7 @@ interface CloudflareSqliteStorage extends SignalingTransaction {
 export interface CloudflareSignalingEnv {
   SIGNALING_OPERATOR_TOKEN?: string;
   SIGNALING_ALLOWED_ORIGIN?: string;
+  SIGNAL_LIMIT?: { limit(input: { key: string }): Promise<{ success: boolean }> };
   SIGNALING_MAILBOX?: {
     idFromName(name: string): unknown;
     get(id: unknown): { fetch(request: Request): Promise<Response> };
@@ -375,14 +376,26 @@ export class SignalMailboxDurableObject {
  * named Durable Object; no WebSocket upgrade or arbitrary relay destination. */
 export default {
   async fetch(request: Request, env: CloudflareSignalingEnv): Promise<Response> {
+    let origin: string | null = null;
     try {
       const url = new URL(request.url);
       if (!isAllowedTransport(url, false)) deny();
-      if (!routeFrom(url)) deny(404);
+      const route = routeFrom(url);
+      if (!route) deny(404);
       if (request.headers.has("upgrade")) deny(405);
       if (request.method !== "POST" && request.method !== "OPTIONS") deny(405);
       if (!validCapabilityToken(env.SIGNALING_OPERATOR_TOKEN) || !env.SIGNALING_MAILBOX) deny(503);
+      if (env.SIGNAL_LIMIT && request.method === "POST" && (route === "create" || route === "join")) {
+        const incoming = request.headers.get("origin");
+        if (incoming !== null) {
+          if (incoming !== acceptedOrigin(env.SIGNALING_ALLOWED_ORIGIN)) deny();
+          origin = incoming;
+        }
+        const ip = request.headers.get("CF-Connecting-IP");
+        const key = ip && /^[a-f0-9:.]{1,45}$/i.test(ip) ? ip : "unknown";
+        if (!(await env.SIGNAL_LIMIT.limit({ key })).success) deny(429);
+      }
       return await env.SIGNALING_MAILBOX.get(env.SIGNALING_MAILBOX.idFromName("uap-signaling-v1")).fetch(request);
-    } catch (error) { return genericError(error); }
+    } catch (error) { return genericError(error, origin); }
   },
 };

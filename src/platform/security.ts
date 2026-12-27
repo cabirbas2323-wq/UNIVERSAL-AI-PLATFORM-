@@ -418,7 +418,9 @@ export class ActionPolicy {
     if (!record) {
       throw new NotFoundError(`action '${actionId}' was not found`);
     }
-    if (record.requestedByUserId !== actorUserId) {
+    if (params.clientReported && record.requestedByUserId === actorUserId) {
+      this.store.requireRoomRole(record.roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    } else if (record.requestedByUserId !== actorUserId) {
       this.store.requireRoomRole(record.roomId, actorUserId, new Set([RoomRole.OWNER]));
     }
     if (params.clientReported && record.resourceType === "mcp_tool") {
@@ -459,7 +461,7 @@ export class ActionPolicy {
     this.store.requireRoomRole(cleanRoom, cleanUser, new Set([RoomRole.OWNER]));
     return this.auditEvents
       .filter((e) => e.roomId === cleanRoom)
-      .slice(0, limit);
+      .slice(-limit);
   }
 
   private validateGrantPrincipal(

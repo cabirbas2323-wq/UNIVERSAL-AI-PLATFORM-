@@ -1,3 +1,4 @@
+import { mkdirInside } from "../platform/safe-dir.js";
 import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
 /**
  * Local MCP stdio client and room-scoped server registry.
@@ -831,12 +832,7 @@ export class McpPlatformManager {
     if (!isInside(root, candidate)) {
       throw new ValidationError("MCP workingDirectory must stay inside UAP_WORKSPACE_ROOT.");
     }
-    await mkdir(candidate, { recursive: true });
-    const actual = await realpath(candidate);
-    if (!isInside(root, actual)) {
-      throw new ValidationError("MCP workingDirectory resolved outside UAP_WORKSPACE_ROOT.");
-    }
-    return actual;
+    return mkdirInside(root, candidate);
   }
 
   private publicSummary(item: ManagedMcpServer): McpServerPublicSummary {

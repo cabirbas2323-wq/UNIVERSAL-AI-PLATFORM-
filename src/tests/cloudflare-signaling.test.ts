@@ -452,3 +452,28 @@ test("network parser accepts only the bare Chromium extmap-allow-mixed flag, nev
     assert.throws(()=>cleanHttpSignal(malformed));
   }
 });
+
+test("Worker limits create and join per client before forwarding, without consuming close admission", async () => {
+  const keys: string[] = [];
+  const forwarded: string[] = [];
+  const env = {
+    SIGNALING_OPERATOR_TOKEN: operator,
+    SIGNALING_ALLOWED_ORIGIN: origin,
+    SIGNAL_LIMIT: { async limit({ key }: { key: string }) { keys.push(key); return { success: false }; } },
+    SIGNALING_MAILBOX: {
+      idFromName: (name: string) => name,
+      get: () => ({ async fetch(request: Request) {
+        forwarded.push(new URL(request.url).pathname);
+        return new Response(null, { status: 204 });
+      } }),
+    },
+  };
+  for (const route of ["create", "join", "close"]) {
+    const response = await worker.fetch(new Request(base + "/" + route, {
+      method: "POST", headers: { origin, "CF-Connecting-IP": "192.0.2.1" },
+    }), env);
+    assert.equal(response.status, route === "close" ? 204 : 429);
+  }
+  assert.deepEqual(keys, ["192.0.2.1", "192.0.2.1"]);
+  assert.deepEqual(forwarded, [new URL(base + "/close").pathname]);
+});
