@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
+import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 
+let delayNextCatalog = false;
 let tools = [
   {
     name: "echo",
@@ -54,6 +56,18 @@ input.on("line", (line) => {
   if (message.method === "notifications/initialized") return;
 
   if (message.method === "tools/list" && message.id !== undefined) {
+    if (delayNextCatalog) {
+      delayNextCatalog = false;
+      writeFileSync("catalog-refresh.started", "started");
+      const stopAt = Date.now() + 5000;
+      const timer = setInterval(() => {
+        if (existsSync("catalog-refresh.release") || Date.now() >= stopAt) {
+          clearInterval(timer);
+          result(message.id, { tools });
+        }
+      }, 10);
+      return;
+    }
     result(message.id, { tools });
     return;
   }
@@ -62,6 +76,11 @@ input.on("line", (line) => {
     const name = message.params?.name;
     const args = message.params?.arguments ?? {};
     if (name === "echo") {
+      // Test-only tool which deliberately receives but never responds.
+      if (args.text === "hold-open") {
+        appendFileSync("hold-open.started", "started\n");
+        return;
+      }
       result(message.id, {
         content: [{ type: "text", text: "echo: " + String(args.text ?? "") }]
       });
@@ -75,6 +94,7 @@ input.on("line", (line) => {
       return;
     }
     if (name === "add-tool") {
+      if (args.delayCatalog === true) delayNextCatalog = true;
       if (!tools.some((tool) => tool.name === "new-tool")) {
         tools = [...tools, {
           name: "new-tool",

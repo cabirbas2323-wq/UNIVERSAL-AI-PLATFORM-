@@ -5,14 +5,14 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { ACPPlatformSessionManager, type ProviderCommand } from "../adapters/acp.js";
-import { AccessDeniedError, SessionStatus, ValidationError } from "../platform/models.js";
+import { AccessDeniedError, RoomRole, SessionStatus, ValidationError, WorkspaceRole } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
 
 const fakeAgentPath = fileURLToPath(
   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
 );
 
-function createManager() {
+function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "uap-acp-"));
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("ACP test workspace", "alice");
@@ -29,6 +29,7 @@ function createManager() {
     promptTimeoutMs: 5_000,
     permissionTimeoutMs: 5_000,
     providerCommands: { gemini: command },
+    ...limits,
   });
   return { directory, store, room, manager };
 }
@@ -279,6 +280,144 @@ test("ACP sessions cannot select a working directory outside the configured root
     assert.equal(sessions[0].status, SessionStatus.FAILED);
     assert.deepEqual(manager.managedSessionIds("alice"), []);
   } finally {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+
+test("ACP ignores updates carrying a different session ID", async () => {
+  const { directory, room, manager } = createManager();
+  try {
+    const started = await manager.startSession({
+      roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Session boundary",
+    });
+    const outcome = await manager.prompt(started.session.sessionId, "alice", "wrong-session-update");
+    assert.equal(outcome.response, "fake reply: wrong-session-update");
+    assert.ok(manager.listSessionEvents(started.session.sessionId, "alice").every(
+      event => !JSON.stringify(event.update).includes("misattributed message")
+    ));
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("ACP manager shutdown stops all sessions and rejects new sessions", async () => {
+  const { directory, store, room, manager } = createManager();
+  const input = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Shutdown test" };
+  try {
+    const first = await manager.startSession(input);
+    const second = await manager.startSession(input);
+    await manager.stopAll();
+    assert.deepEqual(manager.managedSessionIds("alice"), []);
+    assert.equal(store.getAgentSession(first.session.sessionId, "alice").status, SessionStatus.STOPPED);
+    assert.equal(store.getAgentSession(second.session.sessionId, "alice").status, SessionStatus.STOPPED);
+    await assert.rejects(manager.startSession(input), /shutting down/);
+    await manager.stopAll();
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("room owner can stop a real ACP process but cannot impersonate its lifecycle or read its events", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    for (const actor of ["bob", "carol"]) {
+      store.addWorkspaceMember(room.workspaceId, "alice", actor, WorkspaceRole.EDITOR);
+      store.addRoomMember(room.roomId, "alice", actor, RoomRole.EDITOR);
+    }
+    const started = await manager.startSession({
+      roomId: room.roomId, actorUserId: "bob", provider: "gemini", label: "Bob ACP",
+    });
+    const id = started.session.sessionId;
+    await assert.rejects(manager.setSessionStatus(id, "alice", SessionStatus.BUSY), AccessDeniedError);
+    await assert.rejects(manager.setSessionStatus(id, "bob", SessionStatus.FAILED), /lifecycle is managed/);
+    await assert.rejects(manager.setSessionStatus(id, "carol", SessionStatus.STOPPED), AccessDeniedError);
+    assert.throws(() => manager.listSessionEvents(id, "alice"), AccessDeniedError);
+    store.setAgentMessaging(id, "bob", true);
+    const running = manager.prompt(id, "bob", "ask-permission");
+    const rejectedPrompt = assert.rejects(running, /ACP prompt failed/);
+    await waitUntil(() => manager.listPendingPermissions(id, "bob").length === 1);
+    const [stopped, repeated] = await Promise.all([
+      manager.setSessionStatus(id, "alice", SessionStatus.STOPPED),
+      manager.stopSession(id, "bob"),
+    ]);
+    await rejectedPrompt;
+    assert.equal(stopped.status, SessionStatus.STOPPED);
+    assert.equal(repeated.status, SessionStatus.STOPPED);
+    assert.equal(stopped.messagingEnabled, false);
+    assert.deepEqual(manager.managedSessionIds("bob"), []);
+    assert.deepEqual(manager.listPendingPermissions(id, "bob"), []);
+    await assert.rejects(manager.prompt(id, "bob", "no longer live"), /no live ACP/);
+    if (process.platform !== "win32" && started.processId !== null) {
+      assert.throws(() => process.kill(started.processId!, 0), { code: "ESRCH" });
+    }
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("stopping an ACP while its working directory resolves prevents child startup", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    const starting = manager.startSession({
+      roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Race startup",
+    });
+    const rejection = assert.rejects(starting, /stopped during startup/);
+    const session = store.listRoomSessions(room.roomId, "alice")[0]!;
+    assert.equal(session.status, SessionStatus.CONNECTING);
+    const stopped = await manager.setSessionStatus(session.sessionId, "alice", SessionStatus.STOPPED);
+    assert.equal(stopped.status, SessionStatus.STOPPED);
+    await rejection;
+    assert.deepEqual(manager.managedSessionIds("alice"), []);
+    assert.equal(store.getAgentSession(session.sessionId, "alice").status, SessionStatus.STOPPED);
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("ACP capacity reserves concurrent starts and enforces room and global limits", async () => {
+  const { directory, store, room, manager } = createManager({ maxSessions: 2, maxSessionsPerRoom: 1 });
+  const other = store.createRoom(room.workspaceId, "alice", "Other");
+  const third = store.createRoom(room.workspaceId, "alice", "Third");
+  const input = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Capacity fixture" };
+  try {
+    const first = manager.startSession(input);
+    await assert.rejects(manager.startSession(input), { statusCode: 429, message: /room ACP/ });
+    assert.equal(store.listRoomSessions(room.roomId, "alice").length, 1);
+    const second = manager.startSession({ ...input, roomId: other.roomId });
+    await assert.rejects(manager.startSession({ ...input, roomId: third.roomId }), { statusCode: 429 });
+    assert.equal(store.listRoomSessions(third.roomId, "alice").length, 0);
+    const [a, b] = await Promise.all([first, second]);
+    assert.notEqual(a.processId, b.processId);
+    await manager.stopSession(a.session.sessionId, "alice");
+    const replacement = await manager.startSession({ ...input, roomId: third.roomId });
+    assert.equal(replacement.session.status, SessionStatus.READY);
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("ACP capacity releases failed startup and exited provider slots, and bounds configuration", async () => {
+  const { directory, store, room, manager } = createManager({ maxSessions: 1, maxSessionsPerRoom: 1 });
+  const input = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Release fixture" };
+  try {
+    assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 51 }), ValidationError);
+    assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 1, maxSessionsPerRoom: 2 }), ValidationError);
+    await assert.rejects(manager.startSession({ ...input, workingDirectory: "../outside" }), /working_directory/);
+    const a = await manager.startSession(input);
+    await assert.rejects(manager.prompt(a.session.sessionId, "alice", "crash-now"), /ACP prompt failed/);
+    const b = await manager.startSession(input);
+    assert.equal(b.session.status, SessionStatus.READY);
+    await manager.stopSession(b.session.sessionId, "alice");
+    const c = await manager.startSession(input);
+    assert.equal(c.session.status, SessionStatus.READY);
+  } finally {
+    await manager.stopAll();
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

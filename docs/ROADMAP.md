@@ -86,3 +86,10 @@ Long-term coordination of many agents is a scale target, not a current performan
 ## Release rule
 
 A milestone is complete only when code, tests, documentation, security boundaries, and observed runtime behavior agree.
+
+### Remote message-only collaboration (experimental)
+- [x] Isolated two-peer encrypted display-message protocol and in-process ordered-channel tests (not production authentication).
+- [x] Offline signaling provider contract and bounded two-peer SDP mailbox tests (no deployment).
+- [ ] Real WebRTC data channel, network/cloud signaling adapter and direct/TURN validation.
+- [ ] Room-scoped authenticated invitation consumption/revocation, membership and group key lifecycle.
+- [ ] Explicit opt-in display-message integration; never expose local tool execution or account credentials to peers.

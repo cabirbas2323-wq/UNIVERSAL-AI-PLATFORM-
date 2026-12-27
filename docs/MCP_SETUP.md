@@ -117,6 +117,7 @@ The platform's existing deny-by-default action policy applies. A grant for one t
 $callBody = @{
   sessionId = $sessionId
   arguments = @{ query = "MCP example" }
+  idempotencyKey = "demo-search-001"
 } | ConvertTo-Json -Depth 10
 
 $call = Invoke-RestMethod -Method Post `
@@ -127,9 +128,9 @@ $call.action
 $call.result
 ~~~
 
-Every call creates an action and audit record. A result without isError = true is marked **unverified**, not succeeded: a successful tool response alone does not prove that an external side effect was completed or that the requested state now exists. The platform does not mark MCP actions verified. If the request times out or its response is lost after invocation, the platform sends a best-effort notifications/cancelled message and marks the outcome **unverified** because the server may already have performed the operation. Verify the external state before retrying; cancellation is not a rollback guarantee.
+Each new call creates an action and audit record before dispatch. Supply and retain a unique idempotencyKey (up to 128 characters) for each intended operation; the same room/key returns HTTP 409 and does not invoke the tool again, even if the prior request is still running or returned an error. A same-key request with different arguments is not a new operation. If omitted, the server generates a key, so resubmitting without one can dispatch a new call. A result without isError = true is marked **unverified**, not succeeded: a successful tool response alone does not prove that an external side effect was completed or that the requested state now exists. The platform does not mark MCP actions verified. If the request times out or its response is lost after invocation, the platform sends a best-effort notifications/cancelled message and marks the outcome **unverified** because the server may already have performed the operation. Verify the external state before retrying; cancellation is not a rollback guarantee.
 
-Without a matching session grant, the call is denied and the MCP server is not invoked.
+Without a matching session grant, the call is denied and the MCP server is not invoked. The runtime checks again immediately before dispatch (after any asynchronous catalog lookup); revocation before dispatch cancels the action, but revocation after dispatch cannot undo a tool effect. A denied key remains consumed; after an explicit new grant, use a new key only for a consciously new operation. Do not retry unknown effects with a fresh key until external state is checked. The generic action begin/finish API cannot create or finalize MCP tool actions; only the runtime may do so.
 
 ## 7. Stop and remove the server
 

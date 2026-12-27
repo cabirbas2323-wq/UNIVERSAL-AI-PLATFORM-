@@ -79,6 +79,20 @@ async function handle(message) {
           : "permission rejected";
     }
 
+    if (prompt === "wrong-session-update") {
+      send({
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "unrelated-session",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "misattributed message" },
+          },
+        },
+      });
+    }
+
     send({
       jsonrpc: "2.0",
       method: "session/update",

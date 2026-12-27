@@ -13,7 +13,7 @@ The current `main` branch is a TypeScript/Node.js implementation (package versio
 Verified implementation limits:
 
 - Platform data is held in `InMemoryPlatformStore`; it is lost when the server process restarts.
-- The HTTP server derives identity from `x-actor-user-id`, request body, or query parameters and falls back to a default user. This is not authentication and must not be treated as a production identity boundary.
+- The HTTP server accepts explicit development identity only from the `x-actor-user-id` header when development identity is enabled, with no query/body or implicit actor fallback. This is not authentication and must not be treated as a production identity boundary.
 - At baseline review, the ACP manager simulated provider responses. The target branch now launches a separate ACP v1 stdio child process per session using the installed Gemini CLI, Codex ACP bridge, or Claude ACP bridge. CI exercises the protocol with a fake ACP subprocess; provider-account smoke tests on the user's host are not yet completed.
 - The former Playwright stub has been replaced by an optional local Chromium CDP observer. It reads a bounded accessibility tree and viewport metrics; the fake transport is covered by tests, but a real Chrome host smoke test remains outstanding. It is not a Playwright Page adapter.
 - There are no test files or CI workflow in the inspected current root tree. The current latest commit had no reported combined commit statuses.

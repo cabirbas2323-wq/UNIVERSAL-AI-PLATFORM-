@@ -40,18 +40,18 @@ test("MCP starts a local stdio server, negotiates, lists tools, calls tools and 
     const tools = await manager.listTools(room.roomId, serverId, "alice");
     assert.deepEqual(tools.map((tool) => tool.name), ["echo", "fail", "add-tool"]);
 
-    const echo = await manager.callTool(room.roomId, serverId, "echo", { text: "hello" }, "alice");
+    const echo = await manager.callTool(room.roomId, serverId, "echo", { text: "hello" }, "alice", () => undefined);
     assert.deepEqual(echo.content, [{ type: "text", text: "echo: hello" }]);
 
     await assert.rejects(
-      manager.callTool(room.roomId, serverId, "echo", { text: "x".repeat(65 * 1024) }, "alice"),
+      manager.callTool(room.roomId, serverId, "echo", { text: "x".repeat(65 * 1024) }, "alice", () => undefined),
       ValidationError
     );
 
-    const failed = await manager.callTool(room.roomId, serverId, "fail", {}, "alice");
+    const failed = await manager.callTool(room.roomId, serverId, "fail", {}, "alice", () => undefined);
     assert.equal(failed.isError, true);
 
-    await manager.callTool(room.roomId, serverId, "add-tool", {}, "alice");
+    await manager.callTool(room.roomId, serverId, "add-tool", {}, "alice", () => undefined);
     const updatedTools = await manager.listTools(room.roomId, serverId, "alice");
     assert.ok(updatedTools.some((tool) => tool.name === "new-tool"));
 
@@ -127,6 +127,23 @@ test("MCP environment passthrough exposes names but not secret values", async ()
     await manager.stopAll();
     if (previous === undefined) delete process.env.UAP_MCP_TEST_SECRET;
     else process.env.UAP_MCP_TEST_SECRET = previous;
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("MCP shutdown closes servers and rejects a registration racing with shutdown", async () => {
+  const { directory, room, manager } = createManager();
+  const input = { name: "Fake MCP", command: process.execPath, args: [fixturePath] };
+  try {
+    await manager.registerServer(room.roomId, "alice", input);
+    const raced = manager.registerServer(room.roomId, "alice", input);
+    const rejection = assert.rejects(raced, /shutting down/);
+    await manager.stopAll();
+    await rejection;
+    assert.deepEqual(manager.listServers(room.roomId, "alice"), []);
+    await assert.rejects(manager.registerServer(room.roomId, "alice", input), /shutting down/);
+  } finally {
+    await manager.stopAll();
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

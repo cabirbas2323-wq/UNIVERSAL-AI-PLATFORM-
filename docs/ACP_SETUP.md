@@ -162,3 +162,9 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$ses
 - This is not an OS sandbox. The provider process runs with the platform server's operating-system account privileges and may be able to access files beyond its working directory.
 - Provider CLIs may have their own sandbox and permission settings. Configure and test those separately.
 - CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini account smoke tests must be performed on the machine where those CLIs are installed.
+
+Generic PATCH /api/sessions/:sessionId/status cannot change the state of an ACP session managed by this running runtime, except requesting stopped (which delegates to real process shutdown). Both the session owner and room owner may stop a session; private prompts, events and permission approvals remain restricted to the session owner. A stopped request waits for local process closure. A manual session record is not a live provider process.
+
+### Local capacity
+
+Defaults: 12 simultaneously admitted ACP sessions total, 6 per room. Configure `UAP_ACP_MAX_SESSIONS` and `UAP_ACP_MAX_SESSIONS_PER_ROOM` to integers 1–50 before startup. The per-room limit cannot exceed the total limit. Admission includes startup and processes that have not closed their stdio; over-limit requests receive 429, without creating a session record or spawning a provider. The maximum setting is not a performance claim. Real 50-agent workload, resource profiling, provider quota and OS-level isolation still require host validation.

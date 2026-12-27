@@ -57,3 +57,7 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Offline local MVP smoke
+        if: runner.os == 'Linux'
+        run: node scripts/local-smoke.mjs

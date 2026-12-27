@@ -35,7 +35,7 @@ $env:UAP_CHROME_CDP_URL = "http://127.0.0.1:9222"
 npm run dev
 ~~~
 
-The insecure identity mode is only for local development and must not be used on a network-facing host. Production authentication is not implemented.
+The insecure identity mode is only for local development and must not be used on a network-facing host. Production authentication is not implemented. Browser target discovery and observation require an explicit actor header for an owner of the default workspace.
 
 ## 3. List available browser tabs
 

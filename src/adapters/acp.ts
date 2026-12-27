@@ -18,10 +18,11 @@ import {
   ConflictError,
   NotFoundError,
   PlatformError,
+  RoomRole,
   SessionStatus,
   ValidationError,
 } from "../platform/models.js";
-import { InMemoryPlatformStore } from "../platform/store.js";
+import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
 
 export interface ProviderCommand {
   readonly providerId: string;
@@ -141,12 +142,15 @@ export interface ACPPlatformSessionManagerOptions {
   readonly promptTimeoutMs?: number;
   readonly permissionTimeoutMs?: number;
   readonly providerCommands?: Readonly<Record<string, ProviderCommand>>;
+  readonly maxSessions?: number;
+  readonly maxSessionsPerRoom?: number;
 }
 
 interface AcpStdioClientHandlers {
-  onUpdate(update: Record<string, unknown>): void;
+  onUpdate(acpSessionId: string, update: Record<string, unknown>): void;
   onPermissionRequest(params: Record<string, unknown>): Promise<{ outcome: PermissionOutcome }>;
   onExit(): void;
+  onClose(): void;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -277,6 +281,7 @@ class AcpStdioClient {
     this.closePromise = new Promise((resolveClose) => {
       child.once("close", () => {
         this.processClosed = true;
+        this.handlers.onClose();
         resolveClose();
       });
     });
@@ -364,11 +369,15 @@ class AcpStdioClient {
       }
       return;
     }
-    this.stopping = true;
+    // Send cancellation before setting stopping, which disables notifications.
     if (sessionId && !this.closed) this.cancel(sessionId);
+    this.stopping = true;
     if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
       this.child.stdin.end();
     }
+
+    // Give the child a short bounded chance to consume the flushed cancel/EOF.
+    if (await this.waitForProcessClose(200)) return;
 
     if (process.platform === "win32" && typeof this.child.pid === "number" && !this.closed) {
       // Kill the full process tree because npm .cmd shims can leave their Node child alive.
@@ -550,7 +559,9 @@ class AcpStdioClient {
 
     if (message.method === "session/update" && isRecord(message.params)) {
       const update = message.params.update;
-      if (isRecord(update)) this.handlers.onUpdate(update);
+      if (typeof message.params.sessionId === "string" && isRecord(update)) {
+        this.handlers.onUpdate(message.params.sessionId, update);
+      }
       return;
     }
 
@@ -583,10 +594,28 @@ class AcpStdioClient {
 
 }
 
+const ACP_HARD_SESSION_LIMIT = 50;
+function sessionLimit(value: number | string | undefined, fallback: number, name: string): number {
+  const limit = value === undefined ? fallback : Number(value);
+  if (!Number.isInteger(limit) || limit < 1 || limit > ACP_HARD_SESSION_LIMIT) {
+    throw new ValidationError(name + " must be an integer between 1 and 50.");
+  }
+  return limit;
+}
+
 export class ACPPlatformSessionManager {
   private readonly managed = new Map<string, ManagedSession>();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
+  private readonly starting = new Set<string>();
+  // Includes startups and processes still closing their stdio, not just READY.
+  private readonly reserved = new Map<string, string>();
+  private readonly maxSessions: number;
+  private readonly maxSessionsPerRoom: number;
+  private readonly tracked = new Set<string>();
+  private readonly stopping = new Set<string>();
+  private readonly stopRequests = new Map<string, Promise<AgentSession>>();
   private readonly workspaceRoot: string;
+  private shuttingDown = false;
 
   constructor(
     private readonly store: InMemoryPlatformStore,
@@ -595,6 +624,22 @@ export class ACPPlatformSessionManager {
     this.workspaceRoot = resolve(
       options.workspaceRoot ?? process.env.UAP_WORKSPACE_ROOT ?? "./workspaces"
     );
+    this.maxSessions = sessionLimit(options.maxSessions ?? process.env.UAP_ACP_MAX_SESSIONS, 12, "UAP_ACP_MAX_SESSIONS");
+    this.maxSessionsPerRoom = sessionLimit(options.maxSessionsPerRoom ?? process.env.UAP_ACP_MAX_SESSIONS_PER_ROOM,
+      Math.min(6, this.maxSessions), "UAP_ACP_MAX_SESSIONS_PER_ROOM");
+    if (this.maxSessionsPerRoom > this.maxSessions) {
+      throw new ValidationError("Per-room ACP session limit cannot exceed the total limit.");
+    }
+  }
+
+  private assertCapacity(roomId: string): void {
+    if (this.reserved.size >= this.maxSessions) {
+      throw new PlatformError("The local ACP session limit has been reached.", 429);
+    }
+    const inRoom = Array.from(this.reserved.values()).filter(id => id === roomId).length;
+    if (inRoom >= this.maxSessionsPerRoom) {
+      throw new PlatformError("The room ACP session limit has been reached.", 429);
+    }
   }
 
   async startSession(params: {
@@ -611,14 +656,18 @@ export class ACPPlatformSessionManager {
     processId: number | null;
     simulated: false;
   }> {
+    if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
     if (typeof params.provider !== "string" || !params.provider.trim()) {
       throw new ValidationError("provider must be a non-empty provider identifier");
     }
     const providerId = params.provider.trim().toLowerCase();
     const profile =
       this.options.providerCommands?.[providerId] ?? getProviderCommand(providerId);
+    const roomId = requiredText("room_id", params.roomId, 128);
+    this.store.requireRoomRole(roomId, params.actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    this.assertCapacity(roomId);
     const session = this.store.createAgentSession(
-      params.roomId,
+      roomId,
       params.actorUserId,
       profile.providerId,
       params.label
@@ -630,12 +679,17 @@ export class ACPPlatformSessionManager {
       SessionStatus.CONNECTING
     );
 
+    this.tracked.add(session.sessionId);
+    this.starting.add(session.sessionId);
+    // Reserve synchronously before the first await, so concurrent starts count.
+    this.reserved.set(session.sessionId, roomId);
     let client: AcpStdioClient | undefined;
     try {
       const workingDirectory = await this.resolveWorkingDirectory(
-        params.roomId,
+        roomId,
         params.workingDirectory
       );
+      this.assertStartupAllowed(session.sessionId);
       const child = spawnProvider(profile, workingDirectory);
 
       const managed: ManagedSession = {
@@ -651,10 +705,14 @@ export class ACPPlatformSessionManager {
         events: [],
       };
       client = new AcpStdioClient(child, {
-        onUpdate: (update) => this.recordUpdate(session.sessionId, update),
+        onUpdate: (acpSessionId, update) => this.recordUpdate(session.sessionId, acpSessionId, update),
         onPermissionRequest: (request) =>
           this.handlePermissionRequest(session.sessionId, request),
         onExit: () => this.handleProcessExit(session.sessionId, params.actorUserId),
+        onClose: () => {
+          this.reserved.delete(session.sessionId);
+          this.managed.delete(session.sessionId);
+        },
       });
       managed.client = client;
       this.managed.set(session.sessionId, managed);
@@ -663,6 +721,7 @@ export class ACPPlatformSessionManager {
         workingDirectory,
         this.options.startupTimeoutMs ?? 30_000
       );
+      this.assertStartupAllowed(session.sessionId);
       const ready = this.store.updateAgentSessionStatus(
         session.sessionId,
         params.actorUserId,
@@ -678,9 +737,9 @@ export class ACPPlatformSessionManager {
         simulated: false,
       };
     } catch (error) {
-      this.managed.delete(session.sessionId);
       this.cancelPermissionsForSession(session.sessionId);
       if (client) await client.stop();
+      this.managed.delete(session.sessionId);
       const current = this.store.getSessionInternal(session.sessionId);
       if (current?.status === SessionStatus.CONNECTING) {
         this.store.updateAgentSessionStatus(
@@ -696,7 +755,40 @@ export class ACPPlatformSessionManager {
         `Could not start ${profile.providerId} ACP process. ${details}. ${profile.installHint} Check restricted server logs for additional diagnostics.`,
         503
       );
+    } finally {
+      this.starting.delete(session.sessionId);
+      if (!client) this.reserved.delete(session.sessionId);
     }
+  }
+
+  private assertStartupAllowed(sessionId: string): void {
+    if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
+    if (this.stopping.has(sessionId) ||
+      this.store.getSessionInternal(sessionId)?.status !== SessionStatus.CONNECTING) {
+      throw new ConflictError("ACP session was stopped during startup.");
+    }
+  }
+
+  /** Generic status changes must never impersonate a locally managed process. */
+  async setSessionStatus(sessionId: string, actorUserId: string, status: SessionStatus): Promise<AgentSession> {
+    const id = requiredText("session_id", sessionId, 128);
+    if (!this.tracked.has(id)) return this.store.updateAgentSessionStatus(id, actorUserId, status);
+    const current = this.store.getSessionInternal(id);
+    if (!current) throw new NotFoundError("ACP session was not found.");
+    if (current.ownerUserId !== actorUserId) {
+      this.store.requireRoomRole(current.roomId, actorUserId, new Set([RoomRole.OWNER]));
+      if (status !== SessionStatus.STOPPED) {
+        throw new AccessDeniedError("Room owners may stop, but not impersonate, another session.");
+      }
+    }
+    if (status !== SessionStatus.STOPPED) {
+      throw new ConflictError("This ACP session lifecycle is managed by its provider process.");
+    }
+    return this.stopSession(id, actorUserId);
+  }
+
+  assertNotStopping(sessionId: string): void {
+    if (this.stopping.has(sessionId)) throw new ConflictError("ACP session is stopping.");
   }
 
   async prompt(
@@ -710,6 +802,7 @@ export class ACPPlatformSessionManager {
     stopReason: string;
     simulated: false;
   }> {
+    if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
     if (typeof text !== "string" || !text.trim()) {
       throw new ValidationError("prompt must not be empty");
     }
@@ -717,6 +810,7 @@ export class ACPPlatformSessionManager {
       throw new ValidationError("prompt must be at most 100000 characters");
     }
     const current = this.store.getAgentSession(sessionId, actorUserId);
+    this.assertNotStopping(sessionId);
     const managed = this.managed.get(sessionId);
     if (!managed) {
       throw new NotFoundError(
@@ -739,6 +833,11 @@ export class ACPPlatformSessionManager {
         text.trim(),
         this.options.promptTimeoutMs ?? 10 * 60 * 1000
       );
+      this.assertNotStopping(sessionId);
+      if (this.managed.get(sessionId) !== managed ||
+        this.store.getSessionInternal(sessionId)?.status !== SessionStatus.BUSY) {
+        throw new ConflictError("ACP session ended before the prompt completed.");
+      }
       const ready = this.store.updateAgentSessionStatus(
         sessionId,
         actorUserId,
@@ -753,7 +852,7 @@ export class ACPPlatformSessionManager {
       };
     } catch (error) {
       const latest = this.store.getSessionInternal(sessionId);
-      if (latest && latest.status === SessionStatus.BUSY) {
+      if (!this.stopping.has(sessionId) && latest && latest.status === SessionStatus.BUSY) {
         this.store.updateAgentSessionStatus(
           sessionId,
           actorUserId,
@@ -773,24 +872,54 @@ export class ACPPlatformSessionManager {
   }
 
   async stopSession(sessionId: string, actorUserId: string): Promise<AgentSession> {
-    const current = this.store.getAgentSession(sessionId, actorUserId);
-    const managed = this.managed.get(sessionId);
-    if (managed && managed.ownerUserId !== actorUserId) {
-      throw new AccessDeniedError("ACP process is private to its session owner");
+    const id = requiredText("session_id", sessionId, 128);
+    const current = this.store.getSessionInternal(id);
+    if (!current) throw new NotFoundError("ACP session was not found.");
+    if (current.ownerUserId !== actorUserId) {
+      this.store.requireRoomRole(current.roomId, actorUserId, new Set([RoomRole.OWNER]));
     }
+    const ongoing = this.stopRequests.get(id);
+    if (ongoing) return ongoing;
+    this.stopping.add(id);
+    const task = this.stopAuthorized(id, current);
+    this.stopRequests.set(id, task);
+    try {
+      const stopped = await task;
+      this.stopping.delete(id);
+      return stopped;
+    } finally {
+      // On process cleanup failure, leave the stopping barrier active; a later
+      // explicit stop may retry cleanup, but prompts and new tool use stay blocked.
+      this.stopRequests.delete(id);
+    }
+  }
+
+  private async stopAuthorized(sessionId: string, current: AgentSession): Promise<AgentSession> {
+    if (current.messagingEnabled) this.store.setAgentMessaging(sessionId, current.ownerUserId, false);
     this.cancelPermissionsForSession(sessionId);
+    const managed = this.managed.get(sessionId);
     if (managed) {
       await managed.client.stop(managed.acpSessionId);
       this.managed.delete(sessionId);
     }
-    if (current.status !== SessionStatus.STOPPED) {
-      return this.store.updateAgentSessionStatus(
-        sessionId,
-        actorUserId,
-        SessionStatus.STOPPED
-      );
+    // For a start still resolving its cwd, STOPPED also prevents later spawn.
+    const latest = this.store.getSessionInternal(sessionId);
+    if (!latest) throw new NotFoundError("ACP session was not found.");
+    return latest.status === SessionStatus.STOPPED ? latest :
+      this.store.updateAgentSessionStatus(sessionId, current.ownerUserId, SessionStatus.STOPPED);
+  }
+
+  async stopAll(): Promise<void> {
+    this.shuttingDown = true;
+    const ids = new Set([...this.starting, ...this.managed.keys(), ...this.stopping]);
+    const outcomes = await Promise.allSettled(Array.from(ids, id => {
+      const session = this.store.getSessionInternal(id);
+      return session ? this.stopSession(id, session.ownerUserId) : Promise.resolve();
+    }));
+    const failures = outcomes.filter((outcome) => outcome.status === "rejected");
+    if (failures.length > 0) {
+      throw new Error(`Failed to close ${failures.length} ACP session(s).`);
     }
-    return current;
   }
 
   managedSessionIds(actorUserId: string): string[] {
@@ -903,7 +1032,9 @@ export class ACPPlatformSessionManager {
 
   private handleProcessExit(sessionId: string, ownerUserId: string): void {
     if (!this.managed.has(sessionId)) return;
-    this.managed.delete(sessionId);
+    // Keep the client and capacity reservation until the actual close event,
+    // even if the process has exited but a descendant still holds its stdio.
+    if (this.stopping.has(sessionId)) return;
     this.cancelPermissionsForSession(sessionId);
     const current = this.store.getSessionInternal(sessionId);
     if (
@@ -920,9 +1051,12 @@ export class ACPPlatformSessionManager {
     }
   }
 
-  private recordUpdate(sessionId: string, update: Record<string, unknown>): void {
+  private recordUpdate(sessionId: string, acpSessionId: string, update: Record<string, unknown>): void {
     const managed = this.managed.get(sessionId);
-    if (!managed) return;
+    // A provider-provided update is not evidence that it belongs to this session.
+    // Discard mismatched or pre-initialization events rather than attributing them.
+    if (!managed || this.stopping.has(sessionId) ||
+      !managed.acpSessionId || managed.acpSessionId !== acpSessionId) return;
     if (
       update.sessionUpdate === "agent_message_chunk" &&
       isRecord(update.content) &&
@@ -947,8 +1081,8 @@ export class ACPPlatformSessionManager {
   ): Promise<{ outcome: PermissionOutcome }> {
     const managed = this.managed.get(sessionId);
     if (
-      !managed ||
-      typeof params.sessionId !== "string" ||
+      !managed || this.stopping.has(sessionId) ||
+      !managed.acpSessionId || typeof params.sessionId !== "string" ||
       params.sessionId !== managed.acpSessionId
     ) {
       return { outcome: { outcome: "cancelled" } };

@@ -17,7 +17,7 @@ import type {
   Room,
   Workspace,
 } from "./models.js";
-import { InMemoryPlatformStore } from "./store.js";
+import { InMemoryPlatformStore, newId, nowIso } from "./store.js";
 import type { PlatformStoreSnapshot, RoomCreationInput } from "./store.js";
 import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
 import type {
@@ -25,6 +25,8 @@ import type {
   ActionPolicySnapshot,
   ActionRecord,
   AuditEvent,
+  BeginActionInput,
+  BeginActionResult,
 } from "./security.js";
 
 type SqlRow = Record<string, unknown>;
@@ -49,33 +51,61 @@ function withTransaction<T>(database: DatabaseSync, operation: () => T): T {
   }
 }
 
-function createSchema(database: DatabaseSync): void {
+const SCHEMA_TABLES = [
+  "schema_migrations", "workspaces", "workspace_members", "rooms", "room_members",
+  "agent_sessions", "agent_messages", "permission_grants", "action_records", "audit_events",
+];
+
+function initializeSchema(database: DatabaseSync): void {
+  // Never stamp an existing database with our schema version without a migration.
+  // Check before changing journal settings or performing schema/data writes.
+  const objects = queryRows<{ name: string; type: string }>(database,
+    "SELECT name, type FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'");
+  const existing = new Set(objects.filter(row => row.type === "table").map(row => row.name));
+  if (objects.length > 0) {
+    if (!existing.has("schema_migrations")) {
+      throw new Error("Unsupported unversioned SQLite database. Preserve it and use a new database path.");
+    }
+    const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version");
+    if (versions.length !== 1 || versions[0]?.version !== 1) {
+      throw new Error("Unsupported SQLite schema version. Preserve it and use a compatible migration.");
+    }
+    if (SCHEMA_TABLES.some(table => !existing.has(table))) {
+      throw new Error("Incomplete SQLite schema version 1. Preserve it for recovery.");
+    }
+  }
   database.exec(`
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
+  `);
+  if (objects.length > 0) return;
+  withTransaction(database, () => createSchema(database));
+}
 
-    CREATE TABLE IF NOT EXISTS schema_migrations (
+function createSchema(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE schema_migrations (
       version INTEGER PRIMARY KEY,
       applied_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS workspaces (
+    CREATE TABLE workspaces (
       workspace_id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
       owner_user_id TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS workspace_members (
+    CREATE TABLE workspace_members (
       workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
       user_id TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
       PRIMARY KEY (workspace_id, user_id)
     );
 
-    CREATE TABLE IF NOT EXISTS rooms (
+    CREATE TABLE rooms (
       room_id TEXT PRIMARY KEY,
       workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
       name TEXT NOT NULL,
@@ -84,14 +114,14 @@ function createSchema(database: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS room_members (
+    CREATE TABLE room_members (
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
       user_id TEXT NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
       PRIMARY KEY (room_id, user_id)
     );
 
-    CREATE TABLE IF NOT EXISTS agent_sessions (
+    CREATE TABLE agent_sessions (
       session_id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
       owner_user_id TEXT NOT NULL,
@@ -103,7 +133,7 @@ function createSchema(database: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS agent_messages (
+    CREATE TABLE agent_messages (
       message_id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
       sender_session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
@@ -112,7 +142,7 @@ function createSchema(database: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS permission_grants (
+    CREATE TABLE permission_grants (
       grant_id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
       principal_type TEXT NOT NULL CHECK (principal_type IN ('user', 'session')),
@@ -127,7 +157,7 @@ function createSchema(database: DatabaseSync): void {
       revoked_at TEXT
     );
 
-    CREATE TABLE IF NOT EXISTS action_records (
+    CREATE TABLE action_records (
       action_id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
       requested_by_user_id TEXT NOT NULL,
@@ -145,7 +175,7 @@ function createSchema(database: DatabaseSync): void {
       UNIQUE (room_id, idempotency_key)
     );
 
-    CREATE TABLE IF NOT EXISTS audit_events (
+    CREATE TABLE audit_events (
       event_id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
       actor_user_id TEXT NOT NULL,
@@ -154,15 +184,15 @@ function createSchema(database: DatabaseSync): void {
       created_at TEXT NOT NULL
     );
 
-    CREATE INDEX IF NOT EXISTS idx_rooms_workspace ON rooms(workspace_id);
-    CREATE INDEX IF NOT EXISTS idx_sessions_room ON agent_sessions(room_id);
-    CREATE INDEX IF NOT EXISTS idx_messages_sender ON agent_messages(sender_session_id);
-    CREATE INDEX IF NOT EXISTS idx_messages_recipient ON agent_messages(recipient_session_id);
-    CREATE INDEX IF NOT EXISTS idx_grants_scope ON permission_grants(room_id, principal_type, principal_id);
-    CREATE INDEX IF NOT EXISTS idx_actions_scope ON action_records(room_id, idempotency_key);
-    CREATE INDEX IF NOT EXISTS idx_audit_room_time ON audit_events(room_id, created_at);
+    CREATE INDEX idx_rooms_workspace ON rooms(workspace_id);
+    CREATE INDEX idx_sessions_room ON agent_sessions(room_id);
+    CREATE INDEX idx_messages_sender ON agent_messages(sender_session_id);
+    CREATE INDEX idx_messages_recipient ON agent_messages(recipient_session_id);
+    CREATE INDEX idx_grants_scope ON permission_grants(room_id, principal_type, principal_id);
+    CREATE INDEX idx_actions_scope ON action_records(room_id, idempotency_key);
+    CREATE INDEX idx_audit_room_time ON audit_events(room_id, created_at);
 
-    INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+    INSERT INTO schema_migrations(version, applied_at)
     VALUES (1, datetime('now'));
   `);
 }
@@ -407,32 +437,37 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
       mkdirSync(dirname(resolvedPath), { recursive: true });
     }
     this.database = new DatabaseSync(resolvedPath);
-    createSchema(this.database);
+    try {
+      initializeSchema(this.database);
 
-    const snapshot = readPlatformSnapshot(this.database);
-    this.restoreSnapshot(snapshot);
+      const snapshot = readPlatformSnapshot(this.database);
+      this.restoreSnapshot(snapshot);
 
-    // A process restart cannot prove that an old provider process is still alive.
-    // Mark formerly active sessions failed instead of presenting stale READY state.
-    const previous = this.exportSnapshot();
-    const now = new Date().toISOString();
-    const recovered: PlatformStoreSnapshot = {
-      ...previous,
-      sessions: previous.sessions.map((item) =>
-        item.status === SessionStatus.CONNECTING ||
-        item.status === SessionStatus.READY ||
-        item.status === SessionStatus.BUSY
-          ? {
-              ...item,
-              status: SessionStatus.FAILED,
-              messagingEnabled: false,
-              updatedAt: now,
-            }
-          : item
-      ),
-    };
-    this.restoreSnapshot(recovered);
-    persistPlatformSnapshot(this.database, recovered);
+      // A process restart cannot prove that an old provider process is still alive.
+      // Mark formerly active sessions failed instead of presenting stale READY state.
+      const previous = this.exportSnapshot();
+      const now = new Date().toISOString();
+      const recovered: PlatformStoreSnapshot = {
+        ...previous,
+        sessions: previous.sessions.map((item) =>
+          item.status === SessionStatus.CONNECTING ||
+          item.status === SessionStatus.READY ||
+          item.status === SessionStatus.BUSY
+            ? {
+                ...item,
+                status: SessionStatus.FAILED,
+                messagingEnabled: false,
+                updatedAt: now,
+              }
+            : item
+        ),
+      };
+      this.restoreSnapshot(recovered);
+      persistPlatformSnapshot(this.database, recovered);
+    } catch (error) {
+      this.database.close();
+      throw error;
+    }
   }
 
   close(): void {
@@ -543,7 +578,36 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
 export class SQLiteActionPolicy extends ActionPolicy {
   constructor(store: InMemoryPlatformStore, private readonly database: DatabaseSync) {
     super(store);
-    this.restoreSnapshot(readActionPolicySnapshot(database));
+    const snapshot = readActionPolicySnapshot(database);
+    // A previous runtime's RUNNING record cannot prove whether its side effect
+    // occurred. Preserve its key and turn it into an explicitly unknown outcome.
+    // Commit the action and recovery audit event together before accepting calls.
+    const now = nowIso();
+    let changed = false;
+    for (const action of snapshot.actions) {
+      if (action.status !== ActionStatus.RUNNING) continue;
+      changed = true;
+      action.status = ActionStatus.UNVERIFIED;
+      action.evidenceRef = null;
+      action.errorCode = "runtime_restart_outcome_unknown";
+      action.updatedAt = now;
+      snapshot.auditEvents.push({
+        eventId: newId("audit"),
+        roomId: action.roomId,
+        actorUserId: "system:runtime-recovery",
+        eventType: "action.unverified",
+        details: {
+          action_id: action.actionId,
+          status: action.status,
+          evidence_ref: null,
+          error_code: action.errorCode,
+          reason: "runtime_restart",
+        },
+        createdAt: now,
+      });
+    }
+    if (changed) persistActionPolicySnapshot(database, snapshot);
+    this.restoreSnapshot(snapshot);
   }
 
   private commitMutation<T>(operation: () => T): T {
@@ -588,17 +652,8 @@ export class SQLiteActionPolicy extends ActionPolicy {
     return this.commitMutation(() => super.authorizeAction(params));
   }
 
-  override beginAction(params: {
-    roomId: string;
-    actorUserId: string;
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: string;
-    resourceId: string;
-    operation: string;
-    idempotencyKey: string;
-  }): ActionRecord {
-    return this.commitMutation(() => super.beginAction(params));
+  override beginActionOnce(params: BeginActionInput): BeginActionResult {
+    return this.commitMutation(() => super.beginActionOnce(params));
   }
 
   override finishAction(params: {
@@ -607,6 +662,7 @@ export class SQLiteActionPolicy extends ActionPolicy {
     status: ActionStatus;
     evidenceRef?: string | null;
     errorCode?: string | null;
+    clientReported?: boolean;
   }): ActionRecord {
     return this.commitMutation(() => super.finishAction(params));
   }

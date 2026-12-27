@@ -69,6 +69,23 @@ export interface ActionRecord {
   errorCode: string | null;
 }
 
+export interface BeginActionInput {
+  roomId: string;
+  actorUserId: string;
+  principalType: PrincipalType;
+  principalId: string;
+  resourceType: string;
+  resourceId: string;
+  operation: string;
+  idempotencyKey: string;
+}
+
+export interface BeginActionResult {
+  action: ActionRecord;
+  /** True only for the request that created the record and may dispatch it. */
+  created: boolean;
+}
+
 export interface AuditEvent {
   readonly eventId: string;
   readonly roomId: string;
@@ -294,16 +311,11 @@ export class ActionPolicy {
     return { allowed, reason, auditEventId };
   }
 
-  beginAction(params: {
-    roomId: string;
-    actorUserId: string;
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: string;
-    resourceId: string;
-    operation: string;
-    idempotencyKey: string;
-  }): ActionRecord {
+  beginAction(params: BeginActionInput): ActionRecord {
+    return this.beginActionOnce(params).action;
+  }
+
+  beginActionOnce(params: BeginActionInput): BeginActionResult {
     const roomId = requiredText("room_id", params.roomId, 128);
     const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
     const principalType = validatePrincipalType(params.principalType);
@@ -327,7 +339,7 @@ export class ActionPolicy {
         if (!sameRequest) {
           throw new ConflictError("idempotency key was already used for a different request");
         }
-        return { ...existing };
+        return { action: { ...existing }, created: false };
       }
     }
 
@@ -368,7 +380,7 @@ export class ActionPolicy {
       reason,
       idempotency_key: idempotencyKey,
     });
-    return { ...record };
+    return { action: { ...record }, created: true };
   }
 
   finishAction(params: {
@@ -377,6 +389,8 @@ export class ActionPolicy {
     status: ActionStatus;
     evidenceRef?: string | null;
     errorCode?: string | null;
+    /** The generic HTTP endpoint cannot finalize runtime-managed tool calls. */
+    clientReported?: boolean;
   }): ActionRecord {
     const actionId = requiredText("action_id", params.actionId, 128);
     const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
@@ -406,6 +420,9 @@ export class ActionPolicy {
     }
     if (record.requestedByUserId !== actorUserId) {
       this.store.requireRoomRole(record.roomId, actorUserId, new Set([RoomRole.OWNER]));
+    }
+    if (params.clientReported && record.resourceType === "mcp_tool") {
+      throw new AccessDeniedError("MCP tool actions can only be finalized by the local runtime.");
     }
     if (record.status !== ActionStatus.RUNNING) {
       if (

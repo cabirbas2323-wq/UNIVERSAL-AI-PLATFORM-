@@ -542,6 +542,7 @@ export interface McpPlatformManagerOptions {
 export class McpPlatformManager {
   private readonly servers = new Map<string, ManagedMcpServer>();
   private readonly workspaceRoot: string;
+  private shuttingDown = false;
 
   constructor(
     private readonly store: InMemoryPlatformStore,
@@ -556,13 +557,7 @@ export class McpPlatformManager {
     input: McpServerInput
   ): Promise<McpServerSummary> {
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
-    if (this.servers.size >= MAX_SERVERS_TOTAL) {
-      throw new PlatformError("The platform-wide local MCP server limit has been reached.", 429);
-    }
-    const roomServerCount = Array.from(this.servers.values()).filter((item) => item.roomId === roomId).length;
-    if (roomServerCount >= MAX_SERVERS_PER_ROOM) {
-      throw new PlatformError("This room has reached its 12 local MCP server limit.", 429);
-    }
+    this.requireRegistrationCapacity(roomId);
     const validated = this.validateInput(input);
     const serverId = "mcp_" + randomUUID().replaceAll("-", "");
     const workingDirectory = await this.resolveWorkingDirectory(
@@ -570,6 +565,9 @@ export class McpPlatformManager {
       serverId,
       validated.workingDirectory
     );
+    // The directory resolution awaits I/O. Shutdown or another registration
+    // can run in the meantime; recheck immediately before spawning.
+    this.requireRegistrationCapacity(roomId);
     const child = spawn(validated.command, validated.args, {
       cwd: workingDirectory,
       env: commonEnvironment(validated.envKeys),
@@ -613,6 +611,9 @@ export class McpPlatformManager {
       managed.protocolVersion = initialized.protocolVersion;
       managed.serverInfo = initialized.serverInfo;
       managed.tools = await managed.client.listTools();
+      if (this.shuttingDown || managed.state === "stopped") {
+        throw new PlatformError("MCP manager is shutting down.", 503);
+      }
       managed.state = "connected";
       return this.summary(managed);
     } catch {
@@ -623,6 +624,17 @@ export class McpPlatformManager {
         "Could not connect to the local MCP server. Verify its command, arguments, working directory, and that it speaks MCP over stdio.",
         503
       );
+    }
+  }
+
+  private requireRegistrationCapacity(roomId: string): void {
+    if (this.shuttingDown) throw new PlatformError("MCP manager is shutting down.", 503);
+    if (this.servers.size >= MAX_SERVERS_TOTAL) {
+      throw new PlatformError("The platform-wide local MCP server limit has been reached.", 429);
+    }
+    const roomServerCount = Array.from(this.servers.values()).filter((item) => item.roomId === roomId).length;
+    if (roomServerCount >= MAX_SERVERS_PER_ROOM) {
+      throw new PlatformError("This room has reached its 12 local MCP server limit.", 429);
     }
   }
 
@@ -646,7 +658,8 @@ export class McpPlatformManager {
     serverId: string,
     toolName: string,
     args: JsonRecord,
-    actorUserId: string
+    actorUserId: string,
+    beforeDispatch: () => undefined
   ): Promise<JsonRecord> {
     const managed = this.requireServer(roomId, serverId, actorUserId);
     if (managed.state !== "connected") {
@@ -658,6 +671,16 @@ export class McpPlatformManager {
     }
     if (jsonSize(args) > MAX_TOOL_ARGUMENT_BYTES) {
       throw new ValidationError("MCP tool arguments exceed the 64KB limit.");
+    }
+    // Catalog refresh may await a remote process. Recheck local state and
+    // authorization synchronously at dispatch, not only at HTTP admission.
+    if (this.shuttingDown || this.servers.get(serverId) !== managed ||
+      managed.state !== "connected" || managed.client.isClosed) {
+      throw new PlatformError("MCP server is no longer available.", 503);
+    }
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    if (beforeDispatch() !== undefined) {
+      throw new ValidationError("MCP dispatch authorization must be synchronous.");
     }
     try {
       return await managed.client.callTool(toolName, args);
@@ -673,18 +696,21 @@ export class McpPlatformManager {
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     const managed = this.servers.get(serverId);
     if (!managed || managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
-    this.servers.delete(serverId);
     managed.state = "stopped";
     await managed.client.stop();
+    this.servers.delete(serverId);
   }
 
   async stopAll(): Promise<void> {
-    const servers = Array.from(this.servers.values());
-    this.servers.clear();
-    await Promise.all(servers.map(async (managed) => {
+    this.shuttingDown = true;
+    const outcomes = await Promise.allSettled(Array.from(this.servers.values()).map(async (managed) => {
       managed.state = "stopped";
-      await managed.client.stop().catch(() => undefined);
+      await managed.client.stop();
+      this.servers.delete(managed.serverId);
     }));
+    if (outcomes.some((outcome) => outcome.status === "rejected")) {
+      throw new Error("One or more MCP child processes did not close.");
+    }
   }
 
   private async refreshTools(managed: ManagedMcpServer): Promise<McpToolDefinition[]> {

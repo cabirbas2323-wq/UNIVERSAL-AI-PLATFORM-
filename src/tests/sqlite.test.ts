@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { RoomRole, SessionStatus, WorkspaceRole } from "../platform/models.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "../platform/sqlite.js";
 import {
@@ -96,7 +97,7 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
     });
     assert.equal(grant.effect, PermissionEffect.ALLOW);
 
-    const action = firstPolicy.beginAction({
+    const beginInput = {
       roomId: room.roomId,
       actorUserId: "alice",
       principalType: PrincipalType.USER,
@@ -105,7 +106,10 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
       resourceId: "project-repo",
       operation: "read",
       idempotencyKey: "read-project-repo-once",
-    });
+    };
+    const { action, created } = firstPolicy.beginActionOnce(beginInput);
+    assert.equal(created, true);
+    assert.deepEqual(firstPolicy.beginActionOnce(beginInput), { action, created: false });
     assert.equal(action.status, ActionStatus.RUNNING);
     firstPolicy.finishAction({
       actionId: action.actionId,
@@ -143,14 +147,119 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
       reopenedPolicy.listActionPermissionGrants(room.roomId, "alice")[0]?.grantId,
       grant.grantId
     );
+    const replay = reopenedPolicy.beginActionOnce(beginInput);
+    assert.equal(replay.created, false);
+    assert.equal(replay.action.actionId, action.actionId);
+    assert.equal(replay.action.status, ActionStatus.SUCCEEDED);
+
     const auditTypes = reopenedPolicy
       .listAuditEvents(room.roomId, "alice")
       .map((event) => event.eventType);
     assert.ok(auditTypes.includes("permission.granted"));
-    assert.ok(auditTypes.includes("action.started"));
+    assert.equal(auditTypes.filter(type => type === "action.started").length, 1);
     assert.ok(auditTypes.includes("action.succeeded"));
 
     reopenedStore.close();
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("interrupted actions become unverified once, retaining idempotency across restarts", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uap-recover-"));
+  const db = join(directory, "platform.sqlite");
+  let store = new SQLitePlatformStore(db);
+  try {
+    let policy = new SQLiteActionPolicy(store, store.database);
+    const workspace = store.createWorkspace("Project", "alice");
+    const room = store.createRoom(workspace.workspaceId, "alice", "Build");
+    const request = {
+      roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER,
+      principalId: "alice", resourceType: "repository", resourceId: "test",
+      operation: "read", idempotencyKey: "once",
+    };
+    policy.grantActionPermission({ ...request, effect: PermissionEffect.ALLOW });
+    const { action } = policy.beginActionOnce(request);
+    assert.equal(action.status, ActionStatus.RUNNING);
+    store.close();
+    for (let iteration = 0; iteration < 2; iteration++) {
+      store = new SQLitePlatformStore(db);
+      policy = new SQLiteActionPolicy(store, store.database);
+      const replay = policy.beginActionOnce(request);
+      assert.equal(replay.created, false);
+      assert.equal(replay.action.actionId, action.actionId);
+      assert.equal(replay.action.status, ActionStatus.UNVERIFIED);
+      assert.equal(replay.action.evidenceRef, null);
+      assert.equal(replay.action.errorCode, "runtime_restart_outcome_unknown");
+      const audits = policy.listAuditEvents(room.roomId, "alice");
+      const recovery = audits.filter(event => event.details.reason === "runtime_restart");
+      assert.equal(recovery.length, 1);
+      assert.equal(recovery[0]?.actorUserId, "system:runtime-recovery");
+      assert.equal(recovery[0]?.details.action_id, action.actionId);
+      assert.equal(audits.filter(event => event.eventType === "action.started").length, 1);
+      store.close();
+    }
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("failed persistence rolls back the action reservation and audit, allowing a safe retry", () => {
+  const store = new SQLitePlatformStore(":memory:");
+  try {
+    const policy = new SQLiteActionPolicy(store, store.database);
+    const workspace = store.createWorkspace("Project", "alice");
+    const room = store.createRoom(workspace.workspaceId, "alice", "Build");
+    const request = {
+      roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER,
+      principalId: "alice", resourceType: "repository", resourceId: "test",
+      operation: "read", idempotencyKey: "retry-after-abort",
+    };
+    policy.grantActionPermission({ ...request, effect: PermissionEffect.ALLOW });
+    store.database.exec(`CREATE TRIGGER reject_started_audit BEFORE INSERT ON audit_events
+      WHEN NEW.event_type = 'action.started' BEGIN SELECT RAISE(ABORT, 'simulated failure'); END;`);
+    assert.throws(() => policy.beginActionOnce(request), /simulated failure/);
+    assert.equal(policy.exportSnapshot().actions.length, 0);
+    assert.equal(policy.listAuditEvents(room.roomId, "alice").length, 1);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM action_records").get()?.count, 0);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM audit_events").get()?.count, 1);
+    store.database.exec("DROP TRIGGER reject_started_audit");
+    assert.equal(policy.beginActionOnce(request).created, true);
+    assert.equal(policy.beginActionOnce(request).created, false);
+  } finally {
+    store.close();
+  }
+});
+
+test("SQLite rejects unknown or unversioned schemas without stamping or rebuilding them", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uap-schema-"));
+  try {
+    const cases = [
+      { name: "unversioned", setup: "CREATE TABLE legacy (value TEXT); INSERT INTO legacy VALUES ('keep');", error: /unversioned/ },
+      { name: "future", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (2, 'future');", error: /schema version/ },
+      { name: "incomplete", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (1, 'old');", error: /Incomplete/ },
+    ];
+    for (const item of cases) {
+      const path = join(directory, item.name + ".sqlite");
+      const first = new DatabaseSync(path);
+      first.exec(item.setup);
+      const before = first.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
+      first.close();
+      assert.throws(() => new SQLitePlatformStore(path), item.error);
+      const verify = new DatabaseSync(path, { readOnly: true });
+      try {
+        assert.deepEqual(verify.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all(), before);
+        if (item.name === "unversioned") {
+          assert.equal(verify.prepare("SELECT value FROM legacy").get()?.value, "keep");
+        } else {
+          assert.equal(verify.prepare("SELECT version FROM schema_migrations").get()?.version,
+            item.name === "future" ? 2 : 1);
+        }
+      } finally {
+        verify.close();
+      }
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

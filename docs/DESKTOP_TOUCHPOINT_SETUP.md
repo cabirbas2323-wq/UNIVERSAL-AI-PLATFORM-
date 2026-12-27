@@ -47,6 +47,8 @@ UAP_TOUCHPOINT_ENABLED defaults to false. The platform launches the fixed helper
 
 ## 3. Discover desktop windows
 
+Desktop target discovery and observation require an explicit actor header for an owner of the default workspace. This development identity is not real authentication.
+
 In a second PowerShell terminal:
 
 ~~~powershell

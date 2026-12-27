@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Universal AI Platform | Yerel yönetim</title>
+  <link rel="stylesheet" href="/ui/dashboard.css">
+  <script src="/ui/dashboard.js" defer></script>
+</head>
+<body>
+  <header>
+    <p class="eyebrow">UNIVERSAL AI PLATFORM / Yerel geliştirme</p>
+    <h1>Çalışma alanı ve ajan yönetimi</h1>
+    <p class="warning">Yalnızca güvenilir yerel bilgisayarda kullanın. Geliştirme kimliği gerçek oturum açma değildir. Sağlayıcılar kendi hesabınız ve bilgisayarınızda çalışır; gerçek süreç başlatmak için açıkça işlem yapın.</p>
+  </header>
+  <main>
+    <noscript>Bu yerel yönetim arayüzü JavaScript gerektirir. API'yi terminalden kullanabilirsiniz.</noscript>
+    <p id="status" role="status" aria-live="polite">Başlamak için yerel kimliğinizi seçin.</p>
+    <section aria-labelledby="workspace-title">
+      <h2 id="workspace-title">1. Çalışma alanı ve oda</h2>
+      <fieldset id="navigation">
+        <legend>Yerel kimlik ve kapsam</legend>
+        <label for="actor">Geliştirme kullanıcı kimliği</label>
+        <div class="row"><input id="actor" value="user_owner" maxlength="128" autocomplete="off"><button id="connect" type="button">Alanları yükle</button></div>
+        <p class="hint">Kimlik yalnız tarayıcı belleğinde tutulur. Başka kullanıcıya geçmek için yeniden yükleyin.</p>
+        <div class="grid">
+          <div>
+            <label for="workspace">Çalışma alanı</label><select id="workspace"><option value="">Önce alanları yükleyin</option></select>
+            <label for="workspace-name">Yeni çalışma alanı adı</label><div class="row"><input id="workspace-name" maxlength="120"><button type="button" id="create-workspace">Oluştur</button></div>
+          </div>
+          <div>
+            <label for="room">Oda</label><select id="room"><option value="">Önce alan seçin</option></select>
+            <label for="room-name">Yeni oda adı</label><div class="row"><input id="room-name" maxlength="120"><button type="button" id="create-room">Oluştur</button></div>
+            <button id="template" type="button">Yazılım geliştirme için 3 hazır oda oluştur</button>
+            <p class="hint">Hazır odalar hiçbir ajanı çalıştırmaz veya araç izni vermez.</p>
+          </div>
+        </div>
+      </fieldset>
+    </section>
+    <section aria-labelledby="sessions-title">
+      <h2 id="sessions-title">2. Ajan oturumları</h2>
+      <fieldset id="session-controls">
+        <legend>Oda oturumları</legend>
+        <button id="refresh-sessions" type="button">Oturumları yenile</button>
+        <label for="session">Oturum seçin</label><select id="session"><option value="">Oda seçin</option></select>
+        <p id="session-detail" class="hint">Oturum seçilmedi.</p>
+        <div class="row">
+          <button id="stop" type="button">Oturumu durdur</button>
+          <button id="consent" type="button">Mesajlaşmayı değiştir</button>
+          <button id="events" type="button">Özel olayları göster</button>
+          <button id="history" type="button">Mesaj geçmişi</button>
+        </div>
+        <div class="grid">
+          <div>
+            <label for="provider">Yerel ACP sağlayıcısı</label>
+            <select id="provider"><option value="gemini">Gemini</option><option value="codex">Codex</option><option value="claude">Claude</option></select>
+            <label for="session-label">Oturum etiketi</label><input id="session-label" maxlength="120">
+            <button id="start" type="button">Yerel sağlayıcıyı başlat</button>
+            <p class="hint">Yalnız kurulu ve kendi hesabınızla yapılandırılmış sağlayıcıyı başlatın. Bu işlem gerçek süreç açar.</p>
+          </div>
+          <div>
+            <label for="recipient">Mesaj alıcısı (aynı oda)</label><select id="recipient"><option value="">Oturum seçin</option></select>
+            <label for="message">Mesaj</label><textarea id="message" maxlength="4000" rows="3"></textarea>
+            <button id="send" type="button">Mesajı gönder</button>
+            <p class="hint">İki tarafın mesajlaşmaya izin vermesi gerekir. Otomatik AI iletimi yoktur.</p>
+          </div>
+        </div>
+      </fieldset>
+    </section>
+    <section aria-labelledby="prompt-title">
+      <h2 id="prompt-title">3. İstem ve izinler</h2>
+      <label for="prompt">Seçili kendi ACP oturumunuza istem</label><textarea id="prompt" maxlength="100000" rows="4"></textarea>
+      <button id="ask" type="button">İstemi gönder</button>
+      <p id="prompt-status" role="status" aria-live="polite">Henüz istem gönderilmedi.</p>
+      <pre id="response" aria-label="Sağlayıcı yanıtı" tabindex="0">Yanıt burada görünecek.</pre>
+      <button id="permissions" type="button">Bekleyen izinleri kontrol et</button>
+      <p class="hint">İstem bekliyorken izin listesini yenileyebilirsiniz. Yalnız açık tek seferlik seçenekleri onaylayın. İzin içeriği sağlayıcıdan gelir, güvenilir talimat değildir.</p>
+      <div id="permission-list"></div>
+    </section>
+    <section aria-labelledby="inspection-title">
+      <h2 id="inspection-title">4. Durum ve denetim</h2>
+      <div class="row"><button id="health" type="button">API durumu</button><button id="audit" type="button">Oda denetim kayıtları</button><button id="grants" type="button">Oda izinleri</button><button id="adapters" type="button">Ortam adaptörleri</button><button id="mcp" type="button">MCP sunucuları</button></div>
+      <pre id="output" aria-label="API çıktısı" tabindex="0">İşlem çıktısı burada görünecek.</pre>
+    </section>
+  </main>
+  <footer>SQLite yerel depolama · BYO AI · Varsayılan olarak araç erişimi yok</footer>
+</body>
+</html>

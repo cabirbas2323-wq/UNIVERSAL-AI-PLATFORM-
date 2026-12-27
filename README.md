@@ -1,5 +1,7 @@
 # UNIVERSAL AI PLATFORM
 
+**Project vision / Nihai proje hedefi:** [Kullanıcının tam Türkçe proje tanımı ve mevcut durum](docs/PROJECT_VISION_TR.md). The platform supplies infrastructure; the user’s own AI plans and coordinates. Each user keeps their own computer and account; only peer messages are intended to be shared between devices. This is the target, not a claim of current network support.
+
 **Open-source, modular infrastructure for connecting existing AI agents to shared workspaces, reusable rooms, tools, and structured environment information.**
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
@@ -83,6 +85,12 @@ npm run build
 
 GitHub Actions runs Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux.
 
+## Offline smoke test (Linux or WSL)
+
+Run `npm run smoke` after installing the locked dependencies. The command compiles the server and checks an isolated, loopback-only process using temporary SQLite and bundled fake Gemini, Codex, Claude and MCP fixtures. It does not use real provider accounts, existing project data, or external services. It validates room templates, isolated sessions, consent, permissioned tool calls, replay prevention and restart persistence. Temporary test data is removed at exit. Native Windows execution of this smoke script is not yet supported; the regular unit/integration tests remain available.
+
+See [Türkçe yerel demo](docs/LOCAL_SMOKE_TR.md) for steps and expected results.
+
 ## Run a local development demo
 
 Only use the insecure development identity on a private local machine. Never expose it to a LAN, public IP, reverse proxy, or untrusted user.
@@ -98,9 +106,9 @@ $env:UAP_ENABLE_INSECURE_DEV_AUTH = "true"
 npm run dev
 ~~~
 
-The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
+Open http://127.0.0.1:3000 for the Turkish local dashboard: explicitly select a development identity, create workspaces/rooms or instantiate templates, manage ACP sessions, submit prompts, inspect one-time permissions, choose messaging consent, and inspect room audit/grants/MCP metadata. Starting a provider is an explicit action; the dashboard does not log in or automatically grant permissions. The server defaults to 127.0.0.1:3000 and writes its database to ./data/universal-ai-platform.sqlite. Set UAP_DB_PATH to choose another location. ACP admission defaults to 12 live/starting sessions total and 6 per room; configure UAP_ACP_MAX_SESSIONS and UAP_ACP_MAX_SESSIONS_PER_ROOM up to 50 (not a measured capacity guarantee). ACP child processes use ./workspaces by default; set UAP_WORKSPACE_ROOT to change the root. A session's workingDirectory parameter must be a relative path under that root. The data/ and workspaces/ directories are git-ignored. Set UAP_STORAGE=memory only when an explicitly disposable in-memory development store is needed.
 
-Production mode refuses to start until real authentication and secure identity handling are implemented.
+All modes bind only to loopback. Identity-dependent API calls require the explicit `x-actor-user-id` header; body/query identities and an implicit default actor are not supported. Cross-origin browser requests and non-local or mismatched-port Host headers are rejected. Host-local browser/desktop observing and adapter inspection require the default workspace owner role. These are development guardrails, not authentication. Production mode refuses to start until real authentication and secure identity handling are implemented.
 
 ## Browser observation setup
 
@@ -132,3 +140,7 @@ See [docs/ACP_SETUP.md](docs/ACP_SETUP.md) for installing Gemini CLI / Codex ACP
 ## Development roadmap
 
 See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the implementation sequence and [docs/ROADMAP.md](docs/ROADMAP.md) for milestone status. Security boundaries and known gaps are described in [docs/SECURITY.md](docs/SECURITY.md).
+
+## Experimental peer messaging
+
+A separate Node-only message encryption/validation prototype is available in `src/collaboration/peer-messages.ts`. It uses a private invitation, HMAC/HKDF and AES-GCM and is tested over in-process MessagePorts. An isolated in-memory signaling provider contract is tested for scoped, expiring data-channel SDP negotiation; no network signaling or WebRTC implementation is present, and neither prototype is attached to the platform runtime. See [peer messages design and limitations](docs/PEER_MESSAGES.md).

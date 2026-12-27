@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
@@ -31,6 +32,34 @@ import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 
 export const app = express();
+let runtimeDraining = false;
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  if (runtimeDraining) {
+    res.status(503).json({ error: "The local runtime is shutting down." });
+    return;
+  }
+  next();
+});
+// This HTTP listener is a private local development surface, not a public API.
+// In particular, reject a hostile DNS name resolving to loopback (DNS rebinding)
+// and browser requests originating on another site before parsing any body.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  res.set("Cache-Control", "no-store");
+  res.set("Referrer-Policy", "no-referrer");
+  const host = req.headers.host?.toLowerCase() ?? "";
+  const match = /^(127\.0\.0\.1|localhost|\[::1\])(?::([1-9]\d{0,4}))?$/.exec(host);
+  const localPort = req.socket.localPort;
+  if (!match || Number(match[2] ?? "80") !== localPort) {
+    res.status(403).json({ error: "Only the local runtime Host is permitted." });
+    return;
+  }
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== "http://" + host) {
+    res.status(403).json({ error: "Cross-origin requests are not permitted." });
+    return;
+  }
+  next();
+});
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
@@ -88,23 +117,8 @@ function actorFrom(req: Request): string {
   if (headerUser && headerUser.trim()) {
     return headerUser.trim();
   }
-  const bodyUser =
-    req.body && typeof req.body === "object" && typeof req.body.actorUserId === "string"
-      ? req.body.actorUserId
-      : undefined;
-  if (bodyUser && bodyUser.trim()) {
-    return bodyUser.trim();
-  }
-  const queryUser =
-    typeof req.query.requestedBy === "string" ? req.query.requestedBy : undefined;
-  if (queryUser && queryUser.trim()) {
-    return queryUser.trim();
-  }
-  if (process.env.NODE_ENV === "test") {
-    return DEFAULT_USER;
-  }
   throw new PlatformError(
-    "Development identity must be supplied explicitly; the default test identity is not available at runtime.",
+    "Development identity must be supplied explicitly in x-actor-user-id.",
     401
   );
 }
@@ -124,88 +138,16 @@ function param(req: Request, name: string): string {
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
 }
 
-const OVERVIEW_HTML = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Universal AI Platform</title>
-  <style>
-    body { font-family: ui-sans-serif, system-ui, -apple-system, sans-serif; margin: 2rem auto; max-width: 960px; padding: 0 1rem; color: #111827; line-height: 1.5; }
-    h1, h2 { margin-bottom: 0.5rem; }
-    .muted { color: #4b5563; font-size: 0.95rem; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 1rem; margin: 1.5rem 0; }
-    .card { border: 1px solid #e5e7eb; border-radius: 8px; padding: 1rem; background: #f9fafb; }
-    code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.85rem; }
-    pre { background: #111827; color: #f3f4f6; padding: 0.85rem; border-radius: 6px; overflow-x: auto; max-height: 320px; }
-    button { cursor: pointer; padding: 0.45rem 0.85rem; border: 1px solid #d1d5db; border-radius: 6px; background: #ffffff; font-weight: 500; margin: 0.25rem 0.25rem 0.25rem 0; }
-    button:hover { background: #f3f4f6; }
-    ul { padding-left: 1.2rem; margin: 0.5rem 0; }
-  </style>
-</head>
-<body>
-  <h1>Universal AI Platform</h1>
-  <p class="muted">An open-source, modular platform for AI-agent collaboration, workspace and room management, and universal digital-environment awareness.</p>
-
-  <div class="grid">
-    <div class="card">
-      <h2>Platform Core</h2>
-      <ul>
-        <li>In-memory workspaces, rooms &amp; RBAC</li>
-        <li>Independent agent session lifecycle</li>
-        <li>Opt-in inter-agent messaging</li>
-        <li>Deny-by-default ActionPolicy &amp; audit log</li>
-      </ul>
-    </div>
-    <div class="card">
-      <h2>Environment &amp; Adapters</h2>
-      <ul>
-        <li>CoordinateFrame screen conversion</li>
-        <li>AdapterRegistry capability discovery</li>
-        <li>ACP provider profiles (gemini, codex, claude)</li>
-        <li>Chromium accessibility observer (read-only; labels opt-in)</li>
-        <li>Optional Touchpoint native desktop observer (read-only; explicit opt-in)</li>
-      </ul>
-    </div>
-  </div>
-
-  <h2>Quick API Inspector</h2>
-  <p class="muted">Inspect live platform state from the migrated Node.js endpoints (default actor: <code>user_owner</code>, room: <code>room_default</code>).</p>
-  <div>
-    <button onclick="callApi('GET', '/api/health')">GET /api/health</button>
-    <button onclick="callApi('GET', '/api/workspaces')">GET /api/workspaces</button>
-    <button onclick="callApi('GET', '/api/workspaces/ws_default/rooms')">GET /api/workspaces/ws_default/rooms</button>
-    <button onclick="callApi('GET', '/api/adapters')">GET /api/adapters</button>
-    <button onclick="callApi('GET', '/api/acp/providers')">GET /api/acp/providers</button>
-    <button onclick="callApi('GET', '/api/rooms/room_default/audit')">GET /api/rooms/room_default/audit</button>
-    <button onclick="callApi('POST', '/api/acp/sessions', { roomId: 'room_default', provider: 'gemini', label: 'Gemini Session' })">POST /api/acp/sessions</button>
-    <button onclick="callApi('POST', '/api/coordinates/convert', { frame: { frameId: 'win1', space: 'window', width: 800, height: 600, scaleFactor: 2, screenOffsetX: 100, screenOffsetY: 50 }, point: { x: 10, y: 20 } })">POST /api/coordinates/convert</button>
-  </div>
-  <pre id="output">Click an endpoint above to inspect the response...</pre>
-
-  <script>
-    async function callApi(method, path, body) {
-      const out = document.getElementById('output');
-      out.textContent = method + ' ' + path + ' ...';
-      try {
-        const res = await fetch(path, {
-          method,
-          headers: { 'Content-Type': 'application/json', 'x-actor-user-id': 'user_owner' },
-          body: body ? JSON.stringify(body) : undefined
-        });
-        const data = await res.json();
-        out.textContent = res.status + ' ' + res.statusText + '\\n' + JSON.stringify(data, null, 2);
-      } catch (err) {
-        out.textContent = 'Request failed: ' + err.message;
-      }
-    }
-  </script>
-</body>
-</html>`;
+// Explicit static assets, shared by source and compiled server entry points.
+const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, import.meta.url));
+app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
+app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
 
 app.get("/", (req: Request, res: Response) => {
   if (req.accepts("html") && !req.is("application/json")) {
-    res.type("html").send(OVERVIEW_HTML);
+    res.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+    res.set("X-Content-Type-Options", "nosniff");
+    res.sendFile(uiFile("index.html"), { cacheControl: false });
     return;
   }
   res.json({
@@ -381,10 +323,10 @@ app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   res.status(201).json({ session });
 });
 
-app.patch("/api/sessions/:sessionId/status", (req: Request, res: Response) => {
+app.patch("/api/sessions/:sessionId/status", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { status } = req.body ?? {};
-  const session = store.updateAgentSessionStatus(
+  const session = await acpManager.setSessionStatus(
     param(req, "sessionId"),
     actor,
     status as SessionStatus
@@ -395,6 +337,10 @@ app.patch("/api/sessions/:sessionId/status", (req: Request, res: Response) => {
 app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { enabled } = req.body ?? {};
+  if (enabled === true) {
+    const owned = store.getAgentSession(param(req, "sessionId"), actor);
+    acpManager.assertNotStopping(owned.sessionId);
+  }
   const session = store.setAgentMessaging(param(req, "sessionId"), actor, enabled);
   res.json({ session });
 });
@@ -480,6 +426,9 @@ app.post("/api/rooms/:roomId/actions/begin", (req: Request, res: Response) => {
     operation,
     idempotencyKey,
   } = req.body ?? {};
+  if (typeof resourceType === "string" && resourceType.trim() === "mcp_tool") {
+    throw new ValidationError("Use the MCP tool call endpoint for runtime-managed MCP actions.");
+  }
   const action = policy.beginAction({
     roomId: param(req, "roomId"),
     actorUserId: actor,
@@ -502,6 +451,7 @@ app.post("/api/actions/:actionId/finish", (req: Request, res: Response) => {
     status: status as ActionStatus,
     evidenceRef,
     errorCode,
+    clientReported: true,
   });
   res.json({ action });
 });
@@ -573,7 +523,7 @@ app.post(
     }
 
     const resourceId = serverId + ":" + toolName;
-    const action = policy.beginAction({
+    const { action, created } = policy.beginActionOnce({
       roomId,
       actorUserId: actor,
       principalType: PrincipalType.SESSION,
@@ -583,6 +533,16 @@ app.post(
       operation: "call",
       idempotencyKey: body.idempotencyKey ?? randomUUID(),
     });
+    if (!created) {
+      // In-flight and terminal replays must never invoke the external tool again.
+      // An omitted key still creates a new operation; retrying callers must retain their key.
+      res.status(409).json({
+        error: "This idempotency key has already been used; the tool was not invoked again.",
+        action,
+        replayed: true,
+      });
+      return;
+    }
     if (action.status !== ActionStatus.RUNNING) {
       res.status(403).json({
         error: "MCP tool execution is denied. An owner must grant this session permission for this exact tool.",
@@ -592,31 +552,55 @@ app.post(
       return;
     }
 
+    let result: Awaited<ReturnType<typeof mcpManager.callTool>>;
     try {
-      const result = await mcpManager.callTool(
+      result = await mcpManager.callTool(
         roomId,
         serverId,
         toolName,
         args as Record<string, unknown>,
-        actor
+        actor,
+        () => {
+          acpManager.assertNotStopping(session.sessionId);
+          const decision = policy.authorizeAction({
+            roomId,
+            actorUserId: actor,
+            principalType: PrincipalType.SESSION,
+            principalId: session.sessionId,
+            resourceType: "mcp_tool",
+            resourceId,
+            operation: "call",
+          });
+          if (!decision.allowed) {
+            throw new PlatformError("MCP permission changed before dispatch; tool was not invoked.", 403);
+          }
+          return undefined;
+        }
       );
-      const finalAction = policy.finishAction({
-        actionId: action.actionId,
-        actorUserId: actor,
-        status: result.isError === true ? ActionStatus.FAILED : ActionStatus.UNVERIFIED,
-        errorCode: result.isError === true ? "mcp_tool_error" : null,
-      });
-      res.json({ action: finalAction, result, verified: false });
     } catch (error) {
       const outcomeUnknown = error instanceof McpToolExecutionError;
+      const deniedBeforeDispatch = !outcomeUnknown && error instanceof PlatformError &&
+        (error.statusCode === 403 || error.statusCode === 409);
       policy.finishAction({
         actionId: action.actionId,
         actorUserId: actor,
-        status: outcomeUnknown ? ActionStatus.UNVERIFIED : ActionStatus.FAILED,
-        errorCode: outcomeUnknown ? "mcp_outcome_unknown" : "mcp_tool_failed",
+        status: outcomeUnknown ? ActionStatus.UNVERIFIED :
+          deniedBeforeDispatch ? ActionStatus.CANCELLED : ActionStatus.FAILED,
+        errorCode: outcomeUnknown ? "mcp_outcome_unknown" :
+          deniedBeforeDispatch ? "mcp_dispatch_denied" : "mcp_tool_failed",
       });
       throw error;
     }
+    // If persisting after a successful dispatch fails, do not mislabel the
+    // operation as failed. Its reserved RUNNING record blocks re-dispatch and
+    // will be recovered as unknown on restart.
+    const finalAction = policy.finishAction({
+      actionId: action.actionId,
+      actorUserId: actor,
+      status: result.isError === true ? ActionStatus.FAILED : ActionStatus.UNVERIFIED,
+      errorCode: result.isError === true ? "mcp_tool_error" : null,
+    });
+    res.json({ action: finalAction, result, verified: false });
   }
 );
 
@@ -629,6 +613,7 @@ app.get("/api/rooms/:roomId/audit", (req: Request, res: Response) => {
 // --- Environment Registry & Coordinates ---
 
 app.get("/api/adapters", (req: Request, res: Response) => {
+  platformOwnerFrom(req);
   const capability =
     typeof req.query.capability === "string" ? req.query.capability : undefined;
   const health =
@@ -750,13 +735,13 @@ app.post(
 // --- Read-only Chromium Browser Observation ---
 
 app.get("/api/browser/targets", async (req: Request, res: Response) => {
-  actorFrom(req);
+  platformOwnerFrom(req);
   const targets = await chromiumBrowserAdapter.listTargets();
   res.json({ targets });
 });
 
 async function observeChromiumBrowser(req: Request, res: Response): Promise<void> {
-  const actor = actorFrom(req);
+  const actor = platformOwnerFrom(req);
   const body = req.body ?? {};
   for (const key of ["includeVisualEvidence", "includeLabels", "includePageTitle"]) {
     if (body[key] !== undefined && typeof body[key] !== "boolean") {
@@ -794,14 +779,14 @@ function requireTouchpointDesktop(): void {
 }
 
 app.get("/api/desktop/targets", async (req: Request, res: Response) => {
-  actorFrom(req);
+  platformOwnerFrom(req);
   requireTouchpointDesktop();
   const targets = await touchpointDesktopAdapter.listTargets();
   res.json({ targets });
 });
 
 app.post("/api/desktop/observe", async (req: Request, res: Response) => {
-  const actor = actorFrom(req);
+  const actor = platformOwnerFrom(req);
   requireTouchpointDesktop();
   const body = req.body ?? {};
   for (const key of ["includeVisualEvidence", "includeLabels"]) {
@@ -852,13 +837,9 @@ export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env)
     );
   }
 
-  if (env.UAP_ENABLE_INSECURE_DEV_AUTH === "true") {
-    const host = env.HOST ?? "127.0.0.1";
-    if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
-      throw new Error(
-        "Insecure development identity mode may only bind to localhost/loopback."
-      );
-    }
+  const host = env.HOST || "127.0.0.1";
+  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+    throw new Error("The development runtime may only bind to localhost/loopback.");
   }
 }
 
@@ -868,11 +849,23 @@ export function startServer() {
   if (!Number.isInteger(port) || port < 0 || port > 65535) {
     throw new Error("PORT must be an integer between 0 and 65535.");
   }
-  const host = process.env.HOST || "127.0.0.1";
+  // Resolve the localhost alias to a literal address, independent of DNS.
+  const host = !process.env.HOST || process.env.HOST === "localhost"
+    ? "127.0.0.1" : process.env.HOST;
   const server = app.listen(port, host, () => {
-    console.log(`Universal AI Platform listening on http://${host}:${port}`);
+    const address = server.address();
+    const actualPort = address && typeof address !== "string" ? address.port : port;
+    console.log(`Universal AI Platform listening on http://${host === "::1" ? "[::1]" : host}:${actualPort}`);
   });
+  let drain: Promise<PromiseSettledResult<void>[]> | undefined;
+  const beginDrain = () => {
+    runtimeDraining = true;
+    // Stop providers at signal time, not after HTTP close: an in-flight
+    // prompt/tool request may otherwise keep the HTTP server open.
+    return drain ??= Promise.allSettled([mcpManager.stopAll(), acpManager.stopAll()]);
+  };
   const shutdown = () => {
+    void beginDrain();
     server.close();
   };
   process.once("SIGINT", shutdown);
@@ -880,7 +873,16 @@ export function startServer() {
   server.once("close", () => {
     process.removeListener("SIGINT", shutdown);
     process.removeListener("SIGTERM", shutdown);
-    void mcpManager.stopAll();
+    void beginDrain().then((outcomes) => {
+      if (outcomes.some((outcome) => outcome.status === "rejected")) {
+        console.error("One or more local provider/tool sessions did not close cleanly.");
+        process.exitCode = 1;
+      }
+      if (store instanceof SQLitePlatformStore) store.close();
+    }).catch(() => {
+      console.error("Could not finish local runtime shutdown.");
+      process.exitCode = 1;
+    });
   });
   return server;
 }
