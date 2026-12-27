@@ -10,7 +10,7 @@
  * to a LAN or the public internet.
  */
 
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   CoordinateFrame,
   CoordinateOrigin,
@@ -24,6 +24,7 @@ import {
   type AdapterDescriptor,
   type ElementSnapshot,
   type EnvironmentObservation,
+  type EnvironmentEvent,
   type ObservationRequest,
   type ReadOnlyEnvironmentAdapter,
 } from "../environment/models.js";
@@ -67,6 +68,7 @@ interface PendingCommand {
 }
 
 interface CdpMessage {
+  readonly method?: string;
   readonly id?: number;
   readonly result?: Record<string, unknown>;
   readonly error?: { readonly message?: string };
@@ -195,6 +197,23 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
   };
 }
 
+/** Read only the top-frame navigation identity; never return raw URL or loader ID. */
+function documentBoundary(result: Record<string, unknown>): { identity: string; origin: string } {
+  const tree = result.frameTree;
+  const frame = isRecord(tree) ? tree.frame : undefined;
+  if (!isRecord(frame) || typeof frame.id !== "string" || typeof frame.loaderId !== "string" ||
+      !frame.id || !frame.loaderId || frame.id.length > 512 || frame.loaderId.length > 512 ||
+      typeof frame.url !== "string" || frame.url.length > 16_384) {
+    throw new PlatformError("Chrome did not provide a valid document identity.", 502);
+  }
+  let url: URL;
+  try { url = new URL(frame.url); } catch { throw new PlatformError("Chrome document URL is invalid.", 502); }
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new PlatformError("The selected Chrome document is no longer an HTTP(S) page.", 409);
+  }
+  return { identity: createHash("sha256").update(JSON.stringify([frame.id, frame.loaderId])).digest("hex"), origin: url.origin };
+}
+
 function propertyMap(node: AccessibilityNode): Map<string, unknown> {
   const result = new Map<string, unknown>();
   for (const property of node.properties ?? []) {
@@ -260,10 +279,21 @@ function defaultSocketFactory(url: string): CdpSocket {
   return new globalThis.WebSocket(url) as unknown as CdpSocket;
 }
 
+// Never retain notification params; a DOM/AX notification can include page data.
+const EVENT_METHODS = new Map<string, string>([
+  ["Page.frameResized", "viewport_resized"], ["Page.loadEventFired", "page_loaded"],
+  ["DOM.documentUpdated", "document_updated"], ["Accessibility.nodesUpdated", "accessibility_updated"],
+]);
+const MAX_SAMPLE_EVENTS = 256;
 class CdpConnection {
   private readonly pending = new Map<number, PendingCommand>();
   private nextCommandId = 1;
   private closed = false;
+  private readonly sampleEvents: EnvironmentEvent[] = [];
+  private eventsTruncated = false;
+  getEventSample(): { events: EnvironmentEvent[]; truncated: boolean } {
+    return {events: [...this.sampleEvents], truncated: this.eventsTruncated};
+  }
 
   constructor(private readonly socket: CdpSocket) {
     socket.addEventListener("message", this.handleMessage);
@@ -381,15 +411,25 @@ class CdpConnection {
       return;
     }
 
-    if (typeof message.id !== "number") return;
+    if (!isRecord(message)) { this.failAll(new Error("Invalid Chrome DevTools message.")); this.close(); return; }
+    if (typeof message.id !== "number") {
+      if (typeof message.method === "string" && EVENT_METHODS.has(message.method)) {
+        if (this.sampleEvents.length >= MAX_SAMPLE_EVENTS) this.eventsTruncated = true;
+        else this.sampleEvents.push({ eventId: randomUUID(), eventType: EVENT_METHODS.get(message.method)!,
+          occurredAt: new Date().toISOString(), payload: {}, schemaVersion: 1, sequence: this.sampleEvents.length + 1 });
+      }
+      return;
+    }
     const pending = this.pending.get(message.id);
     if (!pending) return;
     clearTimeout(pending.timer);
     this.pending.delete(message.id);
-    if (message.error) {
-      pending.reject(new Error(message.error.message ?? "Chrome DevTools command failed."));
+    if (message.error !== undefined) {
+      pending.reject(new Error("Chrome DevTools command failed."));
+    } else if (isRecord(message.result)) {
+      pending.resolve(message.result);
     } else {
-      pending.resolve(message.result ?? {});
+      pending.reject(new Error("Chrome DevTools command returned an invalid result."));
     }
   };
 
@@ -414,13 +454,14 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
   public readonly descriptor: AdapterDescriptor = {
     adapterId: "chromium-cdp-browser",
     displayName: "Chromium Accessibility Observer",
-    version: "0.3.0",
+    version: "0.4.0",
     supportedSpaces: [CoordinateSpace.VIEWPORT],
     capabilities: [
       "observe.dom.interactive-elements",
       "observe.viewport-geometry",
       "observe.page-origin",
       "observe.accessibility-tree",
+      "observe.events.sample-only",
     ],
     metadata: {
       access_mode: "read_only",
@@ -494,6 +535,8 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         connection.send("Accessibility.enable"),
         connection.send("DOM.enable"),
       ]);
+      const documentBefore = documentBoundary(await connection.send("Page.getFrameTree"));
+      if (documentBefore.origin !== selected.origin) throw new PlatformError("Chrome target navigated before observation; retry.", 409);
       const [layout, accessibility] = await Promise.all([
         connection.send("Page.getLayoutMetrics"),
         connection.send("Accessibility.getFullAXTree", { depth: 20 }),
@@ -538,18 +581,22 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
             }
           }
 
-          const elementId =
-            "cdp:" +
-            selected.id +
-            ":" +
-            (typeof backendId === "number" ? String(backendId) : String(node.nodeId ?? randomUUID()));
+          // Scope even the public element reference to the current document.
+          // Backend node IDs may be reused after navigation; never present a stale ID
+          // as a new document's element. The actual document fingerprint stays private.
+          const nodeKey = typeof backendId === "number" && Number.isInteger(backendId)
+            ? ["backend", String(backendId)]
+            : ["ax", typeof node.nodeId === "string" ? node.nodeId : randomUUID()];
+          const elementId = "cdp:" + createHash("sha256").update(JSON.stringify([
+            selected.id, documentBefore.identity, ...nodeKey,
+          ])).digest("hex");
           const snapshot: ElementSnapshot = {
             elementId,
             role,
             bounds,
             frameId: "viewport:" + selected.id,
-            visible: properties.get("hidden") !== true,
-            enabled: properties.get("disabled") !== true,
+            visible: typeof properties.get("hidden") === "boolean" ? properties.get("hidden") === false : null,
+            enabled: typeof properties.get("disabled") === "boolean" ? properties.get("disabled") === false : null,
             attributes: safeStateAttributes(properties),
             ...(request.includeLabels === true &&
             typeof node.name?.value === "string" &&
@@ -561,6 +608,11 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         })
       );
 
+      const documentAfter = documentBoundary(await connection.send("Page.getFrameTree"));
+      if (documentAfter.identity !== documentBefore.identity || documentAfter.origin !== documentBefore.origin) {
+        throw new PlatformError("Chrome document changed during observation; retry.", 409);
+      }
+      const eventSample = connection.getEventSample();
       const capturedAt = new Date().toISOString();
       const frame = new CoordinateFrame({
         frameId: "viewport:" + selected.id,
@@ -583,7 +635,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         capturedAt,
         frames: [frame],
         elements: elements.filter((element): element is ElementSnapshot => element !== null),
-        events: [],
+        events: eventSample.events,
         evidence: [
           {
             source: EvidenceSource.STRUCTURAL,
@@ -595,7 +647,10 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         metadata: {
           source: "chrome-devtools-protocol",
           viewportUnits: "css_pixels",
-          pageOrigin: selected.origin,
+          pageOrigin: documentBefore.origin,
+          documentIdentity: documentBefore.identity,
+          eventCoverage: "sample_only",
+          eventsTruncated: eventSample.truncated,
           pageTitleIncluded: request.includePageTitle === true,
           ...(request.includePageTitle === true && selected.title
             ? { pageTitle: selected.title.slice(0, 128) }

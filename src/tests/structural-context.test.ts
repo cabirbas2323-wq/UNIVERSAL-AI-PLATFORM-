@@ -166,7 +166,8 @@ class ContextFakeCdpSocket extends EventTarget {
     const { id, method } = JSON.parse(raw);
     this.methods.push(method);
     let result: Record<string, unknown> = {};
-    if (method === "Page.getLayoutMetrics") result = {
+    if (method === "Page.getFrameTree") result = {frameTree: {frame: {id: "root",loaderId: "loader",url: "https://example.test/?secret=foo"}}};
+    else if (method === "Page.getLayoutMetrics") result = {
       cssVisualViewport: { clientWidth: this.width, clientHeight: 600, pageX: 0, pageY: 0, scale: 2 },
     };
     else if (method === "Accessibility.getFullAXTree") result = { nodes: [{
@@ -210,4 +211,41 @@ test("session consumes actual CDP adapter's read-only observations over fake tra
     assert.ok(socket.methods.includes("Accessibility.getFullAXTree"));
     assert.ok(socket.methods.every(m => m !== "Runtime.evaluate" && m !== "Page.captureScreenshot"));
   }
+});
+
+test("same-origin replacement and missing document IDs do not compare elements", () => {
+  const a = observation({metadata:{pageOrigin:"https://example.test",documentIdentity:"a".repeat(64)}});
+  const b = observation({observationId:"o2",metadata:{pageOrigin:"https://example.test",documentIdentity:"b".repeat(64)},elements:[]});
+  const session = new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
+  session.accept(a);
+  const update = session.accept(b);
+  assert.equal(update.delta?.documentBoundaryChanged,true);
+  assert.deepEqual(update.delta?.changes,[]);
+  assert.doesNotMatch(JSON.stringify(update), /a{64}|b{64}/);
+  assert.equal(compareStructuralObservations(a, observation()).documentBoundaryChanged,true);
+});
+
+test("context summarizes bounded fresh known events without payloads, and suppresses replay", () => {
+  const session=new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
+  const ev=(eventId:string,eventType:string,occurredAt:string)=>({eventId,eventType,occurredAt,schemaVersion:1 as const,payload:{secret:"private event"}});
+  const t0="2026-01-01T00:00:00.000Z", t1="2026-01-01T00:00:01.000Z",t2="2026-01-01T00:00:02.000Z";
+  const first=session.accept(observation({capturedAt:t0,metadata:{eventCoverage:"sample_only"},events:[ev("private-id","page_loaded",t0),ev("private-id","page_loaded",t0),ev("other","private-unknown",t0),ev("future","document_updated",t2)]}));
+  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[{kind:"page_loaded",count:1}],truncated:false});
+  assert.equal(first.sampleSequence,1);
+  const second=session.accept(observation({observationId:"o2",capturedAt:t1,events:[ev("private-id","page_loaded",t1),ev("stale","window_activated",t0),ev("new","viewport_resized",t1)]}));
+  assert.deepEqual(second.eventSummary.counts,[{kind:"viewport_resized",count:1}]);
+  assert.equal(second.eventSummary.coverage,"unknown");
+  assert.equal(second.sampleSequence,2);
+  assert.doesNotMatch(JSON.stringify([first,second]),/private|secret|future|stale/);
+  assert.throws(()=>session.accept(observation({observationId:"o2",capturedAt:t2})),ValidationError);
+  session.reset();
+  const after=session.accept(observation({capturedAt:t1,events:[ev("private-id","page_loaded",t1)]}));
+  assert.equal(after.sampleSequence,1);
+  assert.deepEqual(after.eventSummary.counts,[{kind:"page_loaded",count:1}]);
+});
+test("context event projection always bounds per-sample input",()=>{
+  const session=new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
+  const sample=observation();
+  const update=session.accept({...sample,events:Array.from({length:300},(_,i)=>({eventId:"event"+i,eventType:"document_updated",occurredAt:sample.capturedAt,schemaVersion:1,payload:{}}))});
+  assert.deepEqual(update.eventSummary,{coverage:"unknown",counts:[{kind:"document_updated",count:256}],truncated:true});
 });

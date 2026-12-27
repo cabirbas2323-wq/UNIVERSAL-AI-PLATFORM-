@@ -193,6 +193,18 @@ try {
   await bob("POST", "/acp/sessions/" + b + "/prompt", { text: "must not resume" }, 404);
   stage("room owner can stop managed ACP and process really exits; metadata forgery rejected");
 
+  const demoted = await bob("POST", "/acp/sessions", {roomId,provider:"codex",label:"Role downgrade fixture"},201);
+  await bob("PATCH","/sessions/"+demoted.session.sessionId+"/messaging",{enabled:true});
+  await alice("POST", room + "/members", {memberUserId:"smoke_bob",role:"viewer"},204);
+  assert.throws(()=>process.kill(demoted.processId,0),{code:"ESRCH"});
+  const remaining=await alice("GET",room+"/sessions");
+  assert.equal(remaining.sessions.find(s=>s.sessionId===demoted.session.sessionId).status,"stopped");
+  assert.equal(remaining.sessions.find(s=>s.sessionId===a).status,"ready");
+  await bob("POST","/acp/sessions/"+demoted.session.sessionId+"/prompt",{text:"not allowed"},403);
+  await bob("PATCH","/sessions/"+demoted.session.sessionId+"/messaging",{enabled:true},403);
+  await bob("GET","/sessions/"+b+"/messages");
+  stage("room viewer downgrade withdraws messaging and terminates only affected live mock ACP process");
+
   await stop();
   base = await start();
   alice = client(base, "smoke_alice");

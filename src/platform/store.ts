@@ -36,6 +36,7 @@ export interface PlatformStoreSnapshot {
 }
 
 const PROVIDER_RE = /^[a-z][a-z0-9_-]{0,63}$/;
+const ROOM_OPERATORS = new Set([RoomRole.OWNER, RoomRole.EDITOR]);
 const ACTIVE_SESSION_STATES = new Set<SessionStatus>([
   SessionStatus.READY,
   SessionStatus.BUSY,
@@ -281,6 +282,13 @@ export class InMemoryPlatformStore {
       throw new AccessDeniedError("room members must first belong to the workspace");
     }
     this.roomMembers.get(cleanRoom)!.set(cleanMember, role);
+    // Downgrade withdraws all existing sharing consent. Promotion never silently
+    // resurrects it. The HTTP runtime separately stops affected live processes.
+    if (role === RoomRole.VIEWER) for (const [id, session] of this.sessions) {
+      if (session.roomId === cleanRoom && session.ownerUserId === cleanMember && session.messagingEnabled) {
+        this.sessions.set(id, { ...session, messagingEnabled: false, updatedAt: nowIso() });
+      }
+    }
   }
 
   getRoom(roomId: string, requestedBy: string): Room {
@@ -417,6 +425,9 @@ export class InMemoryPlatformStore {
         );
       }
     }
+    if (status !== SessionStatus.STOPPED && status !== SessionStatus.FAILED) {
+      this.requireRoomRole(current.roomId, current.ownerUserId, ROOM_OPERATORS);
+    }
     if (!ALLOWED_TRANSITIONS[current.status].has(status)) {
       throw new InvalidTransitionError(
         `cannot change session status from ${current.status} to ${status}`
@@ -453,6 +464,7 @@ export class InMemoryPlatformStore {
     if (current.ownerUserId !== cleanActor) {
       throw new AccessDeniedError("only the session owner may change messaging consent");
     }
+    if (enabled) this.requireRoomRole(current.roomId, cleanActor, ROOM_OPERATORS);
     if (enabled && !ACTIVE_SESSION_STATES.has(current.status)) {
       throw new ConflictError("messaging can only be enabled for a ready or busy session");
     }
@@ -465,12 +477,12 @@ export class InMemoryPlatformStore {
     return updated;
   }
 
-  sendAgentMessage(
+  validateAgentMessage(
     senderSessionId: string,
     recipientSessionId: string,
     actorUserId: string,
     body: string
-  ): AgentMessage {
+  ): { senderSessionId: string; recipientSessionId: string; roomId: string; body: string } {
     const cleanSenderId = requiredText("sender_session_id", senderSessionId, 128);
     const cleanRecipientId = requiredText("recipient_session_id", recipientSessionId, 128);
     const cleanActor = requiredText("actor_user_id", actorUserId, 128);
@@ -489,6 +501,8 @@ export class InMemoryPlatformStore {
     if (sender.roomId !== recipient.roomId) {
       throw new AccessDeniedError("agents may only message sessions in the same room");
     }
+    this.requireRoomRole(sender.roomId, sender.ownerUserId, ROOM_OPERATORS);
+    this.requireRoomRole(recipient.roomId, recipient.ownerUserId, ROOM_OPERATORS);
     if (!sender.messagingEnabled || !recipient.messagingEnabled) {
       throw new AccessDeniedError("both agent sessions must opt in to messaging");
     }
@@ -498,12 +512,14 @@ export class InMemoryPlatformStore {
     ) {
       throw new ConflictError("both agent sessions must be ready or busy");
     }
+    return {senderSessionId: cleanSenderId, recipientSessionId: cleanRecipientId, roomId: sender.roomId, body: cleanBody};
+  }
+
+  sendAgentMessage(senderSessionId: string, recipientSessionId: string, actorUserId: string, body: string): AgentMessage {
+    const validated = this.validateAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
     const message: AgentMessage = {
       messageId: newId("msg"),
-      roomId: sender.roomId,
-      senderSessionId: cleanSenderId,
-      recipientSessionId: cleanRecipientId,
-      body: cleanBody,
+      ...validated,
       createdAt: nowIso(),
     };
     this.messages.push(message);
@@ -525,6 +541,23 @@ export class InMemoryPlatformStore {
         (m) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession
       )
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId));
+  }
+
+  /** Latest page in chronological order, with an exclusive owner-scoped cursor. */
+  listAgentMessagePage(sessionId: string, requestedBy: string, limit = 100, before?: string): {
+    messages: AgentMessage[]; nextBefore: string | null;
+  } {
+    const history = this.listAgentMessages(sessionId, requestedBy);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ValidationError("message page limit must be between 1 and 100");
+    let end = history.length;
+    if (before !== undefined) {
+      const cursor = requiredText("before", before, 128);
+      end = history.findIndex(m => m.messageId === cursor);
+      if (end < 0) throw new ValidationError("message cursor is not in this session history");
+    }
+    const start = Math.max(0, end - limit);
+    const messages = history.slice(start, end).map(m => ({...m}));
+    return {messages, nextBefore: start > 0 ? messages[0].messageId : null};
   }
 
   requireWorkspaceRole(

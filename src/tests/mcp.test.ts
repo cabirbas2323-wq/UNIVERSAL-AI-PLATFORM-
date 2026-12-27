@@ -147,3 +147,16 @@ test("MCP shutdown closes servers and rejects a registration racing with shutdow
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("malformed MCP RPC cannot crash host or sibling and does not expose provider error",async()=>{
+ const {directory,room,manager}=createManager();const input={name:"fixture",command:process.execPath,args:[fixturePath]};
+ try{const good=await manager.registerServer(room.roomId,"alice",input);
+ for(const text of ["malformed-rpc-null","malformed-rpc-error","malformed-rpc-mixed"]){
+ const bad=await manager.registerServer(room.roomId,"alice",input);
+ await assert.rejects(manager.callTool(room.roomId,bad.serverId,"echo",{text},"alice",()=>undefined),e=>{assert.doesNotMatch(String(e),/private malformed error/);return true;});
+ const reply=await manager.callTool(room.roomId,good.serverId,"echo",{text:"still alive"},"alice",()=>undefined);
+ assert.deepEqual(reply.content,[{type:"text",text:"echo: still alive"}]);
+ await manager.removeServer(room.roomId,bad.serverId,"alice");
+ }
+ }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});

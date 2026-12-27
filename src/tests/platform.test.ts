@@ -190,3 +190,37 @@ test("wildcard resource grants authorize matching resources and explicit deny st
   assert.equal(denied.allowed, false);
   assert.equal(denied.reason, "explicit_deny");
 });
+
+function messageFixture(store = new InMemoryPlatformStore()) {
+ const ws=store.createWorkspace("message test","alice"),room=store.createRoom(ws.workspaceId,"alice","room");
+ store.addWorkspaceMember(ws.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+ const a=store.createAgentSession(room.roomId,"alice","codex","a"),b=store.createAgentSession(room.roomId,"bob","claude","b");
+ for(const s of [a,b]){store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.CONNECTING);store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.READY);store.setAgentMessaging(s.sessionId,s.ownerUserId,true);}
+ return {store,room,a,b};
+}
+test("room viewer downgrade withdraws both incoming/outgoing messaging and does not reactivate old consent",()=>{
+ const {store,room,a,b}=messageFixture();store.sendAgentMessage(a.sessionId,b.sessionId,"alice","prior");
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+ assert.equal(store.getAgentSession(b.sessionId,"bob").messagingEnabled,false);
+ assert.throws(()=>store.setAgentMessaging(b.sessionId,"bob",true),AccessDeniedError);
+ assert.throws(()=>store.sendAgentMessage(a.sessionId,b.sessionId,"alice","no"),AccessDeniedError);
+ assert.throws(()=>store.sendAgentMessage(b.sessionId,a.sessionId,"bob","no"),AccessDeniedError);
+ assert.throws(()=>store.updateAgentSessionStatus(b.sessionId,"bob",SessionStatus.BUSY),AccessDeniedError);
+ assert.equal(store.listAgentMessages(b.sessionId,"bob").length,1);
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+ assert.equal(store.getAgentSession(b.sessionId,"bob").messagingEnabled,false);
+ store.setAgentMessaging(b.sessionId,"bob",true);assert.equal(store.sendAgentMessage(b.sessionId,a.sessionId,"bob","new consent").body,"new consent");
+});
+test("bounded message page cursors are exclusive and owner-scoped",()=>{
+ const {store,room,a,b}=messageFixture();
+ for(let i=0;i<103;i++)store.sendAgentMessage(a.sessionId,b.sessionId,"alice",`m${i}`);
+ const expected=store.listAgentMessages(a.sessionId,"alice");
+ const latest=store.listAgentMessagePage(a.sessionId,"alice");assert.equal(latest.messages.length,100);assert.ok(latest.nextBefore);
+ const older=store.listAgentMessagePage(a.sessionId,"alice",100,latest.nextBefore!);assert.equal(older.messages.length,3);assert.equal(older.nextBefore,null);
+ assert.deepEqual([...older.messages,...latest.messages],expected);
+ const c=store.createAgentSession(room.roomId,"alice","gemini","c");
+ assert.throws(()=>store.listAgentMessagePage(c.sessionId,"alice",100,latest.nextBefore!),/cursor/);
+ assert.throws(()=>store.listAgentMessagePage(a.sessionId,"bob"),AccessDeniedError);
+ for(const limit of [0,101,1.5,NaN])assert.throws(()=>store.listAgentMessagePage(a.sessionId,"alice",limit));
+});

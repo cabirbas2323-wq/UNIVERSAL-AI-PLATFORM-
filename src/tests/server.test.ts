@@ -613,3 +613,22 @@ test("integrated structural-context routes enforce platform owner, allowlist and
   assert.deepEqual(await post(reset, { ...payload, adapterId: "unregistered-adapter" }, "user_owner"),
     { reset: true, pendingObservation: false });
 });
+
+test("HTTP viewer downgrade stops only that member's room sessions and pages private messages",async()=>{
+ const ws=store.createWorkspace("role test","role-alice"),room=store.createRoom(ws.workspaceId,"role-alice","room");
+ store.addWorkspaceMember(ws.workspaceId,"role-alice","role-bob",WorkspaceRole.EDITOR);
+ const {RoomRole}=await import("../platform/models.js");store.addRoomMember(room.roomId,"role-alice","role-bob",RoomRole.EDITOR);
+ const a=store.createAgentSession(room.roomId,"role-alice","codex","a"),b=store.createAgentSession(room.roomId,"role-bob","claude","b");
+ for(const s of [a,b]){store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.CONNECTING);store.updateAgentSessionStatus(s.sessionId,s.ownerUserId,SessionStatus.READY);store.setAgentMessaging(s.sessionId,s.ownerUserId,true);}
+ for(let i=0;i<3;i++)store.sendAgentMessage(a.sessionId,b.sessionId,"role-alice",`msg ${i}`);
+ const req=(path:string,actor:string,method="GET",body?:unknown)=>fetch(baseUrl+path,{method,headers:{"x-actor-user-id":actor,"content-type":"application/json"},...(body?{body:JSON.stringify(body)}:{})});
+ const url=`/api/sessions/${b.sessionId}/messages`;
+ assert.equal((await req(url,"role-alice")).status,403);assert.equal((await req(url+"?limit=101","role-bob")).status,400);
+ const page=await(await req(url+"?limit=2","role-bob")).json();assert.equal(page.messages.length,2);assert.ok(page.nextBefore);
+ const older=await(await req(url+"?limit=2&before="+page.nextBefore,"role-bob")).json();assert.equal(older.messages.length,1);assert.equal(older.nextBefore,null);
+ assert.equal((await req(`/api/rooms/${room.roomId}/members`,"role-alice","POST",{memberUserId:"role-bob",role:"viewer"})).status,204);
+ assert.equal(store.getAgentSession(b.sessionId,"role-bob").status,SessionStatus.STOPPED);
+ assert.equal(store.getAgentSession(a.sessionId,"role-alice").status,SessionStatus.READY);
+ assert.equal((await req(`/api/sessions/${b.sessionId}/messaging`,"role-bob","PATCH",{enabled:true})).status,403);
+ assert.equal((await req(url,"role-bob")).status,200);
+});

@@ -67,6 +67,9 @@ const axNodes = [
 
 class FakeCdpSocket extends EventTarget {
   public readyState = 0;
+  public frameReads = 0;
+  public notifications: Record<string, unknown>[] = [];
+  public loaders = ["loader-a", "loader-a"];
   public readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 
   constructor() {
@@ -86,7 +89,9 @@ class FakeCdpSocket extends EventTarget {
     this.calls.push({ method: message.method, params: message.params });
 
     let result: Record<string, unknown> = {};
-    if (message.method === "Page.getLayoutMetrics") {
+    if (message.method === "Page.getFrameTree") {
+      result = { frameTree: { frame: { id: "root-frame", loaderId: this.loaders[this.frameReads++], url: "https://example.test/account?token=must-not-leak" } } };
+    } else if (message.method === "Page.getLayoutMetrics") {
       result = {
         cssVisualViewport: {
           clientWidth: 800,
@@ -107,6 +112,11 @@ class FakeCdpSocket extends EventTarget {
     }
 
     queueMicrotask(() => {
+      if (message.method === "Page.getLayoutMetrics") for (const notification of this.notifications) {
+        const ev = new Event("message");
+        Object.defineProperty(ev,"data",{value:JSON.stringify(notification)});
+        this.dispatchEvent(ev);
+      }
       const event = new Event("message");
       Object.defineProperty(event, "data", {
         value: JSON.stringify({ id: message.id, result }),
@@ -287,4 +297,58 @@ test("does not follow HTTP redirects from the local DevTools endpoint", async ()
   });
   await assert.rejects(() => adapter.listTargets(), /HTTP 302/);
   assert.equal(redirectMode, "manual");
+});
+
+test("rejects same-origin document navigation during sampling", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.loaders = ["loader-a", "loader-b"];
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /document changed during observation/);
+  assert.equal(socket.readyState, 3);
+});
+test("observation has an opaque document fingerprint not raw loader or URL", async () => {
+  const { adapter } = makeAdapter();
+  const o = await adapter.observe({ environmentId: "tab-one", requestedBy: "owner" });
+  assert.match(String(o.metadata.documentIdentity), /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(o), /loader-a|root-frame|token=must-not-leak/);
+});
+test("missing top-level loader fails closed", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.loaders = [""];
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /valid document identity/);
+});
+
+test("document scoped element IDs cannot target a replacement document", async () => {
+  const first = makeAdapter();
+  const second = makeAdapter();
+  second.socket.loaders = ["loader-b", "loader-b"];
+  const a = await first.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  const b = await second.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  assert.match(a.elements[0].elementId, /^cdp:[a-f0-9]{64}$/);
+  assert.notEqual(a.elements[0].elementId,b.elements[0].elementId);
+  assert.equal(a.elements[0].visible,null);
+  assert.equal(a.elements[0].enabled,true);
+  assert.equal(a.elements[1].enabled,null);
+  assert.ok(!a.elements[0].elementId.includes(String(a.metadata.documentIdentity)));
+});
+
+test("CDP captures only allowlisted notification kinds during a sample, never params", async () => {
+  const { adapter,socket } = makeAdapter();
+  socket.notifications = [
+    {method:"Page.frameResized",params:{secret:"secret-content"}},
+    {method:"Accessibility.nodesUpdated",params:{nodes:[{name:"secret-ax"}]}},
+    {method:"Network.webSocketFrameReceived",params:{secret:"secret-ignored"}},
+  ];
+  const observation = await adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  assert.deepEqual(observation.events.map(e=>[e.eventType,e.sequence,e.payload]), [["viewport_resized",1,{}],["accessibility_updated",2,{}]]);
+  assert.equal(observation.metadata.eventCoverage,"sample_only");
+  assert.equal(observation.metadata.eventsTruncated,false);
+  assert.doesNotMatch(JSON.stringify(observation.events),/secret|Network/);
+});
+test("CDP event flood caps recorded notifications and reports truncation", async () => {
+  const {adapter,socket}=makeAdapter();
+  socket.notifications=Array.from({length:300},()=>({method:"DOM.documentUpdated",params:{secret:"not-retained"}}));
+  const observation=await adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  assert.equal(observation.events.length,256);
+  assert.equal(observation.metadata.eventsTruncated,true);
+  assert.ok(observation.events.every(e=>Object.keys(e.payload).length===0));
 });

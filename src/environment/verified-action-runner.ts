@@ -94,7 +94,7 @@ function captureProjection(o: EnvironmentObservation): EnvironmentObservation {
       bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
       frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
     evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "" })),
-    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin },
+    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity },
   };
 }
 

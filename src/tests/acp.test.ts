@@ -421,3 +421,30 @@ test("ACP capacity releases failed startup and exited provider slots, and bounds
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
+
+test("a downgraded ACP owner cannot approve a pending request or dispatch a new prompt",async()=>{
+ const {directory,store,room,manager}=createManager();
+ try{store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+ const started=await manager.startSession({roomId:room.roomId,actorUserId:"bob",provider:"gemini",label:"review"});
+ const prompt=manager.prompt(started.session.sessionId,"bob","ask-permission");void prompt.catch(()=>{});
+ await waitUntil(()=>manager.listPendingPermissions(started.session.sessionId,"bob").length>0);
+ const permission=manager.listPendingPermissions(started.session.sessionId,"bob")[0];
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+ assert.throws(()=>manager.resolvePermissionRequest(started.session.sessionId,"bob",permission.permissionId,"allow-once"),AccessDeniedError);
+ await assert.rejects(prompt);await assert.rejects(manager.prompt(started.session.sessionId,"bob","new prompt"),AccessDeniedError);
+ assert.equal(store.getAgentSession(started.session.sessionId,"bob").messagingEnabled,false);
+ }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("malformed ACP JSON-RPC kills only the offending fixture, not the host or sibling",async()=>{
+ const {directory,store,room,manager}=createManager();const params={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"fixture"};
+ try{const sibling=await manager.startSession(params);
+ for(const text of ["malformed-rpc-null","malformed-rpc-error","malformed-rpc-mixed"]){
+ const bad=await manager.startSession(params);
+ await assert.rejects(manager.prompt(bad.session.sessionId,"alice",text));
+ assert.equal(store.getAgentSession(bad.session.sessionId,"alice").status,SessionStatus.FAILED);
+ assert.throws(()=>process.kill(bad.processId!,0),{code:"ESRCH"});
+ assert.equal((await manager.prompt(sibling.session.sessionId,"alice","still alive")).response,"fake reply: still alive");
+ }
+ }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});

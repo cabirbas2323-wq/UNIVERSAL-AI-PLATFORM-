@@ -217,3 +217,18 @@ test("adapter failures are sanitized, incompatible observations rejected, and di
     assert.equal((await f.send("observe", scope, "owner")).status, 404);
   } finally { await f.close(); }
 });
+
+test("event summaries use the existing owner-only scope and never expose event payloads",async()=>{
+ const f=await fixture();
+ try {
+  f.setObserve(async(req,serial)=>{const o=sample(req,serial);return {...o,metadata:{...o.metadata,eventCoverage:"sample_only"},events:[{eventId:"private-id",eventType:"page_loaded",occurredAt:o.capturedAt,schemaVersion:1,payload:{secret:"private content"}}]};});
+  const first=await(await f.send("observe",scope,"owner")).json();
+  assert.deepEqual(first.context.eventSummary.counts,[{kind:"page_loaded",count:1}]);
+  const next=await(await f.send("observe",scope,"owner")).json();
+  assert.equal(next.context.sampleSequence,2);assert.deepEqual(next.context.eventSummary.counts,[]);
+  const other=await(await f.send("observe",scope,"owner2")).json();
+  assert.equal(other.context.sampleSequence,1);assert.deepEqual(other.context.eventSummary.counts,[{kind:"page_loaded",count:1}]);
+  assert.equal((await f.send("observe",scope,"guest")).status,403);
+  assert.doesNotMatch(JSON.stringify([first,next,other]),/private-id|private content/);
+ }finally{await f.close();}
+});

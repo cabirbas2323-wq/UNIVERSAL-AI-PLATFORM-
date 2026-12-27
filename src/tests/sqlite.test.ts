@@ -280,3 +280,16 @@ test("SQLite store close tolerates already closed publicly exposed database", ()
   assert.doesNotThrow(() => store.close());
   assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
 });
+
+test("SQLite commits a viewer downgrade and consent withdrawal atomically",()=>{
+ const dir=mkdtempSync(join(tmpdir(),"uap-demote-")),path=join(dir,"db.sqlite");let store=new SQLitePlatformStore(path);
+ try{const ws=store.createWorkspace("test","alice"),r=store.createRoom(ws.workspaceId,"alice","room");
+ store.addWorkspaceMember(ws.workspaceId,"alice","bob",WorkspaceRole.EDITOR);store.addRoomMember(r.roomId,"alice","bob",RoomRole.EDITOR);
+ const b=store.createAgentSession(r.roomId,"bob","claude","review");store.updateAgentSessionStatus(b.sessionId,"bob",SessionStatus.CONNECTING);store.updateAgentSessionStatus(b.sessionId,"bob",SessionStatus.READY);store.setAgentMessaging(b.sessionId,"bob",true);
+ store.addRoomMember(r.roomId,"alice","bob",RoomRole.VIEWER);
+ const row=store.database.prepare("SELECT messaging_enabled FROM agent_sessions WHERE session_id=?").get(b.sessionId);assert.equal(row?.messaging_enabled,0);
+ store.close();store=new SQLitePlatformStore(path);assert.equal(store.getAgentSession(b.sessionId,"bob").messagingEnabled,false);
+ assert.equal(store.requireRoomRole(r.roomId,"bob",new Set([RoomRole.VIEWER])),RoomRole.VIEWER);
+ assert.throws(()=>store.setAgentMessaging(b.sessionId,"bob",true));
+ }finally{store.close();rmSync(dir,{recursive:true,force:true});}
+});

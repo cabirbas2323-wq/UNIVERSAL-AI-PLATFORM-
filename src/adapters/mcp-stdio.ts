@@ -1,3 +1,4 @@
+import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
 /**
  * Local MCP stdio client and room-scoped server registry.
  *
@@ -65,7 +66,7 @@ const BLOCKED_ENV_KEYS = new Set([
 ]);
 
 type JsonRecord = Record<string, unknown>;
-type RpcId = number | string;
+
 
 interface RpcMessage {
   readonly jsonrpc?: string;
@@ -426,6 +427,7 @@ class McpStdioClient {
   }
 
   private handleStdout(chunk: string): void {
+    if (this.stopping || this.closed) return;
     this.stdoutBuffer += chunk;
     if (Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_LINE_BYTES && !this.stdoutBuffer.includes("\n")) {
       this.failPending(new Error("MCP server exceeded the 1MB newline-free output limit."));
@@ -443,6 +445,7 @@ class McpStdioClient {
         return;
       }
       if (line.trim()) this.handleLine(line);
+      if (this.stopping) { this.stdoutBuffer = ""; return; }
       newline = this.stdoutBuffer.indexOf("\n");
     }
     if (Buffer.byteLength(this.stdoutBuffer, "utf8") > MAX_LINE_BYTES) {
@@ -452,51 +455,24 @@ class McpStdioClient {
   }
 
   private handleLine(line: string): void {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line) as unknown;
-    } catch {
-      this.failPending(new Error("MCP server emitted malformed JSON-RPC."));
-      void this.stop().catch(() => undefined);
-      return;
-    }
-    if (!isRecord(parsed) || parsed.jsonrpc !== "2.0") {
+    if (this.stopping) return;
+    let message;
+    try { message = decodeRpcEnvelope(line); }
+    catch {
       this.failPending(new Error("MCP server emitted an invalid JSON-RPC message."));
-      void this.stop().catch(() => undefined);
-      return;
+      void this.stop().catch(() => undefined); return;
     }
-
-    const hasId = typeof parsed.id === "number" || typeof parsed.id === "string";
-    const id = hasId ? parsed.id as RpcId : undefined;
-    const method = typeof parsed.method === "string" ? parsed.method : undefined;
-
-    // Server-initiated requests are not implemented yet (sampling/elicitation/
-    // roots). Reply with Method Not Found instead of leaving the request hanging.
-    if (method && id !== undefined) {
-      this.writeResponseError(id, -32601, "Client-initiated feature is not supported.");
-      return;
+    if (message.kind === "request") {
+      this.writeResponseError(message.id,-32601,"Client-initiated feature is not supported.");return;
     }
-    if (method) {
-      if (method === "notifications/tools/list_changed") this.onToolsChanged();
-      return;
+    if (message.kind === "notification") {
+      if (message.method === "notifications/tools/list_changed") this.onToolsChanged();return;
     }
-    if (id === undefined) return;
-
-    const pending = this.pending.get(id);
+    const pending=this.pending.get(message.id);
     if (!pending) return;
-    clearTimeout(pending.timer);
-    this.pending.delete(id);
-    if (isRecord(parsed.error)) {
-      pending.reject(new PlatformError(
-        "MCP protocol error " + String(parsed.error.code ?? "unknown") + ": " +
-        String(parsed.error.message ?? "request failed").slice(0, 500),
-        502
-      ));
-    } else if (parsed.result !== undefined) {
-      pending.resolve(parsed.result);
-    } else {
-      pending.reject(new PlatformError("MCP response contained neither result nor error.", 502));
-    }
+    clearTimeout(pending.timer);this.pending.delete(message.id);
+    if (message.kind === "error") pending.reject(new PlatformError(`MCP protocol error ${message.code}.`,502));
+    else pending.resolve(message.result);
   }
 
   private writeResponseError(id: RpcId, code: number, message: string): void {

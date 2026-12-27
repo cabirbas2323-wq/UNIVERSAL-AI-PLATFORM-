@@ -40,7 +40,7 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
 {
   "adapterId": "chromium-cdp-browser",
   "environmentId": "tab-id-from-local-target-list",
-  "diagnoseElementIds": ["cdp:tab-id-from-local-target-list:123"]
+  "diagnoseElementIds": ["cdp:opaque-element-id-from-observation"]
 }
 ```
 
@@ -54,7 +54,9 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
     "schemaVersion": 1,
     "observation": {"observationId": "sample-1", "capturedAt": "2026-01-01T00:00:00Z"},
     "delta": null,
-    "diagnoses": []
+    "diagnoses": [],
+    "sampleSequence": 1,
+    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false}
   }
 }
 ```
@@ -79,3 +81,8 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
 - Bu HTTP modülü için sahte adaptör ve gerçek loopback Express HTTP istemcisi ile test yapılmıştır. Üretim auth, canlı Chrome/Windows/oyun gözlemi, action doğrulaması ya da otomatik polling kapsamda değildir. Mevcut ham browser/desktop observe API'leri değiştirilmemiştir.
 
 Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
+
+### Olay özeti (gece turu 2)
+Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını, `sample_only` veya `unknown` kapsamını ve kesilme bayrağını içerir. Ham bildirim parametreleri, event ID, sayfa adresi ve adaptörün kendi sequence değeri cevapta yoktur. En çok 256 giriş incelenir; 1024 yakın event ID digest'i oturuma özgü tutulur. Önceki örnek zamanından eski/eşit, gelecekteki, geçersiz ve tekrar ID'li olaylar sayılmaz; ilk örnekte 120 saniyelik üst sınır vardır. Aynı observation ID ile tekrar örnek kabul edilmez. Belge sınırında event dedup kapsamı resetlenir.
+
+Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, Page.loadEventFired, DOM.documentUpdated ve Accessibility.nodesUpdated bildirimlerini toplar; payload tutulmaz. Erişim kapalıyken veya örnekler arasında sürekli takip yok. Diğer adaptörler event desteği bildirmediğinde kapsam `unknown` kalır. Sıfır olay değişiklik olmadığı anlamına gelmez, bir olay da beklenen kullanıcı eyleminin başarı kanıtı değildir. Olaylar ve sayaçlar otomatik P2P/oda paylaşımına gönderilmez.

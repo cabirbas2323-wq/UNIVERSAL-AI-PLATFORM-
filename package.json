@@ -8,10 +8,10 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "tsx src/server.ts",
+    "dev": "node --import tsx src/server.ts",
     "check": "tsc --noEmit",
     "lint": "npm run check",
-    "test": "tsx --test src/tests/*.test.ts",
+    "test": "node --import tsx --test src/tests/*.test.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "smoke": "npm run build && node scripts/local-smoke.mjs"

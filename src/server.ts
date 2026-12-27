@@ -389,10 +389,20 @@ app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => 
   res.status(201).json({ room });
 });
 
-app.post("/api/rooms/:roomId/members", (req: Request, res: Response) => {
+app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { memberUserId, role } = req.body ?? {};
-  store.addRoomMember(param(req, "roomId"), actor, memberUserId, role as RoomRole);
+  const roomId = param(req, "roomId");
+  store.addRoomMember(roomId, actor, memberUserId, role as RoomRole);
+  if (role === RoomRole.VIEWER) {
+    // First commit the role/consent barrier, then retire that user's room
+    // sessions. Do not stop any other owner's session or any other room.
+    const affected = store.listRoomSessions(roomId, actor).filter(s => s.ownerUserId === memberUserId.trim() && s.status !== SessionStatus.STOPPED);
+    const result = await Promise.allSettled(affected.map(s => acpManager.stopSession(s.sessionId, actor)));
+    if (result.some(r => r.status === "rejected")) {
+      throw new PlatformError("Room role changed; at least one old session could not yet be stopped. Retry cleanup.", 503);
+    }
+  }
   res.status(204).send();
 });
 
@@ -441,6 +451,11 @@ app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) =>
 app.post("/api/messages", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { senderSessionId, recipientSessionId, body } = req.body ?? {};
+  // Owner-authenticated store checks below remain authoritative; this barrier
+  // also prevents new messages entering a managed process being retired.
+  const allowed = store.validateAgentMessage(senderSessionId, recipientSessionId, actor, body);
+  acpManager.assertNotStopping(allowed.senderSessionId);
+  acpManager.assertNotStopping(allowed.recipientSessionId);
   const message = store.sendAgentMessage(
     senderSessionId,
     recipientSessionId,
@@ -452,7 +467,12 @@ app.post("/api/messages", (req: Request, res: Response) => {
 
 app.get("/api/sessions/:sessionId/messages", (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  res.json({ messages: store.listAgentMessages(param(req, "sessionId"), actor) });
+  const { limit, before } = req.query;
+  if (Object.keys(req.query).some(key => key !== "limit" && key !== "before") ||
+      (limit !== undefined && (typeof limit !== "string" || !/^[1-9][0-9]{0,2}$/.test(limit))) ||
+      (before !== undefined && typeof before !== "string")) throw new ValidationError("Invalid message page query");
+  res.json(store.listAgentMessagePage(param(req, "sessionId"), actor,
+    limit === undefined ? 100 : Number(limit), before as string | undefined));
 });
 
 // --- Action Policy, Grants & Audit ---

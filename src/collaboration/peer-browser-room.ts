@@ -47,6 +47,7 @@ class BrowserRoomLifecycle {
   #session?: BrowserPeerDataSession;
   #transportClose?: () => Promise<void>;
   #closed = false;
+  #transportAvailable = true;
   constructor(role: PeerRole, options: BrowserRoomOptions) {
     this.role = role; this.#options = options;
     this.#ready = new Promise((resolve, reject) => {
@@ -60,7 +61,7 @@ class BrowserRoomLifecycle {
     if (this.#closed || this.#session) fail();
     this.#session = new BrowserPeerDataSession({ invitation, role: this.role, transport: channel,
       crypto: this.#options.crypto, now: this.#options.now, handshakeTimeoutMs: this.#options.handshakeTimeoutMs,
-      onMessage: this.#options.onMessage,
+      onMessage: this.#options.onMessage, canSend: () => this.#transportAvailable,
       onState: (state, reason) => {
         if (state === "ready") this.#resolved();
         if (state === "closed") {
@@ -71,6 +72,7 @@ class BrowserRoomLifecycle {
       } });
     this.#session.start();
   }
+  setTransportAvailable(available: boolean): void { this.#transportAvailable = available; }
   setTransportClose(close: () => Promise<void>): void {
     this.#transportClose = close;
     if (this.#closed) void close().catch(() => {});
@@ -84,7 +86,7 @@ class BrowserRoomLifecycle {
     }
   }
   async send(text: string): Promise<void> {
-    if (this.state !== "ready" || !this.#session) fail();
+    if (this.state !== "ready" || !this.#session || !this.#transportAvailable) fail();
     await this.#session.send(text);
   }
   async close(): Promise<void> {
@@ -101,6 +103,7 @@ export async function createBrowserOwnerPeerRoom(options: BrowserRoomOptions): P
   const room = new BrowserRoomLifecycle("owner", options);
   let invitation = "";
   const owner = await prepareOwnerNegotiation({ ...options,
+    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
     onChannel: (channel, context) => {
       invitation = createBrowserPeerInvitation(context.connectionId, (options.now ?? Date.now)(), options.crypto ?? globalThis.crypto);
       room.attach(channel, invitation);
@@ -119,6 +122,7 @@ export async function joinBrowserGuestPeerRoom(input: unknown, options: BrowserR
   const room = new BrowserRoomLifecycle("guest", options);
   const endpoint = await joinGuestNegotiation({ connectionId, ticket }, {
     ...options,
+    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
     onChannel: (channel, context) => {
       if (context.connectionId !== connectionId) fail();
       room.attach(channel, invitation);

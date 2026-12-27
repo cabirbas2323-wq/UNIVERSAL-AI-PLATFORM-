@@ -104,3 +104,11 @@ test("frame resize, offset or scale changes cannot prove position change", () =>
   assertUnverified(verify(observation(true), changed(false, { frameId: "other" }), moving), "frame_changed");
   assertUnverified(verify(observation(true), observation(false, { frames: [new CoordinateFrame({ ...af, space: CoordinateSpace.GAME_WORLD, unit: CoordinateUnit.WORLD })] }), moving), "geometry_unavailable");
 });
+
+test("action verification refuses same-origin document replacement and unknown identity", () => {
+  const a = observation(true,{metadata:{pageOrigin:"https://example.invalid",documentIdentity:"a".repeat(64)}});
+  for(const documentIdentity of ["b".repeat(64), undefined, "bad"]) {
+    const b = observation(false,{metadata:{pageOrigin:"https://example.invalid",documentIdentity}});
+    assertUnverified(verify(a,b), "document_changed_or_unknown");
+  }
+});

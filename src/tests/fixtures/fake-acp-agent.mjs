@@ -37,6 +37,9 @@ async function handle(message) {
       ? message.params.prompt.map((block) => block.text ?? "").join("")
       : "";
 
+    if (prompt === "malformed-rpc-null") { send(null); return; }
+    if (prompt === "malformed-rpc-error") { send({jsonrpc:"2.0",id:message.id,error:{code:{toString:"bad"},message:"private malformed error"}});return; }
+    if (prompt === "malformed-rpc-mixed") { send({jsonrpc:"2.0",id:message.id,result:{stopReason:"end_turn"},error:{code:-1,message:"private malformed error"}});return; }
     if (prompt === "crash-now") {
       process.exit(42);
     }

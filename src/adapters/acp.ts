@@ -23,6 +23,7 @@ import {
   ValidationError,
 } from "../platform/models.js";
 import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
+import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
 
 export interface ProviderCommand {
   readonly providerId: string;
@@ -73,17 +74,6 @@ export function supportedProviderIds(): string[] {
 
 export function listProviderCommands(): ProviderCommand[] {
   return supportedProviderIds().map((id) => getProviderCommand(id));
-}
-
-type RpcId = string | number;
-
-interface JsonRpcMessage {
-  jsonrpc?: string;
-  id?: RpcId;
-  method?: string;
-  params?: unknown;
-  result?: unknown;
-  error?: { code?: number; message?: string; data?: unknown };
 }
 
 interface JsonRpcPendingRequest {
@@ -261,15 +251,17 @@ class AcpStdioClient {
   ) {
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
+      if (this.stopping || this.closed) return;
       this.stdoutBuffer += chunk;
       let newlineIndex = this.stdoutBuffer.indexOf("\n");
       while (newlineIndex >= 0) {
         const line = this.stdoutBuffer.slice(0, newlineIndex);
         this.stdoutBuffer = this.stdoutBuffer.slice(newlineIndex + 1);
         this.handleLine(line);
+        if (this.stopping) { this.stdoutBuffer = ""; return; }
         newlineIndex = this.stdoutBuffer.indexOf("\n");
       }
-      if (this.stdoutBuffer.length > 1_000_000) {
+      if (Buffer.byteLength(this.stdoutBuffer, "utf8") > 1_000_000) {
         this.failPending(new Error("ACP agent exceeded the 1MB newline-free output limit."));
         this.terminationPromise ??= this.stop().catch(() => undefined);
       }
@@ -519,68 +511,32 @@ class AcpStdioClient {
   }
 
   private handleLine(line: string): void {
-    if (!line.trim()) return;
-    if (line.length > 1_000_000) {
-      this.failPending(new Error("ACP message exceeded the 1MB line limit."));
-      void this.stop();
-      return;
-    }
-
-    let message: JsonRpcMessage;
-    try {
-      message = JSON.parse(line) as JsonRpcMessage;
-    } catch {
-      this.failPending(new Error("ACP agent emitted invalid JSON on stdout."));
-      void this.stop();
-      return;
-    }
-
-    if (message.jsonrpc !== "2.0") return;
-
-    if (message.id !== undefined && (message.result !== undefined || message.error !== undefined)) {
+    if (!line.trim() || this.stopping) return;
+    const terminate = () => {
+      this.failPending(new Error("ACP agent emitted an invalid or oversized JSON-RPC message."));
+      this.terminationPromise ??= this.stop().catch(() => undefined);
+    };
+    if (Buffer.byteLength(line, "utf8") > 1_000_000) { terminate(); return; }
+    let message;
+    try { message = decodeRpcEnvelope(line); } catch { terminate(); return; }
+    if (message.kind === "result" || message.kind === "error") {
       const pending = this.pending.get(message.id);
       if (!pending) return;
-      clearTimeout(pending.timer);
-      this.pending.delete(message.id);
-      if (message.error) {
-        pending.reject(
-          new Error(
-            `ACP error ${String(message.error.code ?? "unknown")}: ${safeString(
-              message.error.message,
-              1000
-            )}`
-          )
-        );
-      } else {
-        pending.resolve(message.result);
-      }
+      clearTimeout(pending.timer); this.pending.delete(message.id);
+      if (message.kind === "error") pending.reject(new Error(`ACP protocol error ${message.code}.`));
+      else pending.resolve(message.result);
       return;
     }
-
-    if (message.method === "session/update" && isRecord(message.params)) {
+    if (message.kind === "notification" && message.method === "session/update" && isRecord(message.params)) {
       const update = message.params.update;
-      if (typeof message.params.sessionId === "string" && isRecord(update)) {
-        this.handlers.onUpdate(message.params.sessionId, update);
-      }
+      if (typeof message.params.sessionId === "string" && isRecord(update)) this.handlers.onUpdate(message.params.sessionId, update);
       return;
     }
-
-    if (
-      message.method === "session/request_permission" &&
-      message.id !== undefined &&
-      isRecord(message.params)
-    ) {
-      void this.handlers
-        .onPermissionRequest(message.params)
-        .then((result) => this.respond(message.id!, result))
-        .catch(() =>
-          this.respond(message.id!, { outcome: { outcome: "cancelled" } })
-        );
-      return;
-    }
-
-    if (message.id !== undefined && message.method) {
-      this.respondWithError(message.id, -32601, "Unsupported client capability.");
+    if (message.kind === "request") {
+      if (message.method === "session/request_permission" && isRecord(message.params)) {
+        const id = message.id;
+        void this.handlers.onPermissionRequest(message.params).then(result => this.respond(id, result)).catch(() => this.respond(id,{outcome:{outcome:"cancelled"}}));
+      } else this.respondWithError(message.id,-32601,"Unsupported client capability.");
     }
   }
 
@@ -761,10 +717,19 @@ export class ACPPlatformSessionManager {
     }
   }
 
+  private requireCurrentOperator(sessionId: string): AgentSession {
+    const current = this.store.getSessionInternal(sessionId);
+    if (!current) throw new NotFoundError("ACP session was not found.");
+    this.store.requireRoomRole(current.roomId, current.ownerUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    return current;
+  }
+  private canOperate(sessionId: string): boolean {
+    try { this.requireCurrentOperator(sessionId); return true; } catch { return false; }
+  }
   private assertStartupAllowed(sessionId: string): void {
     if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
     if (this.stopping.has(sessionId) ||
-      this.store.getSessionInternal(sessionId)?.status !== SessionStatus.CONNECTING) {
+      this.requireCurrentOperator(sessionId).status !== SessionStatus.CONNECTING) {
       throw new ConflictError("ACP session was stopped during startup.");
     }
   }
@@ -810,6 +775,7 @@ export class ACPPlatformSessionManager {
       throw new ValidationError("prompt must be at most 100000 characters");
     }
     const current = this.store.getAgentSession(sessionId, actorUserId);
+    this.requireCurrentOperator(sessionId);
     this.assertNotStopping(sessionId);
     const managed = this.managed.get(sessionId);
     if (!managed) {
@@ -834,6 +800,7 @@ export class ACPPlatformSessionManager {
         this.options.promptTimeoutMs ?? 10 * 60 * 1000
       );
       this.assertNotStopping(sessionId);
+      this.requireCurrentOperator(sessionId);
       if (this.managed.get(sessionId) !== managed ||
         this.store.getSessionInternal(sessionId)?.status !== SessionStatus.BUSY) {
         throw new ConflictError("ACP session ended before the prompt completed.");
@@ -979,6 +946,11 @@ export class ACPPlatformSessionManager {
       this.finishPermission(pending, { outcome: "cancelled" });
       return { resolved: true };
     }
+    if (!this.canOperate(sessionId)) {
+      this.finishPermission(pending, { outcome: "cancelled" });
+      throw new AccessDeniedError("Room role no longer allows ACP permission decisions.");
+    }
+    this.assertNotStopping(sessionId);
     const option = pending.options.find((item) => item.optionId === optionId);
     if (!option) {
       throw new ValidationError("option_id is not an available one-time permission option");
@@ -1055,7 +1027,7 @@ export class ACPPlatformSessionManager {
     const managed = this.managed.get(sessionId);
     // A provider-provided update is not evidence that it belongs to this session.
     // Discard mismatched or pre-initialization events rather than attributing them.
-    if (!managed || this.stopping.has(sessionId) ||
+    if (!managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
       !managed.acpSessionId || managed.acpSessionId !== acpSessionId) return;
     if (
       update.sessionUpdate === "agent_message_chunk" &&
@@ -1081,7 +1053,7 @@ export class ACPPlatformSessionManager {
   ): Promise<{ outcome: PermissionOutcome }> {
     const managed = this.managed.get(sessionId);
     if (
-      !managed || this.stopping.has(sessionId) ||
+      !managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
       !managed.acpSessionId || typeof params.sessionId !== "string" ||
       params.sessionId !== managed.acpSessionId
     ) {

@@ -368,11 +368,23 @@ function safeContextOutput(context) {
     lines.push("Yapısal farklar: " + delta.changes.length, "Kapsam: " + (delta.coverage === "adapter_reports_not_truncated" ? "adaptör kesilme bildirmedi" : "sınırlı veya bilinmiyor"));
     if (delta.outputTruncated === true) lines.push("Fark çıktısı sınırlandı.");
     if (delta.pageOriginChanged === true) lines.push("Sayfa kökeni değişti; eleman kimlikleri eşleştirilmedi.");
+    if (delta.documentBoundaryChanged === true) lines.push("Belge değişti veya kimliği belirsiz; eleman kimlikleri eşleştirilmedi.");
     lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).join(", ") || "yok"));
     for (const item of delta.changes) {
       if (!item || !["frame","element"].includes(item.subject) || !boundedContextId(item.id) || !changeKinds.has(item.kind) || !Array.isArray(item.fields)) throw new Error("Geçersiz yapısal fark kaydı.");
       lines.push(item.subject + " · " + item.id + " · " + item.kind + " · " + item.fields.filter(field => changeFields.has(field)).join(", "));
     }
+  }
+  if (context.eventSummary !== undefined) {
+    const e = context.eventSummary, kinds = new Set(["viewport_resized","page_loaded","document_updated","accessibility_updated","window_activated","window_visibility_changed"]);
+    if (!e || !["sample_only","unknown"].includes(e.coverage) || !Array.isArray(e.counts) || e.counts.length > 6 || !Number.isSafeInteger(context.sampleSequence) || context.sampleSequence < 1) throw new Error("Geçersiz olay özeti.");
+    lines.push("Örnek sıra: " + context.sampleSequence + "; olay kapsamı: " + (e.coverage === "sample_only" ? "yalnız gözlem aralığı" : "bilinmiyor"));
+    for (const row of e.counts) {
+      if (!row || !kinds.has(row.kind) || !Number.isSafeInteger(row.count) || row.count < 1 || row.count > 256) throw new Error("Geçersiz olay sayısı.");
+      lines.push("Olay · " + row.kind + " · " + row.count);
+    }
+    if (e.truncated === true) lines.push("Olay özeti sınırlandı.");
+    lines.push("Olay görülmemesi, değişiklik olmadığını kanıtlamaz.");
   }
   for (const diagnosis of context.diagnoses) {
     if (!diagnosis || !boundedContextId(diagnosis.elementId) || !Array.isArray(diagnosis.findings) || diagnosis.findings.length > 20) throw new Error("Geçersiz tanı kaydı.");

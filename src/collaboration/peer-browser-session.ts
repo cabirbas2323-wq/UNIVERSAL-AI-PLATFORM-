@@ -22,6 +22,8 @@ export interface BrowserPeerSessionOptions {
   now?: () => number;
   connectionTimeoutMs?: number;
   handshakeTimeoutMs?: number;
+  /** Host connectivity gate; checked before and after async encryption. */
+  canSend?: () => boolean;
 }
 function fail(): never { throw new Error("Peer transport unavailable or invalid."); }
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -152,12 +154,14 @@ export class BrowserPeerDataSession {
     this.#options.onMessage({ text: packet.text, sender: this.#options.role === "owner" ? "guest" : "owner" });
   }
   async send(text: string): Promise<void> {
-    if (this.state !== "ready" || !this.#channel || this.#sending) fail();
+    if (this.state !== "ready" || !this.#channel || this.#sending || this.#options.canSend?.() === false) fail();
     this.#capacity();
     this.#sending = true;
     try {
       const frame = await this.#channel.seal(text);
       if (this.state !== "ready") fail();
+      // Nonce was consumed; dropping this encrypted frame would leave a sequence gap.
+      if (this.#options.canSend?.() === false) { this.#finish("transport"); fail(); }
       try { this.#write({ type: "frame", value: frame }); }
       catch { this.#finish("transport"); fail(); }
     } catch {

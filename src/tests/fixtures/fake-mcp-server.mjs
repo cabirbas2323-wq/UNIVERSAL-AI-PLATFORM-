@@ -76,6 +76,9 @@ input.on("line", (line) => {
     const name = message.params?.name;
     const args = message.params?.arguments ?? {};
     if (name === "echo") {
+      if (args.text === "malformed-rpc-null") { send(null);return; }
+      if (args.text === "malformed-rpc-error") {send({jsonrpc:"2.0",id:message.id,error:{code:{toString:"bad"},message:"private malformed error"}});return;}
+      if (args.text === "malformed-rpc-mixed") {send({jsonrpc:"2.0",id:message.id,result:{content:[]},error:{code:-1,message:"private malformed error"}});return;}
       // Test-only tool which deliberately receives but never responds.
       if (args.text === "hold-open") {
         appendFileSync("hold-open.started", "started\n");

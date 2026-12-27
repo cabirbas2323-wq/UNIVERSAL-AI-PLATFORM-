@@ -21,7 +21,7 @@ export interface ActionVerificationWindow {
 export type VerificationReason =
   | "transition_observed" | "postcondition_not_met" | "already_satisfied"
   | "invalid_input" | "invalid_time_window" | "stale_or_unordered_observation"
-  | "scope_mismatch" | "origin_changed_or_unknown" | "structural_evidence_missing"
+  | "scope_mismatch" | "origin_changed_or_unknown" | "document_changed_or_unknown" | "structural_evidence_missing"
   | "target_missing_or_ambiguous" | "identity_mismatch" | "state_unreported"
   | "geometry_unavailable" | "frame_changed";
 
@@ -127,6 +127,11 @@ export function verifyStructuralAction(
   if ((bOrigin !== undefined || aOrigin !== undefined) &&
     (typeof bOrigin !== "string" || typeof aOrigin !== "string" || !bOrigin || bOrigin !== aOrigin)) {
     return unsure("origin_changed_or_unknown");
+  }
+  const bDocument = before.metadata?.documentIdentity, aDocument = after.metadata?.documentIdentity;
+  if ((bDocument !== undefined || aDocument !== undefined) &&
+    (typeof bDocument !== "string" || !/^[a-f0-9]{64}$/.test(bDocument) || bDocument !== aDocument)) {
+    return unsure("document_changed_or_unknown");
   }
   const b = target(before, expectation.elementId), a = target(after, expectation.elementId);
   if (!b || !a) return unsure("target_missing_or_ambiguous");

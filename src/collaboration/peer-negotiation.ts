@@ -9,6 +9,8 @@ import { cleanDataChannelSignal } from "./peer-sdp.js";
 const LABEL = "uap-peer-v1";
 const MAX_TIMEOUT = 5 * 60_000;
 const DEFAULT_POLL_MS = 750;
+const DEFAULT_DISCONNECT_GRACE_MS = 10_000;
+const MAX_DISCONNECT_GRACE_MS = 60_000;
 
 export interface NegotiationOptions {
   signaling: SignalingProvider;
@@ -20,6 +22,10 @@ export interface NegotiationOptions {
   rtcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   timeoutMs?: number;
   pollIntervalMs?: number;
+  /** Disconnected may recover without restarting the room, but never indefinitely. */
+  disconnectGraceMs?: number;
+  /** False during a known transport outage; no application payload is carried here. */
+  onTransportAvailability?: (available: boolean) => void;
   signal?: AbortSignal;
   onClosed?: () => void;
 }
@@ -40,9 +46,11 @@ function fail(): never { throw new Error("Peer negotiation failed, closed or tim
 function validOptions(options: NegotiationOptions) {
   const timeoutMs = options.timeoutMs ?? MAX_TIMEOUT;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const disconnectGraceMs = options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT ||
-    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000) fail();
-  return { timeoutMs, pollIntervalMs };
+    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000 ||
+    !Number.isInteger(disconnectGraceMs) || disconnectGraceMs < 1 || disconnectGraceMs > MAX_DISCONNECT_GRACE_MS) fail();
+  return { timeoutMs, pollIntervalMs, disconnectGraceMs };
 }
 function checkSignal(description: SignalDescription, expected: "offer" | "answer"): SignalDescription {
   const clean = cleanDataChannelSignal(description);
@@ -62,6 +70,8 @@ class NegotiationScope {
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #detach = new Set<() => void>();
   #deadline?: ReturnType<typeof setTimeout>;
+  #disconnectTimer?: ReturnType<typeof setTimeout>;
+  #transportAvailable = true;
   #capability?: SignalingCapability;
   #channel?: RTCDataChannel;
   #closed = false;
@@ -80,11 +90,28 @@ class NegotiationScope {
     options.signal?.addEventListener("abort", external, { once: true });
     this.#detach.add(() => options.signal?.removeEventListener("abort", external));
     const state = () => {
-      if (this.pc.connectionState === "failed" || this.pc.connectionState === "closed") void this.close();
-      // Disconnected is provisional; an RTC implementation may recover before failed.
+      if (this.#closed) return;
+      const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
+      if (peer === "failed" || peer === "closed" || ice === "failed" || ice === "closed") { void this.close(); return; }
+      if (peer === "disconnected" || ice === "disconnected") {
+        if (this.#transportAvailable) {
+          this.#transportAvailable = false;
+          try { options.onTransportAvailability?.(false); } catch {}
+        }
+        if (this.#closed) return;
+        // Do not extend this deadline on repeat disconnected/checking events.
+        if (!this.#disconnectTimer) this.#disconnectTimer = setTimeout(() => { void this.close(); }, validated.disconnectGraceMs);
+      } else if (!this.#transportAvailable && peer === "connected" &&
+        (ice === undefined || ice === "connected" || ice === "completed")) {
+        clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
+        this.#transportAvailable = true;
+        try { options.onTransportAvailability?.(true); } catch {}
+      }
     };
     this.pc.addEventListener("connectionstatechange", state);
+    this.pc.addEventListener("iceconnectionstatechange", state);
     this.#detach.add(() => this.pc.removeEventListener("connectionstatechange", state));
+    this.#detach.add(() => this.pc.removeEventListener("iceconnectionstatechange", state));
   }
   check(): void { if (this.#closed) fail(); }
   setCapability(capability: SignalingCapability): void {
@@ -139,7 +166,7 @@ class NegotiationScope {
       this.options.onChannel(channel, { connectionId: this.#capability.connectionId });
     }
     catch { void this.close(); return; }
-    if (channel.readyState === "closed" || channel.readyState === "closing") {
+    if (this.#closed || channel.readyState === "closed" || channel.readyState === "closing") {
       void this.close(); return;
     }
     this.#resolveChannel(channel);
@@ -193,6 +220,11 @@ class NegotiationScope {
     if (this.#closed) return this.#cleanup ?? Promise.resolve();
     this.#closed = true;
     clearTimeout(this.#deadline);
+    clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
+    // Establish the cleanup promise before closing native transport: synchronous
+    // event callbacks may re-enter close(), which must share this same promise.
+    let finish!: () => void;
+    this.#cleanup = new Promise<void>(resolve => { finish = resolve; });
     this.#controller.abort();
     for (const timer of this.#timers) clearTimeout(timer);
     this.#timers.clear();
@@ -204,12 +236,12 @@ class NegotiationScope {
     const cap = this.#capability;
     // Cleanup of the ephemeral signaling mailbox is best effort only. The
     // transport has already closed, and a compliant provider enforces TTL.
-    this.#cleanup = cap ? new Promise<void>(resolve => {
-      const timer = setTimeout(resolve, 3000);
+    if (cap) {
+      const timer = setTimeout(finish, 3000);
       Promise.resolve().then(() => this.options.signaling.close(cap)).then(
-        () => { clearTimeout(timer); resolve(); },
-        () => { clearTimeout(timer); resolve(); });
-    }) : Promise.resolve();
+        () => { clearTimeout(timer); finish(); },
+        () => { clearTimeout(timer); finish(); });
+    } else finish();
     return this.#cleanup;
   }
 }

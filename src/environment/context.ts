@@ -6,6 +6,7 @@
 import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, CoordinateUnit, type Rect } from "./coordinates.js";
 import type { ElementSnapshot, EnvironmentObservation } from "./models.js";
 import { ValidationError } from "../platform/models.js";
+import { summarizeContextEvents, type ContextEventSummary } from "./context-events.js";
 
 const MAX_ITEMS = 5_000;
 const MAX_CHANGES = 1_000;
@@ -35,6 +36,8 @@ export interface StructuralDelta {
   readonly coverage: "bounded_or_unknown" | "adapter_reports_not_truncated";
   /** A known page-origin boundary prevents element identity matching. */
   readonly pageOriginChanged: boolean;
+  /** Same-origin reloads/navigation may replace element IDs as well. */
+  readonly documentBoundaryChanged: boolean;
   readonly changes: readonly StructuralChange[];
   /** True means additional change entries were omitted by this function. */
   readonly outputTruncated: boolean;
@@ -144,7 +147,10 @@ export function compareStructuralObservations(
   const currentElements = boundedMap(current.elements, e => e.elementId);
   const pageOriginChanged = typeof previous.metadata.pageOrigin === "string" &&
     typeof current.metadata.pageOrigin === "string" && previous.metadata.pageOrigin !== current.metadata.pageOrigin;
-  if (!pageOriginChanged) diff("element", previousElements, currentElements, changesForElement);
+  const pDocument = previous.metadata.documentIdentity, cDocument = current.metadata.documentIdentity;
+  const documentBoundaryChanged = (pDocument !== undefined || cDocument !== undefined) &&
+    (typeof pDocument !== "string" || !/^[a-f0-9]{64}$/.test(pDocument) || pDocument !== cDocument);
+  if (!pageOriginChanged && !documentBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
   const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
     typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
     previous.metadata[key] !== current.metadata[key]);
@@ -152,7 +158,7 @@ export function compareStructuralObservations(
     schemaVersion: 1, adapterId: current.adapterId, environmentId: current.environmentId,
     previous: ref(previous), current: ref(current),
     coverage: notTruncated(previous) && notTruncated(current) ? "adapter_reports_not_truncated" : "bounded_or_unknown",
-    pageOriginChanged, changes, outputTruncated, windowStateChanged,
+    pageOriginChanged, documentBoundaryChanged, changes, outputTruncated, windowStateChanged,
   };
 }
 
@@ -245,6 +251,9 @@ export interface StructuralContextUpdate {
   /** Null on the first sample after construction or reset. */
   readonly delta: StructuralDelta | null;
   readonly diagnoses: readonly ElementDiagnosis[];
+  /** Monotonic within this sampling session; reset starts a new sequence. */
+  readonly sampleSequence: number;
+  readonly eventSummary: ContextEventSummary;
 }
 
 /**
@@ -257,6 +266,8 @@ export class StructuralContextSession {
   readonly #adapterId: string;
   readonly #environmentId: string;
   #last: EnvironmentObservation | null = null;
+  #recentEvents: string[] = [];
+  #sequence = 0;
 
   constructor(scope: { adapterId: string; environmentId: string }) {
     requireId(scope.adapterId);
@@ -265,7 +276,7 @@ export class StructuralContextSession {
     this.#environmentId = scope.environmentId;
   }
 
-  reset(): void { this.#last = null; }
+  reset(): void { this.#last = null; this.#recentEvents = []; this.#sequence = 0; }
 
   accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = []): StructuralContextUpdate {
     validateObservation(observation);
@@ -290,6 +301,11 @@ export class StructuralContextSession {
     if (typeof observation.metadata.pageOrigin === "string" && observation.metadata.pageOrigin.length <= 2048) {
       metadata.pageOrigin = observation.metadata.pageOrigin;
     }
+    if (observation.metadata.documentIdentity !== undefined) {
+      // Unknown/malformed identity is retained as null so continuity is never guessed.
+      const identity = observation.metadata.documentIdentity;
+      metadata.documentIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
+    }
     const snapshot: EnvironmentObservation = {
       observationId: observation.observationId, capturedAt: observation.capturedAt,
       adapterId: observation.adapterId, environmentId: observation.environmentId,
@@ -305,9 +321,14 @@ export class StructuralContextSession {
       })),
       metadata, events: [], evidence: [],
     };
+    if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
     const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
+    const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged;
+    const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
     const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
     this.#last = snapshot;
-    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses };
+    this.#recentEvents = eventUpdate.recent;
+    this.#sequence++;
+    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

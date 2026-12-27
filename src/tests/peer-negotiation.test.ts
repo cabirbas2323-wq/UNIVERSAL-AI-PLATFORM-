@@ -40,6 +40,7 @@ class Wire extends EventTarget {
 class FakePeer extends EventTarget {
   iceGatheringState: RTCIceGatheringState = "new";
   connectionState: RTCPeerConnectionState = "new";
+  iceConnectionState: RTCIceConnectionState = "new";
   localDescription: RTCSessionDescriptionInit | null = null;
   remoteDescription?: RTCSessionDescriptionInit;
   readonly wire = new Wire();
@@ -71,6 +72,7 @@ class FakePeer extends EventTarget {
     } else {
       this.connectionState = "connected";
       this.peer!.connectionState = "connected";
+      this.iceConnectionState = this.peer!.iceConnectionState = "connected";
       this.wire.open(); this.peer!.wire.open();
     }
   }
@@ -295,4 +297,36 @@ test("representative modern non-trickle WebRTC SDP accepts mDNS, TCP and privacy
     representative.replace("network-id 1", "generation 1"),
     representative.replace("network-id 1", "network-id  1"),
   ]) assert.throws(() => cleanDataChannelSignal({ type: "offer", sdp: invalid }));
+});
+
+test("temporary disconnect blocks room messages, recovery resumes, persistent outage closes both peers", async()=>{
+  const {createOwnerPeerRoom,joinGuestPeerRoom}=await import("../collaboration/peer-room.js");
+  const provider=new RecordingProvider(), fake=fakePair(), received:string[]=[], availability:boolean[]=[];
+  const common={signaling:provider,pollIntervalMs:100,timeoutMs:2000,disconnectGraceMs:100,onMessage:(m:{text:string})=>received.push(m.text)};
+  const owner=await createOwnerPeerRoom({...common,rtcFactory:()=>fake.owner.asRtc(),onTransportAvailability:a=>availability.push(a)});
+  const guest=await joinGuestPeerRoom(owner.invite,{...common,rtcFactory:()=>fake.guest.asRtc()});
+  try {
+   await Promise.all([owner.ready,guest.ready]);
+   fake.owner.iceConnectionState="disconnected";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
+   assert.throws(()=>owner.send("must not queue"));assert.deepEqual(availability,[false]);
+   fake.owner.iceConnectionState="connected";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
+   owner.send("after recovery");await delay(0);assert.deepEqual(received,["after recovery"]);assert.deepEqual(availability,[false,true]);
+   fake.owner.connectionState="disconnected";fake.owner.dispatchEvent(new Event("connectionstatechange"));
+   fake.owner.connectionState="connecting";fake.owner.dispatchEvent(new Event("connectionstatechange"));
+   assert.throws(()=>owner.send("blocked during checking"));
+   await delay(150); assert.equal(owner.state,"closed");assert.equal(guest.state,"closed");
+   assert.throws(()=>owner.send("closed"));await assert.rejects(provider.inner.join(owner.invite));
+  }finally{await owner.close();await guest.close();}
+});
+test("failed ICE closes promptly even when peer connection still reports connected",async()=>{
+ const provider=new RecordingProvider(),fake=fakePair();const common={signaling:provider,pollIntervalMs:100,timeoutMs:2000,onChannel:()=>{}};
+ const owner=await prepareOwnerNegotiation({...common,rtcFactory:()=>fake.owner.asRtc()});
+ const guest=await joinGuestNegotiation(owner.join,{...common,rtcFactory:()=>fake.guest.asRtc()});
+ try{await owner.ready;fake.owner.iceConnectionState="failed";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));await delay(0);assert.equal(fake.owner.closed,true);assert.equal(fake.guest.closed,true);}
+ finally{await owner.close();await guest.close();}
+});
+test("invalid disconnect deadline is rejected before constructing transport",async()=>{
+ const provider=new RecordingProvider();let creates=0;
+ for(const n of [0,60001,NaN,1.2])await assert.rejects(prepareOwnerNegotiation({signaling:provider,disconnectGraceMs:n,rtcFactory:()=>{creates++;return fakePair().owner.asRtc()},onChannel:()=>{}}));
+ assert.equal(creates,0);
 });

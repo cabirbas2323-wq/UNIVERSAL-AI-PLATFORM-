@@ -138,3 +138,12 @@ test("browser room cancellation before guest joins rejects ready and revokes the
   assert.equal(owner.state, "closed");
   await assert.rejects(p.signaling.join({ connectionId: owner.invite.connectionId, ticket: owner.invite.ticket }));
 });
+
+test("browser room blocks known disconnection and closes on unhealed loss",async()=>{
+ const p=setup();const owner=await createBrowserOwnerPeerRoom({...p.ownerOptions,disconnectGraceMs:50});
+ const guest=await joinBrowserGuestPeerRoom(owner.invite,p.guestOptions);
+ try{await Promise.all([owner.ready,guest.ready]);p.owner.connectionState="disconnected";p.owner.dispatchEvent(new Event("connectionstatechange"));
+ await assert.rejects(owner.send("not queued"));assert.deepEqual(p.messages,[]);
+ await until(()=>owner.state==="closed"&&guest.state==="closed");assert.equal(p.owner.connectionState,"closed");
+ }finally{await owner.close();await guest.close();}
+});
