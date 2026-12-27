@@ -1,0 +1,684 @@
+diff --git a/README.md b/README.md
+index 9c3d1cb..421d281 100644
+--- a/README.md
++++ b/README.md
+@@ -41,7 +41,7 @@ The platform is not another foundation model and does not contain a mandatory ce
+ - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
+ - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
+ - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
+-- Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
++- Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist. Interrupted actions are marked unverified and audited; a repeated MCP idempotency key cannot dispatch a tool again.
+ - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
+ - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
+ - Adapter registration and capability discovery; discovery does not grant permission.
+@@ -55,8 +55,8 @@ The platform is not another foundation model and does not contain a mandatory ce
+ ## Known limitations
+ 
+ - Production authentication and secure session/token validation are not implemented. Production startup is deliberately blocked.
+-- The current development identity accepts caller-provided identity only when UAP_ENABLE_INSECURE_DEV_AUTH=true and only binds to loopback. It is not authentication.
+-- SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets.
++- The current development identity accepts the caller-provided x-actor-user-id header only when UAP_ENABLE_INSECURE_DEV_AUTH=true. The server binds only to loopback and blocks foreign Origin and Host headers. It is not authentication. Browser/desktop host observations require the default workspace owner.
++- SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets. Only one platform process should use a given SQLite database.
+ - The implementation uses Node's built-in node:sqlite module. It is still experimental in Node.js 22 and a release candidate in current Node.js 24 documentation; review this stability status before production use.
+ - The ACP runtime is implemented, but provider smoke tests require the corresponding CLI to be installed and authenticated on the host. GitHub CI exercises the protocol with a fake ACP subprocess, not paid provider accounts.
+ - Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions or run arbitrary JavaScript, and does not support Firefox/WebKit. CI exercises a fake CDP transport; run the documented local Chrome smoke test before relying on a real browser connection.
+diff --git a/docs/IMPLEMENTATION_PLAN.md b/docs/IMPLEMENTATION_PLAN.md
+index c88c351..3a9e5b3 100644
+--- a/docs/IMPLEMENTATION_PLAN.md
++++ b/docs/IMPLEMENTATION_PLAN.md
+@@ -13,7 +13,7 @@ The current `main` branch is a TypeScript/Node.js implementation (package versio
+ Verified implementation limits:
+ 
+ - Platform data is held in `InMemoryPlatformStore`; it is lost when the server process restarts.
+-- The HTTP server derives identity from `x-actor-user-id`, request body, or query parameters and falls back to a default user. This is not authentication and must not be treated as a production identity boundary.
++- The local HTTP server accepts explicit `x-actor-user-id` only with development identity enabled; default identity is test-only. This is not authentication and must not be treated as a production identity boundary.
+ - At baseline review, the ACP manager simulated provider responses. The target branch now launches a separate ACP v1 stdio child process per session using the installed Gemini CLI, Codex ACP bridge, or Claude ACP bridge. CI exercises the protocol with a fake ACP subprocess; provider-account smoke tests on the user's host are not yet completed.
+ - The former Playwright stub has been replaced by an optional local Chromium CDP observer. It reads a bounded accessibility tree and viewport metrics; the fake transport is covered by tests, but a real Chrome host smoke test remains outstanding. It is not a Playwright Page adapter.
+ - There are no test files or CI workflow in the inspected current root tree. The current latest commit had no reported combined commit statuses.
+diff --git a/docs/SECURITY.md b/docs/SECURITY.md
+index 1c70ff6..2dee743 100644
+--- a/docs/SECURITY.md
++++ b/docs/SECURITY.md
+@@ -18,6 +18,7 @@ This document separates implemented guardrails from requirements that are not ye
+ - SQLite uses a versioned schema, foreign keys, role/status checks, a busy timeout, and transaction-wrapped persistence.
+ - Workspace, room, session, message, permission, action, and audit state is stored in the SQLite database by default in normal development mode.
+ - Sessions that were connecting, ready, or busy when the process stopped are marked failed on restart; messaging consent is disabled.
++- Interrupted RUNNING actions are restored as UNVERIFIED with an audited unknown outcome. An existing idempotency key must not dispatch a tool again, even when its previous outcome is unknown.
+ - JSON request bodies are limited to 256 KiB. Malformed JSON returns 400; oversized JSON returns 413.
+ - Adapter health mutation requires the same identity gate as other state-changing platform routes.
+ - Insecure demo identity is disabled unless UAP_ENABLE_INSECURE_DEV_AUTH=true is explicitly set. It may only bind to loopback.
+@@ -37,9 +38,9 @@ This document separates implemented guardrails from requirements that are not ye
+ 
+ ## Development identity warning
+ 
+-When the explicit development flag is enabled, the server accepts caller-supplied x-actor-user-id, body, or query identity. A caller must supply an identity explicitly; the seeded default identity is available only in NODE_ENV=test and is not a runtime fallback. This development identity is deliberately insecure and intended only for a local demo on the developer's own machine. It is not authentication, must not be used on a LAN or public host, and must not be placed behind a network-facing reverse proxy. Global adapter-health mutations additionally require OWNER membership in the seeded default workspace.
++When the explicit development flag is enabled, the server accepts a caller-supplied x-actor-user-id header only; body and query identity are rejected. A caller must supply an identity explicitly; the seeded default identity is available only in NODE_ENV=test and is not a runtime fallback. This development identity is deliberately insecure and intended only for a local demo on the developer's own machine. It is not authentication, must not be used on a LAN or public host, and must not be placed behind a network-facing reverse proxy. Global adapter-health mutations and local host browser/desktop target discovery and observation additionally require OWNER membership in the seeded default workspace. These host resources are not room-bound yet.
+ 
+-The default bind address is 127.0.0.1. If the development flag is enabled with a non-loopback HOST, startup fails. The HTTP API returns 401 for identity-dependent routes when the flag is not enabled.
++The default bind address is 127.0.0.1. The server always rejects a non-loopback HOST. Requests with non-loopback Host headers or foreign Origin headers are rejected to reduce DNS-rebinding and cross-origin risks. These checks are defense in depth, not authentication. The HTTP API returns 401 for identity-dependent routes when the flag is not enabled.
+ 
+ ## ACP process limitation
+ 
+@@ -55,7 +56,7 @@ The platform denies tool execution unless the agent session has a matching room-
+ 
+ ## SQLite implementation caution
+ 
+-The first SQLite adapter performs transaction-backed snapshot upserts to preserve the current domain validation logic. It is a migration bridge, not optimized for high-volume writes or multi-process access patterns. Replace it with focused repository operations before scale testing.
++The first SQLite adapter performs transaction-backed snapshot upserts to preserve the current domain validation logic. It is a migration bridge, not optimized for high-volume writes or multi-process access patterns. Run only one platform process against each SQLite database; concurrent instances can hold stale authorization snapshots. Replace it with focused repository operations before scale testing. Existing unversioned platform databases (including the alternate PR #12 layout) and unknown/incomplete migration versions are rejected before schema changes. Keep the original database backed up and use an explicit, tested migration; the guard is not a data migration.
+ 
+ It uses Node's built-in node:sqlite API. Node documents this API as experimental in Node.js 22 and a release candidate in the current Node.js 24 line. This stability status is another reason the current deployment is development-only.
+ 
+diff --git a/src/platform/security.ts b/src/platform/security.ts
+index 15960f5..d63248d 100644
+--- a/src/platform/security.ts
++++ b/src/platform/security.ts
+@@ -371,6 +371,23 @@ export class ActionPolicy {
+     return { ...record };
+   }
+ 
++  /** Reserve an action for an executor at most once per room/idempotency key.
++   * Kept synchronous with beginAction so two requests in this process cannot
++   * both observe an absent key before the first reservation is recorded.
++   */
++  beginActionOnce(params: Parameters<ActionPolicy["beginAction"]>[0]): {
++    action: ActionRecord;
++    created: boolean;
++  } {
++    const roomId = requiredText("room_id", params.roomId, 128);
++    const key = requiredText("idempotency_key", params.idempotencyKey, 128);
++    const existing = Array.from(this.actions.values()).some(
++      (record) => record.roomId === roomId && record.idempotencyKey === key
++    );
++    // Always perform the ordinary actor and request validation, even on replay.
++    return { action: this.beginAction(params), created: !existing };
++  }
++
+   finishAction(params: {
+     actionId: string;
+     actorUserId: string;
+diff --git a/src/platform/sqlite.ts b/src/platform/sqlite.ts
+index 3918d20..cb0c26a 100644
+--- a/src/platform/sqlite.ts
++++ b/src/platform/sqlite.ts
+@@ -17,7 +17,7 @@ import type {
+   Room,
+   Workspace,
+ } from "./models.js";
+-import { InMemoryPlatformStore } from "./store.js";
++import { InMemoryPlatformStore, newId, nowIso } from "./store.js";
+ import type { PlatformStoreSnapshot, RoomCreationInput } from "./store.js";
+ import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
+ import type {
+@@ -50,12 +50,32 @@ function withTransaction<T>(database: DatabaseSync, operation: () => T): T {
+ }
+ 
+ function createSchema(database: DatabaseSync): void {
++  const tables = new Set(
++    queryRows<{ name: string }>(database, "SELECT name FROM sqlite_master WHERE type = 'table'")
++      .map((row) => row.name)
++  );
++  const domainTables = [
++    "workspaces", "workspace_members", "rooms", "room_members", "agent_sessions",
++    "agent_messages", "permission_grants", "action_records", "audit_events",
++  ];
++  if (tables.has("schema_migrations")) {
++    const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations");
++    if (versions.length !== 1 || versions[0]?.version !== 1 || domainTables.some((name) => !tables.has(name))) {
++      throw new Error("Unsupported or incomplete SQLite schema. Back up the database and migrate explicitly.");
++    }
++  } else if (domainTables.some((name) => tables.has(name))) {
++    // PR #12's competing persistence schema is unversioned and lacks several
++    // constraints of this implementation. CREATE IF NOT EXISTS cannot upgrade it.
++    throw new Error("Unversioned platform SQLite database. Back up the database and migrate explicitly.");
++  }
++
+   database.exec(`
+     PRAGMA foreign_keys = ON;
+     PRAGMA journal_mode = WAL;
+     PRAGMA synchronous = FULL;
+     PRAGMA busy_timeout = 5000;
+-
++  `);
++  withTransaction(database, () => database.exec(`
+     CREATE TABLE IF NOT EXISTS schema_migrations (
+       version INTEGER PRIMARY KEY,
+       applied_at TEXT NOT NULL
+@@ -164,7 +184,7 @@ function createSchema(database: DatabaseSync): void {
+ 
+     INSERT OR IGNORE INTO schema_migrations(version, applied_at)
+     VALUES (1, datetime('now'));
+-  `);
++  `));
+ }
+ 
+ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
+@@ -407,32 +427,37 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
+       mkdirSync(dirname(resolvedPath), { recursive: true });
+     }
+     this.database = new DatabaseSync(resolvedPath);
+-    createSchema(this.database);
+-
+-    const snapshot = readPlatformSnapshot(this.database);
+-    this.restoreSnapshot(snapshot);
+-
+-    // A process restart cannot prove that an old provider process is still alive.
+-    // Mark formerly active sessions failed instead of presenting stale READY state.
+-    const previous = this.exportSnapshot();
+-    const now = new Date().toISOString();
+-    const recovered: PlatformStoreSnapshot = {
+-      ...previous,
+-      sessions: previous.sessions.map((item) =>
+-        item.status === SessionStatus.CONNECTING ||
+-        item.status === SessionStatus.READY ||
+-        item.status === SessionStatus.BUSY
+-          ? {
+-              ...item,
+-              status: SessionStatus.FAILED,
+-              messagingEnabled: false,
+-              updatedAt: now,
+-            }
+-          : item
+-      ),
+-    };
+-    this.restoreSnapshot(recovered);
+-    persistPlatformSnapshot(this.database, recovered);
++    try {
++      createSchema(this.database);
++
++      const snapshot = readPlatformSnapshot(this.database);
++      this.restoreSnapshot(snapshot);
++
++      // A process restart cannot prove that an old provider process is still alive.
++      // Mark formerly active sessions failed instead of presenting stale READY state.
++      const previous = this.exportSnapshot();
++      const now = new Date().toISOString();
++      const recovered: PlatformStoreSnapshot = {
++        ...previous,
++        sessions: previous.sessions.map((item) =>
++          item.status === SessionStatus.CONNECTING ||
++          item.status === SessionStatus.READY ||
++          item.status === SessionStatus.BUSY
++            ? {
++                ...item,
++                status: SessionStatus.FAILED,
++                messagingEnabled: false,
++                updatedAt: now,
++              }
++            : item
++        ),
++      };
++      this.restoreSnapshot(recovered);
++      persistPlatformSnapshot(this.database, recovered);
++    } catch (error) {
++      this.database.close();
++      throw error;
++    }
+   }
+ 
+   close(): void {
+@@ -543,7 +568,49 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
+ export class SQLiteActionPolicy extends ActionPolicy {
+   constructor(store: InMemoryPlatformStore, private readonly database: DatabaseSync) {
+     super(store);
+-    this.restoreSnapshot(readActionPolicySnapshot(database));
++    const snapshot = readActionPolicySnapshot(database);
++    // An interrupted executor might have performed an external side effect.
++    // Do not report success/failure or leave it eligible for re-dispatch.
++    const interrupted = snapshot.actions.filter((action) => action.status === ActionStatus.RUNNING);
++    if (interrupted.length > 0) {
++      const now = nowIso();
++      const recovered: ActionPolicySnapshot = {
++        ...snapshot,
++        actions: snapshot.actions.map((action) =>
++          action.status === ActionStatus.RUNNING
++            ? {
++                ...action,
++                status: ActionStatus.UNVERIFIED,
++                updatedAt: now,
++                evidenceRef: null,
++                errorCode: "platform_restart_outcome_unknown",
++              }
++            : action
++        ),
++        auditEvents: [
++          ...snapshot.auditEvents,
++          ...interrupted.map((action): AuditEvent => ({
++            eventId: newId("audit"),
++            roomId: action.roomId,
++            actorUserId: "system:recovery",
++            eventType: "action.unverified",
++            details: {
++              action_id: action.actionId,
++              status: ActionStatus.UNVERIFIED,
++              evidence_ref: null,
++              error_code: "platform_restart_outcome_unknown",
++              original_actor_user_id: action.requestedByUserId,
++            },
++            createdAt: now,
++          })),
++        ],
++      };
++      // Outcome + audit entry are committed in the same SQL transaction.
++      persistActionPolicySnapshot(database, recovered);
++      this.restoreSnapshot(recovered);
++    } else {
++      this.restoreSnapshot(snapshot);
++    }
+   }
+ 
+   private commitMutation<T>(operation: () => T): T {
+diff --git a/src/server.ts b/src/server.ts
+index 8e5a6f7..d90f297 100644
+--- a/src/server.ts
++++ b/src/server.ts
+@@ -31,6 +31,30 @@ import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
+ import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
+ 
+ export const app = express();
++
++// A loopback TCP bind alone does not prevent DNS rebinding or browser requests
++// from a malicious origin. This is a local-only development service.
++const LOOPBACK_AUTHORITY = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?$/i;
++app.use((req: Request, _res: Response, next: NextFunction) => {
++  const authority = req.header("host");
++  if (!authority || !LOOPBACK_AUTHORITY.test(authority)) {
++    next(new PlatformError("Only loopback Host headers are allowed.", 403));
++    return;
++  }
++  let expectedOrigin: string;
++  try {
++    expectedOrigin = new URL("http://" + authority).origin;
++  } catch {
++    next(new PlatformError("Invalid loopback Host header.", 403));
++    return;
++  }
++  const origin = req.header("origin");
++  if (origin !== undefined && origin !== expectedOrigin) {
++    next(new PlatformError("Cross-origin requests are not allowed.", 403));
++    return;
++  }
++  next();
++});
+ app.use(express.json({ limit: "256kb" }));
+ 
+ // Tests use an isolated in-memory store. Normal local development persists to SQLite.
+@@ -88,23 +112,11 @@ function actorFrom(req: Request): string {
+   if (headerUser && headerUser.trim()) {
+     return headerUser.trim();
+   }
+-  const bodyUser =
+-    req.body && typeof req.body === "object" && typeof req.body.actorUserId === "string"
+-      ? req.body.actorUserId
+-      : undefined;
+-  if (bodyUser && bodyUser.trim()) {
+-    return bodyUser.trim();
+-  }
+-  const queryUser =
+-    typeof req.query.requestedBy === "string" ? req.query.requestedBy : undefined;
+-  if (queryUser && queryUser.trim()) {
+-    return queryUser.trim();
+-  }
+   if (process.env.NODE_ENV === "test") {
+     return DEFAULT_USER;
+   }
+   throw new PlatformError(
+-    "Development identity must be supplied explicitly; the default test identity is not available at runtime.",
++    "Development identity must be supplied explicitly in x-actor-user-id; the default test identity is not available at runtime.",
+     401
+   );
+ }
+@@ -573,7 +585,7 @@ app.post(
+     }
+ 
+     const resourceId = serverId + ":" + toolName;
+-    const action = policy.beginAction({
++    const { action, created } = policy.beginActionOnce({
+       roomId,
+       actorUserId: actor,
+       principalType: PrincipalType.SESSION,
+@@ -583,6 +595,13 @@ app.post(
+       operation: "call",
+       idempotencyKey: body.idempotencyKey ?? randomUUID(),
+     });
++    if (!created) {
++      res.status(409).json({
++        error: "This idempotency key already has an action record. The tool was not invoked again.",
++        action,
++      });
++      return;
++    }
+     if (action.status !== ActionStatus.RUNNING) {
+       res.status(403).json({
+         error: "MCP tool execution is denied. An owner must grant this session permission for this exact tool.",
+@@ -750,13 +769,13 @@ app.post(
+ // --- Read-only Chromium Browser Observation ---
+ 
+ app.get("/api/browser/targets", async (req: Request, res: Response) => {
+-  actorFrom(req);
++  platformOwnerFrom(req);
+   const targets = await chromiumBrowserAdapter.listTargets();
+   res.json({ targets });
+ });
+ 
+ async function observeChromiumBrowser(req: Request, res: Response): Promise<void> {
+-  const actor = actorFrom(req);
++  const actor = platformOwnerFrom(req);
+   const body = req.body ?? {};
+   for (const key of ["includeVisualEvidence", "includeLabels", "includePageTitle"]) {
+     if (body[key] !== undefined && typeof body[key] !== "boolean") {
+@@ -794,14 +813,14 @@ function requireTouchpointDesktop(): void {
+ }
+ 
+ app.get("/api/desktop/targets", async (req: Request, res: Response) => {
+-  actorFrom(req);
++  platformOwnerFrom(req);
+   requireTouchpointDesktop();
+   const targets = await touchpointDesktopAdapter.listTargets();
+   res.json({ targets });
+ });
+ 
+ app.post("/api/desktop/observe", async (req: Request, res: Response) => {
+-  const actor = actorFrom(req);
++  const actor = platformOwnerFrom(req);
+   requireTouchpointDesktop();
+   const body = req.body ?? {};
+   for (const key of ["includeVisualEvidence", "includeLabels"]) {
+@@ -852,13 +871,9 @@ export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env)
+     );
+   }
+ 
+-  if (env.UAP_ENABLE_INSECURE_DEV_AUTH === "true") {
+-    const host = env.HOST ?? "127.0.0.1";
+-    if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
+-      throw new Error(
+-        "Insecure development identity mode may only bind to localhost/loopback."
+-      );
+-    }
++  const host = env.HOST ?? "127.0.0.1";
++  if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
++    throw new Error("The development server may only bind to localhost/loopback.");
+   }
+ }
+ 
+diff --git a/src/tests/server.test.ts b/src/tests/server.test.ts
+index 676fbb6..8ad4bca 100644
+--- a/src/tests/server.test.ts
++++ b/src/tests/server.test.ts
+@@ -1,11 +1,13 @@
+ import assert from "node:assert/strict";
+ import { after, test } from "node:test";
++import { request } from "node:http";
+ 
+ process.env.NODE_ENV = "test";
+ delete process.env.UAP_TOUCHPOINT_ENABLED;
+ 
+-const { app, assertRuntimeConfiguration, mcpManager, store } = await import("../server.js");
++const { app, assertRuntimeConfiguration, mcpManager, policy, store } = await import("../server.js");
+ const { SessionStatus } = await import("../platform/models.js");
++const { PrincipalType } = await import("../platform/security.js");
+ const { fileURLToPath } = await import("node:url");
+ const fakeMcpServerPath = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
+ const server = app.listen(0, "127.0.0.1");
+@@ -152,6 +154,71 @@ test("production startup and network-exposed demo auth are blocked", () => {
+   );
+ });
+ 
++test("local development server blocks non-loopback Host and cross-origin requests", async () => {
++  const wrongHost = await new Promise<number | undefined>((resolve, reject) => {
++    const req = request(baseUrl + "/api/health", { headers: { Host: "untrusted.example" } }, (res) => {
++      res.resume();
++      resolve(res.statusCode);
++    });
++    req.once("error", reject);
++    req.end();
++  });
++  assert.equal(wrongHost, 403);
++  const foreign = await fetch(baseUrl + "/api/health", {
++    headers: { Origin: "https://untrusted.example" },
++  });
++  assert.equal(foreign.status, 403);
++  const sameOrigin = await fetch(baseUrl + "/api/health", {
++    headers: { Origin: baseUrl },
++  });
++  assert.equal(sameOrigin.status, 200);
++  assert.throws(() => assertRuntimeConfiguration({
++    NODE_ENV: "development",
++    HOST: "0.0.0.0",
++  } as NodeJS.ProcessEnv), /loopback/);
++});
++
++test("runtime identity must use the explicit header, not query or body", async () => {
++  const previousMode = process.env.NODE_ENV;
++  const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
++  process.env.NODE_ENV = "development";
++  process.env.UAP_ENABLE_INSECURE_DEV_AUTH = "true";
++  try {
++    const query = await fetch(baseUrl + "/api/workspaces?requestedBy=user_owner");
++    assert.equal(query.status, 401);
++    const body = await fetch(baseUrl + "/api/workspaces", {
++      method: "POST",
++      headers: { "content-type": "application/json" },
++      body: JSON.stringify({ actorUserId: "user_owner", name: "Should not be created" }),
++    });
++    assert.equal(body.status, 401);
++    const header = await fetch(baseUrl + "/api/workspaces", {
++      headers: { "x-actor-user-id": "user_owner" },
++    });
++    assert.equal(header.status, 200);
++  } finally {
++    process.env.NODE_ENV = previousMode;
++    if (previousFlag === undefined) delete process.env.UAP_ENABLE_INSECURE_DEV_AUTH;
++    else process.env.UAP_ENABLE_INSECURE_DEV_AUTH = previousFlag;
++  }
++});
++
++test("host browser and desktop observation endpoints fail closed for non-owners", async () => {
++  const headers = { "x-actor-user-id": "unprivileged_user", "content-type": "application/json" };
++  for (const path of ["/api/browser/targets", "/api/desktop/targets"]) {
++    const result = await fetch(baseUrl + path, { headers });
++    assert.equal(result.status, 403, path);
++  }
++  for (const path of ["/api/browser/observe", "/api/playwright/observe", "/api/desktop/observe"]) {
++    const result = await fetch(baseUrl + path, {
++      method: "POST",
++      headers,
++      body: JSON.stringify({ environmentId: "fake", includeLabels: true }),
++    });
++    assert.equal(result.status, 403, path);
++  }
++});
++
+ test("software development room template creates three rooms without granting tools", async () => {
+   const catalogResponse = await fetch(`${baseUrl}/api/room-templates`);
+   assert.equal(catalogResponse.status, 200);
+@@ -283,10 +350,30 @@ test("MCP tool execution is denied until the agent session has an exact room gra
+     });
+     assert.equal(grantResponse.status, 201);
+ 
++    // An already reserved RUNNING action must never be dispatched a second time.
++    const reserved = policy.beginAction({
++      roomId: "room_default",
++      actorUserId: "user_owner",
++      principalType: PrincipalType.SESSION,
++      principalId: session.sessionId,
++      resourceType: "mcp_tool",
++      resourceId: `${serverId}:echo`,
++      operation: "call",
++      idempotencyKey: "already-running",
++    });
++    const inFlightReplay = await fetch(callUrl, {
++      method: "POST",
++      headers,
++      body: JSON.stringify({ ...callBody, idempotencyKey: "already-running" }),
++    });
++    assert.equal(inFlightReplay.status, 409);
++    assert.equal((await inFlightReplay.json()).action.actionId, reserved.actionId);
++    assert.equal((policy.exportSnapshot().actions.find(item => item.actionId === reserved.actionId))?.status, "running");
++
+     const allowed = await fetch(callUrl, {
+       method: "POST",
+       headers,
+-      body: JSON.stringify(callBody),
++      body: JSON.stringify({ ...callBody, idempotencyKey: "allowed-once" }),
+     });
+     assert.equal(allowed.status, 200);
+     const outcome = (await allowed.json()) as {
+@@ -297,6 +384,13 @@ test("MCP tool execution is denied until the agent session has an exact room gra
+     assert.equal(outcome.action.status, "unverified");
+     assert.equal(outcome.result.content[0]?.text, "echo: permissioned");
+     assert.equal(outcome.verified, false);
++    const completedReplay = await fetch(callUrl, {
++      method: "POST",
++      headers,
++      body: JSON.stringify({ ...callBody, idempotencyKey: "allowed-once" }),
++    });
++    assert.equal(completedReplay.status, 409);
++    assert.equal((await completedReplay.json()).action.status, "unverified");
+   } finally {
+     if (serverId) {
+       await fetch(`${baseUrl}/api/rooms/room_default/mcp/servers/${serverId}`, {
+diff --git a/src/tests/sqlite.test.ts b/src/tests/sqlite.test.ts
+index 66f2923..c39956e 100644
+--- a/src/tests/sqlite.test.ts
++++ b/src/tests/sqlite.test.ts
+@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import test from "node:test";
++import { DatabaseSync } from "node:sqlite";
+ import { RoomRole, SessionStatus, WorkspaceRole } from "../platform/models.js";
+ import { SQLiteActionPolicy, SQLitePlatformStore } from "../platform/sqlite.js";
+ import {
+@@ -149,9 +150,132 @@ test("SQLite restores rooms, sessions, messages, grants, actions, and audit afte
+     assert.ok(auditTypes.includes("permission.granted"));
+     assert.ok(auditTypes.includes("action.started"));
+     assert.ok(auditTypes.includes("action.succeeded"));
++    // PR #12 also tests retrying a completed persisted action after restart.
++    const retry = reopenedPolicy.beginActionOnce({
++      roomId: room.roomId,
++      actorUserId: "alice",
++      principalType: PrincipalType.USER,
++      principalId: "alice",
++      resourceType: "repository",
++      resourceId: "project-repo",
++      operation: "read",
++      idempotencyKey: "read-project-repo-once",
++    });
++    assert.equal(retry.created, false);
++    assert.equal(retry.action.actionId, action.actionId);
++    assert.equal(retry.action.status, ActionStatus.SUCCEEDED);
++    assert.equal(retry.action.evidenceRef, "test:evidence:read-confirmed");
++    assert.equal(reopenedPolicy.listAuditEvents(room.roomId, "alice").length, auditTypes.length);
++
+ 
+     reopenedStore.close();
+   } finally {
+     rmSync(directory, { recursive: true, force: true });
+   }
+ });
++
++
++test("SQLite restart records interrupted actions as unverified exactly once", () => {
++  const directory = mkdtempSync(join(tmpdir(), "uap-action-recovery-"));
++  const databasePath = join(directory, "platform.sqlite");
++  const actor = "alice";
++  let store: SQLitePlatformStore | undefined;
++  try {
++    store = new SQLitePlatformStore(databasePath);
++    let policy = new SQLiteActionPolicy(store, store.database);
++    const workspace = store.createWorkspace("Recovery", actor);
++    const room = store.createRoom(workspace.workspaceId, actor, "Recovery");
++    const input = {
++      roomId: room.roomId,
++      actorUserId: actor,
++      principalType: PrincipalType.USER,
++      principalId: actor,
++      resourceType: "repository",
++      resourceId: "repo",
++      operation: "read",
++      idempotencyKey: "interrupted-operation",
++    };
++    policy.grantActionPermission({ ...input, effect: PermissionEffect.ALLOW });
++    const action = policy.beginActionOnce(input).action;
++    assert.equal(action.status, ActionStatus.RUNNING);
++    store.close();
++
++    for (let restart = 0; restart < 2; restart++) {
++      store = new SQLitePlatformStore(databasePath);
++      policy = new SQLiteActionPolicy(store, store.database);
++      const replay = policy.beginActionOnce(input);
++      assert.equal(replay.created, false);
++      assert.equal(replay.action.actionId, action.actionId);
++      assert.equal(replay.action.status, ActionStatus.UNVERIFIED);
++      assert.equal(replay.action.evidenceRef, null);
++      assert.equal(replay.action.errorCode, "platform_restart_outcome_unknown");
++      const events = policy.listAuditEvents(room.roomId, actor).filter((event) =>
++        event.eventType === "action.unverified" && event.details.action_id === action.actionId
++      );
++      assert.equal(events.length, 1);
++      assert.equal(events[0]?.actorUserId, "system:recovery");
++      assert.equal(events[0]?.details.original_actor_user_id, actor);
++      store.close();
++    }
++  } finally {
++    store?.close();
++    rmSync(directory, { recursive: true, force: true });
++  }
++});
++
++test("SQLite rolls back a grant and its in-memory state if the audit write fails", () => {
++  const store = new SQLitePlatformStore(":memory:");
++  try {
++    const policy = new SQLiteActionPolicy(store, store.database);
++    const workspace = store.createWorkspace("Atomicity", "alice");
++    const room = store.createRoom(workspace.workspaceId, "alice", "Atomicity");
++    const input = {
++      roomId: room.roomId,
++      actorUserId: "alice",
++      principalType: PrincipalType.USER,
++      principalId: "alice",
++      resourceType: "repository",
++      resourceId: "test-repo",
++      operation: "read",
++      effect: PermissionEffect.ALLOW,
++    };
++    store.database.exec(`CREATE TRIGGER fail_audit BEFORE INSERT ON audit_events
++      BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END`);
++    assert.throws(() => policy.grantActionPermission(input), /injected audit failure/);
++    assert.deepEqual(policy.listActionPermissionGrants(room.roomId, "alice"), []);
++    assert.deepEqual(policy.listAuditEvents(room.roomId, "alice"), []);
++    assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM permission_grants").get()?.n, 0);
++    assert.equal(store.database.prepare("SELECT COUNT(*) AS n FROM audit_events").get()?.n, 0);
++    store.database.exec("DROP TRIGGER fail_audit");
++    assert.equal(policy.grantActionPermission(input).effect, PermissionEffect.ALLOW);
++    assert.equal(policy.listAuditEvents(room.roomId, "alice").length, 1);
++  } finally {
++    store.close();
++  }
++});
++
++test("SQLite refuses to silently label an unversioned or future schema as version 1", () => {
++  const directory = mkdtempSync(join(tmpdir(), "uap-schema-guard-"));
++  try {
++    const legacyPath = join(directory, "legacy.sqlite");
++    const legacy = new DatabaseSync(legacyPath);
++    legacy.exec("CREATE TABLE workspaces (workspace_id TEXT PRIMARY KEY, name TEXT NOT NULL, owner_user_id TEXT NOT NULL, created_at TEXT NOT NULL); INSERT INTO workspaces VALUES ('old', 'Legacy', 'alice', 'now')");
++    legacy.close();
++    assert.throws(() => new SQLitePlatformStore(legacyPath), /Unversioned platform SQLite database/);
++    const untouched = new DatabaseSync(legacyPath);
++    assert.equal(untouched.prepare("SELECT name FROM workspaces WHERE workspace_id = 'old'").get()?.name, "Legacy");
++    assert.equal(untouched.prepare("SELECT name FROM sqlite_master WHERE name = 'schema_migrations'").get(), undefined);
++    untouched.close();
++
++    const futurePath = join(directory, "future.sqlite");
++    const first = new SQLitePlatformStore(futurePath);
++    first.database.exec("INSERT INTO schema_migrations VALUES (2, 'future')");
++    first.close();
++    assert.throws(() => new SQLitePlatformStore(futurePath), /Unsupported or incomplete SQLite schema/);
++    const future = new DatabaseSync(futurePath);
++    assert.equal(future.prepare("SELECT COUNT(*) AS n FROM schema_migrations").get()?.n, 2);
++    future.close();
++  } finally {
++    rmSync(directory, { recursive: true, force: true });
++  }
++});

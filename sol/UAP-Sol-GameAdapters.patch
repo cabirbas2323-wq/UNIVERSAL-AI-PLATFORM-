@@ -1,0 +1,340 @@
+diff --git a/src/adapters/minecraft-bedrock.ts b/src/adapters/minecraft-bedrock.ts
+new file mode 100644
+index 0000000..96e60d6
+--- /dev/null
++++ b/src/adapters/minecraft-bedrock.ts
+@@ -0,0 +1,32 @@
++import { GameStateAdapter, type GameStateAdapterOptions } from "./game-state.js";
++import { ValidationError } from "../platform/models.js";
++
++export const MINECRAFT_BEDROCK_PREFIX = "UAP_MINECRAFT_BEDROCK_V1 ";
++const MAX_LINE_BYTES = 256 * 1024;
++
++type MinecraftBedrockOptions = Pick<GameStateAdapterOptions, "environmentId" | "authorize" | "now"> & {
++  /** Read exactly one frame from a trusted, room-scoped local publisher. */
++  readonly readLine: () => Promise<string>;
++};
++
++export function createMinecraftBedrockAdapter(options: MinecraftBedrockOptions): GameStateAdapter {
++  return new GameStateAdapter({
++    environmentId: options.environmentId,
++    authorize: options.authorize,
++    now: options.now,
++    dimension: "3d",
++    async readState() {
++      const line = await options.readLine();
++      if (typeof line !== "string" || line.length > MAX_LINE_BYTES ||
++          Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES ||
++          !line.startsWith(MINECRAFT_BEDROCK_PREFIX) || /[\r\n]/.test(line)) {
++        throw new ValidationError("Invalid or oversized Minecraft Bedrock frame");
++      }
++      try {
++        return JSON.parse(line.slice(MINECRAFT_BEDROCK_PREFIX.length));
++      } catch {
++        throw new ValidationError("Malformed Minecraft Bedrock state JSON");
++      }
++    },
++  });
++}
+diff --git a/integrations/minecraft-bedrock/publisher.mjs b/integrations/minecraft-bedrock/publisher.mjs
+new file mode 100644
+index 0000000..4ea6905
+--- /dev/null
++++ b/integrations/minecraft-bedrock/publisher.mjs
+@@ -0,0 +1,98 @@
++// Bedrock Script API publisher. Call on the server script thread.
++// No world discovery, command execution, storage or transport.
++const prefix = "UAP_MINECRAFT_BEDROCK_V1 ";
++const maxEntities = 512;
++const maxEvents = 128;
++const opaqueId = /^[A-Za-z0-9:_-]{1,120}$/;
++const roles = new Set(["player", "npc", "obstacle", "object", "zone"]);
++
++function readEntity(entity, dimensionId) {
++  try {
++    if (!entity.isValid || entity.dimension.id !== dimensionId) return null;
++    const { center, extent } = entity.getAABB();
++    const { x, y, z } = entity.location;
++    const values = [center.x, center.y, center.z, extent.x, extent.y, extent.z, x, y, z];
++    if (values.some(value => !Number.isFinite(value) || Math.abs(value) > 1e9) ||
++        [extent.x, extent.y, extent.z].some(value => value < 0)) return null;
++    const bounds = {
++      x: center.x - extent.x, y: center.y - extent.y, z: center.z - extent.z,
++      width: 2 * extent.x, height: 2 * extent.y, depth: 2 * extent.z,
++    };
++    if (Object.values(bounds).some(value => Math.abs(value) > 1e9)) return null;
++    return { bounds, position: [x, y, z] };
++  } catch {
++    // An entity can become invalid between Script API reads.
++    return null;
++  }
++}
++
++export function createBedrockPublisher({ environmentId, instanceId, dimensionId, canShare, now = Date.now }) {
++  if (typeof environmentId !== "string" || !opaqueId.test(environmentId) ||
++      typeof instanceId !== "string" || !opaqueId.test(instanceId) ||
++      typeof dimensionId !== "string" || !opaqueId.test(dimensionId) || typeof canShare !== "function") {
++    throw new TypeError("Invalid Bedrock publisher scope");
++  }
++  let previous = new Map();
++  let lastTick = -1;
++  let lastTime = -Infinity;
++
++  // collided contains references explicitly reported by the owner's game logic
++  // during this tick. Only collisions involving a shared entity are emitted.
++  return function sample({ tick, entries, collided = [], paused = false }) {
++    if (!Number.isSafeInteger(tick) || tick <= lastTick || !Array.isArray(entries) ||
++        !Array.isArray(collided) || typeof paused !== "boolean") {
++      throw new TypeError("Invalid Bedrock tick or sample input");
++    }
++    const timestamp = now();
++    if (!Number.isSafeInteger(timestamp) || timestamp < lastTime) throw new TypeError("Invalid Bedrock sample time");
++    const capturedAt = new Date(timestamp).toISOString();
++    const contacts = new Set(collided.slice(0, maxEvents));
++    let truncated = entries.length > maxEntities || collided.length > maxEvents;
++    const entities = [];
++    const events = [];
++    const current = new Map();
++    const seenIds = new Set();
++    const seenEntities = new Set();
++
++    function addEvent(kind) {
++      if (events.length === maxEvents) {
++        truncated = true;
++        return;
++      }
++      events.push({ id: `ev-${tick}-${events.length}`, kind, tick, occurredAt: capturedAt });
++    }
++
++    for (const { entity, id, role } of entries.slice(0, maxEntities)) {
++      if (!entity || typeof id !== "string" || !opaqueId.test(id) || !roles.has(role) ||
++          seenIds.has(id) || seenEntities.has(entity)) throw new TypeError("Invalid or duplicate Bedrock entry");
++      seenIds.add(id);
++      seenEntities.add(entity);
++      if (canShare(entity) !== true) {
++        truncated = true;
++        continue;
++      }
++
++      const state = readEntity(entity, dimensionId);
++      if (!state) {
++        truncated = true;
++        continue;
++      }
++      entities.push({ id, role, ...state.bounds });
++      current.set(id, { entity, position: state.position });
++      const prior = previous.get(id);
++      if (prior?.entity === entity && prior.position.some((value, index) => value !== state.position[index])) {
++        addEvent("entity_moved");
++      }
++      if (contacts.has(entity)) addEvent("collision_reported");
++    }
++
++    const line = prefix + JSON.stringify({
++      schemaVersion: 2, basis: "right_handed_y_up", environmentId, instanceId,
++      tick, capturedAt, paused, truncated, entities, events,
++    });
++    previous = current;
++    lastTick = tick;
++    lastTime = timestamp;
++    return line;
++  };
++}
+diff --git a/integrations/minecraft-bedrock/README.tr.md b/integrations/minecraft-bedrock/README.tr.md
+new file mode 100644
+index 0000000..a4099c0
+--- /dev/null
++++ b/integrations/minecraft-bedrock/README.tr.md
+@@ -0,0 +1,52 @@
++# Minecraft Bedrock 3B gözlem adaptörü
++
++UAP, oyun sahibinin açıkça seçtiği Bedrock Script API `Entity` referanslarından dünya koordinatlarında bir 3B gözlem üretir. Adaptör mevcut Godot 3B entegrasyonunun kullandığı `GameStateAdapter` V2 sözleşmesine bağlanır. UAP çekirdeği ve sunucu varsayılanları için ek kayıt gerekmez.
++
++## Oyun ve host bağlantısı
++
++Oyun betiğinde `publisher.mjs` dosyasını paketleyin. Paketleyici kullanmayan davranış paketinde dosyayı `publisher.js` olarak kopyalayın. `manifest.json` içinde hedef Bedrock sürümünde desteklenen, `Entity.getAABB()` sağlayan `@minecraft/server` bağımlılığını tanımlayın. İmzalar `@minecraft/server@2.12.0` ile karşılaştırıldı.
++
++```js
++import { system } from "@minecraft/server";
++import { createBedrockPublisher } from "./publisher.js";
++
++export function makeSampler({ environmentId, instanceId, dimensionId, canShare }) {
++  const publish = createBedrockPublisher({ environmentId, instanceId, dimensionId, canShare });
++  return (entries, collided, paused) =>
++    publish({ tick: system.currentTick, entries, collided, paused });
++}
++```
++
++Her oda, alıcı izin kapsamı ve dünya örneği için ayrı bir yayıncı ve adaptör oluşturun. `instanceId` her dünya yüklemesinde yeni ve opak olmalı. Oyun ana iş parçacığından, tick başına en fazla bir kez örnek alın. `entries` listesini oyunun zaten elinde bulunan ve paylaşmak istediği referanslarla oluşturun. Her giriş `{ entity, id, role }` biçimindedir. `id` dünya örneği içinde varlığa atanmış opak, kararlı ve yeniden kullanılmayan bir kimlik olmalı. Roller `player`, `npc`, `obstacle`, `object` ve `zone` değerlerinden biri olabilir. `canShare(entity)` her okumada o varlığın geçerli paylaşım iznini değerlendirmeli.
++
++Bu modül yerel aktarım seçimini hosta bırakır. Host, yalnız açıkça yetkilendirilmiş oyun yayıncısından gelen tek satırı `readLine` üzerinden sağlamalı. Sahip tarafından kontrol edilen oda üyeliği, ajan erişimi ve oyun paylaşım izni her gözlemde `authorize` ile denetlenmeli. Ortak adaptör, okuyucu çağrısından önce ve döndükten sonra bu kontrolü uygular. Örnek köprü sunucuya veya Cloudflare'a ek bir rota açmaz.
++
++```ts
++import { createMinecraftBedrockAdapter } from "./dist/adapters/minecraft-bedrock.js";
++
++const adapter = createMinecraftBedrockAdapter({
++  environmentId,
++  readLine: readApprovedLocalFrame,
++  authorize: (actor, environment) => roomCanObserve(actor, environment),
++});
++const observation = await adapter.observe({ environmentId, requestedBy: actor });
++```
++
++## Alanlar ve sınırlar
++
++- `Entity.getAABB()` ile gelen çarpışma kutusunun merkezi `c` ve yarı boyutu `e` kullanılır. Minimum köşe `c - e`, boyut `2 × e` olur. Konumlar sağ elli, Y yukarı ve dünya birimindedir. Dünya başına tek boyut seçilir. Kutular ekran alanı, görünürlük veya eylem hedefi taşımaz.
++- `entity_moved` ardışık paylaşılan iki örnekte `Entity.location` değişimini bildirir. Ara hareketler gözden kaçabilir. `collision_reported` yalnız yetkili oyun mantığının o tick'te `collided` listesine eklediği ve hâlâ paylaşılabilir olan varlık için çıkar. Olay bağımsız fizik kanıtı taşımaz. `paused` değeri oyunun açıkça ilettiği durumdur ve varsayılanı `false`.
++- En fazla 512 varlık ve 128 olay. Geçersiz, izin dışı veya başka boyuttaki kayıtlar atlanır ve kapsam eksik işaretlenir. Varlık adları, motor kimlikleri, tür ayrıntıları ve olay yükleri serileştirilmez. Ortak adaptör zaman, tick, dünya kimliği ve kapsam doğrulamasını uygular. Eylem çağrısı bulunmadığı için oyun girdisi ve eylem doğrulama akışı bu bağlantı üzerinden çalışmaz.
++- Yerel satır biçimi `UAP_MINECRAFT_BEDROCK_V1 ` öneki ve tek JSON nesnesidir. Bunu hosta yeni bir gözlem kanalı olarak bağlamak için mevcut izinli okuyucunuzu kullanın. Bu örnek genel amaçlı IPC veya güvenilmeyen süreçler için kimlik doğrulama protokolü sağlamaz.
++
++## Doğrulama
++
++```sh
++npm run build
++node --test scripts/minecraft-bedrock-smoke.mjs
++```
++
++Fixture, Bedrock `Entity` çağrılarını simüle eder ve üretim yayıncısını, derlenmiş UAP adaptörünü ve gerçek `StructuralContextSession` zincirini çalıştırır. Yerel Bedrock Dedicated Server kurulu değildi. Microsoft gerçek sunucu kurulumu için kullanıcı lisans koşullarının kabulünü istiyor. Canlı Bedrock sunucusu, kullanıcı oyunu ve yerel host taşıma yöntemi denenmedi. Unity genişletmesi bu teslimin kapsamına alınmadı.
++
++- [Bedrock Entity API](https://learn.microsoft.com/en-us/minecraft/creator/scriptapi/minecraft/server/Entity?view=minecraft-bedrock-stable)
++- [Bedrock Dedicated Server kurulum şartları](https://help.minecraft.net/hc/en-us/articles/49914677714957)
+diff --git a/scripts/minecraft-bedrock-smoke.mjs b/scripts/minecraft-bedrock-smoke.mjs
+new file mode 100644
+index 0000000..d5ee73d
+--- /dev/null
++++ b/scripts/minecraft-bedrock-smoke.mjs
+@@ -0,0 +1,134 @@
++// Simulated Bedrock Entity API, real compiled UAP adapter and structural session.
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { createBedrockPublisher } from "../integrations/minecraft-bedrock/publisher.mjs";
++import { createMinecraftBedrockAdapter, MINECRAFT_BEDROCK_PREFIX } from "../dist/adapters/minecraft-bedrock.js";
++import { StructuralContextSession } from "../dist/environment/context.js";
++
++const environmentId = "bedrock-room";
++const request = { environmentId, requestedBy: "agent-allowed" };
++const ownerTime = Date.parse("2026-12-27T00:00:00.000Z");
++
++function fixture() {
++  let time = ownerTime;
++  let reads = 0;
++  let line;
++  const publisher = createBedrockPublisher({
++    environmentId, instanceId: "world-fixture", dimensionId: "minecraft:overworld",
++    canShare: entity => entity.consent, now: () => time,
++  });
++  const adapter = createMinecraftBedrockAdapter({
++    environmentId, authorize: actor => actor === request.requestedBy,
++    readLine: async () => { reads++; return line; }, now: () => time,
++  });
++  return {
++    adapter, reads: () => reads,
++    publish: sample => { line = publisher(sample); return line; },
++    assign: value => { line = value; },
++    advance: ms => { time += ms; },
++  };
++}
++
++function mockEntity() {
++  return {
++    isValid: true, consent: true, dimension: { id: "minecraft:overworld" },
++    location: { x: -4, y: 65, z: 2 },
++    nameTag: "private-name-fixture",
++    getAABB() {
++      return { center: { ...this.location, y: this.location.y + 1 }, extent: { x: 0.5, y: 1, z: 0.25 } };
++    },
++  };
++}
++
++test("publisher to common structural context, including geometry, events and privacy", async () => {
++  const f = fixture();
++  const entity = mockEntity();
++  const entry = { id: "opaque-1", entity, role: "player" };
++  let hiddenReads = 0;
++  const hidden = { ...mockEntity(), consent: false, getAABB: () => { hiddenReads++; } };
++  const otherDimension = { ...mockEntity(), dimension: { id: "minecraft:nether" } };
++  const entries = [entry, { id: "hidden", entity: hidden, role: "npc" },
++    { id: "other", entity: otherDimension, role: "npc" }];
++  const context = new StructuralContextSession({ environmentId, adapterId: f.adapter.descriptor.adapterId });
++  const first = f.publish({ tick: 10, entries, collided: [hidden] });
++  assert.doesNotMatch(first, /private-name-fixture|hidden|other/);
++  const sample = await f.adapter.observe(request);
++  assert.equal(sample.elements.length, 1);
++  assert.deepEqual(sample.frames, []);
++  assert.equal(sample.metadata.elementsTruncated, true);
++  assert.equal(sample.metadata.screenProjectionAvailable, false);
++  assert.deepEqual(sample.elements[0].worldGeometry3D.bounds,
++    { x: -4.5, y: 65, z: 1.75, width: 1, height: 2, depth: 0.5 });
++  assert.deepEqual(sample.events, []);
++  assert.equal(hiddenReads, 0);
++  context.accept(sample);
++
++  f.advance(50);
++  entity.location.z = 5;
++  f.publish({ tick: 11, entries, collided: [entity, hidden] });
++  const moved = await f.adapter.observe(request);
++  assert.equal(moved.elements[0].elementId, sample.elements[0].elementId);
++  assert.equal(moved.elements[0].worldGeometry3D.bounds.z, 4.75);
++  assert.deepEqual(moved.events.map(event => [event.eventType, event.payload]),
++    [["entity_moved", {}], ["collision_reported", {}]]);
++  const update = context.accept(moved);
++  assert.ok(update.delta.changes.some(change => change.fields.includes("worldGeometry3D")));
++  assert.equal(update.eventSummary.counts.length, 2);
++
++  f.advance(50);
++  entity.isValid = false;
++  f.publish({ tick: 12, entries });
++  const missing = await f.adapter.observe(request);
++  assert.ok(context.accept(missing).delta.changes.some(change => change.kind === "no_longer_observed"));
++});
++
++test("permission gate runs before reads and discards an in-flight sample after revocation", async () => {
++  const f = fixture();
++  const line = f.publish({ tick: 1, entries: [] });
++  await assert.rejects(f.adapter.observe({ ...request, requestedBy: "outsider" }), { statusCode: 403 });
++  await assert.rejects(f.adapter.observe({ ...request, environmentId: "other-room" }), { statusCode: 403 });
++  assert.equal(f.reads(), 0);
++
++  let permitted = true;
++  let release;
++  const adapter = createMinecraftBedrockAdapter({
++    environmentId, authorize: () => permitted,
++    readLine: () => new Promise(resolve => { release = resolve; }), now: () => ownerTime,
++  });
++  const pending = adapter.observe(request);
++  permitted = false;
++  release(line);
++  await assert.rejects(pending, { statusCode: 403 });
++});
++
++test("entry point rejects malformed, oversized, stale, cross-room and regressed data", async () => {
++  const f = fixture();
++  const first = f.publish({ tick: 4, entries: [] });
++  await f.adapter.observe(request);
++  for (const badLine of ["wrong {}", first + "\n", MINECRAFT_BEDROCK_PREFIX + "{",
++    MINECRAFT_BEDROCK_PREFIX + "é".repeat(140_000)]) {
++    f.assign(badLine);
++    await assert.rejects(f.adapter.observe(request));
++  }
++  f.assign(first.replace(environmentId, "another-room"));
++  await assert.rejects(f.adapter.observe(request), /scope/);
++  f.assign(first.replace('"tick":4', '"tick":3'));
++  await assert.rejects(f.adapter.observe(request), /tick moved backwards/);
++  f.assign(first);
++  f.advance(5001);
++  await assert.rejects(f.adapter.observe(request), /stale/);
++});
++
++test("publisher bounds counts, rejects duplicate entries and does not advance after a failed tick", async () => {
++  const f = fixture();
++  const entries = Array.from({ length: 513 }, (_, i) => ({
++    entity: mockEntity(), id: `opaque-${i}`, role: "object",
++  }));
++  assert.throws(() => f.publish({ tick: 1, entries: [entries[0], entries[0]] }), /duplicate/);
++  f.publish({ tick: 1, entries, collided: entries.map(entry => entry.entity) });
++  const sample = await f.adapter.observe(request);
++  assert.equal(sample.elements.length, 512);
++  assert.equal(sample.events.length, 128);
++  assert.equal(sample.metadata.eventsTruncated, true);
++  assert.throws(() => f.publish({ tick: 1, entries: [] }), /tick/);
++});

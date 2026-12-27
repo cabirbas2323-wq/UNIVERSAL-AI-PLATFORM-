@@ -1,0 +1,44 @@
+--- a/scripts/peer-browser-live-smoke.mjs
++++ b/scripts/peer-browser-live-smoke.mjs
+@@ -9,6 +9,8 @@
+ import { isAbsolute, resolve } from "node:path";
+ import { InMemorySignalingProvider } from "../dist/collaboration/signaling.js";
+ 
++const executablePath = process.env.CHROMIUM_EXECUTABLE_PATH;
++if (executablePath && !isAbsolute(executablePath)) throw new Error("CHROMIUM_EXECUTABLE_PATH must be absolute.");
+ const modulePath = process.env.PLAYWRIGHT_MODULE;
+ if (!modulePath || !isAbsolute(modulePath)) throw new Error("Set PLAYWRIGHT_MODULE to a trusted, installed Playwright module's absolute path.");
+ const { chromium } = await import(pathToFileURL(modulePath).href);
+@@ -42,8 +44,16 @@
+ try {
+   await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve)});
+   const addr=server.address();assert.ok(addr && typeof addr !== "string");
+-  browser=await chromium.launch({headless:true,chromiumSandbox:true});
+-  ownerContext=await browser.newContext();guestContext=await browser.newContext();
++  // Opt in only on isolated loopback-only CI. Fake media permission lets
++  // Chromium gather host candidates. No media stream is requested.
++  const loopback = process.env.UAP_RTC_LOOPBACK === "1";
++  browser=await chromium.launch({
++    headless:true, chromiumSandbox:true, executablePath:executablePath || undefined,
++    args:loopback ? ["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"] : []
++  });
++  const contextOptions = loopback ? {permissions:["microphone"]} : {};
++  ownerContext=await browser.newContext(contextOptions);
++  guestContext=await browser.newContext(contextOptions);
+   const owner=await ownerContext.newPage(),guest=await guestContext.newPage();
+   for(const page of [owner,guest]) {
+     await page.exposeFunction("localSignal",signal);
+@@ -67,6 +77,13 @@
+   assert.deepEqual(await owner.evaluate(()=>received),[{text:payloadB,sender:"guest"}]);
+   assert.deepEqual(await guest.evaluate(()=>received),[{text:payloadA,sender:"owner"}]);
+   assert.deepEqual(published.map(d=>d.type),["offer","answer"]);
++  if (loopback) {
++    for (const {sdp} of published) {
++      const hosts = [...sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm)].map(m=>m[1]);
++      assert.ok(hosts.length && hosts.every(h=>h==="127.0.0.1" || h==="::1"), "Expected only loopback ICE candidates");
++    }
++    console.log("PASS both descriptions contain only loopback ICE candidates");
++  }
+   assert.ok(!JSON.stringify(published).includes(payloadA) && !JSON.stringify(published).includes(payloadB) && !JSON.stringify(published).includes(invite.invitation));
+   await owner.evaluate(()=>room.close());
+   await guest.waitForFunction(()=>room.state==="closed",null,{timeout:10000});
