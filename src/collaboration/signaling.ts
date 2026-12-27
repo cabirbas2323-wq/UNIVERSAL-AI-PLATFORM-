@@ -4,10 +4,11 @@
  * Uses non-trickle negotiation: one data-channel-only offer and answer.
  */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { cleanDataChannelSignal, type DataChannelDescription } from "./peer-sdp.js";
 
 export type SignalingCapability = Readonly<{ connectionId: string; token: string }>;
 export type SignalingJoin = Readonly<{ connectionId: string; ticket: string }>;
-export type SignalDescription = Readonly<{ type: "offer" | "answer"; sdp: string }>;
+export type SignalDescription = DataChannelDescription;
 export interface SignalingProvider {
   create(): Promise<{ owner: SignalingCapability; join: SignalingJoin; expiresAt: number }>;
   join(request: SignalingJoin): Promise<SignalingCapability>;
@@ -17,7 +18,6 @@ export interface SignalingProvider {
 }
 
 const TTL_MS = 5 * 60_000;
-const MAX_SDP_BYTES = 16 * 1024;
 const MAX_CONNECTIONS = 64;
 
 function reject(): never { throw new Error("Invalid, expired or unauthorized signaling request."); }
@@ -39,30 +39,6 @@ function validId(value: unknown): value is string {
 }
 function matches(value: unknown, hash: Buffer | null): boolean {
   return validToken(value) && hash !== null && timingSafeEqual(hashToken(value), hash);
-}
-
-// Intentionally limited to completed SDP offer/answer records for a single
-// data-channel media section. This is not a general SDP parser or DLP filter:
-// a malicious peer can encode data into SDP strings, so production requires
-// stricter negotiation validation and abuse safeguards.
-function cleanSignal(input: unknown): SignalDescription {
-  if (!exact(input, ["type", "sdp"]) ||
-    (input.type !== "offer" && input.type !== "answer") || typeof input.sdp !== "string" ||
-    input.sdp.length > MAX_SDP_BYTES || Buffer.byteLength(input.sdp, "utf8") > MAX_SDP_BYTES ||
-    /[^\x20-\x7e\r\n]|\r(?!\n)/.test(input.sdp)) reject();
-  const lines = input.sdp.split(/\r?\n/).filter(Boolean);
-  if (lines.length > 256 || lines.some(line => line.length > 1024 || !/^[a-z]=/.test(line)) ||
-    lines[0] !== "v=0") reject();
-  const media = lines.filter(line => line.startsWith("m="));
-  const application = /^m=application ([1-9][0-9]{0,4}) UDP\/DTLS\/SCTP webrtc-datachannel$/.exec(media[0] ?? "");
-  const sctp = lines.filter(line => line.startsWith("a=sctp-port:"));
-  const sctpPort = /^a=sctp-port:([1-9][0-9]{0,4})$/.exec(sctp[0] ?? "");
-  if (media.length !== 1 || !application || Number(application[1]) > 65535 ||
-    sctp.length !== 1 || !sctpPort || Number(sctpPort[1]) > 65535 ||
-    !lines.some(line => /^a=fingerprint:sha-256 (?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2}$/.test(line)) ||
-    !lines.some(line => /^a=ice-ufrag:[A-Za-z0-9+/]{4,256}$/.test(line)) ||
-    !lines.some(line => /^a=ice-pwd:[A-Za-z0-9+/]{22,256}$/.test(line))) reject();
-  return { type: input.type, sdp: input.sdp };
 }
 
 type Mailbox = {
@@ -139,7 +115,7 @@ export class InMemorySignalingProvider implements SignalingProvider {
   }
   async publish(capability: SignalingCapability, description: SignalDescription): Promise<void> {
     const { entry, side } = this.#authorized(capability);
-    const signal = cleanSignal(description);
+    const signal = cleanDataChannelSignal(description);
     if (side === "owner") {
       if (signal.type !== "offer" || (entry.offer && entry.offer.sdp !== signal.sdp)) reject();
       entry.offer ??= signal; // Identical retry is harmless.

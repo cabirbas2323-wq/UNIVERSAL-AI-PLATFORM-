@@ -1,0 +1,313 @@
+/**
+ * Local, read-only structural context derivation.
+ * No I/O, label matching, action authorization, text capture, or raw metadata relay.
+ * Callers must enforce their own existing environment observation permissions.
+ */
+import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, CoordinateUnit, type Rect } from "./coordinates.js";
+import type { ElementSnapshot, EnvironmentObservation } from "./models.js";
+import { ValidationError } from "../platform/models.js";
+
+const MAX_ITEMS = 5_000;
+const MAX_CHANGES = 1_000;
+const MAX_ID_LENGTH = 512;
+
+type FrameField = "space" | "width" | "height" | "unit" | "origin" | "xAxis" | "yAxis" | "scaleFactor" | "screenOffsetX" | "screenOffsetY";
+type ElementField = "role" | "frameId" | "bounds" | "visible" | "enabled";
+type ChangeKind = "first_observed" | "no_longer_observed" | "changed";
+
+export interface StructuralChange {
+  readonly subject: "frame" | "element";
+  readonly id: string;
+  readonly kind: ChangeKind;
+  /** Names only: never includes captured labels, attribute values or raw payloads. */
+  readonly fields: readonly (FrameField | ElementField)[];
+}
+export interface ObservationReference {
+  readonly observationId: string;
+  readonly capturedAt: string;
+}
+export interface StructuralDelta {
+  readonly schemaVersion: 1;
+  readonly adapterId: string;
+  readonly environmentId: string;
+  readonly previous: ObservationReference;
+  readonly current: ObservationReference;
+  readonly coverage: "bounded_or_unknown" | "adapter_reports_not_truncated";
+  /** A known page-origin boundary prevents element identity matching. */
+  readonly pageOriginChanged: boolean;
+  readonly changes: readonly StructuralChange[];
+  /** True means additional change entries were omitted by this function. */
+  readonly outputTruncated: boolean;
+  readonly windowStateChanged: readonly ("windowActive" | "windowVisible")[];
+}
+
+const FRAME_FIELDS: readonly FrameField[] = [
+  "space", "width", "height", "unit", "origin", "xAxis", "yAxis",
+  "scaleFactor", "screenOffsetX", "screenOffsetY",
+];
+function ref(observation: EnvironmentObservation): ObservationReference {
+  return { observationId: observation.observationId, capturedAt: observation.capturedAt };
+}
+function requireId(id: unknown): asserts id is string {
+  if (typeof id !== "string" || !id.trim() || id.length > MAX_ID_LENGTH) {
+    throw new ValidationError("Structural observation identity is missing or too long");
+  }
+}
+function boundedMap<T>(items: T[], getId: (item: T) => string): Map<string, T> {
+  if (!Array.isArray(items) || items.length > MAX_ITEMS) {
+    throw new ValidationError("Structural context item limit exceeded");
+  }
+  const result = new Map<string, T>();
+  for (const item of items) {
+    const id = getId(item);
+    requireId(id);
+    if (result.has(id)) throw new ValidationError("Duplicate structural observation identity");
+    result.set(id, item);
+  }
+  return result;
+}
+function validateObservation(o: EnvironmentObservation): void {
+  requireId(o.observationId);
+  requireId(o.adapterId);
+  requireId(o.environmentId);
+  if (typeof o.capturedAt !== "string" || !Number.isFinite(Date.parse(o.capturedAt))) {
+    throw new ValidationError("Structural observation timestamp must be valid");
+  }
+}
+function notTruncated(o: EnvironmentObservation): boolean {
+  // A false elementsTruncated flag is only an adapter claim; unknown coverage
+  // in other adapters remains unknown, and even complete AX data isn't all DOM.
+  return o.metadata.elementsTruncated === false &&
+    o.metadata.accessibilityTreeTruncated !== true;
+}
+function rectValid(r: Rect): boolean {
+  return [r.x, r.y, r.width, r.height, r.x + r.width, r.y + r.height]
+    .every(Number.isFinite) && r.width >= 0 && r.height >= 0;
+}
+function sameRect(a?: Rect | null, b?: Rect | null): boolean {
+  if (!a || !b) return !a && !b;
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+function changesForElement(a: ElementSnapshot, b: ElementSnapshot): ElementField[] {
+  const changed: ElementField[] = [];
+  if (a.role !== b.role) changed.push("role");
+  if ((a.frameId ?? null) !== (b.frameId ?? null)) changed.push("frameId");
+  if (!sameRect(a.bounds, b.bounds)) changed.push("bounds");
+  if ((a.visible ?? null) !== (b.visible ?? null)) changed.push("visible");
+  if ((a.enabled ?? null) !== (b.enabled ?? null)) changed.push("enabled");
+  return changed;
+}
+
+/**
+ * Compare two same-scope snapshots; identities are only as stable as the adapter.
+ * Disappearance is NOT proof of deletion. A bounded accessibility snapshot
+ * cannot prove an element no longer exists in the application.
+ */
+export function compareStructuralObservations(
+  previous: EnvironmentObservation,
+  current: EnvironmentObservation,
+): StructuralDelta {
+  validateObservation(previous);
+  validateObservation(current);
+  if (previous.environmentId !== current.environmentId ||
+      previous.adapterId !== current.adapterId) {
+    throw new ValidationError("Cannot compare observations from different scopes");
+  }
+  if (Date.parse(previous.capturedAt) > Date.parse(current.capturedAt)) {
+    throw new ValidationError("Cannot compare observations out of timestamp order");
+  }
+  const changes: StructuralChange[] = [];
+  let outputTruncated = false;
+  function add(change: StructuralChange): void {
+    if (changes.length < MAX_CHANGES) changes.push(change);
+    else outputTruncated = true;
+  }
+  function diff<T>(
+    subject: StructuralChange["subject"],
+    a: Map<string, T>,
+    b: Map<string, T>,
+    fieldDiff: (previous: T, current: T) => readonly (FrameField | ElementField)[],
+  ): void {
+    for (const id of [...new Set([...a.keys(), ...b.keys()])].sort()) {
+      const before = a.get(id), after = b.get(id);
+      if (before === undefined) add({ subject, id, kind: "first_observed", fields: [] });
+      else if (after === undefined) add({ subject, id, kind: "no_longer_observed", fields: [] });
+      else {
+        const fields = fieldDiff(before, after);
+        if (fields.length) add({ subject, id, kind: "changed", fields });
+      }
+    }
+  }
+  diff("frame", boundedMap(previous.frames, f => f.frameId), boundedMap(current.frames, f => f.frameId),
+    (a, b) => FRAME_FIELDS.filter(field => a[field] !== b[field]));
+  const previousElements = boundedMap(previous.elements, e => e.elementId);
+  const currentElements = boundedMap(current.elements, e => e.elementId);
+  const pageOriginChanged = typeof previous.metadata.pageOrigin === "string" &&
+    typeof current.metadata.pageOrigin === "string" && previous.metadata.pageOrigin !== current.metadata.pageOrigin;
+  if (!pageOriginChanged) diff("element", previousElements, currentElements, changesForElement);
+  const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
+    typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
+    previous.metadata[key] !== current.metadata[key]);
+  return {
+    schemaVersion: 1, adapterId: current.adapterId, environmentId: current.environmentId,
+    previous: ref(previous), current: ref(current),
+    coverage: notTruncated(previous) && notTruncated(current) ? "adapter_reports_not_truncated" : "bounded_or_unknown",
+    pageOriginChanged, changes, outputTruncated, windowStateChanged,
+  };
+}
+
+export type DiagnosticFinding =
+  | "not_observed" | "observation_bounded_or_unknown" | "visibility_reported_hidden"
+  | "enabled_reported_false" | "outside_frame" | "partly_outside_frame" | "inside_frame"
+  | "zero_area" | "geometry_unavailable" | "visibility_unreported"
+  | "window_reported_hidden" | "window_reported_inactive";
+export interface StructuralDiagnostic {
+  readonly code: DiagnosticFinding;
+  readonly basis: "reported" | "derived" | "unknown";
+  readonly observation: ObservationReference;
+  readonly evidence: readonly string[];
+}
+export interface ElementDiagnosis {
+  readonly schemaVersion: 1;
+  readonly elementId: string;
+  readonly observation: ObservationReference;
+  /** Independent findings, not a synthesized probability or clickability verdict. */
+  readonly findings: readonly StructuralDiagnostic[];
+}
+
+function validLocalFrame(f: CoordinateFrame): boolean {
+  return (f.space === CoordinateSpace.VIEWPORT || f.space === CoordinateSpace.WINDOW ||
+    f.space === CoordinateSpace.SCREEN || f.space === CoordinateSpace.APPLICATION) &&
+    (f.unit === CoordinateUnit.PIXEL || f.unit === CoordinateUnit.DIP) &&
+    (f.origin === CoordinateOrigin.CENTER || f.origin === CoordinateOrigin.TOP_LEFT) &&
+    (f.xAxis === AxisDirection.POSITIVE_RIGHT || f.xAxis === AxisDirection.POSITIVE_LEFT) &&
+    (f.yAxis === AxisDirection.POSITIVE_DOWN || f.yAxis === AxisDirection.POSITIVE_UP) &&
+    Number.isFinite(f.width) && Number.isFinite(f.height) && f.width > 0 && f.height > 0 &&
+    Number.isFinite(f.scaleFactor) && f.scaleFactor > 0;
+}
+
+/**
+ * Diagnose only a caller-supplied, opaque element ID. Geometry is interpreted
+ * in its declared frame; screen offsets are not needed for same-frame clipping.
+ * No hidden CSS, focus, page loading, occlusion, connectivity or action success
+ * is inferred from absent data.
+ */
+export function diagnoseStructuralElement(observation: EnvironmentObservation, elementId: string): ElementDiagnosis {
+  validateObservation(observation);
+  requireId(elementId);
+  const elements = boundedMap(observation.elements, e => e.elementId);
+  const frames = boundedMap(observation.frames, f => f.frameId);
+  const findings: StructuralDiagnostic[] = [];
+  const add = (code: DiagnosticFinding, basis: StructuralDiagnostic["basis"], ...evidence: string[]) => {
+    findings.push({ code, basis, observation: ref(observation), evidence });
+  };
+  if (observation.metadata.windowVisible === false) add("window_reported_hidden", "reported", "metadata.windowVisible=false");
+  if (observation.metadata.windowActive === false) add("window_reported_inactive", "reported", "metadata.windowActive=false");
+  const element = elements.get(elementId);
+  if (!element) {
+    add("not_observed", "reported", "No matching ID in this observation; absence is not deletion.");
+    if (!notTruncated(observation)) add("observation_bounded_or_unknown", "unknown",
+      "The adapter reports truncation or does not attest to non-truncation.");
+    return { schemaVersion: 1, elementId, observation: ref(observation), findings };
+  }
+  if (element.visible === false) add("visibility_reported_hidden", "reported", "element.visible=false (adapter report)");
+  else if (element.visible !== true) add("visibility_unreported", "unknown", "No explicit visibility report");
+  if (element.enabled === false) add("enabled_reported_false", "reported", "element.enabled=false");
+  const frame = typeof element.frameId === "string" ? frames.get(element.frameId) : undefined;
+  const bounds = element.bounds;
+  if (!frame || !validLocalFrame(frame) || !bounds || !rectValid(bounds)) {
+    add("geometry_unavailable", "unknown", "No suitable matching frame and finite local rectangle.");
+  } else if (bounds.width === 0 || bounds.height === 0) {
+    add("zero_area", "derived", "Reported rectangle has zero width or height.");
+  } else {
+    // Same-frame comparison only; dimensions and rectangle are in the same
+    // logical units, so applying physical scale/offset to one side is incorrect.
+    const convertX = (x: number) => (frame.xAxis === AxisDirection.POSITIVE_RIGHT ? x : -x) +
+      (frame.origin === CoordinateOrigin.CENTER ? frame.width / 2 : 0);
+    const convertY = (y: number) => (frame.yAxis === AxisDirection.POSITIVE_DOWN ? y : -y) +
+      (frame.origin === CoordinateOrigin.CENTER ? frame.height / 2 : 0);
+    const xs = [convertX(bounds.x), convertX(bounds.x + bounds.width)];
+    const ys = [convertY(bounds.y), convertY(bounds.y + bounds.height)];
+    const left = Math.min(...xs), right = Math.max(...xs);
+    const top = Math.min(...ys), bottom = Math.max(...ys);
+    const evidence = "Rectangle intersects declared " + frame.space + " extent in local units";
+    if (![left, right, top, bottom].every(Number.isFinite)) add("geometry_unavailable", "unknown", "Coordinate conversion overflow");
+    else if (right <= 0 || bottom <= 0 || left >= frame.width || top >= frame.height) add("outside_frame", "derived", evidence + ": no positive-area intersection.");
+    else if (left < 0 || top < 0 || right > frame.width || bottom > frame.height) add("partly_outside_frame", "derived", evidence + ": partially intersecting; occlusion unknown.");
+    else add("inside_frame", "derived", evidence + ": fully inside; actual visibility/clickability unknown.");
+  }
+  return { schemaVersion: 1, elementId, observation: ref(observation), findings };
+}
+
+export interface StructuralContextUpdate {
+  readonly schemaVersion: 1;
+  readonly observation: ObservationReference;
+  /** Null on the first sample after construction or reset. */
+  readonly delta: StructuralDelta | null;
+  readonly diagnoses: readonly ElementDiagnosis[];
+}
+
+/**
+ * One caller-owned context sampler. It has no timer, adapter, global cache,
+ * network, or implicit permissions. The owning authorized session supplies
+ * its own snapshots and MUST discard/reset this on access revocation or close.
+ * Only its latest minimal structural projection is retained.
+ */
+export class StructuralContextSession {
+  readonly #adapterId: string;
+  readonly #environmentId: string;
+  #last: EnvironmentObservation | null = null;
+
+  constructor(scope: { adapterId: string; environmentId: string }) {
+    requireId(scope.adapterId);
+    requireId(scope.environmentId);
+    this.#adapterId = scope.adapterId;
+    this.#environmentId = scope.environmentId;
+  }
+
+  reset(): void { this.#last = null; }
+
+  accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = []): StructuralContextUpdate {
+    validateObservation(observation);
+    if (observation.adapterId !== this.#adapterId || observation.environmentId !== this.#environmentId) {
+      throw new ValidationError("Observation is outside this context session's scope");
+    }
+    if (!Array.isArray(diagnoseIds) || diagnoseIds.length > 64) {
+      throw new ValidationError("At most 64 element diagnoses can be requested per context update");
+    }
+    if (new Set(diagnoseIds).size !== diagnoseIds.length) {
+      throw new ValidationError("Duplicate element diagnosis request");
+    }
+    // Validate limits before cloning, and keep inputs detached from later mutations.
+    boundedMap(observation.frames, f => f.frameId);
+    boundedMap(observation.elements, e => e.elementId);
+    const metadata: Record<string, unknown> = {};
+    for (const key of ["elementsTruncated", "accessibilityTreeTruncated", "windowActive", "windowVisible"] as const) {
+      if (typeof observation.metadata[key] === "boolean") metadata[key] = observation.metadata[key];
+    }
+    // A private bounded origin value is used only to detect a known scope
+    // boundary. It is discarded on reset and never appears in context output.
+    if (typeof observation.metadata.pageOrigin === "string" && observation.metadata.pageOrigin.length <= 2048) {
+      metadata.pageOrigin = observation.metadata.pageOrigin;
+    }
+    const snapshot: EnvironmentObservation = {
+      observationId: observation.observationId, capturedAt: observation.capturedAt,
+      adapterId: observation.adapterId, environmentId: observation.environmentId,
+      frames: observation.frames.map(f => new CoordinateFrame({
+        frameId: f.frameId, space: f.space, width: f.width, height: f.height,
+        unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis,
+        scaleFactor: f.scaleFactor, screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY,
+      })),
+      elements: observation.elements.map(e => ({
+        elementId: e.elementId, role: e.role, frameId: e.frameId,
+        bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
+        visible: e.visible, enabled: e.enabled,
+      })),
+      metadata, events: [], evidence: [],
+    };
+    const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
+    const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
+    this.#last = snapshot;
+    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses };
+  }
+}

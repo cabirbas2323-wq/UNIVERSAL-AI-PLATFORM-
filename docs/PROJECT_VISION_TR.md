@@ -295,3 +295,12 @@ Sınırlar:
 | Cihazlar arası yalnız mesaj | Mesaj şifreleme ve sinyalleşme referans prototipleri ayrı ve çevrimdışı test edildi. WebRTC, gerçek davet/katılım, Cloudflare signaling, TURN ve oda sahibi ayrılınca kapatma henüz gerçek cihazlar arasında çalışır hale getirilmedi. Yerel SQLite her kullanıcının kendi bilgisayarında; merkezi sonuç deposu hedeflenmiyor. |
 
 Önce bu hedef metnini referans alın. Yerel demo, gerçek çok kullanıcılı dağıtımın veya başka kullanıcının bilgisayarına/hesabına erişimin yerine geçmez. Geliştirme kimliği yalnızca güvenilir yerel ortam içindir.
+
+
+## 26 Aralık 2026 — 17.30 ek geliştirme durum notu
+
+Öğlen tablosu tarihsel kontrol noktasıdır; proje hedefleri yukarıdaki kullanıcının orijinal metnidir. Bu ek geliştirmede yerel Bearer kimliği ve Türkçe panel, yedi sürümlü hazır oda, kayıtlı MCP araç kataloğundan **doğrulanmamış öneri** (otomatik izin yok), yapısal değişim/teşhis bağlam SDK ve manuel HTTP uçları, host-only kanıta dayalı eylem doğrulama ve iki eşli şifreli Node/WebCrypto host protokolü eklendi. 50 sahte ACP süreci bir Linux yerel testte aynı anda çalıştırıldı, her biri sahte yanıt verdi ve kapandı; gerçek 50 model oturumu yük veya performans testi değildir.
+
+Gerçek üretim kimliği, hesap/süreç izolasyonu, Windows ve gerçek sağlayıcı testleri, canlı iki cihaz WebRTC/TURN/Cloudflare doğrulaması, oyun ve görsel ortam adaptörleri, çoklu katılımcı P2P, kapsamlı otomatik oda organizasyonu ve bağlamsal eylem doğrulama hâlâ kısmen veya tamamen açıktır. Her kullanıcının kendi bilgisayarı ve AI hesabı ilkesi değişmedi. Cloudflare işlevi yalnız sinyalleşme olarak tasarlanmaktadır; sonuç/mesaj sunucuya kaydedilmez.
+
+Bu turdaki Cloudflare pilotu [SQLite Durable Object sinyalleşme referansı](CLOUDFLARE_SIGNALING_TR.md) ve tarayıcı/host HTTP istemcisidir. Yerel iki uçlu oda prototipi davet, katılım, şifreli hazır olma ve kapanışı sahte RTC ile doğrular. Cloudflare yalnız kısa ömürlü SDP/ICE, bağlantı anahtar hashleri ve sınır sayaçlarını tutar; mesaj/sonuç ve kişisel AI verileri cloud'a gönderilmez. ICE'nin kendisi ağ metadatası içerebilir; Cloudflare log/yedek/retention, gerçek ağ ve TURN doğrulaması olmadan üretime açılmamalıdır. Küçük pilot için 8/16 eşzamanlı iki eşli bağlantı sınırı vardır; 50 yerel mock ACP sınırıyla karıştırılmamalıdır.

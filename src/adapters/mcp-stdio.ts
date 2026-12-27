@@ -98,19 +98,24 @@ export interface McpServerInput {
   readonly envKeys?: string[];
 }
 
-export interface McpServerSummary {
+/** Safe catalog selection data shared with authorized room members. */
+export interface McpServerPublicSummary {
   readonly serverId: string;
   readonly roomId: string;
   readonly name: string;
+  readonly state: "connecting" | "connected" | "failed" | "stopped";
+  readonly protocolVersion?: string;
+  readonly toolCount: number;
+  readonly createdAt: string;
+}
+
+/** Local launch configuration; only the room owner may receive these fields. */
+export interface McpServerSummary extends McpServerPublicSummary {
   readonly command: string;
   readonly args: string[];
   readonly workingDirectory: string;
   readonly envKeys: string[];
-  readonly state: "connecting" | "connected" | "failed" | "stopped";
-  readonly protocolVersion?: string;
   readonly serverInfo?: { readonly name: string; readonly version: string };
-  readonly toolCount: number;
-  readonly createdAt: string;
 }
 
 export class McpToolExecutionError extends PlatformError {
@@ -638,11 +643,11 @@ export class McpPlatformManager {
     }
   }
 
-  listServers(roomId: string, actorUserId: string): McpServerSummary[] {
-    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
+  listServers(roomId: string, actorUserId: string): (McpServerPublicSummary | McpServerSummary)[] {
+    const role = this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
     return Array.from(this.servers.values())
       .filter((item) => item.roomId === roomId)
-      .map((item) => this.summary(item));
+      .map((item) => role === RoomRole.OWNER ? this.summary(item) : this.publicSummary(item));
   }
 
   async listTools(roomId: string, serverId: string, actorUserId: string): Promise<McpToolDefinition[]> {
@@ -811,20 +816,28 @@ export class McpPlatformManager {
     return actual;
   }
 
-  private summary(item: ManagedMcpServer): McpServerSummary {
+  private publicSummary(item: ManagedMcpServer): McpServerPublicSummary {
+    // Explicit allowlist: avoid accidental exposure of process args, paths,
+    // environment variable names or server-provided opaque metadata.
     return {
       serverId: item.serverId,
       roomId: item.roomId,
       name: item.name,
+      state: item.state,
+      ...(item.protocolVersion ? { protocolVersion: item.protocolVersion } : {}),
+      toolCount: item.tools.length,
+      createdAt: item.createdAt,
+    };
+  }
+
+  private summary(item: ManagedMcpServer): McpServerSummary {
+    return {
+      ...this.publicSummary(item),
       command: item.command,
       args: [...item.args],
       workingDirectory: item.workingDirectory,
       envKeys: [...item.envKeys],
-      state: item.state,
-      ...(item.protocolVersion ? { protocolVersion: item.protocolVersion } : {}),
-      ...(item.serverInfo ? { serverInfo: item.serverInfo } : {}),
-      toolCount: item.tools.length,
-      createdAt: item.createdAt,
+      ...(item.serverInfo ? { serverInfo: { ...item.serverInfo } } : {}),
     };
   }
 }

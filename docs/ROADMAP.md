@@ -93,3 +93,14 @@ A milestone is complete only when code, tests, documentation, security boundarie
 - [ ] Real WebRTC data channel, network/cloud signaling adapter and direct/TURN validation.
 - [ ] Room-scoped authenticated invitation consumption/revocation, membership and group key lifecycle.
 - [ ] Explicit opt-in display-message integration; never expose local tool execution or account credentials to peers.
+
+
+## 26 Dec local follow-up (prototype-level accomplishments)
+- [x] Seven versioned room-template workflows; deterministic registered MCP catalog-based recommendations, manual confirmation and no implicit permissions. Real semantic plugin discovery/room-resource binding still open.
+- [x] Opt-in static token fingerprint identity for loopback and corresponding dashboard mode. No production auth or OS-level sandbox.
+- [x] Structural snapshot delta and evidence-referenced diagnostics SDK, plus explicit owner-only manual HTTP context routes. No live browser/desktop/game or automatic event subscription validation.
+- [x] Host-only evidence-backed structural action verification/permission wrapper tested with injected mock driver. No native action execution endpoint; generic client cannot forge runtime-managed outcomes.
+- [x] Host and browser-native crypto/RTC-compatible two-peer room SDK, owner/guest close and strict bounded signaling contracts, mock RTC tests; live network remains open.
+- [x] Isolated local benchmark with 50 simultaneously live mock ACP subprocesses (also 4/12/25), all fake prompts and cleanup verified; real providers and hardware-dependent supported limit remain open.
+- [x] Cloudflare-compatible signaling-only worker reference and browser/host HTTPS client; fake atomic storage + local HTTP tests. No actual deployment, WAN/ICE/TURN, operator provisioning or production load test.
+- [x] Verified local SQLite snapshot and restore-to-new-file tool; source never overwritten. No production recovery guarantee, native Windows/old Node versions remain unverified.

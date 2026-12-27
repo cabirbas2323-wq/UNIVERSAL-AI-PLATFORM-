@@ -11,6 +11,7 @@ import {
 export type PeerRole = "owner" | "guest";
 type Invite = { v: 1; roomId: string; secret: string; expiresAt: number };
 export type PeerHello = { v: 1; roomId: string; role: PeerRole; nonce: string; proof: string };
+export type PeerPacket = { kind: "message"; text: string } | { kind: "control"; operation: "confirm" | "close" };
 export type PeerFrame = {
   v: 1; roomId: string; sender: PeerRole; seq: number; ciphertext: string; tag: string;
 };
@@ -64,6 +65,12 @@ function parseInvite(code: string, now: number): Invite {
   return record as Invite;
 }
 
+/** Check the private invitation belongs to the selected signaling connection,
+ * without exposing the secret to callers or a signaling provider. */
+export function matchesPeerInvitationRoom(code: string, roomId: string, now = Date.now()): boolean {
+  try { return parseInvite(code, now).roomId === roomId; } catch { return false; }
+}
+
 /** Share this high-entropy invitation privately, never with a signaling service. */
 export function createPeerInvitation(roomId: string, now = Date.now()): string {
   if (!room(roomId) || !Number.isSafeInteger(now) || !Number.isSafeInteger(now + MAX_INVITE_TTL)) fail();
@@ -108,6 +115,11 @@ export class PeerHandshake {
       proof: proof(this.#secret, roomId, this.#role, this.#nonce, expiresAt).toString("base64url"),
     };
   }
+  abort(): void {
+    this.#used = true;
+    this.#secret.fill(0);
+    this.#invite.secret = "";
+  }
   complete(input: unknown, now = Date.now()): PeerMessageChannel {
     const { roomId, expiresAt } = this.#invite;
     if (this.#used || !Number.isFinite(now) || now >= expiresAt ||
@@ -123,9 +135,7 @@ export class PeerHandshake {
     const derive = (sender: PeerRole) => Buffer.from(hkdfSync("sha256", this.#secret, salt,
       bytes([DOMAIN, "key", sender]), 32));
     const channel = new PeerMessageChannel(CHANNEL_CONSTRUCTOR, roomId, this.#role, derive(this.#role), derive(other(this.#role)));
-    this.#used = true;
-    this.#secret.fill(0);
-    this.#invite.secret = "";
+    this.abort();
     return channel;
   }
 }
@@ -151,9 +161,18 @@ export class PeerMessageChannel {
     this.#receiveKey = Buffer.from(receiveKey);
   }
   seal(text: string): PeerFrame {
-    if (this.#closed || !messageText(text) || this.#sendSeq >= MAX_SEQUENCE) fail();
+    if (!messageText(text)) fail();
+    return this.#seal({ kind: "message", text });
+  }
+  /** Authenticated session lifecycle only; no tools or remote commands. */
+  sealControl(operation: "confirm" | "close"): PeerFrame {
+    if (operation !== "confirm" && operation !== "close") fail();
+    return this.#seal({ kind: "control", operation });
+  }
+  #seal(packet: PeerPacket): PeerFrame {
+    if (this.#closed || this.#sendSeq >= MAX_SEQUENCE) fail();
     const seq = this.#sendSeq + 1;
-    const payload = Buffer.from(JSON.stringify({ kind: "message", text }), "utf8");
+    const payload = Buffer.from(JSON.stringify(packet), "utf8");
     if (payload.length > MAX_CIPHERTEXT_BYTES) fail();
     const cipher = createCipheriv("aes-256-gcm", this.#sendKey, nonceFor(seq));
     cipher.setAAD(aad(this.#roomId, this.#role, seq));
@@ -163,6 +182,12 @@ export class PeerMessageChannel {
       ciphertext: ciphertext.toString("base64url"), tag: cipher.getAuthTag().toString("base64url") };
   }
   open(input: unknown): { kind: "message"; text: string } {
+    const packet = this.#open(input, false);
+    if (packet.kind !== "message") fail();
+    return packet;
+  }
+  openPacket(input: unknown): PeerPacket { return this.#open(input, true); }
+  #open(input: unknown, allowControl: boolean): PeerPacket {
     if (this.#closed || !exact(input, ["v", "roomId", "sender", "seq", "ciphertext", "tag"]) ||
       input.v !== 1 || input.roomId !== this.#roomId || input.sender !== other(this.#role) ||
       typeof input.seq !== "number" || !Number.isSafeInteger(input.seq) ||
@@ -177,9 +202,16 @@ export class PeerMessageChannel {
       const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
       payload = JSON.parse(plaintext.toString("utf8"));
     } catch { fail(); }
-    if (!exact(payload, ["kind", "text"]) || payload.kind !== "message" || !messageText(payload.text)) fail();
-    this.#receiveSeq = input.seq;
-    return { kind: "message", text: payload.text };
+    if (exact(payload, ["kind", "text"]) && payload.kind === "message" && messageText(payload.text)) {
+      this.#receiveSeq = input.seq;
+      return { kind: "message", text: payload.text };
+    }
+    if (allowControl && exact(payload, ["kind", "operation"]) && payload.kind === "control" &&
+      (payload.operation === "confirm" || payload.operation === "close")) {
+      this.#receiveSeq = input.seq;
+      return { kind: "control", operation: payload.operation };
+    }
+    fail();
   }
   close(): void {
     this.#closed = true;

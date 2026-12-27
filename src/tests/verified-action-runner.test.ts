@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "../platform/security.js";
+import { InMemoryPlatformStore } from "../platform/store.js";
+import { EvidenceSource, type EnvironmentObservation, type ObservationRequest } from "../environment/models.js";
+import { runVerifiedStructuralAction, structuralActionResourceId, STRUCTURAL_ACTION_RESOURCE_TYPE,
+  type HostStructuralActionInput, type HostStructuralAdapter } from "../environment/verified-action-runner.js";
+
+function setup() {
+  const store = new InMemoryPlatformStore();
+  const workspace = store.createWorkspace("Project", "alice");
+  const room = store.createRoom(workspace.workspaceId, "alice", "Local host");
+  const policy = new ActionPolicy(store);
+  const input: HostStructuralActionInput = {
+    roomId: room.roomId, actorUserId: "alice", principalType: PrincipalType.USER, principalId: "alice",
+    operation: "activate", adapterId: "fake-adapter", environmentId: "fake-env", idempotencyKey: "same",
+    expectation: { kind: "visibility", elementId: "target", expected: true },
+  };
+  const grant = (effect = PermissionEffect.ALLOW) => policy.grantActionPermission({ ...input,
+    resourceType: STRUCTURAL_ACTION_RESOURCE_TYPE, resourceId: structuralActionResourceId(input), effect });
+  let captures = 0, dispatches = 0;
+  let visible = false;
+  function snapshot(): EnvironmentObservation {
+    const capturedAt = new Date().toISOString();
+    return { observationId: "capture-" + captures, environmentId: input.environmentId, adapterId: input.adapterId,
+      capturedAt, frames: [], elements: [{ elementId: "target", role: "button", visible, label: "private" }],
+      evidence: [{ source: EvidenceSource.STRUCTURAL, description: "private evidence", capturedAt }], events: [],
+      metadata: { pageTitle: "secret" },
+    };
+  }
+  const adapter: HostStructuralAdapter = {
+    adapterId: input.adapterId,
+    async observe(req: ObservationRequest, _signal) {
+      captures++;
+      assert.equal(req.requestedBy, "alice");
+      assert.equal(req.includeLabels, false);
+      assert.equal(req.includePageTitle, false);
+      assert.equal(req.includeVisualEvidence, false);
+      // Before captured strictly before dispatch start; after strictly after completion.
+      await sleep(4);
+      const captured = snapshot();
+      await sleep(4);
+      return captured;
+    },
+    async dispatch(target, signal) {
+      dispatches++;
+      assert.equal(target.operation, "activate");
+      assert.equal(signal.aborted, false);
+      await sleep(3);
+      visible = true;
+    },
+  };
+  return { store, policy, input, adapter, grant, counts: () => [captures, dispatches], setVisible: (v: boolean) => {visible = v;} };
+}
+
+test("default deny and wrong actor prevent observation and dispatch", async () => {
+  const s = setup();
+  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(result.action.status, ActionStatus.DENIED);
+  assert.deepEqual(s.counts(), [0, 0]);
+  assert.equal(result.dispatchAttempted, false);
+  await assert.rejects(runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, actorUserId: "bob" }));
+  assert.deepEqual(s.counts(), [0, 0]);
+});
+test("actual authorized policy records successful observed transition and digest", async () => {
+  const s = setup(); s.grant();
+  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(result.action.status, ActionStatus.SUCCEEDED);
+  assert.match(result.action.evidenceRef!, /^structural:v1:sha256:[0-9a-f]{64}$/);
+  assert.equal(result.dispatchAttempted, true);
+  assert.deepEqual(s.counts(), [2, 1]);
+  assert.equal(s.policy.exportSnapshot().actions[0].status, ActionStatus.SUCCEEDED);
+  assert.doesNotMatch(JSON.stringify(s.policy.exportSnapshot()), /private evidence|private|secret/);
+  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.dispatchAttempted, false);
+  assert.deepEqual(s.counts(), [2, 1]);
+});
+test("concurrent replay is never dispatched; changed expectation conflicts with reused key", async () => {
+  const s = setup(); s.grant();
+  const pending = runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(replay.action.status, ActionStatus.RUNNING);
+  assert.equal(replay.replayed, true);
+  await assert.rejects(runVerifiedStructuralAction(s.policy, s.adapter, {
+    ...s.input, expectation: { kind: "visibility", elementId: "target", expected: false },
+  }));
+  assert.equal((await pending).action.status, ActionStatus.SUCCEEDED);
+  assert.deepEqual(s.counts(), [2, 1]);
+});
+test("grant is bound to exact adapter, environment, target and expectation", async () => {
+  const s = setup(); s.grant();
+  for (const changed of [
+    { ...s.input, environmentId: "other", idempotencyKey: "e" },
+    { ...s.input, expectation: { kind: "visibility" as const, elementId: "other", expected: true }, idempotencyKey: "t" },
+    { ...s.input, expectation: { kind: "visibility" as const, elementId: "target", expected: false }, idempotencyKey: "v" },
+    { ...s.input, operation: "other", idempotencyKey: "o" },
+  ]) {
+    assert.equal((await runVerifiedStructuralAction(s.policy, s.adapter, changed)).action.status, ActionStatus.DENIED);
+  }
+  await assert.rejects(runVerifiedStructuralAction(s.policy, { ...s.adapter, adapterId: "wrong" }, s.input));
+  assert.deepEqual(s.counts(), [0, 0]);
+});
+test("revocation during before collection cancels dispatch", async () => {
+  const s = setup(); const grant = s.grant();
+  const original = s.adapter.observe;
+  s.adapter.observe = async (req, signal) => {
+    const result = await original(req, signal);
+    s.policy.revokeActionPermission(grant.grantId, "alice");
+    return result;
+  };
+  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(result.action.status, ActionStatus.CANCELLED);
+  assert.equal(result.action.errorCode, "structural_dispatch_denied");
+  assert.deepEqual(s.counts(), [1, 0]);
+});
+test("revocation after dispatch forbids after capture and leaves unknown outcome", async () => {
+  const s = setup(); const grant = s.grant();
+  const original = s.adapter.dispatch;
+  s.adapter.dispatch = async (target, signal) => {
+    await original(target, signal);
+    s.policy.revokeActionPermission(grant.grantId, "alice");
+  };
+  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(result.dispatchAttempted, true);
+  assert.equal(result.action.status, ActionStatus.UNVERIFIED);
+  assert.deepEqual(s.counts(), [1, 1]);
+});
+test("revocation during second capture suppresses recorded evidence", async () => {
+  const s = setup(); const grant = s.grant();
+  const original = s.adapter.observe;
+  s.adapter.observe = async (req, signal) => {
+    const result = await original(req, signal);
+    if (s.counts()[0] === 2) s.policy.revokeActionPermission(grant.grantId, "alice");
+    return result;
+  };
+  const result = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(result.action.status, ActionStatus.UNVERIFIED);
+  assert.equal(result.action.evidenceRef, null);
+  assert.deepEqual(s.counts(), [2, 1]);
+});
+test("timeout or cancellation before dispatch does not dispatch", async () => {
+  const s = setup(); s.grant();
+  s.adapter.observe = async () => new Promise(() => {});
+  const timeout = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 10 });
+  assert.equal(timeout.action.status, ActionStatus.CANCELLED);
+  assert.equal(timeout.dispatchAttempted, false);
+  const controller = new AbortController(); controller.abort();
+  const abort = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, idempotencyKey: "abort", signal: controller.signal });
+  assert.equal(abort.action.status, ActionStatus.CANCELLED);
+  assert.deepEqual(s.counts(), [0, 0]);
+});
+test("dispatch timeout or exception is unknown even if adapter later changes state", async () => {
+  const s = setup(); s.grant();
+  let called = 0;
+  s.adapter.dispatch = async (_target, signal) => {
+    called++;
+    await sleep(50);
+    assert.equal(signal.aborted, true);
+    s.setVisible(true);
+  };
+  const timeout = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 25 });
+  assert.equal(timeout.action.status, ActionStatus.UNVERIFIED);
+  assert.equal(timeout.dispatchAttempted, true);
+  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(replay.replayed, true);
+  assert.equal(called, 1);
+  await sleep(60);
+  assert.equal(s.policy.exportSnapshot().actions[0].status, ActionStatus.UNVERIFIED);
+  const throwing = setup(); throwing.grant();
+  throwing.adapter.dispatch = async () => { throw new Error("private error"); };
+  const result = await runVerifiedStructuralAction(throwing.policy, throwing.adapter, throwing.input);
+  assert.equal(result.action.status, ActionStatus.UNVERIFIED);
+  assert.equal(result.action.evidenceRef, null);
+  assert.doesNotMatch(JSON.stringify(result), /private error/);
+});
+test("already satisfied, stale or missing before evidence prevent dispatch", async () => {
+  const s = setup(); s.grant(); s.setVisible(true);
+  const done = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(done.action.status, ActionStatus.CANCELLED);
+  assert.equal(done.action.errorCode, "structural_already_satisfied");
+  assert.deepEqual(s.counts(), [1, 0]);
+  const original = s.adapter.observe;
+  s.adapter.observe = async (req, signal) => ({ ...(await original(req, signal)), evidence: [] });
+  const noEvidence = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, idempotencyKey: "missing" });
+  assert.equal(noEvidence.action.status, ActionStatus.FAILED);
+  assert.equal(noEvidence.dispatchAttempted, false);
+  assert.deepEqual(s.counts(), [2, 0]);
+});
+test("explicit contrary after state is failed; missing after state is unverified", async () => {
+  const s = setup(); s.grant();
+  s.adapter.dispatch = async () => { await sleep(2); };
+  const failure = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(failure.action.status, ActionStatus.FAILED);
+  assert.match(failure.action.evidenceRef!, /^structural:v1:sha256:/);
+  const noAfter = setup(); noAfter.grant();
+  const original = noAfter.adapter.observe;
+  noAfter.adapter.observe = async (req, signal) => {
+    const result = await original(req, signal);
+    return noAfter.counts()[0] === 2 ? { ...result, elements: [] } : result;
+  };
+  const unknown = await runVerifiedStructuralAction(noAfter.policy, noAfter.adapter, noAfter.input);
+  assert.equal(unknown.action.status, ActionStatus.UNVERIFIED);
+  assert.equal(unknown.action.evidenceRef, null);
+});
+test("finish persistence failure propagates and reserved action prevents retry", async () => {
+  const s = setup(); s.grant();
+  s.policy.finishAction = () => { throw new Error("simulated persistence failure"); };
+  await assert.rejects(runVerifiedStructuralAction(s.policy, s.adapter, s.input), /persistence/);
+  const replay = await runVerifiedStructuralAction(s.policy, s.adapter, s.input);
+  assert.equal(replay.replayed, true);
+  assert.equal(replay.action.status, ActionStatus.RUNNING);
+  assert.deepEqual(s.counts(), [2, 1]);
+});
+
+test("monotonic deadline prevents a microtask-only pre-capture from dispatching after timeout", async () => {
+  const s = setup(); s.grant();
+  s.adapter.observe = async () => {
+    // Simulate host blocking the event loop, so the timer itself cannot fire yet.
+    const end = performance.now() + 15;
+    while (performance.now() < end) { /* bounded test-only wait */ }
+    const capturedAt = new Date().toISOString();
+    return { observationId: "late", adapterId: s.input.adapterId, environmentId: s.input.environmentId,
+      capturedAt, frames: [], elements: [{ elementId: "target", role: "button", visible: false }],
+      events: [], evidence: [{ source: EvidenceSource.STRUCTURAL, capturedAt, description: "" }], metadata: {} };
+  };
+  const result = await runVerifiedStructuralAction(s.policy, s.adapter, { ...s.input, timeoutMs: 5 });
+  assert.equal(result.action.status, ActionStatus.CANCELLED);
+  assert.equal(result.dispatchAttempted, false);
+});
+
+test("adapter reusing a previously returned object cannot rewrite before-state evidence", async () => {
+  const s = setup(); s.grant();
+  const original = s.adapter.observe;
+  let previous: EnvironmentObservation | undefined;
+  s.adapter.observe = async (req, signal) => {
+    const next = await original(req, signal);
+    if (!previous) { previous = next; return next; }
+    // Simulates the host recycling a snapshot object after dispatch.
+    Object.assign(previous, next);
+    return previous;
+  };
+  assert.equal((await runVerifiedStructuralAction(s.policy, s.adapter, s.input)).action.status, ActionStatus.SUCCEEDED);
+});

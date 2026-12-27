@@ -1,0 +1,233 @@
+/**
+ * Manual, local-only HTTP consumer of structural observation SDK.
+ * Mount behind existing local Host/Origin/body/auth middleware and before the
+ * existing error handler. No automatic observation or action endpoint.
+ */
+import type { Request, Response, Router } from "express";
+import { PlatformError, ValidationError } from "../platform/models.js";
+import { StructuralContextSession } from "./context.js";
+import type { ReadOnlyEnvironmentAdapter, EnvironmentObservation } from "./models.js";
+
+export interface StructuralContextApiOptions {
+  /** Existing platform-owner authorization. Must throw 401/403 on denial. */
+  authorizeOwner(req: Request): string;
+  /** Explicit allowlist of enabled structural adapters; throw for unavailable IDs. */
+  resolveAdapter(adapterId: string, actor: string): ReadOnlyEnvironmentAdapter;
+  /** Idle baseline retention; default 120s, hard ceiling 300s. */
+  ttlMs?: number;
+  maxSessions?: number;
+  maxSessionsPerActor?: number;
+  maxInFlight?: number;
+  /** HTTP observation timeout; default 30s, hard ceiling 60s. */
+  observeTimeoutMs?: number;
+}
+
+interface Entry {
+  readonly session: StructuralContextSession;
+  readonly actor: string;
+  readonly adapter: ReadOnlyEnvironmentAdapter;
+  busy: boolean;
+  cancelled: boolean;
+  timer: NodeJS.Timeout | null;
+}
+const OBSERVE_ROUTE = "/api/environment/context/observe";
+const RESET_ROUTE = "/api/environment/context/reset";
+
+function validLimit(value: number | undefined, defaultValue: number, max: number, label: string): number {
+  const n = value ?? defaultValue;
+  if (!Number.isInteger(n) || n <= 0 || n > max) throw new ValidationError(label + " is out of range");
+  return n;
+}
+function id(value: unknown, field: string): string {
+  if (typeof value !== "string" || !value || value.length > 512 ||
+      value !== value.trim() || /[\u0000-\u001f\u007f]/u.test(value)) {
+    throw new ValidationError(field + " must be a non-empty bounded identity without control characters");
+  }
+  return value;
+}
+function parseBody(raw: unknown, observe: boolean): { adapterId: string; environmentId: string; diagnoseIds: string[] } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new ValidationError("A JSON object is required");
+  }
+  const body = raw as Record<string, unknown>;
+  const keys = observe ? new Set(["adapterId", "environmentId", "diagnoseElementIds"]) :
+    new Set(["adapterId", "environmentId"]);
+  for (const key of Object.keys(body)) if (!keys.has(key)) throw new ValidationError("Unsupported context request field");
+  const adapterId = id(body.adapterId, "adapterId");
+  const environmentId = id(body.environmentId, "environmentId");
+  const requested = body.diagnoseElementIds;
+  if (requested !== undefined && (!Array.isArray(requested) || requested.length > 64)) {
+    throw new ValidationError("diagnoseElementIds must contain at most 64 IDs");
+  }
+  const diagnoseIds = (requested as unknown[] | undefined ?? []).map(value => id(value, "diagnoseElementIds entry"));
+  if (new Set(diagnoseIds).size !== diagnoseIds.length) throw new ValidationError("Duplicate diagnosis identity");
+  return { adapterId, environmentId, diagnoseIds };
+}
+
+/**
+ * Returns cleanup control for application shutdown. Busy adapter work cannot
+ * necessarily be aborted by today's adapter interface. On timeout/reset it is
+ * invalidated immediately and its slot remains reserved until it settles,
+ * preventing unbounded concurrent work and stale baseline replacement.
+ */
+export function registerStructuralContextRoutes(router: Router, options: StructuralContextApiOptions): {
+  close(): void;
+} {
+  const ttl = validLimit(options.ttlMs, 120_000, 300_000, "ttlMs");
+  const cap = validLimit(options.maxSessions, 24, 64, "maxSessions");
+  const actorCap = validLimit(options.maxSessionsPerActor, Math.min(8, cap), cap, "maxSessionsPerActor");
+  const concurrentCap = validLimit(options.maxInFlight, Math.min(4, cap), cap, "maxInFlight");
+  const timeout = validLimit(options.observeTimeoutMs, 30_000, 60_000, "observeTimeoutMs");
+  const entries = new Map<string, Entry>();
+  let inFlight = 0;
+  let closed = false;
+  const scopeKey = (actor: string, adapterId: string, environmentId: string) => JSON.stringify([actor, adapterId, environmentId]);
+
+  function clearTimer(entry: Entry): void {
+    if (entry.timer) clearTimeout(entry.timer);
+    entry.timer = null;
+  }
+  function erase(key: string, entry: Entry): void {
+    clearTimer(entry);
+    entry.session.reset();
+    if (entries.get(key) === entry) entries.delete(key);
+  }
+  function scheduleExpiry(key: string, entry: Entry): void {
+    clearTimer(entry);
+    entry.timer = setTimeout(() => {
+      if (entries.get(key) === entry && !entry.busy) erase(key, entry);
+    }, ttl);
+    entry.timer.unref();
+  }
+  function release(key: string, entry: Entry, successful: boolean): void {
+    entry.busy = false;
+    inFlight--;
+    if (!successful || entry.cancelled || closed) erase(key, entry);
+    else scheduleExpiry(key, entry);
+  }
+  function ensureOpen(): void {
+    if (closed) throw new PlatformError("Structural context service is closed", 503);
+  }
+
+  router.post(OBSERVE_ROUTE, async (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    const actor = id(options.authorizeOwner(req), "authenticated actor");
+    ensureOpen();
+    const { adapterId, environmentId, diagnoseIds } = parseBody(req.body, true);
+    const adapter = options.resolveAdapter(adapterId, actor);
+    if (adapter.descriptor.adapterId !== adapterId) throw new PlatformError("Structural adapter identity mismatch", 503);
+    const key = scopeKey(actor, adapterId, environmentId);
+    let entry = entries.get(key);
+    if (entry?.busy) throw new PlatformError("Context observation already in progress for this scope", 409);
+    if (inFlight >= concurrentCap) throw new PlatformError("Structural observation capacity reached", 429);
+    if (entry && entry.adapter !== adapter) {
+      erase(key, entry);
+      entry = undefined;
+    }
+    if (!entry) {
+      if (entries.size >= cap || [...entries.values()].filter(e => e.actor === actor).length >= actorCap) {
+        throw new PlatformError("Context session capacity reached; reset a scope or wait for expiry", 429);
+      }
+      entry = {
+        session: new StructuralContextSession({ adapterId, environmentId }),
+        actor, adapter, busy: false, cancelled: false, timer: null,
+      };
+      entries.set(key, entry);
+    }
+    const active = entry;
+    clearTimer(active);
+    active.busy = true;
+    inFlight++;
+    let timer: NodeJS.Timeout | undefined;
+    let settled = false;
+    let completedSuccessfully = false;
+    let timedOut = false;
+    // Resolve an actual adapter return or sync throw in a Promise microtask.
+    // Only the authorized actor is sent; no labels, page title, visual evidence
+    // or arbitrary polling/cursors/metadata request can be selected by caller.
+    const observationWork = Promise.resolve().then(() => adapter.observe({
+      environmentId, requestedBy: actor,
+      includeVisualEvidence: false, includeLabels: false, includePageTitle: false,
+    })).then((observation: EnvironmentObservation) => {
+      settled = true;
+      if (timedOut) release(key, active, false);
+      return observation;
+    }, () => {
+      settled = true;
+      if (timedOut) release(key, active, false);
+      throw new PlatformError("Structural adapter observation failed", 502);
+    });
+    const deadline = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        active.cancelled = true;
+        active.session.reset();
+        reject(new PlatformError("Structural adapter observation timed out", 504));
+      }, timeout);
+    });
+    // A disconnected HTTP client cannot receive an observation and must not
+    // leave a later asynchronous result as a usable baseline.
+    const onDisconnect = () => {
+      if (!res.writableFinished) {
+        active.cancelled = true;
+        active.session.reset();
+      }
+    };
+    res.once("close", onDisconnect);
+    try {
+      const observation = await Promise.race([observationWork, deadline]);
+      if (active.cancelled || closed || res.destroyed) throw new PlatformError("Context observation was reset or closed", 409);
+      // Re-check privilege and the enabled adapter after await, before storing
+      // or returning any derived context. A revoked owner cannot retrieve data.
+      if (id(options.authorizeOwner(req), "authenticated actor") !== actor) {
+        throw new PlatformError("Context owner authorization changed", 403);
+      }
+      if (options.resolveAdapter(adapterId, actor) !== adapter) {
+        throw new PlatformError("Structural adapter changed during observation", 409);
+      }
+      let update;
+      try {
+        update = active.session.accept(observation, diagnoseIds);
+      } catch {
+        throw new PlatformError("Structural adapter returned incompatible observation", 502);
+      }
+      // No raw adapter observation is returned or persisted.
+      res.json({ context: update });
+      completedSuccessfully = true;
+    } finally {
+      if (timer) clearTimeout(timer);
+      res.off("close", onDisconnect);
+      // A timed-out adapter may remain pending: it releases its occupied slot
+      // only on actual settlement. A failed/reset result is never committed.
+      if (settled && !timedOut) release(key, active, completedSuccessfully);
+    }
+  });
+
+  router.post(RESET_ROUTE, (req: Request, res: Response) => {
+    res.set("Cache-Control", "no-store");
+    const actor = id(options.authorizeOwner(req), "authenticated actor");
+    ensureOpen();
+    const { adapterId, environmentId } = parseBody(req.body, false);
+    // Reset does not resolve or call an adapter, including a revoked/disabled one.
+    const key = scopeKey(actor, adapterId, environmentId);
+    const entry = entries.get(key);
+    if (entry?.busy) {
+      entry.cancelled = true;
+      entry.session.reset();
+    } else if (entry) erase(key, entry);
+    res.json({ reset: true, pendingObservation: entry?.busy === true });
+  });
+
+  return {
+    close() {
+      if (closed) return;
+      closed = true;
+      for (const [key, entry] of entries) {
+        if (entry.busy) {
+          entry.cancelled = true;
+          entry.session.reset();
+        } else erase(key, entry);
+      }
+    },
+  };
+}

@@ -574,3 +574,42 @@ test("dashboard controllers create and navigate actual local rooms, then isolate
   assert.equal(get("room").value, "");
   assert.equal(get("session-controls").disabled, true);
 });
+
+test("integrated structural-context routes enforce platform owner, allowlist and privacy fields", async () => {
+  const payload = { adapterId: "chromium-cdp-browser", environmentId: "test-target" };
+  const observe = "/api/environment/context/observe";
+  const reset = "/api/environment/context/reset";
+  async function post(path: string, body: unknown, actor?: string, expected = 200) {
+    const response = await fetch(baseUrl + path, {
+      method: "POST", headers: {
+        "content-type": "application/json",
+        ...(actor ? { "x-actor-user-id": actor } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json();
+    assert.equal(response.status, expected);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(Object.hasOwn(data, "observation"), false);
+    return data;
+  }
+  for (const path of [observe, reset]) {
+    await post(path, payload, undefined, 401);
+    await post(path, payload, "context_outsider", 403);
+  }
+  await post(observe, { ...payload, adapterId: "unregistered-adapter" }, "user_owner", 404);
+  await post(observe, { ...payload, adapterId: "touchpoint-native-desktop" }, "user_owner", 503);
+  for (const invalid of [
+    { ...payload, includeLabels: true },
+    { ...payload, includePageTitle: true },
+    { ...payload, includeVisualEvidence: true },
+    { ...payload, requestedBy: "context_outsider" },
+    { ...payload, diagnoseElementIds: ["same", "same"] },
+    { ...payload, environmentId: "" },
+  ]) await post(observe, invalid, "user_owner", 400);
+  await post(reset, { ...payload, diagnoseElementIds: ["unused"] }, "user_owner", 400);
+  assert.deepEqual(await post(reset, payload, "user_owner"), { reset: true, pendingObservation: false });
+  // Reset never contacts or activates even a disabled/unknown adapter.
+  assert.deepEqual(await post(reset, { ...payload, adapterId: "unregistered-adapter" }, "user_owner"),
+    { reset: true, pendingObservation: false });
+});

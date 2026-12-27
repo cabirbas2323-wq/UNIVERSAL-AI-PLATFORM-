@@ -389,7 +389,7 @@ export class ActionPolicy {
     status: ActionStatus;
     evidenceRef?: string | null;
     errorCode?: string | null;
-    /** The generic HTTP endpoint cannot finalize runtime-managed tool calls. */
+    /** The generic HTTP endpoint cannot finalize runtime-managed actions. */
     clientReported?: boolean;
   }): ActionRecord {
     const actionId = requiredText("action_id", params.actionId, 128);
@@ -423,6 +423,9 @@ export class ActionPolicy {
     }
     if (params.clientReported && record.resourceType === "mcp_tool") {
       throw new AccessDeniedError("MCP tool actions can only be finalized by the local runtime.");
+    }
+    if (params.clientReported && record.resourceType === "structural_action") {
+      throw new AccessDeniedError("Structural actions can only be finalized by the local host runtime.");
     }
     if (record.status !== ActionStatus.RUNNING) {
       if (

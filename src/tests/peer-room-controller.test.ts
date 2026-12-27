@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { PeerRoomController, type PeerRoomDependencies, type RoomView } from "../collaboration/peer-room-controller.js";
+import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "../collaboration/peer-browser-room.js";
+import type { PrivateRoomInvite } from "../collaboration/peer-room.js";
+import type { SignalingProvider } from "../collaboration/signaling.js";
+
+const token = "A".repeat(43);
+const invite: PrivateRoomInvite = { v: 1, connectionId: "a".repeat(32), ticket: "B".repeat(43), invitation: "private-invite-test" };
+const url = "https://signaling.example";
+const wrappedInvite = JSON.stringify({ v: 1, origin: url, invite });
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (reason: Error) => void;
+  const promise = new Promise<T>((res,rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+class FakeRoom implements BrowserPeerRoom {
+  readonly role: "owner" | "guest";
+  state: BrowserPeerRoom["state"] = "connecting";
+  readonly #ready = deferred<void>();
+  readonly ready = this.#ready.promise;
+  readonly invite = invite;
+  readonly signalingExpiresAt = Date.now() + 300_000;
+  readonly messages: string[] = [];
+  pending?: ReturnType<typeof deferred<void>>;
+  closeCount = 0;
+  constructor(role: "owner" | "guest") { this.role = role; void this.ready.catch(() => {}); }
+  markReady() { this.state = "ready"; this.#ready.resolve(); }
+  async send(text: string) { if (this.state !== "ready") throw new Error("not ready"); this.messages.push(text); await this.pending?.promise; }
+  async close() { this.closeCount++; this.state = "closed"; this.#ready.reject(new Error("closed")); }
+}
+function provider(): SignalingProvider {
+  return {
+    create: async () => ({ owner: { connectionId: invite.connectionId, token: "C".repeat(43) },
+      join: { connectionId: invite.connectionId, ticket: invite.ticket }, expiresAt: Date.now() + 300_000 }),
+    join: async () => ({ connectionId: invite.connectionId, token: "D".repeat(43) }),
+    publish: async () => {}, poll: async () => null, close: async () => {},
+  };
+}
+function setup(overrides: Partial<PeerRoomDependencies> = {}) {
+  const views: RoomView[] = [];
+  const providers: (string | undefined)[] = [];
+  let ownerOptions!: BrowserRoomOptions, guestOptions!: BrowserRoomOptions;
+  let ownerRoom = new FakeRoom("owner"), guestRoom = new FakeRoom("guest");
+  const controller = new PeerRoomController({
+    provider: (origin, secret) => { assert.equal(origin, url); providers.push(secret); return provider(); },
+    createOwner: async options => { ownerOptions = options; await options.signaling.create(); return ownerRoom as BrowserOwnerPeerRoom; },
+    joinGuest: async (code, options) => { assert.deepEqual(code, invite); guestOptions = options; return guestRoom; },
+    render: view => views.push(view),
+    ...overrides,
+  });
+  return { controller, views, providers, get ownerOptions() { return ownerOptions; }, get guestOptions() { return guestOptions; },
+    get ownerRoom() { return ownerRoom; }, get guestRoom() { return guestRoom; } };
+}
+test("UI owner provisioning uses secret only in the one-time provider; ready gate and private invite lifetime", async () => {
+  const p = setup();
+  const pending = p.controller.create(url, token);
+  await delay(0);
+  assert.deepEqual(p.providers, [undefined, token]);
+  assert.equal(p.controller.view.state, "connecting");
+  assert.equal(p.controller.view.invite, wrappedInvite);
+  assert.equal(JSON.stringify(p.views).includes(token), false);
+  // A premature transport-ready callback is not enough.
+  p.ownerOptions.onState?.("ready");
+  assert.equal(p.controller.view.state, "connecting");
+  assert.equal(await p.controller.send("early"), false);
+  await assert.rejects(p.ownerOptions.signaling.create()); // token consumed
+  p.ownerRoom.markReady();
+  await pending;
+  assert.equal(p.controller.view.state, "ready");
+  assert.equal(p.controller.view.invite, "");
+  assert.ok(await p.controller.send("private owner text"));
+  p.ownerOptions.onMessage({ sender: "guest", text: "<img onerror=alert(1)>" });
+  assert.deepEqual(p.controller.view.transcript, [
+    { sender: "owner", text: "private owner text" }, { sender: "guest", text: "<img onerror=alert(1)>" },
+  ]);
+  p.controller.close();
+  assert.equal(p.controller.view.state, "closed");
+  assert.deepEqual(p.controller.view.transcript, []);
+  assert.equal(p.controller.view.invite, "");
+  assert.equal(p.ownerOptions.signal?.aborted, true);
+  assert.equal(p.ownerRoom.closeCount, 1);
+});
+test("guest joins without provisioning token, transcript is bounded and remote teardown clears it", async () => {
+  const p = setup(), pending = p.controller.join(url, wrappedInvite);
+  assert.deepEqual(p.providers, [undefined]);
+  p.guestRoom.markReady(); await pending;
+  assert.equal(p.controller.view.role, "guest");
+  assert.equal(p.controller.view.invite, "");
+  for (let i = 0; i < 120; i++) p.guestOptions.onMessage({ sender: "owner", text: "x".repeat(3999) + i % 10 });
+  assert.equal(p.controller.view.transcript.length, 25); // 100k char cap
+  p.guestOptions.onMessage({ sender: "guest", text: "forged local echo" });
+  p.guestOptions.onMessage({ sender: "owner", text: "y".repeat(4001) });
+  assert.equal(p.controller.view.transcript.length, 25);
+  p.guestOptions.onState?.("closed");
+  assert.equal(p.controller.view.state, "closed");
+  assert.deepEqual(p.controller.view.transcript, []);
+});
+test("stale asynchronous room adoption and callbacks cannot replace a newer room", async () => {
+  const first = deferred<BrowserOwnerPeerRoom>(), oldRoom = new FakeRoom("owner");
+  let oldOptions!: BrowserRoomOptions;
+  const p = setup({ createOwner: options => { oldOptions = options; return first.promise; } });
+  const oldPending = p.controller.create(url, token);
+  p.controller.close();
+  const newPending = p.controller.join(url, wrappedInvite);
+  p.guestRoom.markReady(); await newPending;
+  oldOptions.onState?.("closed"); oldOptions.onMessage({ sender: "guest", text: "stale" });
+  first.resolve(oldRoom as BrowserOwnerPeerRoom);
+  await oldPending;
+  assert.equal(oldRoom.closeCount, 1);
+  assert.equal(p.controller.view.state, "ready");
+  assert.equal(p.controller.view.role, "guest");
+  assert.deepEqual(p.controller.view.transcript, []);
+  p.controller.close();
+});
+test("pending send cannot insert stale text after room close/rejoin; reject concurrent sends", async () => {
+  const p = setup(), pending = p.controller.create(url, token);
+  await delay(0); p.ownerRoom.markReady(); await pending;
+  p.ownerRoom.pending = deferred<void>();
+  const send = p.controller.send("pending");
+  assert.equal(await p.controller.send("concurrent"), false);
+  p.controller.close();
+  const join = p.controller.join(url, wrappedInvite);
+  p.guestRoom.markReady(); await join;
+  p.ownerRoom.pending.resolve();
+  assert.equal(await send, false);
+  assert.deepEqual(p.controller.view.transcript, []);
+  assert.equal(p.controller.view.role, "guest");
+  p.controller.close();
+});
+test("invalid origin and input never call provider or expose token/invite in errors", async () => {
+  const p = setup();
+  for (const invalid of ["http://signaling.example", "https://user:pw@signaling.example", url + "/path", url + "?", url + "#"]) {
+    await p.controller.create(invalid, token);
+    assert.equal(p.controller.view.state, "idle");
+  }
+  await p.controller.create(url, "invalid");
+  await p.controller.join(url, "not json");
+  await p.controller.join(url, "x".repeat(2049));
+  await p.controller.join("https://wrong.example", wrappedInvite);
+  assert.match(p.controller.view.error, /eşleşmiyor/);
+  await p.controller.join(url, JSON.stringify(invite)); // old SDK-only invite not accepted in UI
+  assert.deepEqual(p.providers, []);
+  assert.equal(JSON.stringify(p.views).includes(token), false);
+  assert.equal(JSON.stringify(p.views).includes("user:pw"), false);
+});
+test("failure reports stay generic even when provider error contains secret", async () => {
+  const p = setup({ createOwner: async () => { throw new Error(token + " private data"); } });
+  await p.controller.create(url, token);
+  assert.equal(p.controller.view.state, "closed");
+  assert.equal(JSON.stringify(p.views).includes(token), false);
+});

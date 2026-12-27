@@ -264,3 +264,19 @@ test("SQLite rejects unknown or unversioned schemas without stamping or rebuildi
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("SQLite store close truly closes the minimum-runtime handle and is idempotent", () => {
+  const store = new SQLitePlatformStore(":memory:");
+  assert.equal(store.database.prepare("SELECT 1 AS n").get()?.n, 1);
+  store.close();
+  assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
+  assert.doesNotThrow(() => store.close());
+});
+
+test("SQLite store close tolerates already closed publicly exposed database", () => {
+  const store = new SQLitePlatformStore(":memory:");
+  store.database.close();
+  assert.doesNotThrow(() => store.close());
+  assert.doesNotThrow(() => store.close());
+  assert.throws(() => store.database.prepare("SELECT 1"), { code: "ERR_INVALID_STATE" });
+});

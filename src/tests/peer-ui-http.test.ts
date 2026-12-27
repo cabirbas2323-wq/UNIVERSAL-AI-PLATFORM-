@@ -1,0 +1,147 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { request } from "node:http";
+import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const modules = [
+  "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
+  "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
+];
+const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
+// The ordinary CI runs tests before build; compile the dependency closure using
+// the same project command if no dist exists, without downloading anything.
+if (!modules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
+  !existsSync(fileURLToPath(new URL("../../dist/server.js", import.meta.url)))) {
+  const compile = spawnSync(process.execPath, [fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url))],
+    { cwd: root, encoding: "utf8", timeout: 60_000 });
+  assert.equal(compile.status, 0, compile.stderr || compile.stdout || "SDK compile failed");
+}
+process.env.NODE_ENV = "test";
+delete process.env.UAP_LOCAL_AUTH_JSON;
+const source = await import("../server.js");
+const compiled = await import(new URL("../../dist/server.js", import.meta.url).href);
+
+async function withServer(runtime: typeof source, run: (url: string, port: number) => Promise<void>) {
+  const server = runtime.app.listen(0, "127.0.0.1");
+  await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("No local address");
+  try { await run("http://127.0.0.1:" + address.port, address.port); }
+  finally {
+    await runtime.mcpManager.stopAll();
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+function rawStatus(port: number, path: string, headers: Record<string,string> = {}): Promise<number> {
+  return new Promise((resolve,reject) => {
+    const req = request({ host: "127.0.0.1", port, path, headers }, res => { res.resume(); resolve(res.statusCode ?? 0); });
+    req.on("error", reject); req.end();
+  });
+}
+function checkHeaders(res: Response, type: RegExp) {
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", type);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(res.headers.get("cross-origin-resource-policy"), "same-origin");
+  assert.equal(res.headers.get("access-control-allow-origin"), null);
+}
+test("source and compiled server serve only the exact browser SDK allowlist with isolated CSP", async () => {
+  for (const runtime of [source, compiled as typeof source]) await withServer(runtime, async (base, port) => {
+    const page = await fetch(base + "/peer-room");
+    checkHeaders(page, /text\/html/);
+    const csp = page.headers.get("content-security-policy") ?? "";
+    assert.match(csp, /default-src 'none'/);
+    assert.match(csp, /connect-src 'self' https:/);
+    assert.match(csp, /form-action 'none'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval/);
+    const html = await page.text();
+    assert.match(html, /<script type="module" src="\/peer-room-ui.js"><\/script>/);
+    assert.match(html, /<input id="provision" type="password"/);
+    assert.doesNotMatch(html, /<script>|<script[^>]*src="https:|<input[^>]*id="provision"[^>]*name=/);
+    checkHeaders(await fetch(base + "/peer-room.css"), /text\/css/);
+    checkHeaders(await fetch(base + "/peer-room-ui.js"), /javascript/);
+    for (const path of modulePaths) checkHeaders(await fetch(base + path), /javascript/);
+    for (const path of ["/peer-sdk/server.js", "/peer-sdk/peer-data-channel.js", "/peer-sdk/peer-room.js",
+      "/peer-sdk/peer-messages.js", "/peer-sdk/signaling.js", "/peer-sdk/cloudflare-signaling.js",
+      "/dist/server.js", "/peer-sdk/../server.js", "/peer-sdk/%2e%2e/server.js",
+      "/peer-sdk/peer-browser-room.js?token=ignored", "/peer-sdk/peer-browser-room.js/"]) {
+      assert.equal(await rawStatus(port, path), 404, path);
+    }
+    assert.equal(await rawStatus(port, "/peer-room", { Origin: "https://other.example" }), 403);
+    assert.equal(await rawStatus(port, "/peer-sdk/peer-browser-room.js", { "Sec-Fetch-Site": "cross-site" }), 403);
+    assert.equal(await rawStatus(port, "/peer-room-ui.js", { "Sec-Fetch-Site": "same-site" }), 403);
+    assert.equal(await rawStatus(port, "/peer-room.css", { Host: "attacker.example:" + port }), 403);
+    const dashboard = await fetch(base + "/", { headers: { Accept: "text/html" } });
+    assert.match(dashboard.headers.get("content-security-policy") ?? "", /connect-src 'self'(?:;|$)/);
+    assert.doesNotMatch(dashboard.headers.get("content-security-policy") ?? "", /connect-src[^;]*https:/);
+  });
+});
+
+test("served browser module graph is self-contained and initializes without any remote requests or stored credentials", async () => {
+  await withServer(source, async base => {
+    const fetched = new Map<string,string>();
+    const dataUrls = new Map<string,string>();
+    // Resolve the actual browser ESM imports through the server allowlist.
+    // Data URLs let Node execute the graph using a tiny DOM contract harness;
+    // this is not a real browser/RTC test.
+    async function load(path: string): Promise<string> {
+      const already = dataUrls.get(path); if (already) return already;
+      const res = await fetch(base + path); checkHeaders(res, /javascript/);
+      const code = await res.text(); fetched.set(path, code);
+      const imports = [...code.matchAll(/(?:^|\n)import\s+[^;]*?\s+from\s+["']([^"']+)["']\s*;/g)];
+      let replaced = code;
+      for (const match of imports) {
+        const specifier = match[1];
+        assert.ok(specifier.startsWith("./") || specifier.startsWith("/peer-sdk/"), "Unexpected runtime import: " + specifier);
+        const dep = new URL(specifier, base + path).pathname;
+        assert.ok(modulePaths.has(dep), dep);
+        const data = await load(dep);
+        replaced = replaced.replace(match[0], match[0].replace(specifier, data));
+      }
+      const data = "data:text/javascript;base64," + Buffer.from(replaced).toString("base64");
+      dataUrls.set(path, data);
+      return data;
+    }
+    const entry = await load("/peer-room-ui.js");
+    assert.deepEqual([...fetched.keys()].sort(), ["/peer-room-ui.js", ...modulePaths].sort());
+    class Element {
+      value = ""; checked = false; textContent = ""; hidden = false; disabled = false; required = false;
+      scrollTop = 0; scrollHeight = 0;
+      addEventListener() {}
+      replaceChildren() {}
+      querySelectorAll(): Element[] { return roles; }
+      append() {}
+    }
+    const roles: Element[] = [Object.assign(new Element(), { value: "owner", checked: true }), Object.assign(new Element(), { value: "guest" })];
+    const elements = new Map<string, Element>();
+    const doc = {
+      getElementById: (id: string) => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id)!; },
+      createElement: () => new Element(),
+    };
+    const globals = globalThis as unknown as Record<string,unknown>;
+    const oldDocument = globals.document, oldWindow = globals.window, oldFetch = globalThis.fetch;
+    let attempted = 0;
+    try {
+      globals.document = doc;
+      globals.window = { addEventListener() {} };
+      globalThis.fetch = async () => { attempted++; throw new Error("Unexpected fetch during page load"); };
+      await import(entry);
+      assert.equal(attempted, 0);
+      assert.equal(elements.get("provision")?.value, "");
+      assert.equal(elements.get("guest-invite")?.value, "");
+      assert.equal(elements.get("owner-invite")?.value, "");
+      assert.equal(elements.get("status")?.textContent, "Bağlantı bekleniyor");
+      assert.equal(elements.get("send")?.disabled, true);
+    } finally {
+      if (oldDocument === undefined) delete globals.document; else globals.document = oldDocument;
+      if (oldWindow === undefined) delete globals.window; else globals.window = oldWindow;
+      globalThis.fetch = oldFetch;
+    }
+  });
+});

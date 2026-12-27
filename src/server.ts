@@ -13,6 +13,8 @@ import {
   CoordinateUnit,
 } from "./environment/coordinates.js";
 import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
+import { registerStructuralContextRoutes } from "./environment/context-api.js";
+import { STRUCTURAL_ACTION_RESOURCE_TYPE } from "./environment/verified-action-runner.js";
 import {
   NotFoundError,
   PlatformError,
@@ -28,9 +30,14 @@ import {
   PrincipalType,
 } from "./platform/security.js";
 import { InMemoryPlatformStore } from "./platform/store.js";
+import { loadLocalIdentity, type LocalIdentityProvider } from "./platform/local-identity.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
+import { recommendRoomTemplates } from "./platform/room-recommendations.js";
+import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
 
+// Validate runtime settings before creating persistent stores, seeds, or managers.
+const localIdentity = runtimeIdentityFromConfiguration(process.env);
 export const app = express();
 let runtimeDraining = false;
 app.use((_req: Request, res: Response, next: NextFunction) => {
@@ -103,6 +110,12 @@ function actorFrom(req: Request): string {
       401
     );
   }
+  if (localIdentity) return localIdentity.resolve(req);
+  // Runtime settings are captured on startup; a later environment change cannot
+  // enable a fallback while a secure-mode configuration is present.
+  if (process.env.UAP_LOCAL_AUTH_JSON !== undefined) {
+    throw new PlatformError("Local bearer configuration requires a runtime restart.", 401);
+  }
   if (
     process.env.NODE_ENV !== "test" &&
     process.env.UAP_ENABLE_INSECURE_DEV_AUTH !== "true"
@@ -143,6 +156,56 @@ const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, impo
 app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
 app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
 
+// Standalone message-only peer prototype. The runtime serves only this exact
+// browser-safe module closure, never a directory or arbitrary dist path.
+// Source and compiled entry points both resolve the project-level dist folder.
+const peerCsp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
+const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string; page?: boolean }>>> = {
+  "/peer-room": { file: uiFile("peer-room.html"), mime: "text/html", page: true },
+  "/peer-room.css": { file: uiFile("peer-room.css"), mime: "text/css" },
+  "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },
+};
+const peerModules = [
+  "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
+  "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
+] as const;
+function servePeerAsset(route: string, file: string, mime: string, page = false): void {
+  app.get(route, (req, res, next) => {
+    // Reject non-canonical spellings, query components and browser requests
+    // explicitly marked as cross-origin even when Origin was omitted on GET.
+    if (req.originalUrl !== route) { res.status(404).json({ error: "Peer asset not found." }); return; }
+    const fetchSite = req.header("sec-fetch-site");
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      res.status(403).json({ error: "Cross-origin peer assets are not permitted." }); return;
+    }
+    res.set({
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Cross-Origin-Resource-Policy": "same-origin",
+      "Content-Type": mime + "; charset=utf-8",
+    });
+    if (page) {
+      res.set("Content-Security-Policy", peerCsp);
+      res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
+    }
+    res.sendFile(file, { cacheControl: false, acceptRanges: false, lastModified: false }, err => {
+      if (!err) return;
+      if (res.headersSent) { next(err); return; }
+      // A source checkout may not have compiled SDK modules yet. Do not
+      // expose filesystem paths or fall back to serving TypeScript sources.
+      res.status(503).type("application/json").json({ error: "Peer asset unavailable. Run npm run build first." });
+    });
+  });
+}
+for (const [route, asset] of Object.entries(peerAssets)) {
+  servePeerAsset(route, asset.file, asset.mime, asset.page);
+}
+for (const name of peerModules) {
+  const file = fileURLToPath(new URL("../dist/collaboration/" + name, import.meta.url));
+  servePeerAsset("/peer-sdk/" + name, file, "text/javascript");
+}
+
 app.get("/", (req: Request, res: Response) => {
   if (req.accepts("html") && !req.is("application/json")) {
     res.set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
@@ -158,8 +221,12 @@ app.get("/", (req: Request, res: Response) => {
     defaultRoomId: defaultRoom.roomId,
     endpoints: [
       "GET /api/health",
+      "GET /api/identity",
       "GET /api/workspaces",
       "POST /api/workspaces",
+      "GET /api/room-templates",
+      "POST /api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
+      "POST /api/workspaces/:workspaceId/room-template-recommendations",
       "GET /api/workspaces/:workspaceId/rooms",
       "POST /api/workspaces/:workspaceId/rooms",
       "POST /api/rooms/:roomId/members",
@@ -184,6 +251,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/mcp/servers",
       "DELETE /api/rooms/:roomId/mcp/servers/:serverId",
       "GET /api/rooms/:roomId/mcp/servers/:serverId/tools",
+      "POST /api/rooms/:roomId/mcp/servers/:serverId/room-template-recommendations",
       "POST /api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
       "POST /api/acp/sessions",
       "POST /api/acp/sessions/:sessionId/prompt",
@@ -193,6 +261,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/acp/sessions/:sessionId/permissions/:permissionId",
       "GET /api/browser/targets",
       "POST /api/browser/observe",
+      "POST /api/environment/context/observe",
+      "POST /api/environment/context/reset",
       "POST /api/playwright/observe (legacy alias)",
       "GET /api/desktop/targets (requires UAP_TOUCHPOINT_ENABLED=true)",
       "POST /api/desktop/observe (requires UAP_TOUCHPOINT_ENABLED=true)",
@@ -215,12 +285,30 @@ app.get("/api/room-templates", (_req: Request, res: Response) => {
   res.json({ templates: listRoomTemplates() });
 });
 
+// Recommendation is read-only; it accepts only caller-declared metadata and
+// never queries a plugin, instantiates a room, binds resources or grants tools.
+app.post(
+  "/api/workspaces/:workspaceId/room-template-recommendations",
+  (req: Request, res: Response) => {
+    const actor = actorFrom(req);
+    store.requireWorkspaceRole(
+      param(req, "workspaceId"),
+      actor,
+      new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR, WorkspaceRole.VIEWER])
+    );
+    res.json(recommendRoomTemplates(req.body));
+  }
+);
+
 app.post(
   "/api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
   (req: Request, res: Response) => {
     const actor = actorFrom(req);
     const workspaceId = param(req, "workspaceId");
-    const template = getRoomTemplate(param(req, "templateId"));
+    const selection = /^([a-z][a-z0-9-]*)(?:@([1-9][0-9]*))?$/.exec(param(req, "templateId"));
+    const template = selection
+      ? getRoomTemplate(selection[1], selection[2] === undefined ? undefined : Number(selection[2]))
+      : undefined;
     if (!template) {
       throw new NotFoundError("room template was not found");
     }
@@ -256,6 +344,11 @@ app.post(
     });
   }
 );
+
+app.get("/api/identity", (req: Request, res: Response) => {
+  const actorId = actorFrom(req);
+  res.json({ actorId, mode: localIdentity ? "local-bearer" : "development-header" });
+});
 
 app.get("/api/workspaces", (req: Request, res: Response) => {
   const actor = actorFrom(req);
@@ -404,6 +497,9 @@ app.post("/api/rooms/:roomId/actions/authorize", (req: Request, res: Response) =
   const actor = actorFrom(req);
   const { principalType, principalId, resourceType, resourceId, operation } =
     req.body ?? {};
+  if (typeof resourceType === "string" && resourceType.trim() === STRUCTURAL_ACTION_RESOURCE_TYPE) {
+    throw new ValidationError("Structural actions can only be authorized by the local host runtime.");
+  }
   const decision = policy.authorizeAction({
     roomId: param(req, "roomId"),
     actorUserId: actor,
@@ -428,6 +524,9 @@ app.post("/api/rooms/:roomId/actions/begin", (req: Request, res: Response) => {
   } = req.body ?? {};
   if (typeof resourceType === "string" && resourceType.trim() === "mcp_tool") {
     throw new ValidationError("Use the MCP tool call endpoint for runtime-managed MCP actions.");
+  }
+  if (typeof resourceType === "string" && resourceType.trim() === STRUCTURAL_ACTION_RESOURCE_TYPE) {
+    throw new ValidationError("Structural actions can only be started by the local host runtime.");
   }
   const action = policy.beginAction({
     roomId: param(req, "roomId"),
@@ -806,6 +905,26 @@ app.post("/api/desktop/observe", async (req: Request, res: Response) => {
   res.json({ observation });
 });
 
+// Manual structural context — never discover/activate arbitrary plugin adapters.
+const structuralContextApi = registerStructuralContextRoutes(app, {
+  authorizeOwner: platformOwnerFrom,
+  resolveAdapter(adapterId) {
+    if (adapterId === chromiumBrowserAdapter.descriptor.adapterId) return chromiumBrowserAdapter;
+    if (adapterId === touchpointDesktopAdapter.descriptor.adapterId) {
+      requireTouchpointDesktop();
+      return touchpointDesktopAdapter;
+    }
+    throw new NotFoundError("Unsupported structural adapter");
+  },
+});
+
+// Recommendations read only an already registered room's catalog; never invoke a tool.
+registerMcpRoomRecommendationApi(app, {
+  actorFrom,
+  requireRoomRole: (roomId, actor, allowed) => store.requireRoomRole(roomId, actor, allowed),
+  listTools: (roomId, serverId, actor) => mcpManager.listTools(roomId, serverId, actor),
+});
+
 // Error handler
 app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (err instanceof PlatformError) {
@@ -830,7 +949,7 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: "Internal server error" });
 });
 
-export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env): void {
+function runtimeIdentityFromConfiguration(env: NodeJS.ProcessEnv): LocalIdentityProvider | undefined {
   if (env.NODE_ENV === "production") {
     throw new Error(
       "Production startup is blocked until real authentication and secure identity handling are configured."
@@ -841,6 +960,15 @@ export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env)
   if (host !== "127.0.0.1" && host !== "localhost" && host !== "::1") {
     throw new Error("The development runtime may only bind to localhost/loopback.");
   }
+  const port = Number(env.PORT ?? "3000");
+  if (!Number.isInteger(port) || port < 0 || port > 65535) {
+    throw new Error("PORT must be an integer between 0 and 65535.");
+  }
+  return loadLocalIdentity(env);
+}
+
+export function assertRuntimeConfiguration(env: NodeJS.ProcessEnv = process.env): void {
+  void runtimeIdentityFromConfiguration(env);
 }
 
 export function startServer() {
@@ -860,6 +988,7 @@ export function startServer() {
   let drain: Promise<PromiseSettledResult<void>[]> | undefined;
   const beginDrain = () => {
     runtimeDraining = true;
+    if (!drain) structuralContextApi.close();
     // Stop providers at signal time, not after HTTP close: an in-flight
     // prompt/tool request may otherwise keep the HTTP server open.
     return drain ??= Promise.allSettled([mcpManager.stopAll(), acpManager.stopAll()]);

@@ -1,0 +1,239 @@
+/** Host-only orchestration. No browser/native executor or HTTP routes. */
+import { createHash } from "node:crypto";
+import { ActionStatus, type ActionPolicy, type ActionRecord, type BeginActionInput } from "../platform/security.js";
+import { ValidationError } from "../platform/models.js";
+import { EnvironmentActionStatus, EvidenceSource, type EnvironmentObservation, type ObservationRequest } from "./models.js";
+import { verifyStructuralAction, type StructuralExpectation } from "./action-verification.js";
+
+export const STRUCTURAL_ACTION_RESOURCE_TYPE = "structural_action";
+const MAX_TIMEOUT_MS = 30_000;
+
+/** Trusted host selects the executor; these are deliberately not network DTOs. */
+export interface HostStructuralTarget {
+  readonly adapterId: string;
+  readonly environmentId: string;
+  readonly expectation: StructuralExpectation;
+  /** A host-defined, specifically permissioned operation identifier. */
+  readonly operation: string;
+}
+export interface HostStructuralAdapter {
+  readonly adapterId: string;
+  observe(request: ObservationRequest, signal: AbortSignal): Promise<EnvironmentObservation>;
+  dispatch(target: HostStructuralTarget, signal: AbortSignal): Promise<void>;
+}
+export type HostStructuralActionInput = Omit<BeginActionInput, "resourceType" | "resourceId" | "operation"> &
+  HostStructuralTarget & { readonly signal?: AbortSignal; readonly timeoutMs?: number };
+
+export interface HostStructuralActionResult {
+  readonly action: ActionRecord;
+  readonly replayed: boolean;
+  /** Dispatch was attempted, not a claim that the side effect occurred. */
+  readonly dispatchAttempted: boolean;
+}
+
+function validId(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max && value.trim() === value;
+}
+function normalizeTarget(target: HostStructuralTarget): Readonly<HostStructuralTarget> {
+  const e = target.expectation;
+  if (!validId(target.adapterId, 512) || !validId(target.environmentId, 512) ||
+    !validId(target.operation, 128) || !/^[a-z][a-z0-9_.:-]*$/.test(target.operation) ||
+    !e || !validId(e.elementId, 512)) throw new ValidationError("Invalid structural action target.");
+  let expectation: StructuralExpectation;
+  if ((e.kind === "visibility" || e.kind === "enabled") && typeof e.expected === "boolean") {
+    expectation = { kind: e.kind, elementId: e.elementId, expected: e.expected };
+  } else if (e.kind === "position_changed" && Number.isFinite(e.minDistance) && e.minDistance > 0) {
+    expectation = { kind: e.kind, elementId: e.elementId, minDistance: e.minDistance };
+  } else throw new ValidationError("Invalid structural expectation.");
+  return Object.freeze({ adapterId: target.adapterId, environmentId: target.environmentId,
+    operation: target.operation, expectation: Object.freeze(expectation) });
+}
+
+/** Stable exact grant resource, bound to adapter/environment/element and expected transition. */
+export function structuralActionResourceId(target: HostStructuralTarget): string {
+  const t = normalizeTarget(target);
+  const e = t.expectation;
+  return "structural:v1:" + createHash("sha256").update(JSON.stringify([
+    t.adapterId, t.environmentId, e.elementId, e.kind,
+    e.kind === "position_changed" ? e.minDistance : e.expected,
+  ])).digest("hex");
+}
+
+class HostAbort extends Error {}
+function checkAbort(signal: AbortSignal): void {
+  if (signal.aborted) throw new HostAbort();
+}
+async function bounded<T>(signal: AbortSignal, begin: () => Promise<T>): Promise<T> {
+  checkAbort(signal);
+  // Register before invoking trusted host code; race and detach even when host ignores cancellation.
+  let onAbort!: () => void;
+  const abort = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new HostAbort());
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    checkAbort(signal);
+    return await Promise.race([abort, new Promise<T>((resolve) => resolve(begin()))]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** Copy only fields the verifier needs; host adapters may recycle mutable objects. */
+function captureProjection(o: EnvironmentObservation): EnvironmentObservation {
+  if (!o || !Array.isArray(o.elements) || o.elements.length > 5000 ||
+    !Array.isArray(o.frames) || o.frames.length > 5000 ||
+    !Array.isArray(o.evidence) || o.evidence.length > 5000) throw new ValidationError("Invalid structural snapshot.");
+  return {
+    observationId: o.observationId, adapterId: o.adapterId,
+    environmentId: o.environmentId, capturedAt: o.capturedAt,
+    frames: o.frames.map(f => ({ frameId: f.frameId, space: f.space, width: f.width, height: f.height,
+      unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis, scaleFactor: f.scaleFactor,
+      screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY }) as typeof f),
+    elements: o.elements.map(e => ({ elementId: e.elementId, role: e.role,
+      bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
+      frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
+    evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "" })),
+    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin },
+  };
+}
+
+type BeforeState = "ready" | "already_satisfied" | "invalid";
+function validateBefore(observation: EnvironmentObservation, target: HostStructuralTarget, now: number): BeforeState {
+  if (!observation || observation.adapterId !== target.adapterId || observation.environmentId !== target.environmentId ||
+    !validId(observation.observationId, 512) || !Array.isArray(observation.elements) || observation.elements.length > 5000 ||
+    !Array.isArray(observation.evidence) || observation.evidence.length > 5000) return "invalid";
+  const captured = Date.parse(observation.capturedAt);
+  if (!Number.isFinite(captured) || captured > now || now - captured > 60_000 ||
+    !observation.evidence.some(e => e?.source === EvidenceSource.STRUCTURAL && Date.parse(e.capturedAt) === captured)) return "invalid";
+  const matches = observation.elements.filter(e => e?.elementId === target.expectation.elementId);
+  if (matches.length !== 1 || !validId(matches[0].role, 512)) return "invalid";
+  const e = matches[0];
+  if (target.expectation.kind !== "position_changed") {
+    const v = target.expectation.kind === "visibility" ? e.visible : e.enabled;
+    if (typeof v !== "boolean") return "invalid";
+    return v === target.expectation.expected ? "already_satisfied" : "ready";
+  }
+  const rect = e.bounds;
+  if (!rect || ![rect.x, rect.y, rect.width, rect.height, rect.x + rect.width, rect.y + rect.height].every(Number.isFinite) ||
+    rect.width <= 0 || rect.height <= 0 || !e.frameId || !Array.isArray(observation.frames) || observation.frames.length > 5000) return "invalid";
+  const frames = observation.frames.filter(f => f?.frameId === e.frameId);
+  if (frames.length !== 1) return "invalid";
+  const f = frames[0];
+  if (!["screen", "window", "viewport", "document", "application"].includes(f.space) ||
+    !["pixel", "dip"].includes(f.unit) || !["center", "top_left"].includes(f.origin) ||
+    !["positive_left", "positive_right"].includes(f.xAxis) || !["positive_up", "positive_down"].includes(f.yAxis) ||
+    ![f.width, f.height, f.scaleFactor].every(v => Number.isFinite(v) && v > 0) ||
+    !((f.screenOffsetX === null && f.screenOffsetY === null) ||
+      (Number.isFinite(f.screenOffsetX) && Number.isFinite(f.screenOffsetY)))) return "invalid";
+  return "ready";
+}
+
+/**
+ * Reserve (and respect denied/duplicate actions), capture precondition, recheck
+ * permission, dispatch once through injected host, recheck before fresh after
+ * capture, then verify. Unknown outcomes after dispatch remain UNVERIFIED.
+ * Persistence failures propagate: never claim a terminal state not recorded.
+ */
+export async function runVerifiedStructuralAction(
+  policy: ActionPolicy, adapter: HostStructuralAdapter, input: HostStructuralActionInput,
+): Promise<HostStructuralActionResult> {
+  const target = normalizeTarget(input);
+  if (adapter.adapterId !== target.adapterId) throw new ValidationError("Structural adapter does not match target.");
+  const timeoutMs = input.timeoutMs ?? 10_000;
+  if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) throw new ValidationError("Invalid action timeout.");
+  // Bind snapshots and authorization to the immutable normalized request.
+  const params: BeginActionInput = {
+    roomId: input.roomId, actorUserId: input.actorUserId,
+    principalType: input.principalType, principalId: input.principalId,
+    resourceType: STRUCTURAL_ACTION_RESOURCE_TYPE, resourceId: structuralActionResourceId(target),
+    operation: target.operation, idempotencyKey: input.idempotencyKey,
+  };
+  const { action, created } = policy.beginActionOnce(params);
+  if (!created || action.status !== ActionStatus.RUNNING) return { action, replayed: !created, dispatchAttempted: false };
+
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const externalSignal = input.signal;
+  const onAbort = () => controller.abort();
+  externalSignal?.addEventListener("abort", onAbort, { once: true });
+  if (externalSignal?.aborted) onAbort();
+  const deadline = performance.now() + timeoutMs;
+  const timer = setTimeout(onAbort, timeoutMs);
+  const ensureActive = () => {
+    if (performance.now() >= deadline) controller.abort();
+    checkAbort(signal);
+  };
+  let dispatchAttempted = false;
+  let status: ActionStatus = ActionStatus.FAILED;
+  let errorCode: string | null = "structural_observation_failed";
+  let evidenceRef: string | null = null;
+  const request: ObservationRequest = Object.freeze({
+    environmentId: target.environmentId, requestedBy: action.requestedByUserId,
+    includeLabels: false, includePageTitle: false, includeVisualEvidence: false,
+  });
+  try {
+    ensureActive();
+    // beginActionOnce has already performed policy authorization synchronously.
+    const before = captureProjection(await bounded(signal, () => adapter.observe(request, signal)));
+    ensureActive();
+    const state = validateBefore(before, target, Date.now());
+    if (state !== "ready") {
+      status = state === "already_satisfied" ? ActionStatus.CANCELLED : ActionStatus.FAILED;
+      errorCode = state === "already_satisfied" ? "structural_already_satisfied" : "structural_precondition_invalid";
+    } else {
+      ensureActive();
+      // No await between this permission decision and invocation.
+      const decision = policy.authorizeAction(params);
+      if (!decision.allowed) {
+        status = ActionStatus.CANCELLED;
+        errorCode = "structural_dispatch_denied";
+      } else {
+        const startedAtMs = Date.now();
+        await bounded(signal, () => {
+          ensureActive();
+          dispatchAttempted = true;
+          return adapter.dispatch(target, signal);
+        });
+        const completedAtMs = Date.now();
+        ensureActive();
+        // Revocation after dispatch also forbids collecting a second snapshot.
+        if (!policy.authorizeAction(params).allowed) {
+          status = ActionStatus.UNVERIFIED;
+          errorCode = "structural_verification_denied";
+        } else {
+          const after = captureProjection(await bounded(signal, () => { ensureActive(); return adapter.observe(request, signal); }));
+          ensureActive();
+          // Avoid publishing evidence when authorization was revoked during asynchronous capture.
+          if (!policy.authorizeAction(params).allowed) {
+            status = ActionStatus.UNVERIFIED;
+            errorCode = "structural_verification_denied";
+          } else {
+            ensureActive();
+            const verification = verifyStructuralAction(before, after, target.expectation, {
+              actionId: action.actionId, startedAtMs, completedAtMs, verifiedAtMs: Date.now(),
+            });
+            status = verification.status === EnvironmentActionStatus.SUCCEEDED ? ActionStatus.SUCCEEDED :
+              verification.status === EnvironmentActionStatus.FAILED ? ActionStatus.FAILED : ActionStatus.UNVERIFIED;
+            errorCode = status === ActionStatus.SUCCEEDED ? null : "structural_" + verification.reason;
+            evidenceRef = verification.evidenceRef;
+          }
+        }
+      }
+    }
+  } catch (error) {
+    status = dispatchAttempted ? ActionStatus.UNVERIFIED :
+      error instanceof HostAbort || signal.aborted ? ActionStatus.CANCELLED : ActionStatus.FAILED;
+    errorCode = dispatchAttempted ? "structural_outcome_unknown" :
+      status === ActionStatus.CANCELLED ? "structural_cancelled" : "structural_observation_failed";
+    evidenceRef = null;
+  } finally {
+    clearTimeout(timer);
+    externalSignal?.removeEventListener("abort", onAbort);
+  }
+  return {
+    action: policy.finishAction({ actionId: action.actionId, actorUserId: action.requestedByUserId,
+      status, evidenceRef, errorCode }),
+    replayed: false, dispatchAttempted,
+  };
+}

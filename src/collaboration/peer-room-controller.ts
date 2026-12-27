@@ -1,0 +1,197 @@
+/** In-memory UI coordinator for the experimental message-only browser room.
+ * No DOM, storage, clipboard, network or SDK imports at runtime. Inject them.
+ */
+import type { SignalingProvider } from "./signaling.js";
+import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "./peer-browser-room.js";
+
+const MAX_TEXT = 4000;
+const MAX_TRANSCRIPT_COUNT = 100;
+const MAX_TRANSCRIPT_CHARS = 100_000;
+const MAX_INVITE = 2048;
+const PROVISION_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+export type RoomView = Readonly<{
+  state: "idle" | "connecting" | "ready" | "closed";
+  role: "owner" | "guest" | null;
+  invite: string;
+  transcript: readonly Readonly<{ sender: "owner" | "guest"; text: string }>[];
+  sending: boolean;
+  error: string;
+}>;
+export interface PeerRoomDependencies {
+  provider: (endpoint: string, provisionToken?: string) => SignalingProvider;
+  createOwner: (options: BrowserRoomOptions) => Promise<BrowserOwnerPeerRoom>;
+  joinGuest: (invite: unknown, options: BrowserRoomOptions) => Promise<BrowserPeerRoom>;
+  render: (view: RoomView) => void;
+}
+type Transcript = { sender: "owner" | "guest"; text: string };
+const genericError = "Bağlantı kurulamadı veya kapandı. Yeni bir davetle tekrar deneyin.";
+function endpoint(value: string): string {
+  let url: URL;
+  try { url = new URL(value.trim()); } catch { throw new Error("Geçerli bir HTTPS sinyal adresi girin."); }
+  if (value.length > 2048 || /[?#]/.test(value) || url.protocol !== "https:" || url.username || url.password ||
+    url.pathname !== "/" || url.search || url.hash) throw new Error("Yalnızca HTTPS origin girin (yol, sorgu veya kullanıcı bilgisi olmadan).");
+  return url.origin;
+}
+function validateText(value: unknown): value is string {
+  return typeof value === "string" && value.length <= MAX_TEXT && value.trim().length > 0;
+}
+export class PeerRoomController {
+  readonly #deps: PeerRoomDependencies;
+  #state: RoomView["state"] = "idle";
+  #role: RoomView["role"] = null;
+  #invite = "";
+  #transcript: Transcript[] = [];
+  #error = "";
+  #sending = false;
+  #generation = 0;
+  #abort?: AbortController;
+  #room?: BrowserPeerRoom;
+  constructor(deps: PeerRoomDependencies) {
+    this.#deps = deps;
+    this.#render();
+  }
+  get view(): RoomView {
+    return { state: this.#state, role: this.#role, invite: this.#invite, sending: this.#sending,
+      error: this.#error, transcript: this.#transcript.map(m => ({ ...m })) };
+  }
+  #render(): void { try { this.#deps.render(this.view); } catch {} }
+  #live(generation: number): boolean { return generation === this.#generation && !this.#abort?.signal.aborted; }
+  #clear(state: RoomView["state"], error = ""): void {
+    this.#state = state; this.#role = null; this.#invite = ""; this.#transcript = [];
+    this.#sending = false; this.#error = error;
+  }
+  #retire(state: RoomView["state"], error = ""): void {
+    const room = this.#room;
+    this.#generation++;
+    this.#abort?.abort();
+    this.#abort = undefined;
+    this.#room = undefined;
+    this.#clear(state, error);
+    if (room) void room.close().catch(() => {});
+    this.#render();
+  }
+  close(): void { this.#retire("closed"); }
+  #begin(role: "owner" | "guest"): number {
+    this.#retire("idle");
+    this.#abort = new AbortController();
+    this.#state = "connecting"; this.#role = role; this.#render();
+    return this.#generation;
+  }
+  #append(message: Transcript): void {
+    if (!validateText(message.text) || (message.sender !== "owner" && message.sender !== "guest")) return;
+    this.#transcript.push({ ...message });
+    let total = this.#transcript.reduce((sum, item) => sum + item.text.length, 0);
+    while (this.#transcript.length > MAX_TRANSCRIPT_COUNT || total > MAX_TRANSCRIPT_CHARS) {
+      total -= this.#transcript.shift()!.text.length;
+    }
+    this.#render();
+  }
+  #options(generation: number, provider: SignalingProvider): BrowserRoomOptions {
+    return {
+      signaling: provider, signal: this.#abort!.signal,
+      onMessage: message => {
+        if (this.#live(generation) && this.#state === "ready" && message.sender !== this.#role) this.#append({ ...message });
+      },
+      onState: state => {
+        if (!this.#live(generation)) return;
+        if (state === "closed") this.#retire("closed", genericError);
+        // Only the room.ready promise authorizes the UI ready state. An early
+        // transport-open or stale SDK callback cannot enable sending.
+      },
+    };
+  }
+  async #adopt(generation: number, pending: Promise<BrowserPeerRoom>, origin: string): Promise<void> {
+    try {
+      const room = await pending;
+      if (!this.#live(generation)) { await room.close(); return; }
+      this.#room = room;
+      if (room.role !== this.#role) { this.#retire("closed", genericError); return; }
+      if (room.role === "owner") {
+        const invitation = JSON.stringify({ v: 1, origin, invite: (room as BrowserOwnerPeerRoom).invite });
+        if (!invitation || invitation.length > MAX_INVITE) { this.#retire("closed", genericError); return; }
+        this.#invite = invitation;
+        this.#render();
+      }
+      await room.ready;
+      if (!this.#live(generation)) { await room.close(); return; }
+      if (room.state !== "ready") { this.#retire("closed", genericError); return; }
+      this.#state = "ready"; this.#invite = ""; this.#error = ""; this.#render();
+    } catch {
+      if (this.#live(generation)) this.#retire("closed", genericError);
+    }
+  }
+  async create(origin: string, token: string): Promise<void> {
+    let url: string;
+    try { url = endpoint(origin); } catch (e) { this.#retire("idle", (e as Error).message); return; }
+    if (!PROVISION_TOKEN.test(token)) { this.#retire("idle", "Operatörün verdiği geçerli kurulum anahtarı gerekli."); return; }
+    const generation = this.#begin("owner");
+    // Keep only a tokenless provider for repeated requests. The provisioning
+    // provider and secret are released after the one create call; no storage.
+    const { provider } = this.#deps;
+    let oneTimeToken: string | undefined = token;
+    token = "";
+    this.#abort!.signal.addEventListener("abort", () => { oneTimeToken = undefined; }, { once: true });
+    try {
+      const ordinary = provider(url);
+      const provisioning: SignalingProvider = {
+        create: async () => {
+          const secret = oneTimeToken;
+          oneTimeToken = undefined;
+          if (!secret || !this.#live(generation)) throw new Error("Provisioning unavailable.");
+          return provider(url, secret).create();
+        },
+        join: req => ordinary.join(req),
+        publish: (cap, description) => ordinary.publish(cap, description),
+        poll: cap => ordinary.poll(cap),
+        close: cap => ordinary.close(cap),
+      };
+      await this.#adopt(generation, this.#deps.createOwner(this.#options(generation, provisioning)), url);
+    } catch {
+      if (this.#live(generation)) this.#retire("closed", genericError);
+    } finally { oneTimeToken = undefined; }
+  }
+  async join(origin: string, rawInvite: string): Promise<void> {
+    let url: string, invitation: unknown;
+    try {
+      url = endpoint(origin);
+      if (!rawInvite.length || rawInvite.length > MAX_INVITE) throw new Error("Davet kodu geçersiz veya çok uzun.");
+      try {
+        const parsed: unknown = JSON.parse(rawInvite);
+        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw new Error();
+        const envelope = parsed as Record<string, unknown>;
+        if (Object.keys(envelope).length !== 3 || envelope.v !== 1 ||
+          !Object.hasOwn(envelope, "origin") || !Object.hasOwn(envelope, "invite") ||
+          typeof envelope.origin !== "string" || endpoint(envelope.origin) !== envelope.origin ||
+          typeof envelope.invite !== "object" || envelope.invite === null || Array.isArray(envelope.invite)) throw new Error();
+        if (envelope.origin !== url) throw new Error("Davetin sinyal adresi girilen HTTPS adresiyle eşleşmiyor.");
+        invitation = envelope.invite;
+      } catch (error) {
+        if (error instanceof Error && error.message === "Davetin sinyal adresi girilen HTTPS adresiyle eşleşmiyor.") throw error;
+        throw new Error("Davet kodu geçersiz. Bu sayfa adres içeren UI davetini bekler.");
+      }
+    } catch (e) { this.#retire("idle", (e as Error).message); return; }
+    rawInvite = "";
+    const generation = this.#begin("guest");
+    try { await this.#adopt(generation, this.#deps.joinGuest(invitation, this.#options(generation, this.#deps.provider(url))), url); }
+    catch { if (this.#live(generation)) this.#retire("closed", genericError); }
+  }
+  async send(text: string): Promise<boolean> {
+    if (!validateText(text) || this.#state !== "ready" || !this.#room || !this.#role || this.#sending) return false;
+    const room = this.#room, generation = this.#generation, role = this.#role;
+    this.#sending = true; this.#error = ""; this.#render();
+    try {
+      await room.send(text);
+      if (!this.#live(generation) || this.#state !== "ready") return false;
+      this.#append({ sender: role, text });
+      return true;
+    } catch {
+      if (this.#live(generation)) {
+        this.#error = "Mesaj gönderilemedi. Bağlantıyı veya tampon sınırını kontrol edin.";
+        this.#render();
+      }
+      return false;
+    } finally {
+      if (this.#live(generation)) { this.#sending = false; this.#render(); }
+    }
+  }
+}

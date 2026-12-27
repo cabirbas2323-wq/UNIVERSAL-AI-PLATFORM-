@@ -429,6 +429,7 @@ function persistActionPolicySnapshot(database: DatabaseSync, snapshot: ActionPol
 
 export class SQLitePlatformStore extends InMemoryPlatformStore {
   public readonly database: DatabaseSync;
+  private closed = false;
 
   constructor(databasePath = "./data/universal-ai-platform.sqlite") {
     super();
@@ -465,15 +466,30 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
       this.restoreSnapshot(recovered);
       persistPlatformSnapshot(this.database, recovered);
     } catch (error) {
-      this.database.close();
+      // Preserve the schema/startup failure if cleanup itself also fails.
+      try { this.close(); } catch {}
       throw error;
     }
   }
 
   close(): void {
-    if (this.database.isOpen) {
-      this.database.close();
+    if (this.closed) return;
+    // Node 22.13 supports DatabaseSync but does not have isOpen. Calling close
+    // based on truthiness silently left its SQLite handle and WAL open.
+    if (this.database.isOpen === false) {
+      this.closed = true;
+      return;
     }
+    try {
+      this.database.close();
+    } catch (error) {
+      // The publicly exposed database may already have been closed by its
+      // owner. Both tested Node 22 and 24 report this exact invalid state.
+      if (!(error instanceof Error) ||
+          (error as NodeJS.ErrnoException).code !== "ERR_INVALID_STATE" ||
+          error.message !== "database is not open") throw error;
+    }
+    this.closed = true;
   }
 
   private commitMutation<T>(operation: () => T): T {
