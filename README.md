@@ -6,7 +6,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early local prototype / not production-ready (27 Dec checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. A headless Godot 2D fixture supplies real structural/event samples. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK is experimental, not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows remain unverified.
+> **Status: early local prototype / not production-ready (27 Dec checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. Headless Godot 2D and opt-in 3D fixtures supply real world-coordinate structural/event samples, not screen projection. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK and experimental 1–8 guest owner UI are not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows remain unverified.
 
 ## Current source layout
 
@@ -42,6 +42,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
 - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
+- Owner-only active prompt cancellation via the local API and dashboard: the request is not treated as confirmed until the provider's original prompt response reports cancellation. Browser submissions correlate a fresh request nonce with the server run ID.
 - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
 - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
@@ -67,7 +68,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
 - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
 - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
-- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, general game adapter, production action executor, or production dashboard. A local dashboard, privacy-bounded structural context prototype and opt-in Godot 2D fixture are available.
+- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, general game adapter, production action executor, or production dashboard. A local dashboard, privacy-bounded structural context prototype and opt-in Godot 2D/3D fixtures are available.
 
 ## Requirements
 
@@ -162,11 +163,13 @@ Tüm bu değişiklikler yerel kaynak kopyasında doğrulanmıştır. Başka kull
 ## Night development checkpoint (26 Dec 2026)
 Independent local prototype continued from the 17:30 checkpoint. CDP document identity avoids stale IDs across reloads; bounded event samples contain only recognized notification kinds. P2P transport stops accepting new messages during disconnection and closes on persistent failure. Room viewer demotion withdraws consent and the HTTP runtime stops affected ACP sessions; messages are owner-only and paged. Local ACP/MCP RPC envelope handling rejects malformed data without crashing sibling sessions. Cloudflare is a signaling-only pilot; real device pairs, TURN, Cloudflare deployment, actual provider accounts and native Windows were not validated. See `docs/SECURITY.md`, `docs/STRUCTURAL_CONTEXT_API_TR.md`, `docs/PEER_BROWSER_SDK_TR.md` and `docs/PROJECT_VISION_TR.md`.
 
-- Deneysel yerel 2B oyun geliştirici SDK'sı: [Game State gözlem sözleşmesi](docs/GAME_STATE_SDK_TR.md). Harici oyun motoru veya ekran kontrolü değildir; açık host okuyucusu ve kullanıcı izni gerekir.
-- Godot 4.x için açık opt-in 2B node exporter ve gerçek motor fixture: [Godot SDK ayrıntıları](docs/GAME_STATE_SDK_TR.md#godot-4x-örnek-entegrasyonu-gerçek-motor-fixture).
-- İsteğe bağlı yerel [görsel fallback SDK](docs/VISUAL_FALLBACK_TR.md): yapısal veri yetersizliğinde kaba görüntü değişimi, ham piksel aktarımı yok.
+- Deneysel yerel 2B/3B oyun geliştirici SDK'sı: [Game State gözlem sözleşmesi](docs/GAME_STATE_SDK_TR.md). Genel oyun desteği veya ekran kontrolü değildir; açık host okuyucusu ve kullanıcı izni gerekir.
+- Godot 4.x için açık opt-in 2B/3B node exporter ve gerçek motor fixture: [Godot SDK ayrıntıları](docs/GAME_STATE_SDK_TR.md#godot-4x-örnek-entegrasyonu-gerçek-motor-fixture).
+- İsteğe bağlı yerel [görsel fallback SDK](docs/VISUAL_FALLBACK_TR.md): yapısal veri yetersizliğinde kaba görüntü değişimi, ham piksel aktarımı yok. Görsel anlamlandırmayı kullanıcının bağladığı AI yapar; UAP yeni görsel model geliştirmez.
 - Deneysel [owner-local çoklu eş SDK](docs/PEER_OWNER_GROUP_TR.md): ayrı ikili şifreli bağlantılar ve açık hedefli fanout; misafir mesajı otomatik paylaşılmaz, tam grup mesh henüz yok.
 
 - [Yerel dashboard rol görünürlüğü ve gerçek tarayıcı testi](docs/DASHBOARD_ROLES_TR.md): alan/oda yetkileri bağımsız ve son okunan kapsam olarak gösterilir; düzenleme işlemleri sunucuda ayrıca denetlenir.
 
 - Cloudflare pilotunun [gerçek yerel workerd + Chromium testi](docs/CLOUDFLARE_SIGNALING_TR.md) başarılı: SQLite Durable Object üzerinden SDP, gerçek loopback RTC/WebCrypto üzerinden iki yönlü mesaj. Buluta dağıtım veya WAN/TURN testi değildir.
+
+- Çoklu yerel P2P sahip arayüzü: `/peer-group`; en fazla 8 bağımsız misafir daveti, açık seçili alıcılara gönderim, tek misafir iptali ve sahip kapanışı. [Türkçe rehber ve yerel doğrulama](docs/PEER_OWNER_GROUP_TR.md).

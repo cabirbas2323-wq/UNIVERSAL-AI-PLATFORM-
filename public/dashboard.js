@@ -5,6 +5,7 @@ const mode = () => $("auth-mode").value === "bearer" ? "bearer" : "dev";
 const dirtyIdentity = () => !actor || (mode() === "bearer" ? !token : Boolean(token) || $("actor").value.trim() !== actor);
 const STALE = Symbol("stale identity scope");
 let actor = "", workspaces = [], rooms = [], sessions = [], catalog = [], busy = false, pending = false;
+let pendingPrompt = null;
 let mcpCatalogServers = [], mcpRevision = 0, contextRevision = 0;
 const contextAdapters = new Set(["chromium-cdp-browser", "touchpoint-native-desktop"]);
 const mcpChoice = () => mcpCatalogServers.find(item => item.serverId === $("mcp-catalog-server").value);
@@ -114,12 +115,14 @@ function controls() {
   $("recipient").disabled = !own || pending;
   $("send").disabled = !own || !roomWrite || !active || !s.messagingEnabled || !$("recipient").value || pending;
   $("ask").disabled = busy || pending || !own || !roomWrite || s.status !== "ready";
+  $("cancel-prompt").disabled = busy || dirty || !own || !roomWrite || !pendingPrompt ||
+    pendingPrompt.sessionId !== s?.sessionId || pendingPrompt.cancelState !== "idle";
   $("prompt").disabled = pending;
-  $("permissions").disabled = busy || !own || !roomWrite;
+  $("permissions").disabled = busy || !own || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle");
   for (const id of ["audit", "grants", "mcp"]) $(id).disabled = busy || dirty || !$("room").value;
   $("adapters").disabled = busy || dirty || !actor;
   $("health").disabled = busy;
-  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite;
+  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle");
   $("session-detail").textContent = !dirty && s ? s.provider + " · " + s.status + " · " + s.ownerUserId +
     " · mesajlaşma " + (s.messagingEnabled ? "açık" : "kapalı") : "Oturum seçilmedi.";
   $("consent").textContent = s?.messagingEnabled ? "Mesajlaşmayı kapat" : "Mesajlaşmayı aç";
@@ -433,6 +436,8 @@ async function performContext(observe) {
   }
 }
 function clearPrivate() {
+  pendingPrompt = null;
+  $("cancel-status").textContent = "Bu panelden gönderilen etkin istem iptal edilebilir.";
   $("response").textContent = "Yanıt burada görünecek.";
   $("prompt-status").textContent = "Henüz istem gönderilmedi.";
   $("prompt").value = "";
@@ -601,22 +606,64 @@ on("send", () => run(async () => {
 on("events", () => run(async () => output(await api("GET", acpPath() + "/events"))));
 on("history", () => run(async () => output(await api("GET", sessionPath() + "/messages"))));
 on("ask", async () => {
-  if (pending || busy || dirtyIdentity() || !mayWrite(roomRole())) return;
+  if (pending || busy || dirtyIdentity() || !mayWrite(roomRole()) || selected()?.ownerUserId !== actor || selected()?.status !== "ready") return;
   const started = generation;
   let prompt;
   try { prompt = text("prompt"); } catch (error) { $("prompt-status").textContent = error.message; return; }
+  const submission = { generation: started, sessionId: $("session").value, requestId: crypto.randomUUID(), cancelState: "idle" };
+  const endpoint = acpPath();
+  pendingPrompt = submission;
+  $("cancel-status").textContent = "İptal, sağlayıcıya bir istek yollar; sonuç ayrıca doğrulanır.";
   pending = true; controls(); $("prompt-status").textContent = "İstem çalışıyor. Gerekirse bekleyen izinleri kontrol edin.";
   $("response").textContent = "";
   try {
-    const result = await api("POST", acpPath() + "/prompt", { text: prompt });
+    const result = await api("POST", endpoint + "/prompt", { text: prompt, clientRequestId: submission.requestId });
     $("response").textContent = result.response;
     $("prompt-status").textContent = "İstem tamamlandı: " + result.stopReason;
+    $("cancel-status").textContent = result.cancelRequested ?
+      (result.stopReason === "cancelled" ? "Sağlayıcı istem iptalini bildirdi." : "İptal istendi; sağlayıcı iptali doğrulamadı. Sonuç: " + result.stopReason) :
+      "Etkin istem yok.";
   } catch (error) { if (started === generation && error !== STALE) $("prompt-status").textContent = "İstem başarısız: " + error.message; }
   finally {
+    if (pendingPrompt === submission) pendingPrompt = null;
     // Never refresh or display a stale prompt under a new identity.
     if (started === generation) {
       try { await loadSessions(); } catch (error) { if (started === generation && error !== STALE) status(error.message); }
       if (started === generation) { $("permission-list").replaceChildren(); pending = false; controls(); }
+    }
+  }
+});
+on("cancel-prompt", async () => {
+  const submission = pendingPrompt;
+  if (!submission || submission.cancelState !== "idle" || busy || dirtyIdentity() ||
+      selected()?.ownerUserId !== actor || !mayWrite(roomRole())) return;
+  const endpoint = acpPath();
+  const stillCurrent = () => pendingPrompt === submission && generation === submission.generation &&
+    $("session").value === submission.sessionId && selected()?.ownerUserId === actor && !dirtyIdentity() && mayWrite(roomRole());
+  if (!stillCurrent()) return;
+  submission.cancelState = "sending"; controls();
+  $("cancel-status").textContent = "Etkin istem doğrulanıyor…";
+  try {
+    const { activePrompt } = await api("GET", endpoint + "/active-prompt");
+    if (!stillCurrent()) return;
+    if (!activePrompt || activePrompt.clientRequestId !== submission.requestId ||
+        typeof activePrompt.promptRunId !== "string" || !activePrompt.promptRunId) {
+      $("cancel-status").textContent = "Bu panelin etkin istemi henüz doğrulanamadı; yeniden deneyin.";
+      return;
+    }
+    const response = await api("POST", endpoint + "/cancel-prompt", { promptRunId: activePrompt.promptRunId });
+    if (!stillCurrent()) return;
+    if (response.promptRunId !== activePrompt.promptRunId || response.cancelRequested !== true || response.verifiedCancelled !== false)
+      throw new Error("Beklenmeyen iptal yanıtı.");
+    submission.cancelState = "requested";
+    $("permission-list").replaceChildren();
+    $("cancel-status").textContent = "İptal istendi; sağlayıcı sonucu henüz doğrulanmadı.";
+  } catch (error) {
+    if (stillCurrent() && error !== STALE) $("cancel-status").textContent = "İptal isteği gönderilemedi: " + error.message;
+  } finally {
+    if (stillCurrent()) {
+      if (submission.cancelState === "sending") submission.cancelState = "idle";
+      controls();
     }
   }
 });

@@ -121,6 +121,9 @@ interface ManagedSession {
   readonly processId: number | null;
   acpSessionId: string;
   busy: boolean;
+  promptRunId: string | null;
+  clientRequestId: string | null;
+  cancelRequested: boolean;
   responseText: string;
   eventSequence: number;
   readonly events: SessionEvent[];
@@ -349,8 +352,8 @@ class AcpStdioClient {
     return { stopReason: result.stopReason };
   }
 
-  cancel(sessionId: string): void {
-    this.notify("session/cancel", { sessionId });
+  cancel(sessionId: string): boolean {
+    return this.notify("session/cancel", { sessionId });
   }
 
   async stop(sessionId?: string): Promise<void> {
@@ -469,18 +472,20 @@ class AcpStdioClient {
     });
   }
 
-  private notify(method: string, params: Record<string, unknown>): void {
+  private notify(method: string, params: Record<string, unknown>): boolean {
     if (
       this.closed ||
       this.stopping ||
       this.child.stdin.destroyed ||
       this.child.stdin.writableEnded ||
       !this.child.stdin.writable
-    ) return;
+    ) return false;
     try {
       this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
+      return true;
     } catch {
       // A closed process will be reported by its exit handler.
+      return false;
     }
   }
 
@@ -656,6 +661,9 @@ export class ACPPlatformSessionManager {
         processId: child.pid ?? null,
         acpSessionId: "",
         busy: false,
+        promptRunId: null,
+        clientRequestId: null,
+        cancelRequested: false,
         responseText: "",
         eventSequence: 0,
         events: [],
@@ -759,12 +767,15 @@ export class ACPPlatformSessionManager {
   async prompt(
     sessionId: string,
     actorUserId: string,
-    text: string
+    text: string,
+    clientRequestId?: string
   ): Promise<{
     session: AgentSession;
     acpSessionId: string;
     response: string;
     stopReason: string;
+    promptRunId: string;
+    cancelRequested: boolean;
     simulated: false;
   }> {
     if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
@@ -773,6 +784,10 @@ export class ACPPlatformSessionManager {
     }
     if (text.length > 100_000) {
       throw new ValidationError("prompt must be at most 100000 characters");
+    }
+    if (clientRequestId !== undefined && (typeof clientRequestId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(clientRequestId))) {
+      throw new ValidationError("client_request_id must be a UUID v4, when provided.");
     }
     const current = this.store.getAgentSession(sessionId, actorUserId);
     this.requireCurrentOperator(sessionId);
@@ -790,7 +805,11 @@ export class ACPPlatformSessionManager {
       throw new ConflictError(`session '${sessionId}' is not ready to receive a prompt`);
     }
 
+    const promptRunId = randomUUID();
     managed.busy = true;
+    managed.promptRunId = promptRunId;
+    managed.clientRequestId = clientRequestId ?? null;
+    managed.cancelRequested = false;
     managed.responseText = "";
     this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
     try {
@@ -815,6 +834,8 @@ export class ACPPlatformSessionManager {
         acpSessionId: managed.acpSessionId,
         response: managed.responseText,
         stopReason: result.stopReason,
+        promptRunId,
+        cancelRequested: managed.cancelRequested,
         simulated: false,
       };
     } catch (error) {
@@ -835,7 +856,32 @@ export class ACPPlatformSessionManager {
       );
     } finally {
       managed.busy = false;
+      managed.promptRunId = null;
+      managed.clientRequestId = null;
+      managed.cancelRequested = false;
     }
+  }
+
+  /** Active prompt ID prevents a retried cancellation from cancelling a later turn. */
+  activePrompt(sessionId: string, actorUserId: string): { promptRunId: string; cancelRequested: boolean; clientRequestId: string | null } | null {
+    this.store.getAgentSession(sessionId, actorUserId);
+    this.requireCurrentOperator(sessionId);
+    const managed = this.managed.get(sessionId);
+    if (!managed?.busy || !managed.promptRunId || this.stopping.has(sessionId)) return null;
+    return { promptRunId: managed.promptRunId, cancelRequested: managed.cancelRequested, clientRequestId: managed.clientRequestId };
+  }
+
+  cancelPrompt(sessionId: string, actorUserId: string, promptRunId: string): { promptRunId: string; cancelRequested: true; verifiedCancelled: false } {
+    const run = this.activePrompt(sessionId, actorUserId);
+    const id = requiredText("prompt_run_id", promptRunId, 128);
+    if (!run || run.promptRunId !== id) throw new ConflictError("No matching active ACP prompt.");
+    const managed = this.managed.get(sessionId)!;
+    if (!managed.cancelRequested) {
+      if (!managed.client.cancel(managed.acpSessionId)) throw new PlatformError("ACP cancellation could not be queued.", 503);
+      managed.cancelRequested = true;
+      this.cancelPermissionsForSession(sessionId);
+    }
+    return { promptRunId: id, cancelRequested: true, verifiedCancelled: false };
   }
 
   async stopSession(sessionId: string, actorUserId: string): Promise<AgentSession> {
@@ -1053,7 +1099,7 @@ export class ACPPlatformSessionManager {
   ): Promise<{ outcome: PermissionOutcome }> {
     const managed = this.managed.get(sessionId);
     if (
-      !managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
+      !managed || !managed.busy || managed.cancelRequested || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
       !managed.acpSessionId || typeof params.sessionId !== "string" ||
       params.sessionId !== managed.acpSessionId
     ) {

@@ -34,3 +34,14 @@ CHROMIUM_EXECUTABLE_PATH=/mutlak/chromium \
 UAP_RTC_LOOPBACK=1 node scripts/peer-owner-group-live-smoke.mjs
 ```
 Sadece izole loopback test ortamında, güvenilir Chromium (sandbox açık) ve sentetik medya aygıtıyla (gerçek medya yok): 4 ayrı tarayıcı bağlamı, 3 bağımsız RTCDataChannel/WebCrypto çifti, owner fanout, guest-private mesaj, tek eş yetki kaldırma, sahibin tamamını kapatması, yalnız SDP sinyalleşmesi. WAN, NAT, TURN, ayrı fiziksel cihazlar, Cloudflare canlı deployment, grup mesh/üyelik kriptosu ve dashboard yönetimi henüz doğrulanmadı. Normal proje bağımlılığına Chromium eklenmedi.
+
+
+## Sahip için çoklu misafir arayüzü (27 Aralık akşam turu)
+
+Derlenmiş yerel sunucuda `/peer-group` bağımsız mesajlaşma sayfası ve ana panel bağlantısı eklendi. En fazla 8 misafir, her biri ayrı şifreli V1 pair bağlantısı. İlk davette güvenilen HTTPS sinyal origin'i seçilir; aynı grup boyunca değiştirilemez. Her yeni davette operatör kurulum anahtarını tekrar girmek gerekir; bu AI hesabı anahtarı değildir. Anahtar bir kez create isteğine verilir ve form/oturum state'inde saklanmaz. Davet, origin'e bağlı mevcut `/peer-room` misafir sayfasıyla uyumludur. Bağlantı hazır olduğunda davet gizlenir.
+
+Sahip açık checkbox ile alıcıları seçer. Yalnız hazır ve seçilmiş alıcılara mesaj gönderilir; misafir mesajı otomatik relaye edilmez. Gönderim sonucu yerel taşıma kabulü/başarısızlık belirtir, karşı tarafın aldığı veya okuduğu iddiası değildir. Mesajlar düz metin olarak gösterilir; no-store, izole CSP, exact asset/module allowlist. Yerel geçmiş ve gönderim sonuçları yalnız sayfa belleğinde sınırlıdır (100 satır/100.000 karakter); ilgili misafir kaldırılınca onun yerel geçmişi ve davet silinir, sahip kapanınca tüm grup temizlenir. Ağdaki cleanup doğrulanamazsa yerel durum kapanır ve uyarı verilir. Tarayıcı kapatıldığında pagehide temizleme denenir; fiziksel ağ kaybında anlık uzak kapanış garanti değildir.
+
+### Gerçek yerel browser + native workerd fixture
+
+`node scripts/peer-group-ui-live-smoke.mjs` güvenilir Chromium, Playwright ve Miniflare mutlak modül yolları ile `UAP_RTC_LOOPBACK=1` gerektirir (bkz. LOCAL_VERIFICATION_TR.md). Gerçek 320px sahibi sayfasından iki farklı Chromium misafir sayfası davet edildi. Gerçek RTC/WebCrypto, yalnız seçilen misafire gönderim, iki alıcı, misafir özel mesajı düz metin, bir üyeyi çıkarma ve sahibi kapatma doğrulandı. Playwright sentetik .invalid HTTPS isteklerini **yerel** workerd/SQLite DO'ya yönlendirir; gerçek DNS, TLS, canlı Workers, fiziksel WAN/TURN veya kullanıcı hesabı değildir. Sinyal gövdesine mesaj veya davet sırrı gitmediği test edilir. Tam guest↔guest mesh, grup anahtarı ve untrusted same-host üretim güvenliği henüz yok.

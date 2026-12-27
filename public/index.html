@@ -15,6 +15,7 @@
     <p class="warning">Yalnızca güvenilir yerel bilgisayarda kullanın. Yerel token modu üretim kimliği değildir; geliştirme başlığı gerçek oturum açma değildir. Sağlayıcılar kendi hesabınız ve bilgisayarınızda çalışır; gerçek süreç başlatmak için açıkça işlem yapın.</p>
     <nav class="peer-preview" aria-label="Deneysel eşler arası iletişim">
       <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git</a>
+      <a class="peer-link" href="/peer-group" aria-describedby="peer-preview-hint">Deneysel çoklu misafir P2P odası</a>
       <p id="peer-preview-hint">Cloudflare dağıtımı yok. Bu bağlantı yalnız yerel deneme sayfasını açar; kendiliğinden bağlantı kurmaz, oda oluşturmaz veya mesaj göndermez.</p>
     </nav>
   </header>
@@ -118,6 +119,8 @@
       <h2 id="prompt-title">3. İstem ve izinler</h2>
       <label for="prompt">Seçili kendi ACP oturumunuza istem</label><textarea id="prompt" maxlength="100000" rows="4"></textarea>
       <button id="ask" type="button">İstemi gönder</button>
+      <button id="cancel-prompt" type="button" disabled aria-describedby="cancel-status">İstemi iptal et (oturum açık kalır)</button>
+      <p id="cancel-status" role="status" aria-live="polite">Bu panelden gönderilen etkin istem iptal edilebilir.</p>
       <p id="prompt-status" role="status" aria-live="polite">Henüz istem gönderilmedi.</p>
       <pre id="response" aria-label="Sağlayıcı yanıtı" tabindex="0">Yanıt burada görünecek.</pre>
       <button id="permissions" type="button">Bekleyen izinleri kontrol et</button>

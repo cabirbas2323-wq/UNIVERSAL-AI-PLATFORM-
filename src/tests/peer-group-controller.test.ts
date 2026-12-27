@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {PeerGroupController} from "../collaboration/peer-group-controller.js";
+import {BrowserOwnerPeerGroup,type OwnerGroupOptions} from "../collaboration/peer-owner-group.js";
+import type {BrowserOwnerPeerRoom,BrowserRoomOptions} from "../collaboration/peer-browser-room.js";
+import type {SignalingProvider} from "../collaboration/signaling.js";
+const origin="https://signal.example",token="A".repeat(43);
+function fixture(){
+ const provision:string[]=[],entries:{opts:BrowserRoomOptions;ready:()=>void;sent:string[];close:()=>number;fail:()=>void}[]=[];
+ let groupOptions:OwnerGroupOptions;
+ const controller=new PeerGroupController({provider:(_origin,secret)=>{
+   if(secret)provision.push(secret);
+   return {create:async()=>({owner:{connectionId:"a".repeat(32),token:"B".repeat(43)},join:{connectionId:"a".repeat(32),ticket:"C".repeat(43)},expiresAt:1000})} as SignalingProvider;
+ },render:()=>{},createGroup:options=>{
+   groupOptions=options;
+   return new BrowserOwnerPeerGroup({...options,createOwner:async opts=>{
+     await opts.signaling.create();
+     // The wrapper never allows a second provisioning call.
+     await assert.rejects(()=>opts.signaling.create(),/unavailable/);
+     let state:"connecting"|"ready"|"closed"="connecting",resolve:()=>void=()=>{},closed=0,fail=false;
+     const ready=new Promise<void>(r=>resolve=r),sent:string[]=[];
+     const room:BrowserOwnerPeerRoom={role:"owner",get state(){return state},ready,invite:{v:1,connectionId:String(entries.length+1).repeat(32),ticket:"T".repeat(43),invitation:"invite-secret-"+entries.length},signalingExpiresAt:9999,
+       send:async text=>{if(fail)throw Error("failure");sent.push(text);},close:async()=>{state="closed";closed++;}};
+     entries.push({opts,ready:()=>{state="ready";resolve();},sent,close:()=>closed,fail:()=>{fail=true;}});
+     return room;
+   }});
+ }});
+ return {controller,entries,provision,options:()=>groupOptions!};
+}
+test("owner explicit invite holds a fixed HTTPS origin, provision used once and secrets removed on ready",async()=>{
+ const f=fixture(),c=f.controller;
+ assert.equal(await c.add("http://signal.example",token),null);
+ assert.equal(await c.add(origin,"bad"),null);
+ assert.equal(f.provision.length,0);
+ assert.equal(await c.add(origin,token),"misafir-1");
+ assert.equal(JSON.parse(c.view.members[0].invite).origin,origin);
+ assert.doesNotMatch(JSON.stringify(c.view),new RegExp(token));
+ assert.equal(await c.add("https://other.example",token),null);
+ assert.equal(f.provision.length,1);
+ f.entries[0].ready();await Promise.resolve();
+ assert.equal(c.view.members[0].state,"ready");assert.equal(c.view.members[0].invite,"");
+ c.close();
+});
+test("only explicit ready recipients receive messages, guest inbound private and text is never forwarded",async()=>{
+ const f=fixture(),c=f.controller;
+ await c.add(origin,token);await c.add(origin,token);
+ assert.equal(await c.send(["misafir-1"],"waiting"),false);
+ f.entries.forEach(e=>e.ready());await Promise.resolve();
+ assert.equal(await c.send([],"empty"),false);
+ assert.equal(await c.send(["misafir-1","misafir-1"],"dupes"),false);
+ assert.equal(await c.send(["misafir-2"],"second only"),true);
+ assert.deepEqual(f.entries.map(e=>e.sent),[[],["second only"]]);
+ f.entries[0].opts.onMessage({text:"<img src=x>",sender:"guest"});
+ assert.equal(c.view.transcript.at(-1)?.text,"<img src=x>");
+ assert.deepEqual(f.entries[1].sent,["second only"]);
+ c.close();
+});
+test("partial result labels transport acceptance, per-peer revoke purges history and close clears all",async()=>{
+ const f=fixture(),c=f.controller;
+ await c.add(origin,token);await c.add(origin,token);
+ f.entries.forEach(e=>e.ready());await Promise.resolve();f.entries[1].fail();
+ assert.equal(await c.send(["misafir-1","misafir-2"],"message"),false);
+ assert.deepEqual(c.view.results.map(x=>x.status),["transport_accepted","failed"]);
+ assert.deepEqual(c.view.transcript.map(x=>x.memberId),["misafir-1"]);
+ f.entries[1].opts.onMessage({text:"private",sender:"guest"});
+ assert.equal(await c.remove("misafir-2"),true);
+ assert.equal(f.entries[1].close(),1);
+ assert.ok(c.view.transcript.every(x=>x.memberId!=="misafir-2"));
+ c.close();await Promise.resolve();
+ assert.deepEqual(c.view.members,[]);assert.deepEqual(c.view.transcript,[]);
+ assert.deepEqual(c.view.results,[]);assert.equal(c.view.origin,"");
+ await Promise.resolve();assert.equal(f.entries[0].close(),1);
+});
+test("stale invite resolving after close cannot update new group or expose secrets",async()=>{
+ let release:(r:BrowserOwnerPeerRoom)=>void=()=>{},closed=0;
+ const c=new PeerGroupController({provider:()=>({}) as SignalingProvider,render:()=>{},createGroup:options=>new BrowserOwnerPeerGroup({...options,createOwner:()=>new Promise(r=>release=r)})});
+ const pending=c.add(origin,token);
+ c.close();
+ release({role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"z",ticket:"z",invitation:"secret"},signalingExpiresAt:1,send:async()=>{},close:async()=>{closed++;}});
+ assert.equal(await pending,null);assert.equal(closed,1);
+ assert.equal(c.view.active,false);assert.doesNotMatch(JSON.stringify(c.view),/secret|signal.example/);
+});

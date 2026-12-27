@@ -168,3 +168,27 @@ Generic PATCH /api/sessions/:sessionId/status cannot change the state of an ACP 
 ### Local capacity
 
 Defaults: 12 simultaneously admitted ACP sessions total, 6 per room. Configure `UAP_ACP_MAX_SESSIONS` and `UAP_ACP_MAX_SESSIONS_PER_ROOM` to integers 1–50 before startup. The per-room limit cannot exceed the total limit. Admission includes startup and processes that have not closed their stdio; over-limit requests receive 429, without creating a session record or spawning a provider. The maximum setting is not a performance claim. Real 50-agent workload, resource profiling, provider quota and OS-level isolation still require host validation.
+
+
+### Etkin bir istemi oturumu kapatmadan iptal etme (yerel API)
+
+Bir istem yürürken, aynı yerel kimlikle başka bir istek üzerinden
+`GET /api/acp/sessions/:sessionId/active-prompt` çağırın. Sonuç
+`activePrompt: null` veya tek etkin `promptRunId` ve `cancelRequested` alanıdır.
+`POST /api/acp/sessions/:sessionId/cancel-prompt` gövdesinde tam olarak bu
+`{"promptRunId":"..."}` kimliğini gönderin. Yalnızca oturum sahibi ve geçerli
+oda editor/owner rolü bunu yapabilir. Eski kimlik yeni istemi iptal edemez.
+
+HTTP 202 yalnız bildirim sıraya alındı demektir; `verifiedCancelled: false`.
+Asıl istemin cevabındaki sağlayıcı `stopReason: "cancelled"` iptal beyanıdır;
+`end_turn` iptal doğrulaması değildir. İstem tamamlanana kadar BUSY kalır,
+ikinci istem gönderilemez. İptal beklerken izin istekleri iptal edilir ve
+yenileri reddedilir; süreç kontrolü veya OS geri alma garantisi değildir.
+Sağlayıcı iptali görmezden gelirse mevcut istem zaman aşımı veya açık stop
+işlemi devrededir. Gerçek sağlayıcı davranışı test edilmedi; sahte ACP
+fixture'ları doğrular. Dashboard üzerinden de bu panelden gönderilen kendi etkin isteminizi
+iptal edebilirsiniz. Panel, benzersiz UUID v4 `clientRequestId` ile kendi istemini
+doğrular; farklı bir eşzamanlı istemi iptal etmez. Bağlantı/kimlik değişince
+önceki istemin kontrolü ve sonucu temizlenir. İstem tamamlanmadan iptal başarısı
+gösterilmez. API istemcileri bu isteğe bağlı korelasyon alanını kullanabilir;
+server tarafından oluşturulan `promptRunId` ayrı kalır.

@@ -448,3 +448,93 @@ test("malformed ACP JSON-RPC kills only the offending fixture, not the host or s
  }
  }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });
+
+test("ACP cancels only the matching active prompt; provider confirms and session is reusable", async () => {
+  const { directory, room, manager } = createManager();
+  try {
+    const {session} = await manager.startSession({ roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "cancel" });
+    const id = session.sessionId;
+    assert.equal(manager.activePrompt(id, "alice"), null);
+    const first = manager.prompt(id, "alice", "hold-cancel");
+    await waitUntil(() => manager.listSessionEvents(id, "alice").length > 0);
+    const run = manager.activePrompt(id, "alice")!;
+    assert.throws(() => manager.activePrompt(id, "bob"), AccessDeniedError);
+    assert.throws(() => manager.cancelPrompt(id, "bob", run.promptRunId), AccessDeniedError);
+    assert.throws(() => manager.cancelPrompt(id, "alice", "wrong-run"), /No matching/);
+    assert.deepEqual(manager.cancelPrompt(id, "alice", run.promptRunId), {promptRunId: run.promptRunId,cancelRequested:true,verifiedCancelled:false});
+    assert.equal(manager.cancelPrompt(id, "alice", run.promptRunId).cancelRequested,true);
+    const result = await first;
+    assert.equal(result.stopReason, "cancelled"); assert.equal(result.cancelRequested,true);
+    assert.equal(result.promptRunId,run.promptRunId); assert.equal(result.session.status,SessionStatus.READY);
+    const second = manager.prompt(id, "alice", "hold-cancel");
+    const next = manager.activePrompt(id,"alice")!;
+    assert.notEqual(next.promptRunId,run.promptRunId);
+    assert.throws(() => manager.cancelPrompt(id,"alice",run.promptRunId), /No matching/);
+    // The second prompt notification must reach the same live process before cancel.
+    await waitUntil(() => manager.listSessionEvents(id,"alice").length >= 2);
+    manager.cancelPrompt(id,"alice",next.promptRunId);
+    assert.equal((await second).stopReason,"cancelled");
+    assert.equal(manager.activePrompt(id,"alice"),null);
+    assert.equal((await manager.prompt(id,"alice","reused")).response,"fake reply: reused");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP cancellation revokes outstanding permissions without granting them", async () => {
+  const { directory, room, manager } = createManager();
+  try {
+    const {session} = await manager.startSession({ roomId: room.roomId, actorUserId:"alice", provider:"gemini", label:"cancel permission" });
+    const id=session.sessionId;
+    const prompt=manager.prompt(id,"alice","ask-permission");
+    await waitUntil(()=>manager.listPendingPermissions(id,"alice").length>0);
+    const permission=manager.listPendingPermissions(id,"alice")[0]!;
+    const run=manager.activePrompt(id,"alice")!;
+    manager.cancelPrompt(id,"alice",run.promptRunId);
+    assert.equal(manager.listPendingPermissions(id,"alice").length,0);
+    assert.throws(()=>manager.resolvePermissionRequest(id,"alice",permission.permissionId,"allow-once"),/not found/);
+    const result=await prompt;
+    assert.equal(result.response,"permission rejected");
+    // This provider returns end_turn; cancellation request is not confirmation.
+    assert.equal(result.cancelRequested,true); assert.equal(result.stopReason,"end_turn");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP never marks an ignored cancellation as a confirmed cancellation", async () => {
+  const { directory, room, manager } = createManager();
+  try {
+    const {session} = await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"ignore cancellation"});
+    const id=session.sessionId;
+    const prompt=manager.prompt(id,"alice","hold-ignore-cancel");
+    await waitUntil(()=>manager.listSessionEvents(id,"alice").length>0);
+    const run=manager.activePrompt(id,"alice")!;
+    assert.equal(manager.cancelPrompt(id,"alice",run.promptRunId).verifiedCancelled,false);
+    await assert.rejects(manager.prompt(id,"alice","parallel"),/not ready/);
+    const result=await prompt;
+    assert.equal(result.stopReason,"end_turn"); assert.equal(result.cancelRequested,true);
+    assert.equal(result.session.status,SessionStatus.READY);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+
+test("ACP prompt correlation nonce is optional, validated, private and cleared between runs", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId, actorUserId:"alice", provider:"gemini", label:"correlation"});
+    const id=session.sessionId;
+    await assert.rejects(manager.prompt(id,"alice","invalid","not-a-uuid"),ValidationError);
+    assert.equal(manager.activePrompt(id,"alice"),null);
+    const clientId="92489d18-7fb1-4414-a010-321f78630792";
+    const pending=manager.prompt(id,"alice","hold-cancel",clientId);
+    const active=manager.activePrompt(id,"alice")!;
+    assert.equal(active.clientRequestId,clientId);
+    assert.notEqual(active.promptRunId,clientId);
+    assert.throws(()=>manager.activePrompt(id,"bob"),AccessDeniedError);
+    manager.cancelPrompt(id,"alice",active.promptRunId);
+    assert.equal((await pending).stopReason,"cancelled");
+    assert.equal(manager.activePrompt(id,"alice"),null);
+    const next=manager.prompt(id,"alice","hold-cancel");
+    const current=manager.activePrompt(id,"alice")!;
+    assert.equal(current.clientRequestId,null);
+    manager.cancelPrompt(id,"alice",current.promptRunId);
+    await next;
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});

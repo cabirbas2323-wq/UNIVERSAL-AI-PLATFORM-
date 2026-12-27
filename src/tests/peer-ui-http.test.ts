@@ -11,9 +11,11 @@ const modules = [
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
 ];
 const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
+const groupModules = ["peer-owner-group.js","peer-group-controller.js"];
+const allModules = [...modules,...groupModules];
 // The ordinary CI runs tests before build; compile the dependency closure using
 // the same project command if no dist exists, without downloading anything.
-if (!modules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
+if (!allModules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
   !existsSync(fileURLToPath(new URL("../../dist/server.js", import.meta.url)))) {
   const compile = spawnSync(process.execPath, [fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url))],
     { cwd: root, encoding: "utf8", timeout: 60_000 });
@@ -66,7 +68,17 @@ test("source and compiled server serve only the exact browser SDK allowlist with
     assert.doesNotMatch(html, /<script>|<script[^>]*src="https:|<input[^>]*id="provision"[^>]*name=/);
     checkHeaders(await fetch(base + "/peer-room.css"), /text\/css/);
     checkHeaders(await fetch(base + "/peer-room-ui.js"), /javascript/);
-    for (const path of modulePaths) checkHeaders(await fetch(base + path), /javascript/);
+    for (const name of allModules) checkHeaders(await fetch(base + "/peer-sdk/" + name), /javascript/);
+    const groupPage=await fetch(base+"/peer-group");
+    checkHeaders(groupPage,/text\/html/);
+    assert.equal(groupPage.headers.get("content-security-policy"),csp);
+    const groupHtml=await groupPage.text();
+    assert.match(groupHtml,/<script type="module" src="\/peer-group-ui.js"><\/script>/);
+    assert.match(groupHtml,/<input id="provision" type="password"/);
+    assert.doesNotMatch(groupHtml,/<script>|<input[^>]*id="provision"[^>]*name=/);
+    checkHeaders(await fetch(base+"/peer-group-ui.js"),/javascript/);
+    assert.equal(await rawStatus(port,"/peer-group?token=ignored"),404);
+    assert.equal(await rawStatus(port,"/peer-group-ui.js",{"Sec-Fetch-Site":"cross-site"}),403);
     for (const path of ["/peer-sdk/server.js", "/peer-sdk/peer-data-channel.js", "/peer-sdk/peer-room.js",
       "/peer-sdk/peer-messages.js", "/peer-sdk/signaling.js", "/peer-sdk/cloudflare-signaling.js",
       "/dist/server.js", "/peer-sdk/../server.js", "/peer-sdk/%2e%2e/server.js",

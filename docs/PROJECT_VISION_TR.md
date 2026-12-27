@@ -129,6 +129,8 @@ A. Yapısal algılama
 
 B. Görsel algılama
 
+**27 Aralık kullanıcı açıklaması:** Görsel anlamlandırmayı kullanıcının bağladığı AI zaten yapar. Platform yeni bir görsel algılama modeli veya OCR/nesne tanıma sistemi geliştirmeyecek; birincil olarak programatik/yapısal ve olay verisi, yalnız gerektiğinde açık izinli görsel kanıt altyapısı sağlayacak. Mevcut kaba değişim fallback'i semantik algılama değildir.
+
 Yapısal bilgiler bulunmadığında veya yetersiz kaldığında ekran görüntüsü ve görüntü işleme kullanılabilir. Ekran görüntüsü tek veya zorunlu algılama yöntemi olmayacaktır.
 
 C. Olay algılama
@@ -315,7 +317,7 @@ hedefi ve Cloudflare'ın yalnız tanıştırma/sinyalleşme yapması değişmemi
 | Core / çoklu oturum | Yerel, bağımsız ACP işlemleri; 50 sahte süreç iki Node sürümünde çalıştırıldı, yanıt verdi ve kapandı. | Gerçek 50 AI oturumu, sağlayıcı hesabı, sürdürülebilir gerçek oturum devamı ve kaynak tüketimi. |
 | Company / odalar | Üyelik, bağımsız alan ve oda rolleri, yedi sürümlü şablon, gerçek yerel Chromium dashboard. | Çok cihazlı şirket/ortak kaynak, ajan taşıma, canlı yetki değişikliği. |
 | Plugins | Yerel stdio MCP keşfi, sınırlı revision refresh, aday oda önerileri, exact grant. | Remote MCP, genel plugin manifestleri, onaylı otomatik kaynak/oda kurma. |
-| Environment / Perception | Gerçek Chromium AX, geometri ve izinli görsel fallback; Godot 4.8 gerçek 2B örnek ve olaylar. | Windows/macOS/Linux masaüstü canlı kapsamı, diğer oyunlar/3B, OCR, genel görsel algılama. |
+| Environment / Perception | Gerçek Chromium AX, geometri ve izinli görsel fallback; Godot 4.8 gerçek 2B ve opt-in 3B dünya AABB/olay örnekleri. | Windows/macOS/Linux masaüstü canlı kapsamı, diğer oyun motorları, kamera projeksiyonu, kullanıcı AI'ına izinli görsel kanıt aktarımı; yeni OCR/model hedef değildir. |
 | Inference / Context | Yapısal farklar, kanıt ve sınırlar, stale koordinat/belge reddi; kaba görsel değişim. | Kanıtla kalibre edilmiş çok ortamlı durum tahmini, gerçek uygulama kapsamı. |
 | Actions / API | Varsayılan ret, kayıt, bağımsız kanıt sözleşmesi, host-only doğrulama prototipi. | Güvenli genel eylem yürütücüsü, gerçek uygulama sonuçları, üretim auth ve OS sandbox. |
 | P2P | Yerel workerd/SQLite DO yalnız SDP; iki gerçek Chromium bağlamı arasında şifreli WebRTC, sahibi + 3 misafir bağımsız çiftleri. | Gerçek fiziksel cihazlar/WAN, TURN, gerçek Cloudflare dağıtımı, üretimde güvenli oda açma, grup mesh/UI. |

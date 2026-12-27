@@ -7,7 +7,8 @@ import {isAbsolute,resolve} from "node:path";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {HttpSignalingProvider} from "../dist/collaboration/http-signaling.js";
 
-export async function createLocalWorkerFixture() {
+export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3000") {
+  if(!/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(allowedOrigin))throw new Error("Only isolated local UI origin allowed");
   const modulePath=process.env.MINIFLARE_MODULE;
   if(!modulePath || !isAbsolute(modulePath))throw new Error("MINIFLARE_MODULE must identify an installed trusted Miniflare module");
   const mod=await import(pathToFileURL(modulePath).href);
@@ -23,7 +24,7 @@ export async function createLocalWorkerFixture() {
       manifest:{mainModule:"cloudflare-signaling.js",modulesRoot:root,modules},
       env:{
         SIGNALING_OPERATOR_TOKEN:{type:"text",value:operator},
-        SIGNALING_ALLOWED_ORIGIN:{type:"text",value:"http://127.0.0.1:3000"},
+        SIGNALING_ALLOWED_ORIGIN:{type:"text",value:allowedOrigin},
         SIGNALING_MAILBOX:{type:"durable-object",worker:"uap-local-fixture",exportName:"SignalMailboxDurableObject"},
       },
       exports:{SignalMailboxDurableObject:{type:"durable-object",storage:"sqlite",state:"created"}},

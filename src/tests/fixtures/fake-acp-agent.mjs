@@ -2,6 +2,7 @@
 import { createInterface } from "node:readline";
 
 const pendingPermissions = new Map();
+let heldPrompt = null;
 let sessionId = "";
 
 function send(message) {
@@ -48,6 +49,15 @@ async function handle(message) {
       return;
     }
 
+    if (prompt === "hold-cancel") {
+      heldPrompt = message.id;
+      send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"waiting"}}}});
+      return;
+    }
+    if (prompt === "hold-ignore-cancel") {
+      send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"ignoring"}}}});
+      await new Promise(resolve => setTimeout(resolve, 400));
+    }
     let reply = `fake reply: ${prompt}`;
     if (prompt.includes("ask-permission")) {
       const permissionId = `permission-${Date.now()}`;
@@ -124,6 +134,10 @@ async function handle(message) {
   }
 
   if (message.method === "session/cancel") {
+    if (message.params?.sessionId === sessionId && heldPrompt !== null) {
+      const id = heldPrompt; heldPrompt = null;
+      send({jsonrpc:"2.0",id,result:{stopReason:"cancelled"}});
+    }
     return;
   }
 }

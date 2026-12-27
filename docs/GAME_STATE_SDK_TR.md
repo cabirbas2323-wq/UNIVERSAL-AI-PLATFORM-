@@ -28,7 +28,7 @@ Host, `new GameStateAdapter({environmentId,readState,authorize})` yapar. `readSt
 
 Tarih yalnız gösterim içindir; gerçek örnekte güncel UTC zamanı kullanılır. 512 nesne/128 olay sınırı, 5 saniye azami örnek/olay yaşı, 1 saniye gelecek toleransı. Id'ler sınırlı opak kimlik; nesne türleri player, npc, obstacle, object, zone; olay türleri entity_moved, game_paused, game_resumed, collision_reported. Olaylar host bildirimi; çarpışma varlığını adaptör kendisi kanıtlamaz. Ham oyuncu adı, nesne özellikleri, gizli alanlar ve olay payload'ı geçirilmez. Olay ve nesne kimlikleri dünya örneğine bağlı hash ile takma adlandırılır (tahmin edilebilir kimliklerde anonimlik garantisi değil). Dünya değiştiğinde nesne eşleşmesi durur. Geri tarih/tick, tekrar kullanılan dünya örneği ve aynı tick'te değişen durum reddedilir. Eski instance'lar sınırı dolarsa yeni izinli adaptör oluşturulur.
 
-Konumlar dünya birimindedir, ekran pikseli değil; kamera projeksiyonu olmadığı için ekran koordinatına dönüşüm reddedilir. Görünürlük, tıklanabilirlik veya başarı varsayılmaz. Event bağlamı olay türlerini sayar; payload aktarmaz. Oyun durumu/paused alanı SDK gözleminden okunabilir. Görsel kamera, z ekseni, gerçek Roblox/Minecraft/Godot/Unity köprüleri veya ağ bağlantısı kapsam dışıdır.
+Konumlar dünya birimindedir, ekran pikseli değil; kamera projeksiyonu olmadığı için ekran koordinatına dönüşüm reddedilir. Görünürlük, tıklanabilirlik veya başarı varsayılmaz. Event bağlamı olay türlerini sayar; payload aktarmaz. Oyun durumu/paused alanı SDK gözleminden okunabilir. Bu V1 sözleşmesi 2B içindir. Z ekseni için aşağıdaki ayrı V2 sözleşmesi; gerçek Roblox/Minecraft/Unity, kamera projeksiyonu ve ağ bağlantısı kapsam dışıdır.
 
 ## Yerel doğrulama
 ```sh
@@ -51,4 +51,24 @@ node scripts/godot-state-smoke.mjs
 # Gerekirse: GODOT_EXECUTABLE=/mutlak/guvenilir/godot node scripts/godot-state-smoke.mjs
 ```
 
-27 Aralık Linux Godot 4.8 ile tamamlanan gerçek motor testi yedi taze örneği Node SDK'ya aktarır: hareket, fizik çarpışması, döndürülmüş/ölçeklenmiş node AABB, pause/resume bilgisi, pause sırasında değişmeyen ölçülen konum ve silinmiş node için eksik kapsam. Bu küçük fixture motor entegrasyonunu doğrular; oynanabilir üretim oyunu, başka motorlar, gerçek Windows, 3B/kamera, sürekli güvenli IPC veya AI eylem yürütme doğrulanmadı.
+27 Aralık Linux Godot 4.8 ile tamamlanan gerçek motor testi yedi taze örneği Node SDK'ya aktarır: hareket, fizik çarpışması, döndürülmüş/ölçeklenmiş node AABB, pause/resume bilgisi, pause sırasında değişmeyen ölçülen konum ve silinmiş node için eksik kapsam. Bu küçük fixture motor entegrasyonunu doğrular; oynanabilir üretim oyunu, başka motorlar, gerçek Windows, kamera projeksiyonu, sürekli güvenli IPC veya AI eylem yürütme doğrulanmadı.
+
+
+## Godot 4.x opt-in 3B dünya gözlemi (V2)
+
+Godot geliştiricisi, kendi sahnesinde yalnız açıkça kayıt ettiği Node3D ve yerel AABB sınırlarını `integrations/godot/uap_state_publisher_3d.gd` ile dışa verebilir. Eklenti sekiz köşeyi gerçek Godot global transformu ile dönüştürür; ebeveyn transformu, dönüş ve ölçek dahil dünya-ekseni AABB hesaplar. Sadece kayıtlı referanslar okunur; ağ, input, otomatik tarama veya kamera yakalama yok. Silinmiş node kapsamın eksik olduğunu bildirir.
+
+Host, `UAP_GAME_V2 ` önekli tek yerel JSON satırını `parseGodotStateLine(line,"3d")` ile parse eder ve `new GameStateAdapter({dimension:"3d",environmentId,readState,authorize})` kullanır. V1 varsayılanı değişmedi, V2'ye açık opt-in gerekir. Sözleşme:
+
+```json
+{"schemaVersion":2,"basis":"right_handed_y_up","environmentId":"local-demo","instanceId":"world-1","tick":42,"capturedAt":"2026-12-27T00:00:00.000Z","paused":false,"truncated":false,"entities":[{"id":"p1","role":"player","x":-2,"y":1,"z":8,"width":2,"height":3,"depth":4}],"events":[]}
+```
+
+Gerçek taze timestamp gerekir. `worldGeometry3D`: dünya frame kimliği, açık sağ-elli Y-yukarı eksen sözleşmesi, dünya birimi ve x/y/z/width/height/depth. Dünya AABB bir ekran dikdörtgeni değildir; `bounds` ve ekran frame'leri üretilmez. Kamera projeksiyonu, görünürlük, örtülme, hedeflenebilirlik, tıklama ve eylem başarısı çıkarılmaz. Z-ekseni değişimi bağlam farkında `worldGeometry3D` alan değişikliği olarak döner. Dünya değişimi eski kimliklerle karşılaştırılmaz. Etiket/oyuncu adı/ham engine özellikleri ve event payload aktarılmaz; 2B gibi izin öncesi/sonrası, freshness/tick, limitler ve instance sınırı geçerlidir.
+
+```sh
+npm run build
+node scripts/godot-state-3d-smoke.mjs
+```
+
+Bağımsız örnek 27 Aralık 2026 Linux Godot 4.8 headless ile yedi gerçek örnekte ebeveyn/dönüş/ölçek kaynaklı AABB, sadece Z ekseninde hareket, gerçek physics collision, pause/resume ve silinmiş node kapsamı denetlendi. Platform yalnız programatik gözlem ve kanıt sağlar; görüntüyü yorumlama kullanıcının kendi AI'sına aittir. Bu örnek gerçek kullanıcı oyunu, başka motorlar, Windows, genel 3B ekran projeksiyonu veya input kontrolü değildir.

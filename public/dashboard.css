@@ -20,7 +20,7 @@ button { cursor: pointer; font-weight: 650; margin: .35rem 0; }
 button:hover:not(:disabled) { background: #e2e8f0; }
 button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: not-allowed; color: #475569; background: #e2e8f0; }
 :focus-visible { outline: 3px solid #1d4ed8; outline-offset: 3px; }
-#status, #prompt-status { color: #1e3a8a; background: #e0e7ff; border-radius: .35rem; padding: .65rem; overflow-wrap: anywhere; }
+#status, #prompt-status, #cancel-status { color: #1e3a8a; background: #e0e7ff; border-radius: .35rem; padding: .65rem; overflow-wrap: anywhere; }
 .hint, footer { color: #475569; font-size: .9rem; }
 pre { color: #f8fafc; background: #172033; padding: .85rem; max-height: 20rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-radius: .5rem; }
 .permission { margin: .5rem 0; padding: .7rem; border: 1px solid #64748b; border-radius: .5rem; }

@@ -150,6 +150,27 @@ try {
   assert.equal(thirdReply.response, "fake reply: separate room");
   await bob("GET", "/rooms/" + otherRoom + "/sessions", undefined, 403);
   stage("three independent fake ACP provider processes, prompts and private event access");
+  const promptPath = "/acp/sessions/" + a;
+  const outstanding = alice("POST", promptPath + "/prompt", {text:"hold-cancel"});
+  let pending;
+  for (let attempt=0; attempt < 100 && !pending; attempt++) {
+    pending = (await alice("GET", promptPath + "/active-prompt")).activePrompt;
+    if (!pending) await new Promise(resolve=>setTimeout(resolve,20));
+  }
+  assert.ok(pending?.promptRunId);
+  await bob("GET", promptPath + "/active-prompt", undefined, 403);
+  await bob("POST", promptPath + "/cancel-prompt",{promptRunId:pending.promptRunId},403);
+  await alice("POST", promptPath + "/cancel-prompt",{promptRunId:"old-id"},409);
+  const queued = await alice("POST", promptPath + "/cancel-prompt",{promptRunId:pending.promptRunId},202);
+  assert.equal(queued.verifiedCancelled,false);
+  const cancelled=await outstanding;
+  assert.equal(cancelled.stopReason,"cancelled");
+  assert.equal(cancelled.promptRunId,pending.promptRunId);
+  assert.equal(cancelled.session.status,"ready");
+  assert.equal((await alice("GET",promptPath+"/active-prompt")).activePrompt,null);
+  assert.equal((await alice("POST",promptPath+"/prompt",{text:"after cancel"})).response,"fake reply: after cancel");
+  stage("owner-only prompt cancellation, stale run rejection, provider confirmation and session reuse");
+
 
   const msg = { senderSessionId: a, recipientSessionId: b, body: "Synthetic review message" };
   await alice("POST", "/messages", msg, 403);

@@ -164,10 +164,13 @@ const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string;
   "/peer-room": { file: uiFile("peer-room.html"), mime: "text/html", page: true },
   "/peer-room.css": { file: uiFile("peer-room.css"), mime: "text/css" },
   "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },
+  "/peer-group": { file: uiFile("peer-group.html"), mime: "text/html", page: true },
+  "/peer-group-ui.js": { file: uiFile("peer-group-ui.js"), mime: "text/javascript" },
 };
 const peerModules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
+  "peer-owner-group.js", "peer-group-controller.js",
 ] as const;
 function servePeerAsset(route: string, file: string, mime: string, page = false): void {
   app.get(route, (req, res, next) => {
@@ -256,6 +259,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/acp/sessions",
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
+      "GET /api/acp/sessions/:sessionId/active-prompt",
+      "POST /api/acp/sessions/:sessionId/cancel-prompt",
       "GET /api/acp/sessions/:sessionId/events",
       "GET /api/acp/sessions/:sessionId/permissions",
       "POST /api/acp/sessions/:sessionId/permissions/:permissionId",
@@ -811,9 +816,18 @@ app.post("/api/acp/sessions", async (req: Request, res: Response) => {
 
 app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  const { text } = req.body ?? {};
-  const outcome = await acpManager.prompt(param(req, "sessionId"), actor, text);
+  const { text, clientRequestId } = req.body ?? {};
+  const outcome = await acpManager.prompt(param(req, "sessionId"), actor, text, clientRequestId);
   res.json(outcome);
+});
+
+app.get("/api/acp/sessions/:sessionId/active-prompt", (req: Request, res: Response) => {
+  res.json({ activePrompt: acpManager.activePrompt(param(req, "sessionId"), actorFrom(req)) });
+});
+
+app.post("/api/acp/sessions/:sessionId/cancel-prompt", (req: Request, res: Response) => {
+  const result = acpManager.cancelPrompt(param(req, "sessionId"), actorFrom(req), req.body?.promptRunId);
+  res.status(202).json(result);
 });
 
 app.post("/api/acp/sessions/:sessionId/stop", async (req: Request, res: Response) => {
