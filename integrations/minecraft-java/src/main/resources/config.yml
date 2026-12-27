@@ -1,0 +1,6 @@
+enabled: false
+environment: local-java-demo
+instance: replace-on-world-reload
+world-uuid: ""
+# Opaque alias -> {uuid, role}. UUIDs remain in server-side configuration.
+entities: {}

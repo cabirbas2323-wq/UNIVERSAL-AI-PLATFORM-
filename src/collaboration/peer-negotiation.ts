@@ -42,6 +42,10 @@ export interface OwnerNegotiation {
   close(): Promise<void>;
 }
 
+export class NoIceCandidatesError extends Error {
+  constructor() { super("No eligible WebRTC ICE candidates were gathered."); }
+}
+
 function fail(): never { throw new Error("Peer negotiation failed, closed or timed out."); }
 function validOptions(options: NegotiationOptions) {
   const timeoutMs = options.timeoutMs ?? MAX_TIMEOUT;
@@ -179,6 +183,7 @@ class NegotiationScope {
     await this.eventUntil(this.pc, "icegatheringstatechange", () => this.pc.iceGatheringState === "complete");
     const sdp = this.pc.localDescription;
     if (!sdp) fail();
+    if (!/^a=candidate:/m.test(sdp.sdp)) throw new NoIceCandidatesError();
     return checkSignal({ type, sdp: sdp.sdp }, type);
   }
   async poll(type: "offer" | "answer"): Promise<SignalDescription> {
@@ -272,7 +277,11 @@ export async function prepareOwnerNegotiation(options: NegotiationOptions): Prom
     // unhandled rejections while they are waiting; preserve the promise result.
     void ready.catch(() => {});
     return { join: { ...created.join }, expiresAt: created.expiresAt, ready, close: () => scope.close() };
-  } catch { await scope.close(); fail(); }
+  } catch (error) {
+    await scope.close();
+    if (error instanceof NoIceCandidatesError) throw error;
+    fail();
+  }
 }
 
 /** Consume the one-time guest ticket and exchange the answer; attach the local
@@ -289,5 +298,9 @@ export async function joinGuestNegotiation(join: SignalingJoin, options: Negotia
     await scope.wait(scope.pc.setRemoteDescription(offer));
     await scope.wait(options.signaling.publish(capability, await scope.local("answer")));
     return await scope.endpoint();
-  } catch { await scope.close(); fail(); }
+  } catch (error) {
+    await scope.close();
+    if (error instanceof NoIceCandidatesError) throw error;
+    fail();
+  }
 }

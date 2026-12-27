@@ -37,8 +37,8 @@ test("MCP starts a local stdio server, negotiates, lists tools, calls tools and 
     assert.deepEqual(server.serverInfo, { name: "fake-mcp-server", version: "1.0.0" });
     assert.equal(server.toolCount, 3);
 
-    const tools = await manager.listTools(room.roomId, serverId, "alice");
-    assert.deepEqual(tools.map((tool) => tool.name), ["echo", "fail", "add-tool"]);
+    const catalog = await manager.readCatalog(room.roomId, serverId, "alice");
+    assert.deepEqual(catalog.tools.map((tool) => tool.name), ["echo", "fail", "add-tool"]);
 
     const echo = await manager.callTool(room.roomId, serverId, "echo", { text: "hello" }, "alice", () => undefined);
     assert.deepEqual(echo.content, [{ type: "text", text: "echo: hello" }]);
@@ -52,8 +52,16 @@ test("MCP starts a local stdio server, negotiates, lists tools, calls tools and 
     assert.equal(failed.isError, true);
 
     await manager.callTool(room.roomId, serverId, "add-tool", {}, "alice", () => undefined);
-    const updatedTools = await manager.listTools(room.roomId, serverId, "alice");
-    assert.ok(updatedTools.some((tool) => tool.name === "new-tool"));
+    const updated = await manager.readCatalog(room.roomId, serverId, "alice");
+    assert.ok(updated.tools.some((tool) => tool.name === "new-tool"));
+    assert.ok(updated.catalogRevision > catalog.catalogRevision);
+    let dispatched = false;
+    await assert.rejects(manager.callTool(room.roomId, serverId, "echo", {}, "alice", () => {
+      dispatched = true;
+      return undefined;
+    }, catalog.catalogRevision), { statusCode: 409 });
+    assert.equal(dispatched, false);
+    await manager.callTool(room.roomId, serverId, "echo", {}, "alice", () => undefined, updated.catalogRevision);
 
     await manager.removeServer(room.roomId, serverId, "alice");
     assert.deepEqual(manager.listServers(room.roomId, "alice"), []);

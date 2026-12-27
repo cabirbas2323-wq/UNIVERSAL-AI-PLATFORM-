@@ -7,11 +7,15 @@ text-field values, descriptions, raw backend data, or action names.
 """
 from __future__ import annotations
 
+from itertools import islice
 import json
 import sys
 
 MAX_ELEMENTS = 120
 MAX_DEPTH = 4
+MAX_WINDOWS = 128
+MAX_WINDOW_SCAN = 512
+MAX_REQUEST_CHARS = 4096
 MAX_LABEL_LENGTH = 160
 SAFE_STATES = {
     "visible", "showing", "enabled", "sensitive", "focusable", "focused",
@@ -41,24 +45,39 @@ def _window_payload(window, include_labels):
 
 
 def _flatten(elements):
-    stack = list(reversed(elements))
+    stack = [iter(elements)]
     output = []
+    depth_capped = False
     while stack and len(output) < MAX_ELEMENTS:
-        element = stack.pop()
+        element = next(stack[-1], None)
+        if element is None:
+            stack.pop()
+            continue
         output.append(element)
-        children = getattr(element, "children", None) or []
-        for child in reversed(children):
-            stack.append(child)
-    return output
+        children = iter(getattr(element, "children", None) or ())
+        if len(stack) <= MAX_DEPTH:
+            stack.append(children)
+        elif next(children, None) is not None:
+            depth_capped = True
+    return output, depth_capped or len(output) >= MAX_ELEMENTS
 
 
 def main():
-    request = json.loads(sys.stdin.readline() or "{}")
+    line = sys.stdin.readline(MAX_REQUEST_CHARS + 1)
+    if len(line) > MAX_REQUEST_CHARS:
+        raise ValueError("oversized request")
+    request = json.loads(line or "{}")
     operation = request.get("operation")
     include_labels = request.get("includeLabels") is True
+    if operation not in {"targets", "observe"}:
+        raise ValueError("unsupported operation")
+    environment_id = request.get("environmentId")
+    if operation == "observe" and (
+        not isinstance(environment_id, str) or not environment_id or len(environment_id) > 256
+    ):
+        raise ValueError("invalid environment ID")
 
-    # Disable Touchpoint's optional browser discovery and any coordinate
-    # fallback. This sidecar deliberately calls only read-only APIs below.
+    # This sidecar deliberately calls only read-only APIs.
     import touchpoint as tp
     tp.configure(
         cdp_discover=False,
@@ -67,20 +86,12 @@ def main():
         max_depth=MAX_DEPTH,
     )
 
-    windows = tp.windows()
+    windows = islice(tp.windows(), MAX_WINDOW_SCAN)
     if operation == "targets":
-        payload = [_window_payload(w, False) for w in windows if w.is_visible]
-        print(json.dumps({"ok": True, "windows": payload}, separators=(",", ":")))
+        visible = (w for w in windows if w.is_visible and 0 < len(str(w.id)) <= 256)
+        payload = [_window_payload(w, False) for w in islice(visible, MAX_WINDOWS)]
+        print(json.dumps({"ok": True, "windows": payload}, separators=(",", ":"), allow_nan=False))
         return
-
-    if operation != "observe":
-        print(json.dumps({"ok": False, "error": "unsupported_operation"}))
-        raise SystemExit(2)
-
-    environment_id = request.get("environmentId")
-    if not isinstance(environment_id, str) or not environment_id:
-        print(json.dumps({"ok": False, "error": "invalid_environment_id"}))
-        raise SystemExit(2)
 
     selected = next((w for w in windows if str(w.id) == environment_id), None)
     if selected is None:
@@ -94,11 +105,11 @@ def main():
         max_elements=MAX_ELEMENTS,
         named_only=False,
     )
-    flattened = _flatten(raw_elements)
+    flattened, truncated = _flatten(raw_elements)
     elements = []
     for item in flattened:
         x, y, width, height = item.bounds
-        states = [_value(state) for state in item.states]
+        states = [_value(state) for state in islice(item.states, 64)]
         record = {
             "id": str(item.id),
             "role": _value(item.role),
@@ -113,9 +124,9 @@ def main():
         "ok": True,
         "windows": [_window_payload(selected, include_labels)],
         "elements": elements,
-        "truncated": len(flattened) >= MAX_ELEMENTS,
+        "truncated": truncated,
     }
-    print(json.dumps(payload, separators=(",", ":")))
+    print(json.dumps(payload, separators=(",", ":"), allow_nan=False))
 
 
 if __name__ == "__main__":

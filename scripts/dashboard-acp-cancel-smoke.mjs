@@ -14,8 +14,9 @@ let child,browser,ended;
 try {
   mkdirSync(bin); mkdirSync(join(tmp,"home"));
   writeFileSync(join(bin,"package.json"),'{"type":"module"}');
+  copyFileSync(join(root,"src/tests/fixtures/fake-acp-agent.mjs"),join(bin,"agent-fixture.mjs"));
   for(const provider of ["gemini","codex-acp","claude-agent-acp"]){
-    const target=join(bin,provider);copyFileSync(join(root,"src/tests/fixtures/fake-acp-agent.mjs"),target);chmodSync(target,0o700);
+    const target=join(bin,provider);writeFileSync(target,'#!/usr/bin/env node\nprocess.argv.push("--load-session");\nawait import("./agent-fixture.mjs");\n');chmodSync(target,0o700);
   }
   child=spawn(process.execPath,[join(root,"dist/server.js")],{cwd:root,env:{
     PATH:[bin,dirname(process.execPath)].join(delimiter),HOME:join(tmp,"home"),TMPDIR:tmp,
@@ -62,6 +63,36 @@ try {
   assert.ok(await el("cancel-prompt").isDisabled());
   await el("prompt").fill("reuse same process");await el("ask").click();await text("response","fake reply: reuse same process");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
+  const stoppedId=await el("session").inputValue();
+  await el("stop").click();await text("session-detail","stopped");
+  assert.ok(await el("resume").isEnabled());
+  await el("resume").focus();await page.keyboard.press("Enter");
+  await text("status","Sağlayıcı oturumu sürdürüldü");
+  await text("session-detail","ready");
+  assert.notEqual(await el("session").inputValue(),stoppedId);
+  assert.ok(await el("resume").isDisabled());
+  const resumedId=await el("session").inputValue();
+  await el("consent").click();await text("session-detail","mesajlaşma açık");
+  await el("session-label").fill("Handoff receiver");await el("start").click();
+  await page.waitForFunction(()=>document.querySelector("#session").selectedOptions[0]?.textContent.startsWith("Handoff receiver") &&
+    document.querySelector("#session-detail").textContent.includes("ready"));
+  const receiverId=await el("session").inputValue();
+  await el("consent").click();await text("session-detail","mesajlaşma açık");
+  await el("session").selectOption(resumedId);
+  await el("recipient").selectOption(receiverId);
+  await el("message").fill("Review the local fixture");
+  await el("handoff-offer").focus();await page.keyboard.press("Enter");
+  await text("handoff-list","Kabul bekliyor");
+  await el("session").selectOption(receiverId);
+  await el("handoff-refresh").click();
+  await page.getByRole("button",{name:"Görevi kabul et"}).click();
+  await page.getByLabel("Görev sonucu").fill("Fixture checked");
+  await page.getByRole("button",{name:"Sonucu bildir"}).click();
+  await text("handoff-list","Sonuç: Fixture checked");
+  await el("session").selectOption(resumedId);
+  await el("handoff-refresh").click();await text("handoff-list","Sonuç: Fixture checked");
+  await el("consent").click();await text("session-detail","mesajlaşma kapalı");
+  assert.equal(await el("handoff-list").textContent(),"");
   // A provider can decline cancellation, even after permission withdrawal.
   await el("prompt").fill("ask-permission");await el("ask").click();
   await el("permissions").click();await text("permission-list","Run the requested test");
@@ -77,7 +108,7 @@ try {
   assert.ok(await el("cancel-prompt").isDisabled());
   assert.equal(await el("response").textContent(),"Yanıt burada görünecek.");
   assert.deepEqual(errors,[]);
-  console.log("PASS real Chromium dashboard: nonce mismatch blocks cancellation, real fake ACP cancel confirms, same session reusable, ignored cancel not confirmed, stale scope cannot POST, narrow viewport, disconnect clears");
+  console.log("PASS real Chromium dashboard: nonce mismatch blocks cancellation, real fake ACP cancel confirms, same session reusable, keyboard ACP resume, private task acceptance/result and opt-out, ignored cancel not confirmed, stale scope cannot POST, narrow viewport, disconnect clears");
 } finally {
   if(browser)await browser.close();
   if(child&&child.exitCode===null){child.kill("SIGTERM");await Promise.race([ended,new Promise(r=>setTimeout(r,5000))]);if(child.exitCode===null){child.kill("SIGKILL");await ended;}}

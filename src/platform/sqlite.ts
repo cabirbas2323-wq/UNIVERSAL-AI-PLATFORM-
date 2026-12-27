@@ -7,8 +7,8 @@
  * snapshot writes with focused repositories before high-write production use.
  */
 
-import { mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, realpathSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
 import type {
@@ -56,6 +56,31 @@ const SCHEMA_TABLES = [
   "agent_sessions", "agent_messages", "permission_grants", "action_records", "audit_events",
 ];
 
+function schemaSignature(database: DatabaseSync): string {
+  return JSON.stringify(database.prepare(
+    "SELECT type, CASE WHEN length(name)<=512 THEN name END AS name, " +
+    "CASE WHEN length(tbl_name)<=512 THEN tbl_name END AS tbl_name, " +
+    "CASE WHEN length(sql)<=16384 THEN sql END AS sql " +
+    "FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name LIMIT 64"
+  ).all());
+}
+
+let canonicalSignature: string | undefined;
+
+/** Compare only schema objects. No database rows or paths enter the result. */
+export function matchesPlatformSchema(database: DatabaseSync): boolean {
+  if (canonicalSignature === undefined) {
+    const reference = new DatabaseSync(":memory:", { allowExtension: false });
+    try {
+      createSchema(reference);
+      canonicalSignature = schemaSignature(reference);
+    } finally {
+      reference.close();
+    }
+  }
+  return schemaSignature(database) === canonicalSignature;
+}
+
 function initializeSchema(database: DatabaseSync): void {
   // Never stamp an existing database with our schema version without a migration.
   // Check before changing journal settings or performing schema/data writes.
@@ -73,8 +98,12 @@ function initializeSchema(database: DatabaseSync): void {
     if (SCHEMA_TABLES.some(table => !existing.has(table))) {
       throw new Error("Incomplete SQLite schema version 1. Preserve it for recovery.");
     }
+    if (!matchesPlatformSchema(database)) {
+      throw new Error("Unexpected SQLite schema objects. Preserve the database for recovery.");
+    }
   }
   database.exec(`
+    PRAGMA trusted_schema = OFF;
     PRAGMA foreign_keys = ON;
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
@@ -427,17 +456,45 @@ function persistActionPolicySnapshot(database: DatabaseSync, snapshot: ActionPol
   });
 }
 
+function canonicalDatabasePath(path: string): string {
+  const absolute = resolve(path);
+  mkdirSync(dirname(absolute), { recursive: true });
+  try {
+    return realpathSync(absolute);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return join(realpathSync(dirname(absolute)), basename(absolute));
+  }
+}
+
+/** The OS releases this SQLite writer lock on exit, including unclean shutdown.
+ * The main database remains available for read-only snapshot and validation. */
+function openWriterLease(path: string): DatabaseSync {
+  const lease = new DatabaseSync(path + ".uap-writer", { allowExtension: false });
+  try {
+    lease.exec("PRAGMA busy_timeout = 0; BEGIN IMMEDIATE");
+    return lease;
+  } catch {
+    lease.close();
+    throw new Error("Could not reserve the UAP SQLite writer. Use one runtime per database.");
+  }
+}
+
 export class SQLitePlatformStore extends InMemoryPlatformStore {
   public readonly database: DatabaseSync;
+  private readonly writerLease?: DatabaseSync;
   private closed = false;
 
   constructor(databasePath = "./data/universal-ai-platform.sqlite") {
     super();
-    const resolvedPath = databasePath === ":memory:" ? databasePath : resolve(databasePath);
-    if (resolvedPath !== ":memory:") {
-      mkdirSync(dirname(resolvedPath), { recursive: true });
+    const resolvedPath = databasePath === ":memory:" ? databasePath : canonicalDatabasePath(databasePath);
+    if (resolvedPath !== ":memory:") this.writerLease = openWriterLease(resolvedPath);
+    try {
+      this.database = new DatabaseSync(resolvedPath, { allowExtension: false });
+    } catch (error) {
+      this.writerLease?.close();
+      throw error;
     }
-    this.database = new DatabaseSync(resolvedPath);
     try {
       initializeSchema(this.database);
 
@@ -474,21 +531,17 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
 
   close(): void {
     if (this.closed) return;
-    // Node 22.13 supports DatabaseSync but does not have isOpen. Calling close
-    // based on truthiness silently left its SQLite handle and WAL open.
-    if (this.database.isOpen === false) {
-      this.closed = true;
-      return;
+    // Node 22.13 has no isOpen property. Try close unless it explicitly reports false.
+    if (this.database.isOpen !== false) {
+      try {
+        this.database.close();
+      } catch (error) {
+        if (!(error instanceof Error) ||
+            (error as NodeJS.ErrnoException).code !== "ERR_INVALID_STATE" ||
+            error.message !== "database is not open") throw error;
+      }
     }
-    try {
-      this.database.close();
-    } catch (error) {
-      // The publicly exposed database may already have been closed by its
-      // owner. Both tested Node 22 and 24 report this exact invalid state.
-      if (!(error instanceof Error) ||
-          (error as NodeJS.ErrnoException).code !== "ERR_INVALID_STATE" ||
-          error.message !== "database is not open") throw error;
-    }
+    this.writerLease?.close();
     this.closed = true;
   }
 

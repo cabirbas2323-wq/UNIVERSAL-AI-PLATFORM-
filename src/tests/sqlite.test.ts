@@ -293,3 +293,41 @@ test("SQLite commits a viewer downgrade and consent withdrawal atomically",()=>{
  assert.throws(()=>store.setAgentMessaging(b.sessionId,"bob",true));
  }finally{store.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test("SQLite runtime rejects an unexpected trigger before replay or recovery writes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uap-schema-trigger-"));
+  const path = join(directory, "runtime.sqlite");
+  const store = new SQLitePlatformStore(path);
+  try {
+    const workspace = store.createWorkspace("Before", "owner");
+    store.database.exec("CREATE TRIGGER unexpected UPDATE ON workspaces BEGIN DELETE FROM workspace_members; END;");
+    store.close();
+    assert.throws(() => new SQLitePlatformStore(path), /Unexpected SQLite schema objects/);
+    const inspection = new DatabaseSync(path, { readOnly: true });
+    try {
+      assert.equal(inspection.prepare("SELECT name FROM workspaces WHERE workspace_id = ?").get(workspace.workspaceId)?.name, "Before");
+      assert.equal(inspection.prepare("SELECT COUNT(*) AS count FROM workspace_members").get()?.count, 1);
+    } finally {
+      inspection.close();
+    }
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("SQLite writer lease prevents duplicate recovery and releases after close", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uap-single-writer-"));
+  const path = join(directory, "runtime.sqlite");
+  let writer = new SQLitePlatformStore(path);
+  try {
+    const workspace = writer.createWorkspace("Lease fixture", "owner");
+    assert.throws(() => new SQLitePlatformStore(path), /one runtime per database/);
+    writer.close();
+    writer = new SQLitePlatformStore(path);
+    assert.equal(writer.listWorkspacesForUser("owner").find(item => item.workspaceId === workspace.workspaceId)?.name, "Lease fixture");
+  } finally {
+    writer.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

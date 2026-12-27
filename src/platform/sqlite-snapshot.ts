@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { SQLitePlatformStore } from "./sqlite.js";
+import { matchesPlatformSchema } from "./sqlite.js";
 
 type SnapshotErrorCode = "source" | "destination" | "schema" | "integrity" | "copy";
 const messages: Record<SnapshotErrorCode, string> = {
@@ -76,23 +76,7 @@ function openReadOnly(path: string): DatabaseSync {
     }
   } catch { fail("integrity"); }
 }
-/** Derived from canonical migration code rather than duplicating its DDL. */
-function schemaSignature(database: DatabaseSync): string {
-  const objects = database.prepare(
-    "SELECT type, CASE WHEN length(name)<=512 THEN name END AS name, " +
-    "CASE WHEN length(tbl_name)<=512 THEN tbl_name END AS tbl_name, " +
-    "CASE WHEN length(sql)<=16384 THEN sql END AS sql " +
-    "FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name LIMIT 64"
-  ).all();
-  return JSON.stringify(objects);
-}
-function expectedSignature(): string {
-  // Only an in-memory synthetic schema. Never open another persistent DB.
-  const expected = new SQLitePlatformStore(":memory:");
-  try { return schemaSignature(expected.database); }
-  finally { expected.database.close(); }
-}
-function validateDatabase(database: DatabaseSync, expected: string): void {
+function validateDatabase(database: DatabaseSync): void {
   try {
     const result = database.prepare("PRAGMA integrity_check(1)").all();
     if (result.length !== 1 || Object.values(result[0])[0] !== "ok") fail("integrity");
@@ -100,7 +84,7 @@ function validateDatabase(database: DatabaseSync, expected: string): void {
   try {
     // Exact canonical schema is intentional: don't copy unknown tables,
     // triggers, views, missing constraints or migrations with the same version.
-    if (schemaSignature(database) !== expected) fail("schema");
+    if (!matchesPlatformSchema(database)) fail("schema");
     const versions = database.prepare("SELECT version FROM schema_migrations ORDER BY version").all();
     if (versions.length !== 1 || versions[0]?.version !== 1) fail("schema");
   } catch { fail("schema"); }
@@ -118,7 +102,7 @@ export function validateLocalSQLiteSnapshot(path: string): SQLiteSnapshotValidat
   const source = sourceFile(path);
   const database = openReadOnly(source);
   try {
-    validateDatabase(database, expectedSignature());
+    validateDatabase(database);
     return { schemaVersion: 1, integrity: "ok", foreignKeys: "ok" };
   } finally { database.close(); }
 }
@@ -134,11 +118,10 @@ export interface SQLiteSnapshotResult extends SQLiteSnapshotValidation {
 export function createLocalSQLiteSnapshot(sourcePath: string, destinationPath: string): SQLiteSnapshotResult {
   const source = sourceFile(sourcePath);
   const destination = destinationFile(destinationPath);
-  const expected = expectedSignature();
   const database = openReadOnly(source);
   let staging: string | undefined;
   try {
-    validateDatabase(database, expected);
+    validateDatabase(database);
     staging = mkdtempSync(join(dirname(destination), ".uap-snapshot-"));
     if (process.platform !== "win32") chmodSync(staging, 0o700);
     const temporary = join(staging, "snapshot.sqlite");
@@ -147,7 +130,7 @@ export function createLocalSQLiteSnapshot(sourcePath: string, destinationPath: s
     database.prepare("VACUUM INTO ?").run(temporary);
     if (process.platform !== "win32") chmodSync(temporary, 0o600);
     const snapshot = openReadOnly(temporary);
-    try { validateDatabase(snapshot, expected); }
+    try { validateDatabase(snapshot); }
     finally { snapshot.close(); }
     // SQLite documentation requires caller fsync if the snapshot should be
     // durable; fsync the complete staged file before publishing.

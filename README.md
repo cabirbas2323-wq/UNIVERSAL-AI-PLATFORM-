@@ -173,3 +173,7 @@ Independent local prototype continued from the 17:30 checkpoint. CDP document id
 - Cloudflare pilotunun [gerçek yerel workerd + Chromium testi](docs/CLOUDFLARE_SIGNALING_TR.md) başarılı: SQLite Durable Object üzerinden SDP, gerçek loopback RTC/WebCrypto üzerinden iki yönlü mesaj. Buluta dağıtım veya WAN/TURN testi değildir.
 
 - Çoklu yerel P2P sahip arayüzü: `/peer-group`; en fazla 8 bağımsız misafir daveti, açık seçili alıcılara gönderim, tek misafir iptali ve sahip kapanışı. [Türkçe rehber ve yerel doğrulama](docs/PEER_OWNER_GROUP_TR.md).
+
+### Birleşik yerel geliştirme
+
+[Ürün kabul matrisi ve çalışma kılavuzu](docs/FULL_ROADMAP_TR.md), [oyun ortamı SDK’sı](docs/GAME_ENVIRONMENT_STREAM_TR.md) ve [ürün vizyonu](docs/PROJECT_VISION_TR.md).

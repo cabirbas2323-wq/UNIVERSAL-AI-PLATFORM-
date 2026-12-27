@@ -95,6 +95,19 @@ async function verifyRuntime(args: string[]) {
     assert.deepEqual(await api("/api/environment/context/reset", 200, {
       method: "POST", headers: auth(owner), body: resetBody,
     }), { reset: true, pendingObservation: false });
+    const guestRoom = await api("/api/workspaces/guest_workspace/rooms", 201, {
+      method: "POST", headers: auth(guest), body: JSON.stringify({ name: "Guest local process scope" }),
+    });
+    const roomId = guestRoom.room.roomId;
+    await api(`/api/rooms/${roomId}/mcp/servers`, 403, {
+      method: "POST", headers: auth(guest), body: JSON.stringify({ command: "should-not-spawn", name: "Denied" }),
+    });
+    await api("/api/acp/sessions", 403, {
+      method: "POST", headers: auth(guest), body: JSON.stringify({ roomId, provider: "should-not-spawn" }),
+    });
+    await api("/api/acp/sessions", 400, {
+      method: "POST", headers: auth(owner), body: JSON.stringify({ provider: "should-not-spawn" }),
+    });
     assert.ok(existsSync(join(dir, "data", "identity.sqlite")));
   } finally {
     await stop(run);

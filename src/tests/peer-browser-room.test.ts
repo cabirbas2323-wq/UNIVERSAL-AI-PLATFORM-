@@ -13,7 +13,7 @@ function sdp(type: "offer" | "answer"): SignalDescription {
     "m=application 9 UDP/DTLS/SCTP webrtc-datachannel", "c=IN IP4 0.0.0.0",
     "a=ice-ufrag:abcd", "a=ice-pwd:" + "a".repeat(24),
     "a=fingerprint:sha-256 " + Array.from({ length: 32 }, () => "AA").join(":"),
-    "a=sctp-port:5000", "a=mid:0", "",
+    "a=sctp-port:5000", "a=mid:0", "a=candidate:1 1 udp 2122260223 fixture.local 49999 typ host", "",
   ].join("\r\n") };
 }
 class Wire extends EventTarget {

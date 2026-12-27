@@ -26,6 +26,8 @@ jobs:
             node-version: 24
           - os: windows-latest
             node-version: 22
+          - os: windows-latest
+            node-version: 24
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -36,7 +38,9 @@ jobs:
           python-version: "3.12"
 
       - name: Check Python sidecar syntax
-        run: python -m py_compile scripts/touchpoint_observer.py
+        run: |
+          python -m py_compile scripts/touchpoint_observer.py
+          python scripts/touchpoint-sidecar-fixture.py
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -59,6 +63,12 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Offline game SDK and Bedrock fixtures
+        run: |
+          node scripts/peer-process-smoke.mjs
+          node scripts/game-stream-example.mjs
+          node --test scripts/minecraft-bedrock-smoke.mjs scripts/game-stream-bedrock-smoke.mjs
 
       - name: Offline local MVP smoke
         if: runner.os == 'Linux'

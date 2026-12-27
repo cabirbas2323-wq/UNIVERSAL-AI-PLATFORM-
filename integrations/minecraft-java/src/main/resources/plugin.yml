@@ -1,0 +1,4 @@
+name: UAPGameObservation
+version: 0.1.0
+main: org.uap.game.ObservationPlugin
+api-version: '1.21.4'

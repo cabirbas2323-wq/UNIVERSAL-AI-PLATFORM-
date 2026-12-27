@@ -330,3 +330,19 @@ test("invalid disconnect deadline is rejected before constructing transport",asy
  for(const n of [0,60001,NaN,1.2])await assert.rejects(prepareOwnerNegotiation({signaling:provider,disconnectGraceMs:n,rtcFactory:()=>{creates++;return fakePair().owner.asRtc()},onChannel:()=>{}}));
  assert.equal(creates,0);
 });
+
+test("non-trickle browser negotiation closes its mailbox when ICE produced no candidates", async () => {
+  const provider = new RecordingProvider();
+  const { owner } = fakePair();
+  owner.createOffer = async () => {
+    const value = sdp("offer");
+    return { ...value, sdp: value.sdp.replace(/a=candidate:.*\r\n/, "") };
+  };
+  await assert.rejects(prepareOwnerNegotiation({
+    signaling: provider, timeoutMs: 1500,
+    rtcFactory: () => owner.asRtc(), onChannel: () => {},
+  }), /No eligible WebRTC ICE candidates/);
+  assert.equal(provider.published.length, 0);
+  assert.equal(provider.closed.length, 1);
+  assert.equal(owner.closed, true);
+});

@@ -12,7 +12,7 @@ const fakeAgentPath = fileURLToPath(
   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
 );
 
-function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}) {
+function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false) {
   const directory = mkdtempSync(join(tmpdir(), "uap-acp-"));
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("ACP test workspace", "alice");
@@ -20,7 +20,7 @@ function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: numb
   const command: ProviderCommand = {
     providerId: "gemini",
     executable: process.execPath,
-    args: [fakeAgentPath],
+    args: canLoad ? [fakeAgentPath, "--load-session"] : [fakeAgentPath],
     installHint: "The fake ACP process is included in this test suite.",
   };
   const manager = new ACPPlatformSessionManager(store, {
@@ -537,4 +537,62 @@ test("ACP prompt correlation nonce is optional, validated, private and cleared b
     manager.cancelPrompt(id,"alice",current.promptRunId);
     await next;
   } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP resume loads only the original owner's stopped room session, once", async () => {
+  const { directory, store, room, manager } = createManager({}, true);
+  const base = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "reload" };
+  try {
+    const initial = await manager.startSession(base);
+    const input = { ...base, resumeFromSessionId: initial.session.sessionId };
+    await assert.rejects(manager.startSession(input), { statusCode: 409 });
+    await manager.stopSession(initial.session.sessionId, "alice");
+    store.addWorkspaceMember(room.workspaceId, "alice", "bob", WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
+    await assert.rejects(manager.startSession({ ...input, actorUserId: "bob" }), { statusCode: 403 });
+    const other = store.createRoom(room.workspaceId, "alice", "another");
+    await assert.rejects(manager.startSession({ ...input, roomId: other.roomId }), { statusCode: 403 });
+    await assert.rejects(manager.startSession({ ...input, workingDirectory: "another" }), { statusCode: 400 });
+    const starts = await Promise.allSettled([manager.startSession(input), manager.startSession(input)]);
+    assert.equal(starts[0].status, "fulfilled");
+    assert.equal(starts[1].status, "rejected");
+    const resumed = starts[0].value;
+    assert.notEqual(resumed.session.sessionId, initial.session.sessionId);
+    assert.equal(resumed.acpSessionId, initial.acpSessionId);
+    assert.equal(resumed.workingDirectory, initial.workingDirectory);
+    assert.equal(resumed.session.messagingEnabled, false);
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("ACP resume requires negotiated support and provider IDs must be own properties", async () => {
+  const { directory, room, manager } = createManager();
+  const base = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "reload" };
+  try {
+    await assert.rejects(manager.startSession({ ...base, provider: "constructor" }), { statusCode: 400 });
+    const initial = await manager.startSession(base);
+    await manager.stopSession(initial.session.sessionId, "alice");
+    await assert.rejects(manager.startSession({ ...base, resumeFromSessionId: initial.session.sessionId }), { statusCode: 409 });
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a forced ACP stop by the room owner cannot be undone through resume", async () => {
+  const { directory, store, room, manager } = createManager({}, true);
+  try {
+    store.addWorkspaceMember(room.workspaceId, "alice", "bob", WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
+    const input = { roomId: room.roomId, actorUserId: "bob", provider: "gemini", label: "forced stop" };
+    const active = await manager.startSession(input);
+    const stopped = await manager.stopSession(active.session.sessionId, "alice");
+    assert.equal(manager.canResume(stopped, "bob"), false);
+    await assert.rejects(manager.startSession({ ...input, resumeFromSessionId: active.session.sessionId }), { statusCode: 409 });
+  } finally {
+    await manager.stopAll();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

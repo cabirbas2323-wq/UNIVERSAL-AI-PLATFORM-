@@ -108,12 +108,15 @@ function controls() {
   $("session").disabled = pending;
   $("refresh-sessions").disabled = pending;
   $("start").disabled = pending || !roomWrite;
+  $("resume").disabled = pending || !roomWrite || !own || s.canResume !== true;
   $("stop").disabled = !s || s.status === "stopped" || (!own && !roomOwner);
   $("consent").disabled = !own || !roomWrite || !active || pending;
   $("events").disabled = !own;
   $("history").disabled = !own;
   $("recipient").disabled = !own || pending;
   $("send").disabled = !own || !roomWrite || !active || !s.messagingEnabled || !$("recipient").value || pending;
+  $("handoff-offer").disabled = $("send").disabled;
+  $("handoff-refresh").disabled = !own || !roomWrite || !active || !s.messagingEnabled || pending;
   $("ask").disabled = busy || pending || !own || !roomWrite || s.status !== "ready";
   $("cancel-prompt").disabled = busy || dirty || !own || !roomWrite || !pendingPrompt ||
     pendingPrompt.sessionId !== s?.sessionId || pendingPrompt.cancelState !== "idle";
@@ -435,6 +438,59 @@ async function performContext(observe) {
     throw error;
   }
 }
+function clearHandoffs() {
+  $("handoff-list").replaceChildren();
+  $("handoff-status").textContent = "Görev listesi yüklenmedi.";
+}
+async function loadHandoffs() {
+  const endpoint = sessionPath() + "/handoffs";
+  const { tasks } = await api("GET", endpoint);
+  const labels = { offered: "Kabul bekliyor", accepted: "Kabul edildi", completed: "Sonuç bildirildi",
+    declined: "Reddedildi", withdrawn: "Geri çekildi" };
+  $("handoff-list").replaceChildren();
+  $("handoff-status").textContent = tasks.length ? tasks.length + " görev." : "Bu oturumda görev yok.";
+  const sessionId = selected().sessionId;
+  for (const task of tasks) {
+    const row = document.createElement("li");
+    const description = document.createElement("p");
+    description.textContent = labels[task.state] + " · " + task.body;
+    row.append(description);
+    if (task.result) {
+      const result = document.createElement("p");
+      result.textContent = "Sonuç: " + task.result;
+      row.append(result);
+    }
+    const received = task.recipientSessionId === sessionId;
+    const buttons = [];
+    let resultInput;
+    if (received && task.state === "offered") buttons.push(["accept", "Görevi kabul et"], ["decline", "Görevi reddet"]);
+    if (received && task.state === "accepted") {
+      resultInput = document.createElement("textarea");
+      resultInput.maxLength = 4000;
+      resultInput.rows = 2;
+      const label = document.createElement("label");
+      label.textContent = "Görev sonucu";
+      label.append(resultInput);
+      row.append(label);
+      buttons.push(["complete", "Sonucu bildir"]);
+    }
+    if (!received && ["offered", "accepted"].includes(task.state)) buttons.push(["withdraw", "Görevi geri çek"]);
+    for (const [decision, label] of buttons) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", () => run(async () => {
+        requireWriteScope(roomRole());
+        if (selected()?.sessionId !== sessionId) throw new Error("Oturum değişti.");
+        const body = decision === "complete" ? { decision, result: resultInput.value.trim() } : { decision };
+        await api("POST", endpoint + "/" + path(task.taskId) + "/decision", body);
+        await loadHandoffs();
+      }));
+      row.append(button);
+    }
+    $("handoff-list").append(row);
+  }
+}
 function clearPrivate() {
   pendingPrompt = null;
   $("cancel-status").textContent = "Bu panelden gönderilen etkin istem iptal edilebilir.";
@@ -443,6 +499,7 @@ function clearPrivate() {
   $("prompt").value = "";
   $("message").value = "";
   $("permission-list").replaceChildren();
+  clearHandoffs();
   $("output").textContent = "İşlem çıktısı burada görünecek.";
 }
 function syncRecipients() {
@@ -589,20 +646,36 @@ on("start", () => run(async () => {
   const data = await api("POST", "/api/acp/sessions", { roomId: $("room").value, provider: $("provider").value, label: text("session-label") });
   clearPrivate(); await loadSessions(data.session.sessionId); output(data);
 }));
+on("resume", () => run(async () => {
+  requireWriteScope(roomRole());
+  const session = selected();
+  if (session?.ownerUserId !== actor || session.canResume !== true) throw new Error("Oturum sürdürülemiyor.");
+  const data = await api("POST", "/api/acp/sessions", {
+    roomId: session.roomId, provider: session.provider, label: session.label, resumeFromSessionId: session.sessionId,
+  });
+  clearPrivate(); await loadSessions(data.session.sessionId); output(data);
+}, "Sağlayıcı oturumu sürdürüldü."));
 on("stop", () => run(async () => {
   const data = await api("PATCH", sessionPath() + "/status", { status: "stopped" });
-  $("permission-list").replaceChildren(); await loadSessions(data.session.sessionId); output(data);
+  $("permission-list").replaceChildren(); clearHandoffs(); await loadSessions(data.session.sessionId); output(data);
 }));
 on("consent", () => run(async () => {
   requireWriteScope(roomRole());
   const data = await api("PATCH", sessionPath() + "/messaging", { enabled: !selected().messagingEnabled });
-  await loadSessions(data.session.sessionId); output(data);
+  clearHandoffs(); await loadSessions(data.session.sessionId); output(data);
 }));
 on("send", () => run(async () => {
   requireWriteScope(roomRole());
   output(await api("POST", "/api/messages", { senderSessionId: $("session").value, recipientSessionId: $("recipient").value, body: text("message") }));
   $("message").value = "";
 }));
+on("handoff-refresh", () => run(loadHandoffs));
+on("handoff-offer", () => run(async () => {
+  requireWriteScope(roomRole());
+  await api("POST", sessionPath() + "/handoffs", { recipientSessionId: $("recipient").value, body: text("message") });
+  $("message").value = "";
+  await loadHandoffs();
+}, "Görev önerisi kaydedildi."));
 on("events", () => run(async () => output(await api("GET", acpPath() + "/events"))));
 on("history", () => run(async () => output(await api("GET", sessionPath() + "/messages"))));
 on("ask", async () => {

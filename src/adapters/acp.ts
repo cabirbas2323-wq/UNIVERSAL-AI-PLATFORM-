@@ -61,7 +61,7 @@ export function getProviderCommand(providerId: string): ProviderCommand {
     throw new ValidationError("provider_id must be a non-empty string");
   }
   const normalized = providerId.trim().toLowerCase();
-  const profile = PROVIDER_COMMANDS[normalized];
+  const profile = Object.hasOwn(PROVIDER_COMMANDS, normalized) ? PROVIDER_COMMANDS[normalized] : undefined;
   if (!profile) {
     throw new ValidationError(`no built-in ACP command is defined for '${normalized}'`);
   }
@@ -120,6 +120,7 @@ interface ManagedSession {
   readonly workingDirectory: string;
   readonly processId: number | null;
   acpSessionId: string;
+  canLoadSession: boolean;
   busy: boolean;
   promptRunId: string | null;
   clientRequestId: string | null;
@@ -295,7 +296,10 @@ class AcpStdioClient {
     });
   }
 
-  async initializeAndCreateSession(cwd: string, timeoutMs: number): Promise<string> {
+  async initializeSession(cwd: string, timeoutMs: number, resumeId?: string): Promise<{
+    sessionId: string;
+    canLoadSession: boolean;
+  }> {
     const initialized = await this.request(
       "initialize",
       {
@@ -314,6 +318,15 @@ class AcpStdioClient {
       throw new Error("ACP agent did not negotiate protocol version 1.");
     }
 
+    const capabilities = initialized.agentCapabilities;
+    const canLoadSession = isRecord(capabilities) && capabilities.loadSession === true;
+    if (resumeId !== undefined) {
+      if (!canLoadSession) throw new Error("ACP agent did not negotiate session loading.");
+      const loaded = await this.request("session/load", { cwd, mcpServers: [], sessionId: resumeId }, timeoutMs);
+      if (!isRecord(loaded)) throw new Error("ACP agent returned an invalid session/load response.");
+      return { sessionId: resumeId, canLoadSession };
+    }
+
     const created = await this.request(
       "session/new",
       { cwd, mcpServers: [] },
@@ -322,7 +335,7 @@ class AcpStdioClient {
     if (!isRecord(created) || typeof created.sessionId !== "string" || !created.sessionId) {
       throw new Error("ACP agent returned an invalid session/new response.");
     }
-    return created.sessionId;
+    return { sessionId: created.sessionId, canLoadSession };
   }
 
   async prompt(
@@ -564,7 +577,14 @@ function sessionLimit(value: number | string | undefined, fallback: number, name
   return limit;
 }
 
+interface ResumeGrant {
+  acpSessionId: string;
+  workingDirectory: string;
+  expiresAt: number;
+}
+
 export class ACPPlatformSessionManager {
+  private readonly resumable = new Map<string, ResumeGrant>();
   private readonly managed = new Map<string, ManagedSession>();
   private readonly pendingPermissions = new Map<string, PendingPermission>();
   private readonly starting = new Set<string>();
@@ -609,6 +629,7 @@ export class ACPPlatformSessionManager {
     provider: string;
     label: string;
     workingDirectory?: string;
+    resumeFromSessionId?: string;
   }): Promise<{
     session: AgentSession;
     acpSessionId: string;
@@ -622,11 +643,29 @@ export class ACPPlatformSessionManager {
       throw new ValidationError("provider must be a non-empty provider identifier");
     }
     const providerId = params.provider.trim().toLowerCase();
-    const profile =
-      this.options.providerCommands?.[providerId] ?? getProviderCommand(providerId);
+    const overrides = this.options.providerCommands;
+    const profile = overrides && Object.hasOwn(overrides, providerId)
+      ? overrides[providerId] : getProviderCommand(providerId);
     const roomId = requiredText("room_id", params.roomId, 128);
     this.store.requireRoomRole(roomId, params.actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
     this.assertCapacity(roomId);
+    let grant: ResumeGrant | undefined;
+    if (params.resumeFromSessionId !== undefined) {
+      const sourceId = requiredText("resume_from_session_id", params.resumeFromSessionId, 128);
+      const source = this.store.getAgentSession(sourceId, params.actorUserId);
+      if (source.ownerUserId !== params.actorUserId || source.roomId !== roomId ||
+          source.provider !== profile.providerId) {
+        throw new AccessDeniedError("ACP resume is restricted to its original session owner, provider and room.");
+      }
+      grant = this.resumable.get(sourceId);
+      if (source.status !== SessionStatus.STOPPED || !grant || grant.expiresAt <= Date.now() ||
+          this.reserved.has(sourceId) || this.stopping.has(sourceId)) {
+        throw new ConflictError("ACP session is not eligible for resume.");
+      }
+      if (params.workingDirectory !== undefined) throw new ValidationError("ACP resume uses the original working directory.");
+      // Consume before the first await, including ambiguous provider failures.
+      this.resumable.delete(sourceId);
+    }
     const session = this.store.createAgentSession(
       roomId,
       params.actorUserId,
@@ -648,7 +687,8 @@ export class ACPPlatformSessionManager {
     try {
       const workingDirectory = await this.resolveWorkingDirectory(
         roomId,
-        params.workingDirectory
+        params.workingDirectory,
+        grant?.workingDirectory
       );
       this.assertStartupAllowed(session.sessionId);
       const child = spawnProvider(profile, workingDirectory);
@@ -660,6 +700,7 @@ export class ACPPlatformSessionManager {
         workingDirectory,
         processId: child.pid ?? null,
         acpSessionId: "",
+        canLoadSession: false,
         busy: false,
         promptRunId: null,
         clientRequestId: null,
@@ -681,10 +722,13 @@ export class ACPPlatformSessionManager {
       managed.client = client;
       this.managed.set(session.sessionId, managed);
 
-      managed.acpSessionId = await client.initializeAndCreateSession(
+      const upstream = await client.initializeSession(
         workingDirectory,
-        this.options.startupTimeoutMs ?? 30_000
+        this.options.startupTimeoutMs ?? 30_000,
+        grant?.acpSessionId
       );
+      managed.acpSessionId = upstream.sessionId;
+      managed.canLoadSession = upstream.canLoadSession;
       this.assertStartupAllowed(session.sessionId);
       const ready = this.store.updateAgentSessionStatus(
         session.sessionId,
@@ -894,7 +938,7 @@ export class ACPPlatformSessionManager {
     const ongoing = this.stopRequests.get(id);
     if (ongoing) return ongoing;
     this.stopping.add(id);
-    const task = this.stopAuthorized(id, current);
+    const task = this.stopAuthorized(id, current, actorUserId === current.ownerUserId);
     this.stopRequests.set(id, task);
     try {
       const stopped = await task;
@@ -907,12 +951,25 @@ export class ACPPlatformSessionManager {
     }
   }
 
-  private async stopAuthorized(sessionId: string, current: AgentSession): Promise<AgentSession> {
+  private async stopAuthorized(sessionId: string, current: AgentSession, requestedByOwner: boolean): Promise<AgentSession> {
     if (current.messagingEnabled) this.store.setAgentMessaging(sessionId, current.ownerUserId, false);
     this.cancelPermissionsForSession(sessionId);
     const managed = this.managed.get(sessionId);
     if (managed) {
+      const canResume = requestedByOwner && managed.canLoadSession && !managed.busy && current.status === SessionStatus.READY &&
+        !this.shuttingDown && this.canOperate(sessionId);
       await managed.client.stop(managed.acpSessionId);
+      if (canResume && !this.shuttingDown && this.canOperate(sessionId)) {
+        this.resumable.set(sessionId, {
+          acpSessionId: managed.acpSessionId,
+          workingDirectory: managed.workingDirectory,
+          expiresAt: Date.now() + 30 * 60_000,
+        });
+        if (this.resumable.size > 256) {
+          const oldest = this.resumable.keys().next();
+          if (!oldest.done) this.resumable.delete(oldest.value);
+        }
+      }
       this.managed.delete(sessionId);
     }
     // For a start still resolving its cwd, STOPPED also prevents later spawn.
@@ -924,6 +981,7 @@ export class ACPPlatformSessionManager {
 
   async stopAll(): Promise<void> {
     this.shuttingDown = true;
+    this.resumable.clear();
     const ids = new Set([...this.starting, ...this.managed.keys(), ...this.stopping]);
     const outcomes = await Promise.allSettled(Array.from(ids, id => {
       const session = this.store.getSessionInternal(id);
@@ -933,6 +991,13 @@ export class ACPPlatformSessionManager {
     if (failures.length > 0) {
       throw new Error(`Failed to close ${failures.length} ACP session(s).`);
     }
+  }
+
+  canResume(session: AgentSession, actorUserId: string): boolean {
+    const grant = this.resumable.get(session.sessionId);
+    return session.ownerUserId === actorUserId && session.status === SessionStatus.STOPPED &&
+      !!grant && grant.expiresAt > Date.now() && !this.reserved.has(session.sessionId) &&
+      !this.stopping.has(session.sessionId) && this.canOperate(session.sessionId);
   }
 
   managedSessionIds(actorUserId: string): string[] {
@@ -1010,10 +1075,18 @@ export class ACPPlatformSessionManager {
 
   private async resolveWorkingDirectory(
     roomId: string,
-    requestedPath?: string
+    requestedPath?: string,
+    resumeDirectory?: string
   ): Promise<string> {
     await mkdir(this.workspaceRoot, { recursive: true });
     const root = await realpath(this.workspaceRoot);
+    if (resumeDirectory !== undefined) {
+      const actual = await realpath(resumeDirectory);
+      if (actual !== resumeDirectory || !isPathInside(root, actual)) {
+        throw new ValidationError("ACP resume working directory changed.");
+      }
+      return actual;
+    }
 
     let target: string;
     if (requestedPath === undefined || requestedPath === "") {

@@ -650,3 +650,52 @@ test("coordinate endpoint rejects ungrounded and malformed geometry with 400", a
   assert.equal(success.status,200);
   assert.deepEqual(await success.json(),{frameId:"test",screenPoint:{x:-99,y:52}});
 });
+
+test("local task handoff requires same-room bilateral opt-in and an explicit recipient decision", async () => {
+  const { RoomRole } = await import("../platform/models.js");
+  const workspace = store.createWorkspace("Handoff", "task-sender");
+  const room = store.createRoom(workspace.workspaceId, "task-sender", "Task room");
+  store.addWorkspaceMember(workspace.workspaceId, "task-sender", "task-recipient", WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId, "task-sender", "task-recipient", RoomRole.EDITOR);
+  const sender = store.createAgentSession(room.roomId, "task-sender", "local", "Sender");
+  const recipient = store.createAgentSession(room.roomId, "task-recipient", "local", "Recipient");
+  for (const session of [sender, recipient]) {
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.READY);
+  }
+  const api = (session: typeof sender, actor: string, body?: object, suffix = "") =>
+    fetch(`${baseUrl}/api/sessions/${session.sessionId}/handoffs${suffix}`, {
+      method: body ? "POST" : "GET",
+      headers: { "x-actor-user-id": actor, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const offer = { recipientSessionId: recipient.sessionId, body: "Review the approved local fixture." };
+  assert.equal((await api(sender, sender.ownerUserId, offer)).status, 403);
+  for (const session of [sender, recipient]) store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
+  const offered = await api(sender, sender.ownerUserId, offer);
+  assert.equal(offered.status, 201);
+  const id = (await offered.json()).task.taskId;
+  const route = "/" + id + "/decision";
+  assert.equal((await api(recipient, sender.ownerUserId)).status, 403);
+  assert.equal((await api(sender, sender.ownerUserId, { decision: "accept" }, route)).status, 403);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Too early" }, route)).status, 409);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "accept" }, route)).status, 200);
+  const consent = await fetch(`${baseUrl}/api/sessions/${sender.sessionId}/messaging`, {
+    method: "PATCH",
+    headers: { "x-actor-user-id": sender.ownerUserId, "content-type": "application/json" },
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(consent.status, 200);
+  const revoked = await api(recipient, recipient.ownerUserId);
+  assert.deepEqual((await revoked.json()).tasks, []);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Unavailable" }, route)).status, 404);
+  store.setAgentMessaging(sender.sessionId, sender.ownerUserId, true);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Old task" }, route)).status, 404);
+  const fresh = (await (await api(sender, sender.ownerUserId, offer)).json()).task;
+  const freshRoute = "/" + fresh.taskId + "/decision";
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "accept" }, freshRoute)).status, 200);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Fixture reviewed" }, freshRoute)).status, 200);
+  assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Replay" }, freshRoute)).status, 409);
+  const inbox = await api(sender, sender.ownerUserId);
+  assert.equal((await inbox.json()).tasks[0].result, "Fixture reviewed");
+});

@@ -16,7 +16,7 @@ async function handle(message) {
       id: message.id,
       result: {
         protocolVersion: 1,
-        agentCapabilities: { loadSession: false },
+        agentCapabilities: { loadSession: process.argv.includes("--load-session") },
         agentInfo: { name: "fake-test-agent", version: "1.0.0" },
       },
     });
@@ -30,6 +30,17 @@ async function handle(message) {
       id: message.id,
       result: { sessionId },
     });
+    return;
+  }
+
+  if (message.id !== undefined && message.method === "session/load") {
+    if (!process.argv.includes("--load-session") || !/^fake-session-\d+$/.test(message.params?.sessionId) ||
+        message.params.cwd !== process.cwd() || message.params.mcpServers?.length !== 0) {
+      send({ jsonrpc: "2.0", id: message.id, error: { code: -32602, message: "Invalid load request" } });
+      return;
+    }
+    sessionId = message.params.sessionId;
+    send({ jsonrpc: "2.0", id: message.id, result: {} });
     return;
   }
 

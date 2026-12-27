@@ -641,6 +641,13 @@ export class McpPlatformManager {
   }
 
   async listTools(roomId: string, serverId: string, actorUserId: string): Promise<McpToolDefinition[]> {
+    return (await this.readCatalog(roomId, serverId, actorUserId)).tools;
+  }
+
+  async readCatalog(roomId: string, serverId: string, actorUserId: string): Promise<{
+    tools: McpToolDefinition[];
+    catalogRevision: number;
+  }> {
     const managed = this.requireServer(roomId, serverId, actorUserId);
     if (managed.state !== "connected") {
       throw new PlatformError("MCP server is not connected.", 503);
@@ -648,7 +655,7 @@ export class McpPlatformManager {
     const tools = await this.refreshTools(managed);
     this.assertCurrentCatalog(managed);
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
-    return structuredClone(tools);
+    return { tools: structuredClone(tools), catalogRevision: managed.loadedRevision };
   }
 
   async callTool(
@@ -657,7 +664,8 @@ export class McpPlatformManager {
     toolName: string,
     args: JsonRecord,
     actorUserId: string,
-    beforeDispatch: () => undefined
+    beforeDispatch: () => undefined,
+    expectedCatalogRevision?: number
   ): Promise<JsonRecord> {
     const managed = this.requireServer(roomId, serverId, actorUserId);
     if (managed.state !== "connected") {
@@ -665,6 +673,9 @@ export class McpPlatformManager {
     }
     const tools = await this.refreshTools(managed);
     this.assertCurrentCatalog(managed);
+    if (expectedCatalogRevision !== undefined && expectedCatalogRevision !== managed.loadedRevision) {
+      throw new ConflictError("MCP catalog revision changed. Review the current tools before retrying.");
+    }
     if (!tools.some((tool) => tool.name === toolName)) {
       throw new NotFoundError("MCP tool was not found on this server.");
     }

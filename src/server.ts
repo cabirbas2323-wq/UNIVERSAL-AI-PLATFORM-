@@ -34,6 +34,7 @@ import { loadLocalIdentity, type LocalIdentityProvider } from "./platform/local-
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 import { recommendRoomTemplates } from "./platform/room-recommendations.js";
+import { TaskHandoffQueue } from "./platform/task-handoff.js";
 import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
 
 // Validate runtime settings before creating persistent stores, seeds, or managers.
@@ -82,6 +83,7 @@ export const policy =
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
 export const mcpManager = new McpPlatformManager(store);
+const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id));
 
 const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
 registry.register(chromiumBrowserAdapter);
@@ -144,6 +146,11 @@ function platformOwnerFrom(req: Request): string {
     new Set([WorkspaceRole.OWNER])
   );
   return actor;
+}
+
+function localProcessOperatorFrom(req: Request): string {
+  // A room role cannot authorize access to the host's OS account or its provider credentials.
+  return localIdentity ? platformOwnerFrom(req) : actorFrom(req);
 }
 
 function param(req: Request, name: string): string {
@@ -239,6 +246,9 @@ app.get("/", (req: Request, res: Response) => {
       "PATCH /api/sessions/:sessionId/messaging",
       "POST /api/messages",
       "GET /api/sessions/:sessionId/messages",
+      "GET /api/sessions/:sessionId/handoffs",
+      "POST /api/sessions/:sessionId/handoffs",
+      "POST /api/sessions/:sessionId/handoffs/:taskId/decision",
       "POST /api/rooms/:roomId/grants",
       "GET /api/rooms/:roomId/grants",
       "DELETE /api/grants/:grantId",
@@ -409,6 +419,7 @@ app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
     // First commit the role/consent barrier, then retire that user's room
     // sessions. Do not stop any other owner's session or any other room.
     const affected = store.listRoomSessions(roomId, actor).filter(s => s.ownerUserId === memberUserId.trim() && s.status !== SessionStatus.STOPPED);
+    for (const session of affected) handoffs.revoke(session.sessionId);
     const result = await Promise.allSettled(affected.map(s => acpManager.stopSession(s.sessionId, actor)));
     if (result.some(r => r.status === "rejected")) {
       throw new PlatformError("Room role changed; at least one old session could not yet be stopped. Retry cleanup.", 503);
@@ -421,7 +432,10 @@ app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
 
 app.get("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  res.json({ sessions: store.listRoomSessions(param(req, "roomId"), actor) });
+  const sessions = store.listRoomSessions(param(req, "roomId"), actor);
+  res.json({ sessions: sessions.map(session => ({
+    ...session, canResume: acpManager.canResume(session, actor),
+  })) });
 });
 
 app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
@@ -445,6 +459,7 @@ app.patch("/api/sessions/:sessionId/status", async (req: Request, res: Response)
     actor,
     status as SessionStatus
   );
+  if (session.status === SessionStatus.STOPPED) handoffs.revoke(session.sessionId);
   res.json({ session });
 });
 
@@ -456,6 +471,7 @@ app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) =>
     acpManager.assertNotStopping(owned.sessionId);
   }
   const session = store.setAgentMessaging(param(req, "sessionId"), actor, enabled);
+  if (!session.messagingEnabled) handoffs.revoke(session.sessionId);
   res.json({ session });
 });
 
@@ -474,6 +490,22 @@ app.post("/api/messages", (req: Request, res: Response) => {
     body
   );
   res.status(201).json({ message });
+});
+
+app.get("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
+  res.json({ tasks: handoffs.list(param(req, "sessionId"), actorFrom(req)) });
+});
+
+app.post("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { recipientSessionId, body } = req.body ?? {};
+  res.status(201).json({ task: handoffs.offer(param(req, "sessionId"), recipientSessionId, actor, body) });
+});
+
+app.post("/api/sessions/:sessionId/handoffs/:taskId/decision", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const { decision, result } = req.body ?? {};
+  res.json({ task: handoffs.decide(param(req, "sessionId"), actor, param(req, "taskId"), decision, result) });
 });
 
 app.get("/api/sessions/:sessionId/messages", (req: Request, res: Response) => {
@@ -593,7 +625,7 @@ app.get("/api/rooms/:roomId/mcp/servers", (req: Request, res: Response) => {
 });
 
 app.post("/api/rooms/:roomId/mcp/servers", async (req: Request, res: Response) => {
-  const actor = actorFrom(req);
+  const actor = localProcessOperatorFrom(req);
   const server = await mcpManager.registerServer(
     param(req, "roomId"),
     actor,
@@ -619,12 +651,12 @@ app.get(
   "/api/rooms/:roomId/mcp/servers/:serverId/tools",
   async (req: Request, res: Response) => {
     const actor = actorFrom(req);
-    const tools = await mcpManager.listTools(
+    const catalog = await mcpManager.readCatalog(
       param(req, "roomId"),
       param(req, "serverId"),
       actor
     );
-    res.json({ tools, executionRequiresGrant: true });
+    res.json({ ...catalog, executionRequiresGrant: true });
   }
 );
 
@@ -650,6 +682,11 @@ app.post(
     if (body.idempotencyKey !== undefined &&
       (typeof body.idempotencyKey !== "string" || !body.idempotencyKey.trim())) {
       throw new ValidationError("idempotencyKey must be a non-empty string when provided.");
+    }
+
+    const revision = body.expectedCatalogRevision;
+    if (revision !== undefined && (!Number.isSafeInteger(revision) || revision < 0)) {
+      throw new ValidationError("expectedCatalogRevision must be a non-negative integer.");
     }
 
     const resourceId = serverId + ":" + toolName;
@@ -705,7 +742,8 @@ app.post(
             throw new PlatformError("MCP permission changed before dispatch; tool was not invoked.", 403);
           }
           return undefined;
-        }
+        },
+        revision
       );
     } catch (error) {
       const outcomeUnknown = error instanceof McpToolExecutionError;
@@ -802,14 +840,15 @@ app.get("/api/acp/providers", (_req: Request, res: Response) => {
 });
 
 app.post("/api/acp/sessions", async (req: Request, res: Response) => {
-  const actor = actorFrom(req);
-  const { roomId, provider, label, workingDirectory } = req.body ?? {};
+  const actor = localProcessOperatorFrom(req);
+  const { roomId, provider, label, workingDirectory, resumeFromSessionId } = req.body ?? {};
   const outcome = await acpManager.startSession({
     roomId: roomId ?? defaultRoom.roomId,
     actorUserId: actor,
     provider: provider ?? "gemini",
     label: label ?? "ACP Agent Session",
     workingDirectory,
+    resumeFromSessionId,
   });
   res.status(201).json(outcome);
 });
@@ -833,6 +872,7 @@ app.post("/api/acp/sessions/:sessionId/cancel-prompt", (req: Request, res: Respo
 app.post("/api/acp/sessions/:sessionId/stop", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const session = await acpManager.stopSession(param(req, "sessionId"), actor);
+  handoffs.revoke(session.sessionId);
   res.json({ session });
 });
 

@@ -94,6 +94,7 @@
         <p id="session-detail" class="hint" role="status" aria-live="polite">Oturum seçilmedi.</p>
         <div class="row">
           <button id="stop" type="button">Oturumu durdur</button>
+          <button id="resume" type="button" disabled>Sağlayıcı oturumunu sürdür</button>
           <button id="consent" type="button">Mesajlaşmayı değiştir</button>
           <button id="events" type="button">Özel olayları göster</button>
           <button id="history" type="button">Mesaj geçmişi</button>
@@ -108,11 +109,15 @@
           </div>
           <div>
             <label for="recipient">Mesaj alıcısı (aynı oda)</label><select id="recipient"><option value="">Oturum seçin</option></select>
-            <label for="message">Mesaj</label><textarea id="message" maxlength="4000" rows="3"></textarea>
+            <label for="message">Mesaj veya görev notu</label><textarea id="message" maxlength="4000" rows="3"></textarea>
             <button id="send" type="button">Mesajı gönder</button>
+            <button id="handoff-offer" type="button" disabled>Görev öner</button>
             <p class="hint">İki taraf oda sahibi veya düzenleyici olmalı ve mesajlaşmaya izin vermeli. Otomatik AI iletimi yoktur. Geçmiş en son 100 mesajı gösterir.</p>
           </div>
         </div>
+        <button id="handoff-refresh" type="button" disabled>Görevleri göster</button>
+        <p id="handoff-status" role="status" aria-live="polite">Görev listesi yüklenmedi.</p>
+        <ul id="handoff-list" aria-label="Bu oturumun görevleri"></ul>
       </fieldset>
     </section>
     <section aria-labelledby="prompt-title">

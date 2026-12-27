@@ -1,0 +1,69 @@
+# UAP birleşik geliştirme planı ve kabul durumu
+
+UAP, kullanıcının kendi cihazında ve hesabında çalışan AI'yı, izinli gözlem ve işbirliği aracılığıyla destekler. Tasarım kaynağı [ürün vizyonu](PROJECT_VISION_TR.md).
+
+## Öncelikler ve yapılan çalışma
+
+| Alan | Bu sürümde doğrulanan | Sonraki kabul koşulu |
+| --- | --- | --- |
+| Birleşik taban | Doğrulanmış v1 ortak atası üzerinden bire bir Dot v3 ve Sol dalları üç yönlü birleşti. Dot’un ACP değişiklikleri ile Sol’un Bedrock ve diğer oyun SDK’ları korundu. | Ürünün açılış, taşıma ve yükseltme süreçlerini dağıtım ortamlarında doğrula. |
+| Şirket, oda, BYO ACP | Sahip/oda/sağlayıcı/çalışma dizini denetimli `session/load`, izinli yerel görev teklifi, kabul/ret, sonuç ve geri çekme. Oda/ajan izinleri çağrı sırasında yeniden denetleniyor. | Yerel hesap sahibiyle üç gerçek sağlayıcıyı doğrula. Sağlayıcı sürümü ve tarihli uyum matrisi oluştur. |
+| P2P / sinyalleşme | Mevcut oda, davet, süresi dolma, kapatma ve Wire SDK testleri. Yerel workerd/SQLite Durable Object sinyal akışı ve dört bağımsız Node sürecinde iki oda için şifreli IPC fixture. İsteğe bağlı TLS TURN yapılandırma yardımcısı. | İki ayrı cihaz, gerçek NAT/TURN/TLS ve WAN testi. Gerçek hesap kullanılmadan yerel iş akışı tekrarlanabilir olmalı. |
+| MCP / hazır oda | Mevcut katalog, izin, açık oda onayı, tekrar çağrı engeli ve sınırlı öneriler. İstemcinin gözden geçirdiği katalog revizyonu geçersizse çalıştırmadan 409. | Üretim eklenti dağıtımı, özel OS hizmet hesabı ve daha geniş, bağımsız SDK paketlemesi. |
+| Ortam ve doğrulama | Godot 2B/3B, Luanti, Minecraft, Unity ve Roblox SDK girdileri birleşti. Node tarafında koordinat/olay/izinli kanıt, sonuç doğrulama ve UAP bağlam regresyonları. | Gerçek Windows UIA, macOS ve Linux masaüstü; canlı Minecraft/Unity/Roblox. Gerçek masaüstü katmanını tarayıcı ve motor testlerinden ayrı raporla. |
+| Dashboard | ACP sürdürme ve görev devri, mevcut kimlik/oda/session sınırlarında. Canlı yerel tarayıcı ve HTTP akışlarının sonuçları teslim günlüğünde. | Ekran okuyucu, yüksek kontrast ve kapsam değişirken uzun etkileşimlere daha geniş regresyon. |
+| Çalıştırma / veri | SQLite uygulama açılışında kanonik şema denetimi ve aynı dosyada ikinci UAP yazıcısını durduran yerel kilit, tekrar kullanılabilir snapshot ve geri yükleme araçları, tam Node matrisi ve Windows çalışma kılavuzu. | Gerçek Windows çalışma, raf ömrü olan migration ve yedek geri yükleme tatbikatı, çoklu yazıcı süreç izolasyonu ve üretim kimliği. |
+
+## ACP oturum sürdürme
+
+Yerel dashboard’da kendi uygun oturumunuzu durdurup **Sağlayıcı oturumunu sürdür** düğmesini kullanabilirsiniz. Sağlayıcı ACP v1 `loadSession` yeteneğini açıkça bildirmeli ve oturum hazır/boşta iken temiz durdurulmuş olmalı. Hak 30 dakika için bu UAP sürecinde tutulur ve bir başlatma isteğinde tüketilir. Yeni yerel oturum yeni kimlik ve kapalı mesaj izniyle başlar. Kullanıcı yalnız önceki **UAP oturum kimliğini** verir.
+
+```http
+POST /api/acp/sessions
+Content-Type: application/json
+
+{"roomId":"<oda>","provider":"gemini","label":"İnceleme","resumeFromSessionId":"<önceki UAP oturumu>"}
+```
+
+Süreç yeniden başlatıldığında hak kaybolur. Devredilen upstream oturumun kalıcı tarihçesi sağlayıcıya aittir. Geniş kapsamlı sağlayıcı geçmişi içe aktarma API’si eklenmedi. Resmi sözleşme için [ACP v1 oturum yaşam döngüsü](https://agentclientprotocol.com/protocol/v1/session-setup).
+
+## Yerel görev ve sonuç devri
+
+İki oturum aynı odada, aktif, operatör rolünde ve mesajlaşmaya izin vermiş olmalı. Gönderen görevi önerir. Alıcı kendi oturumunda açıkça kabul eder veya reddeder. Sonucu yalnız kabul eden alıcı bildirebilir. Gönderen kapanmamış öneriyi geri çekebilir. Görev metni otomatik olarak modele gönderilmez. Sonuç, kullanıcının bildirdiği metindir. Doğrulanmış ortam eylemi sonucu için mevcut eylem doğrulama yolu kullanılır.
+
+- `POST /api/sessions/:sessionId/handoffs` alanları `recipientSessionId` ve `body`.
+- `GET /api/sessions/:sessionId/handoffs` oturum sahibinin izinli kapsamındaki görevleri döndürür.
+- `POST /api/sessions/:sessionId/handoffs/:taskId/decision` için `decision` değeri `accept`, `decline`, `withdraw` veya `complete`. Son karar `result` gerektirir.
+- Yerel süreç en fazla 256 görev tutar. Her görev 30 dakika sonra sona erer. Mesaj izni geri çekildiğinde, oturum durduğunda veya oda rolü düşürüldüğünde etkilenen görevler temizlenir. İşlem ve sonuçlar cihazlar arası sinyal katmanına veya SQLite’a yazılmaz.
+
+## MCP revizyonu
+
+`GET /api/rooms/:roomId/mcp/servers/:serverId/tools` yanıtında `catalogRevision` bulunur. İncelenen katalogdan araç çağırırken `expectedCatalogRevision` ve benzersiz `idempotencyKey` gönderin. Revizyon değiştiyse çağrı 409 ile durur. Yeni kataloğu ve izni tekrar inceleyip bilinçli bir yeni işlem oluşturun. Uyumlu eski istemciler revizyon göndermeden mevcut izin akışını kullanabilir. Hangi revizyonun yalnız katalog keşfi olduğu ile gerçek araç iznini ayrı tutun.
+
+## İsteğe bağlı TLS TURN
+
+Tarayıcı hostu `relayOnlyRtcConfig` çıktısını mevcut `BrowserRoomOptions.rtcConfig` alanına verebilir. Aşağıdaki adres ve değerler yer tutucudur. Üretimde operatör kullanıcıya kısa ömürlü kimlik bilgisi sağlar. Bilgiler URL’ye, davete, Cloudflare isteğine, HTML kaynağına veya loga girmez.
+
+```js
+import { relayOnlyRtcConfig } from "/sdk/peer-ice-config.js";
+
+const rtcConfig = relayOnlyRtcConfig([{
+  url: "turns:relay.example.invalid:5349?transport=tcp",
+  username: operatorIssuedUsername,
+  credential: operatorIssuedCredential,
+  expiresAt: operatorIssuedExpiryMs,
+}]);
+```
+
+SDK varsayılanında yapılandırılmış STUN/TURN yoktur. Bu yardımcı relay-only ICE seçer. Mesajlar, mevcut uçtan uca şifreli WebRTC veri kanalı üzerinden kalır. Yardımcı relaya ulaşılabilirliği, kimlik bilgisinin sağlayıcı tarafından kabulünü veya ağ koşullarını kanıtlamaz. Bunlar ayrı testlerdir.
+
+## Windows ve SQLite çalışma kılavuzu
+
+1. Kendi Windows hesabınızda Node 22.13+ ve Python 3.10+ kurun. Doğrudan sürücü oturumuna bağlı gözlem için [Touchpoint kurulumu](DESKTOP_TOUCHPOINT_SETUP.md) koşullarını kullanın. UAP’yi yükseltilmiş yetkiyle başlatmayın.
+2. Kendi checkout’unuzda `bun install --frozen-lockfile`, `npm run check`, `npm run build`, `npm test` çalıştırın. Uygulama için `npm start` kullanın.
+3. Tarayıcı gözlemi için yalnız fixture/test profilini açın. Görsel kanıt açık izin ve kapsam gerektirir. Kişisel profil, oturum belirteçleri, üretim DB ve konuşmaları test paketine girmemeli.
+4. Yerel bearer modunda ACP başlatma ve MCP süreç kaydı, varsayılan çalışma alanının host sahibi ile sınırlıdır. MCP için oda sahipliği de gerekir. Oda üyeliği host hesabının sağlayıcı kimliğini açmaz.
+5. Bir SQLite dosyasını tek çalışma zamanı sürecine ayırın. `.uap-writer` yan dosyası, açık bir SQLite yazıcı kilidi taşır. Süreç durduğunda kilit bırakılır. Uygulama çalışırken bu dosyayı silmeyin. İkinci kopya için ayrı DB yolu kullanın. UAP açılışında beklenmeyen tablo, indeks veya trigger reddedilirse dosyayı koruyun. Manuel şema düzeltmesi yapmadan önce [SQLite snapshot kılavuzuna](SQLITE_SNAPSHOT_TR.md) bakın. Geri yüklemeyi önce yeni dosyaya yapıp doğrulayın.
+6. ACP uzak HTTP veya bulut çalıştırma hizmeti değildir. Yerel eklenti/subprocess işletim sistemi kullanıcınızın dosya yetkilerine sahip olabilir. Güvenilmeyen eklentiyi kaydetmeyin. Ayrı OS hesabı ve erişim kısıtları daha geniş dağıtımın ön koşuludur.
+
+Önce gerçek sağlayıcı, masaüstü ve iki cihazlı P2P akışlarını ürün kabul testine alın. Ardından process sınırı, yükseltme/migration ve üretim kimliği çalışmasını tamamlayın. Yük kapasitesi için 50 mock ACP ve sentetik oyun ölçümlerini gerçek servis/SLA ölçümünden ayrı tutun.
