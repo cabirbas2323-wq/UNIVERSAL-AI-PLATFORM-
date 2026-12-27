@@ -1,0 +1,54 @@
+# 2B oyun ortamı: açık, yerel gözlem adaptörü (deneysel)
+
+`GameStateAdapter` (`src/adapters/game-state.ts`) oyun geliştiricisinin kendi denetimindeki 2B uygulamada programatik dünya durumunu UAP gözlem modeline dönüştürmesi için SDK bileşenidir. Varsayılan HTTP sunucusuna kaydedilmez: host açıkça bir güvenilir yerel okuyucu ve izin kontrolü sağlamalıdır. Her oyuncu/izin kapsamı için ayrı adapter örneği oluşturun. Bu adaptör hiçbir uygulamaya/hesaba kendiliğinden bağlanmaz; oyuna komut göndermez, ekran yakalamaz ve başka oyuncunun bilgisayarına erişmez.
+
+## Sözleşme
+
+Host, `new GameStateAdapter({environmentId,readState,authorize})` yapar. `readState` çağrıldığında atomik olarak alınan yeni örneği döndürür; `authorize(actor,environmentId)` yalnız sahibin açık izninde true döndürür. İşlem öncesinde/sonrasında kontrol edilir. Örnek:
+
+```json
+{
+  "schemaVersion": 1,
+  "environmentId": "local-demo",
+  "instanceId": "world-1",
+  "tick": 42,
+  "capturedAt": "2026-12-27T00:00:00.000Z",
+  "width": 100,
+  "height": 100,
+  "paused": false,
+  "truncated": false,
+  "entities": [
+    {"id":"player","role":"player","x":10,"y":20,"width":1,"height":1}
+  ],
+  "events": [
+    {"id":"move-42","kind":"entity_moved","tick":42,"occurredAt":"2026-12-27T00:00:00.000Z"}
+  ]
+}
+```
+
+Tarih yalnız gösterim içindir; gerçek örnekte güncel UTC zamanı kullanılır. 512 nesne/128 olay sınırı, 5 saniye azami örnek/olay yaşı, 1 saniye gelecek toleransı. Id'ler sınırlı opak kimlik; nesne türleri player, npc, obstacle, object, zone; olay türleri entity_moved, game_paused, game_resumed, collision_reported. Olaylar host bildirimi; çarpışma varlığını adaptör kendisi kanıtlamaz. Ham oyuncu adı, nesne özellikleri, gizli alanlar ve olay payload'ı geçirilmez. Olay ve nesne kimlikleri dünya örneğine bağlı hash ile takma adlandırılır (tahmin edilebilir kimliklerde anonimlik garantisi değil). Dünya değiştiğinde nesne eşleşmesi durur. Geri tarih/tick, tekrar kullanılan dünya örneği ve aynı tick'te değişen durum reddedilir. Eski instance'lar sınırı dolarsa yeni izinli adaptör oluşturulur.
+
+Konumlar dünya birimindedir, ekran pikseli değil; kamera projeksiyonu olmadığı için ekran koordinatına dönüşüm reddedilir. Görünürlük, tıklanabilirlik veya başarı varsayılmaz. Event bağlamı olay türlerini sayar; payload aktarmaz. Oyun durumu/paused alanı SDK gözleminden okunabilir. Görsel kamera, z ekseni, gerçek Roblox/Minecraft/Godot/Unity köprüleri veya ağ bağlantısı kapsam dışıdır.
+
+## Yerel doğrulama
+```sh
+npm run build
+node scripts/game-state-smoke.mjs
+```
+Küçük bağımsız ızgara fixture'ı kendi hareket/çarpışma/duraklatma kuralını yürütür; UAP değişimi ve olayları okur. Bu gerçek harici oyun motoru testi değildir.
+
+## Godot 4.x örnek entegrasyonu (gerçek motor fixture)
+
+`integrations/godot/uap_state_publisher.gd` opt-in GDScript yardımcı sınıfıdır. Oyun geliştirici yalnız paylaşmak istediği Node2D referanslarını, opak kimliklerini, rollerini ve **yerel** Rect2 sınırını kaydeder. Sınıf sahneyi taramaz, hiçbir input/aksiyon çalıştırmaz ve ağ açmaz. Dört köşenin gerçek Godot `to_global` dönüşümünden dünya AABB'si hesaplanır; kamera/ekran projeksiyonu değildir. Ölü/geçersiz bir node atlanırsa kapsam eksik işaretlenir. Olaylar oyunun açıkça bildirdiği olaylardır; fixture çarpışma örneğinde gerçek CharacterBody2D.move_and_collide sonucunu kullanır.
+
+Host ana thread'de güncel durumdan `publisher.encode_sample(get_tree().paused, reported_events)` üretir. Bu `UAP_GAME_V1 ` önekli tek JSON satırı, yerel güvenilir host transport'unun `parseGodotStateLine` + `GameStateAdapter` zincirine verilebilir. Okuyucu yerel ve izinli olmalı; bu örnekte dışa açık HTTP, uzağa mesaj veya otomatik başka oyun erişimi yok. Kullanıcıların kişisel oyunlarına otomatik bağlanmaz.
+
+Örnek proje ayrı ve bağımsız (`integrations/godot/project.godot`). Yalnız kullanıcı tarafından kurulmuş güvenilir Godot 4.x binary:
+
+```sh
+npm run build
+node scripts/godot-state-smoke.mjs
+# Gerekirse: GODOT_EXECUTABLE=/mutlak/guvenilir/godot node scripts/godot-state-smoke.mjs
+```
+
+27 Aralık Linux Godot 4.8 ile tamamlanan gerçek motor testi yedi taze örneği Node SDK'ya aktarır: hareket, fizik çarpışması, döndürülmüş/ölçeklenmiş node AABB, pause/resume bilgisi, pause sırasında değişmeyen ölçülen konum ve silinmiş node için eksik kapsam. Bu küçük fixture motor entegrasyonunu doğrular; oynanabilir üretim oyunu, başka motorlar, gerçek Windows, 3B/kamera, sürekli güvenli IPC veya AI eylem yürütme doğrulanmadı.

@@ -103,3 +103,6 @@ The TypeScript adapter is tested with a fake sidecar response for:
 - malformed sidecar response rejection.
 
 CI also syntax-checks the Python helper and runs the TypeScript test suite on Linux and Windows. This does **not** prove live Windows UI Automation works on the user's computer. A real smoke test still requires installing Touchpoint and observing a harmless app such as Notepad locally.
+
+### Geometri ve görünürlük güven sınırı
+Yardımcı aynı pencere veya eleman kimliğini birden fazla kez döndürürse örnek reddedilir; negatif boyutlar ve taşan sayılar sıfıra sıkıştırılmaz. `visible/showing` ve `offscreen` aynı anda bildirilirse görünürlük bilinmiyor olarak kalır. Adaptörün 120 eleman sınırı uygulanırsa eksik örnek işaretlenir. Bu kurallar sentetik yardımcı yanıtlarıyla test edilmiştir; gerçek Windows/macOS/Linux erişilebilirlik ağacının doğrulandığı anlamına gelmez.

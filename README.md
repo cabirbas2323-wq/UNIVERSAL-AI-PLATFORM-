@@ -6,7 +6,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early development / not production-ready.** The current TypeScript/Node.js runtime has transaction-backed SQLite persistence, a versioned room template catalog, and a real ACP v1 stdio subprocess client for Codex, Claude, and Gemini CLI adapters. The ACP provider CLI must already be installed and authenticated on the host. Authentication is an explicit insecure development identity mode or an opt-in loopback-only local Bearer identity provider; neither is production account authentication. A read-only Chromium accessibility observer is available through the local Chrome DevTools Protocol (CDP); it returns semantic controls and viewport geometry, not screenshots or page text. It requires Chrome to be started with loopback remote debugging. Real-browser host smoke tests have not yet been performed. There is no OS-level process sandbox, production action runner, game adapter, or public dashboard yet. An optional Touchpoint-based native desktop observer is now present but disabled by default; its live UI Automation smoke test remains outstanding. A room-scoped local MCP stdio client is also available for legacy MCP servers, with owner registration and per-session/per-tool grants; remote transport and modern 2026-era discovery are not yet implemented.
+> **Status: early local prototype / not production-ready (27 Dec checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. A headless Godot 2D fixture supplies real structural/event samples. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK is experimental, not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows remain unverified.
 
 ## Current source layout
 
@@ -38,7 +38,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including restore after server restart.
-- A versioned Software Development room template that atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
+- Seven versioned room templates; Software Development atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
 - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
@@ -47,7 +47,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
-- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and legacy tools/list_changed handling.
+- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and revision-aware legacy tools/list_changed handling (discard stale catalogs; bounded retry; reject duplicate identifiers).
 - MCP server registration/removal restricted to room owners; child processes launched without a shell, with a workspace-root-constrained working directory and explicitly selected inherited environment-variable names.
 - MCP tool calls require an exact per-session/per-tool room grant, create audit/action records, and remain unverified until a separate evidence-backed verification mechanism exists.
 - Optional read-only native desktop observation via the MIT-licensed Touchpoint 0.3.0 Python sidecar (Windows UIA, macOS Accessibility, Linux AT-SPI2); disabled by default, labels opt-in, no values/actions/screenshots.
@@ -61,13 +61,13 @@ The platform is not another foundation model and does not contain a mandatory ce
 - SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets.
 - The implementation uses Node's built-in node:sqlite module. It is still experimental in Node.js 22 and a release candidate in current Node.js 24 documentation; review this stability status before production use.
 - The ACP runtime is implemented, but provider smoke tests require the corresponding CLI to be installed and authenticated on the host. GitHub CI exercises the protocol with a fake ACP subprocess, not paid provider accounts.
-- Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions or run arbitrary JavaScript, and does not support Firefox/WebKit. CI exercises a fake CDP transport; run the documented local Chrome smoke test before relying on a real browser connection.
+- Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions or run arbitrary JavaScript, and does not support Firefox/WebKit. CI exercises a fake CDP transport; opt-in local Chromium smoke also succeeded against synthetic pages. Verify your own browser/profile before relying on the observer.
 - Native desktop observation is an optional, read-only Touchpoint sidecar. It is disabled by default and has not been smoke-tested on the user's Windows host. It exposes only window discovery and bounded accessibility roles/states/geometry; no text values, screenshots, or actions are returned. Touchpoint is Alpha, so app-specific UIA behavior may vary.
 - Child processes still run under the platform server's operating-system account. A working-directory boundary and provider-specific environment allowlist are not an OS sandbox; do not expose this local-development runtime to untrusted users.
 - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
 - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
 - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
-- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, game adapter, production action executor, or production dashboard. A local dashboard and privacy-bounded structural context prototype are available.
+- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, general game adapter, production action executor, or production dashboard. A local dashboard, privacy-bounded structural context prototype and opt-in Godot 2D fixture are available.
 
 ## Requirements
 
@@ -83,13 +83,13 @@ npm test
 npm run build
 ~~~
 
-GitHub Actions runs Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux.
+The included GitHub Actions configuration targets Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux. These local checkpoint changes have not been pushed or run in GitHub Actions.
 
 ## Offline smoke test (Linux or WSL)
 
 Run `npm run smoke` after installing the locked dependencies. The command compiles the server and checks an isolated, loopback-only process using temporary SQLite and bundled fake Gemini, Codex, Claude and MCP fixtures. It does not use real provider accounts, existing project data, or external services. It validates room templates, isolated sessions, consent, permissioned tool calls, replay prevention and restart persistence. Temporary test data is removed at exit. Native Windows execution of this smoke script is not yet supported; the regular unit/integration tests remain available.
 
-See [Türkçe yerel demo](docs/LOCAL_SMOKE_TR.md) for steps and expected results.
+See [Türkçe yerel demo](docs/LOCAL_SMOKE_TR.md) for steps and expected results; [local verification runner](docs/LOCAL_VERIFICATION_TR.md) explains the reproducible core and optional extended checks.
 
 ## Run a local development demo
 
@@ -143,14 +143,14 @@ See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the implement
 
 ## Experimental peer messaging
 
-The experimental peer SDK is isolated from local agent/tool execution. It uses private out-of-band invitations, HMAC/HKDF, AES-GCM, role-separated one-use signaling tickets, bounded SDP/ICE exchange, encrypted readiness and owner/guest close. The Node host and browser Web Crypto implementations interoperate in tests using real cryptography and fake ordered RTC transport; native browser ICE/DTLS/SCTP, multi-device connectivity, Cloudflare deployment and TURN remain unverified. Signaling never receives room display messages or AI results. See [peer message protocol](docs/PEER_MESSAGES.md), [host room SDK](docs/PEER_ROOM_HOST_API_TR.md) and [browser SDK](docs/PEER_BROWSER_SDK_TR.md).
+The experimental peer SDK is isolated from local agent/tool execution. It uses private out-of-band invitations, HMAC/HKDF, AES-GCM, role-separated one-use signaling tickets, bounded SDP/ICE exchange, encrypted readiness and owner/guest close. The Node host and browser Web Crypto implementations interoperate in protocol tests; separate local Chromium contexts also exercise actual ICE/DTLS/SCTP and WebCrypto on loopback. Multi-device connectivity, live Cloudflare deployment and TURN remain unverified. Signaling never receives room display messages or AI results. See [peer message protocol](docs/PEER_MESSAGES.md), [host room SDK](docs/PEER_ROOM_HOST_API_TR.md) and [browser SDK](docs/PEER_BROWSER_SDK_TR.md).
 
 
 ## 26 Aralık yerel geliştirme ekleri (Türkçe)
 
 - [Hazır oda kataloğu](docs/ROOM_CATALOG_TR.md) ve [yerel panel](docs/ROOM_CATALOG_UI_TR.md): yazılım, sorun giderme, araştırma, video düzenleme, tasarım, test ve yönetim için yedi sürümlü şablon. Öneriler yalnız metadata ve beyanlara dayanır; otomatik oda/ajan/izin/araç yürütme yoktur.
 - [MCP katalog sınıflandırması](docs/MCP_ROOM_CLASSIFICATION_TR.md) ve [MCP öneri API'si](docs/MCP_ROOM_API_TR.md): yalnız yetkili kayıtlı MCP sunucusunun sınırlı kataloğunu kullanır, araç çağırmaz.
-- [Yapısal bağlam SDK](docs/STRUCTURAL_CONTEXT_TR.md) ve [manuel HTTP uçları](docs/STRUCTURAL_CONTEXT_API_TR.md): daraltılmış veri, viewport/geometri farkları ve kanıta dayalı teşhis; canlı host testi, otomatik tarama, görsel veya oyun adaptörü değildir.
+- [Yapısal bağlam SDK](docs/STRUCTURAL_CONTEXT_TR.md) ve [manuel HTTP uçları](docs/STRUCTURAL_CONTEXT_API_TR.md): daraltılmış veri, viewport/geometri farkları ve kanıta dayalı teşhis; manuel HTTP yapısal gözlemdir. Ayrı opt-in görsel ve Godot prototipleri aşağıdadır.
 - [Eylem doğrulama SDK](docs/STRUCTURAL_ACTION_VERIFICATION_TR.md) ve [host-only doğrulama akışı](docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md): gerçek kanıt yoksa doğrulanamadı; yapısal gözlem ve yetki kontrollü mock executor testidir. Native işlem çalıştırma uç noktası yoktur.
 - [Yerel Bearer kimliği](docs/LOCAL_BEARER_IDENTITY_TR.md): üretim dışı, localhost, token hash yapılandırması; OS sandbox ve gerçek hesap kimliği yerine geçmez.
 - [Sahte ACP süreç yük testi](docs/ACP_LOAD_TR.md): 4/12/25/50 eşzamanlı canlı fake süreç; gerçek sağlayıcı maliyeti, yanıt hızı veya donanım kapasitesi garantisi değildir.
@@ -161,3 +161,12 @@ Tüm bu değişiklikler yerel kaynak kopyasında doğrulanmıştır. Başka kull
 
 ## Night development checkpoint (26 Dec 2026)
 Independent local prototype continued from the 17:30 checkpoint. CDP document identity avoids stale IDs across reloads; bounded event samples contain only recognized notification kinds. P2P transport stops accepting new messages during disconnection and closes on persistent failure. Room viewer demotion withdraws consent and the HTTP runtime stops affected ACP sessions; messages are owner-only and paged. Local ACP/MCP RPC envelope handling rejects malformed data without crashing sibling sessions. Cloudflare is a signaling-only pilot; real device pairs, TURN, Cloudflare deployment, actual provider accounts and native Windows were not validated. See `docs/SECURITY.md`, `docs/STRUCTURAL_CONTEXT_API_TR.md`, `docs/PEER_BROWSER_SDK_TR.md` and `docs/PROJECT_VISION_TR.md`.
+
+- Deneysel yerel 2B oyun geliştirici SDK'sı: [Game State gözlem sözleşmesi](docs/GAME_STATE_SDK_TR.md). Harici oyun motoru veya ekran kontrolü değildir; açık host okuyucusu ve kullanıcı izni gerekir.
+- Godot 4.x için açık opt-in 2B node exporter ve gerçek motor fixture: [Godot SDK ayrıntıları](docs/GAME_STATE_SDK_TR.md#godot-4x-örnek-entegrasyonu-gerçek-motor-fixture).
+- İsteğe bağlı yerel [görsel fallback SDK](docs/VISUAL_FALLBACK_TR.md): yapısal veri yetersizliğinde kaba görüntü değişimi, ham piksel aktarımı yok.
+- Deneysel [owner-local çoklu eş SDK](docs/PEER_OWNER_GROUP_TR.md): ayrı ikili şifreli bağlantılar ve açık hedefli fanout; misafir mesajı otomatik paylaşılmaz, tam grup mesh henüz yok.
+
+- [Yerel dashboard rol görünürlüğü ve gerçek tarayıcı testi](docs/DASHBOARD_ROLES_TR.md): alan/oda yetkileri bağımsız ve son okunan kapsam olarak gösterilir; düzenleme işlemleri sunucuda ayrıca denetlenir.
+
+- Cloudflare pilotunun [gerçek yerel workerd + Chromium testi](docs/CLOUDFLARE_SIGNALING_TR.md) başarılı: SQLite Durable Object üzerinden SDP, gerçek loopback RTC/WebCrypto üzerinden iki yönlü mesaj. Buluta dağıtım veya WAN/TURN testi değildir.

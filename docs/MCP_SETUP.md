@@ -152,3 +152,21 @@ The platform also attempts to stop all registered MCP child processes when its H
 - A room can register at most 12 local MCP servers; the platform-wide limit is 64. Requests time out after 15 seconds. There is no independent CPU/memory quota or OS/container sandbox.
 - Windows .cmd / .bat launchers are not executed. Use native .exe commands with explicit arguments.
 - A fake MCP subprocess is used in CI. A third-party MCP server and its real credentials must be smoke-tested locally before relying on it.
+
+### Catalog consistency (local stdio)
+
+A tool catalog is advisory discovery, not proof of authorization or execution.
+The manager tracks each `notifications/tools/list_changed` revision. If a
+notification arrives during any page of discovery, the entire result is
+discarded and discovery restarts (at most three full attempts per refresh).
+Unstable catalogs fail closed with HTTP 503; no tool call is dispatched from
+the obsolete listing. The manager rechecks the room and live server after
+awaiting discovery, rejects duplicate names across pages and ambiguous
+whitespace/control characters, and returns copies of the catalog so a local
+SDK caller cannot mutate the manager's cache.
+
+This does not guarantee a remote provider cannot silently change behavior
+without a notification. An exact named-tool grant and authorization at
+dispatch remain required; a catalog listing is not a grant. The local server
+must be trusted; subprocess launch is not an OS sandbox. Registrations are
+still in memory, and modern remote MCP transports are not yet implemented.

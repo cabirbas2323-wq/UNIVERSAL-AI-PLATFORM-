@@ -102,6 +102,8 @@ function parseElement(value: unknown): TouchpointElement | null {
       typeof value.role !== "string" || !value.role ||
       !Array.isArray(value.bounds) || value.bounds.length !== 4 ||
       !value.bounds.every((item) => typeof item === "number" && Number.isFinite(item)) ||
+      value.bounds[2] < 0 || value.bounds[3] < 0 ||
+      !Number.isFinite(value.bounds[0] + value.bounds[2]) || !Number.isFinite(value.bounds[1] + value.bounds[3]) ||
       !Array.isArray(value.states) ||
       !value.states.every((item) => typeof item === "string")) {
     return null;
@@ -282,29 +284,28 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       screenOffsetY: window.position[1],
     });
 
-    const elements: ElementSnapshot[] = (payload.elements ?? []).slice(0, MAX_ELEMENTS).flatMap((item) => {
-      const element = parseElement(item);
-      if (!element) return [];
+    const elements: ElementSnapshot[] = (payload.elements ?? []).slice(0, MAX_ELEMENTS).map((element) => {
       const [screenX, screenY, width, height] = element.bounds;
       const bounds: Rect = {
         x: screenX - window.position[0],
         y: screenY - window.position[1],
-        width: Math.max(0, width),
-        height: Math.max(0, height),
+        width,
+        height,
       };
+      if (![bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height].every(Number.isFinite)) {
+        throw new PlatformError("Touchpoint returned invalid window-relative geometry.", 502);
+      }
       const states = new Set(element.states);
+      const reportsVisible = states.has("visible") || states.has("showing");
+      const reportsOffscreen = states.has("offscreen");
       const attributes: Record<string, string> = {};
       for (const state of states) attributes[state] = "true";
-      return [{
+      return {
         elementId: "touchpoint:" + element.id,
         role: element.role,
         bounds,
         frameId,
-        ...(states.has("visible") || states.has("showing")
-          ? { visible: true }
-          : states.has("offscreen")
-            ? { visible: false }
-            : {}),
+        ...(reportsVisible !== reportsOffscreen ? { visible: reportsVisible } : {}),
         ...(states.has("enabled") || states.has("sensitive")
           ? { enabled: true }
           : {}),
@@ -312,7 +313,7 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
         ...(request.includeLabels === true && element.name
           ? { label: element.name.slice(0, MAX_LABEL_LENGTH) }
           : {}),
-      }];
+      };
     });
 
     const capturedAt = new Date().toISOString();
@@ -333,7 +334,7 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
         platform: "native_desktop",
         windowVisible: window.is_visible,
         windowActive: window.is_active,
-        elementsTruncated: payload.truncated === true,
+        elementsTruncated: payload.truncated === true || (payload.elements?.length ?? 0) > MAX_ELEMENTS,
         elementCount: elements.length,
         valuesCollected: false,
         descriptionsCollected: false,
@@ -350,7 +351,7 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       throw new PlatformError("Touchpoint returned an invalid desktop observation payload.", 502);
     }
     const windows = value.windows.map(parseWindow).filter((item): item is TouchpointWindow => item !== null);
-    if (windows.length !== value.windows.length) {
+    if (windows.length !== value.windows.length || new Set(windows.map(w => w.id)).size !== windows.length) {
       throw new PlatformError("Touchpoint returned invalid window metadata.", 502);
     }
     const elementsRaw = value.elements;
@@ -364,6 +365,7 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
         throw new PlatformError("Touchpoint returned invalid element metadata.", 502);
       }
       elements = parsedElements as TouchpointElement[];
+      if (new Set(elements.map(e => e.id)).size !== elements.length) throw new PlatformError("Touchpoint returned duplicate element identities.", 502);
     }
     return {
       windows,

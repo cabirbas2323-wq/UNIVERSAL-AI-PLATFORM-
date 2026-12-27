@@ -70,6 +70,9 @@ class FakeCdpSocket extends EventTarget {
   public frameReads = 0;
   public notifications: Record<string, unknown>[] = [];
   public loaders = ["loader-a", "loader-a"];
+  public screenshotData: string | undefined;
+  public viewportPageY=5;
+  public onScreenshot?:()=>void;
   public readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 
   constructor() {
@@ -97,10 +100,12 @@ class FakeCdpSocket extends EventTarget {
           clientWidth: 800,
           clientHeight: 600,
           pageX: 2,
-          pageY: 5,
+          pageY: this.viewportPageY,
           scale: 1,
         },
       };
+    } else if (message.method === "Page.captureScreenshot") {
+      this.onScreenshot?.(); result={data:this.screenshotData};
     } else if (message.method === "Accessibility.getFullAXTree") {
       result = { nodes: axNodes };
     } else if (message.method === "DOM.getBoxModel") {
@@ -351,4 +356,58 @@ test("CDP event flood caps recorded notifications and reports truncation", async
   assert.equal(observation.events.length,256);
   assert.equal(observation.metadata.eventsTruncated,true);
   assert.ok(observation.events.every(e=>Object.keys(e.payload).length===0));
+});
+
+function dummyPngHeader(width=8,height=8):string{
+  const b=Buffer.alloc(33);Buffer.from([137,80,78,71,13,10,26,10]).copy(b);b.writeUInt32BE(13,8);b.write("IHDR",12);b.writeUInt32BE(width,16);b.writeUInt32BE(height,20);return b.toString("base64");
+}
+function visualSetup(configure?:(socket:FakeCdpSocket)=>void){
+  const structuralSocket=new FakeCdpSocket();let captureSocket:FakeCdpSocket|undefined,opened=0,decoded=0,authorized=true;
+  const {adapter}=makeAdapter({socketFactory:()=>{
+    if(opened++===0)return structuralSocket;
+    captureSocket=new FakeCdpSocket();captureSocket.screenshotData=dummyPngHeader();configure?.(captureSocket);return captureSocket;
+  }});
+  const session=adapter.createVisualFallbackSession({environmentId:"tab-one",ownerId:"owner",authorize:()=>authorized,decodePng:()=>{
+    decoded++;const rgba=new Uint8Array(8*8*4);rgba.fill(255);return {width:8,height:8,rgba};
+  }});
+  return {adapter,session,opened:()=>opened,decoded:()=>decoded,socket:()=>captureSocket,revoke:()=>{authorized=false;}};
+}
+test("explicit CDP fallback is separate from structural observe and does not expose pixels",async()=>{
+  const f=visualSetup();const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  const req={requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural};
+  await assert.rejects(()=>f.session.sample({...req,includeVisualEvidence:false}),/opt-in/);
+  assert.equal(f.opened(),1);
+  const visual=await f.session.sample(req);
+  assert.equal(visual.status,"sampled");assert.equal(f.decoded(),1);assert.equal(f.socket()?.calls.filter(c=>c.method==="Page.captureScreenshot").length,1);
+  assert.doesNotMatch(JSON.stringify(visual),/loader-a|rgba|data:image|token=|example.test/);
+  assert.equal(structural.metadata.screenshotsCollected,false);
+});
+test("CDP fallback refuses navigation before capture, and rejects navigation after without decoding",async()=>{
+  for(const loaders of [["changed","changed"],["loader-a","changed"]]){
+    const f=visualSetup(s=>{s.loaders=loaders;});
+    const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+    await assert.rejects(()=>f.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural}),/document|viewport changed/);
+    assert.equal(f.decoded(),0);
+    assert.equal(f.socket()?.calls.filter(c=>c.method==="Page.captureScreenshot").length,loaders[0]==="changed"?0:1);
+  }
+});
+test("CDP fallback rejects forged/oversized PNG header before decoder and honors revocation",async()=>{
+  const f=visualSetup(s=>{s.screenshotData=dummyPngHeader(50000,50000);});
+  const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  await assert.rejects(()=>f.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural}),/dimensions exceed/);
+  assert.equal(f.decoded(),0);
+  const g=visualSetup(s=>{s.onScreenshot=()=>g.revoke();});
+  const sample=await g.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  await assert.rejects(()=>g.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural:sample}),/not authorized/);
+  assert.equal(g.decoded(),0);
+});
+
+test("CDP fallback refuses stale scroll or missing viewport fingerprint without taking screenshot",async()=>{
+  const f=visualSetup(s=>{s.viewportPageY=60;});
+  const structural=await f.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  await assert.rejects(()=>f.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural}),/viewport changed/);
+  assert.equal(f.socket()?.calls.some(c=>c.method==="Page.captureScreenshot"),false);
+  const g=visualSetup();const sample=await g.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  await assert.rejects(()=>g.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural:{...sample,metadata:{...sample.metadata,visualViewportIdentity:null}}}),/known structural document and viewport/);
+  assert.equal(g.opened(),1);
 });

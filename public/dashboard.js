@@ -16,6 +16,13 @@ const roomPath = () => "/api/rooms/" + path($("room").value);
 const selected = () => sessions.find(item => item.sessionId === $("session").value);
 const sessionPath = () => "/api/sessions/" + path($("session").value);
 const acpPath = () => "/api/acp/sessions/" + path($("session").value);
+const workspaceRole = () => workspaces.find(item => item.workspaceId === $("workspace").value)?.selfRole;
+const roomRole = () => rooms.find(item => item.roomId === $("room").value)?.selfRole;
+const mayWrite = role => ["owner", "editor"].includes(role);
+const roleLabel = role => ({owner:"Sahip",editor:"Düzenleyici",viewer:"Görüntüleyici"})[role] || "Bilinmiyor";
+function requireWriteScope(role) {
+  if (dirtyIdentity() || !mayWrite(role)) throw new Error("Bu kapsamda düzenleme yetkiniz yok. Yetkileri yenileyin.");
+}
 const catalogChoice = () => catalog.find(item => item.versionId === $("catalog-template").value);
 const templateTitles = new Map([
   ["software-development", "Yazılım geliştirme"], ["troubleshooting", "Sorun giderme"],
@@ -69,19 +76,23 @@ function controls() {
   $("disconnect").disabled = !actor && !token && !busy && !pending;
   $("identity-detail").textContent = !dirty ? "Bağlı yerel kimlik: " + actor : "Bağlı kimlik yok.";
   const s = selected(), own = !dirty && s?.ownerUserId === actor;
-  const roomOwner = rooms.find(item => item.roomId === $("room").value)?.ownerUserId === actor;
+  const roomOwner = !dirty && roomRole() === "owner";
+  const roomWrite = !dirty && mayWrite(roomRole());
+  const workspaceWrite = !dirty && mayWrite(workspaceRole());
   const active = s && ["ready", "busy"].includes(s.status);
   $("navigation").disabled = busy || pending;
   $("session-controls").disabled = busy || dirty || !$("room").value;
   $("workspace").disabled = dirty || !actor;
   $("room").disabled = dirty || !actor;
   $("create-workspace").disabled = dirty || !actor;
-  $("create-room").disabled = dirty || !$("workspace").value;
-  $("template").disabled = dirty || !$("workspace").value;
+  $("refresh-scope").disabled = busy || pending || dirty;
+  $("scope-role").textContent = dirty ? "Alan veya oda seçilmedi." : "Alan: " + roleLabel(workspaceRole()) + " · Oda: " + roleLabel(roomRole()) + " (son okunan yetkiler)";
+  $("create-room").disabled = !workspaceWrite;
+  $("template").disabled = !workspaceWrite;
   const workspaceReady = !busy && !pending && !dirty && Boolean(actor && $("workspace").value);
   $("catalog-load").disabled = !workspaceReady;
   $("catalog-template").disabled = !workspaceReady || !catalog.length;
-  $("catalog-create").disabled = !workspaceReady || !catalogChoice();
+  $("catalog-create").disabled = !workspaceReady || !workspaceWrite || !catalogChoice();
   $("recommend-input").disabled = !workspaceReady;
   $("catalog-recommend").disabled = !workspaceReady;
   const roomReady = workspaceReady && rooms.some(item => item.roomId === $("room").value);
@@ -95,20 +106,20 @@ function controls() {
   $("context-reset").disabled = $("context-observe").disabled;
   $("session").disabled = pending;
   $("refresh-sessions").disabled = pending;
-  $("start").disabled = pending;
+  $("start").disabled = pending || !roomWrite;
   $("stop").disabled = !s || s.status === "stopped" || (!own && !roomOwner);
-  $("consent").disabled = !own || !active || pending;
+  $("consent").disabled = !own || !roomWrite || !active || pending;
   $("events").disabled = !own;
   $("history").disabled = !own;
   $("recipient").disabled = !own || pending;
-  $("send").disabled = !own || !active || !s.messagingEnabled || !$("recipient").value || pending;
-  $("ask").disabled = busy || pending || !own || s.status !== "ready";
+  $("send").disabled = !own || !roomWrite || !active || !s.messagingEnabled || !$("recipient").value || pending;
+  $("ask").disabled = busy || pending || !own || !roomWrite || s.status !== "ready";
   $("prompt").disabled = pending;
-  $("permissions").disabled = busy || !own;
+  $("permissions").disabled = busy || !own || !roomWrite;
   for (const id of ["audit", "grants", "mcp"]) $(id).disabled = busy || dirty || !$("room").value;
   $("adapters").disabled = busy || dirty || !actor;
   $("health").disabled = busy;
-  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty;
+  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite;
   $("session-detail").textContent = !dirty && s ? s.provider + " · " + s.status + " · " + s.ownerUserId +
     " · mesajlaşma " + (s.messagingEnabled ? "açık" : "kapalı") : "Oturum seçilmedi.";
   $("consent").textContent = s?.messagingEnabled ? "Mesajlaşmayı kapat" : "Mesajlaşmayı aç";
@@ -368,6 +379,7 @@ function safeContextOutput(context) {
     lines.push("Yapısal farklar: " + delta.changes.length, "Kapsam: " + (delta.coverage === "adapter_reports_not_truncated" ? "adaptör kesilme bildirmedi" : "sınırlı veya bilinmiyor"));
     if (delta.outputTruncated === true) lines.push("Fark çıktısı sınırlandı.");
     if (delta.pageOriginChanged === true) lines.push("Sayfa kökeni değişti; eleman kimlikleri eşleştirilmedi.");
+    if (delta.worldBoundaryChanged === true) lines.push("Oyun dünyası değişti veya kimliği belirsiz; nesne kimlikleri eşleştirilmedi.");
     if (delta.documentBoundaryChanged === true) lines.push("Belge değişti veya kimliği belirsiz; eleman kimlikleri eşleştirilmedi.");
     lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).join(", ") || "yok"));
     for (const item of delta.changes) {
@@ -376,7 +388,7 @@ function safeContextOutput(context) {
     }
   }
   if (context.eventSummary !== undefined) {
-    const e = context.eventSummary, kinds = new Set(["viewport_resized","page_loaded","document_updated","accessibility_updated","window_activated","window_visibility_changed"]);
+    const e = context.eventSummary, kinds = new Set(["viewport_resized","page_loaded","document_updated","accessibility_updated","window_activated","window_visibility_changed","entity_moved","game_paused","game_resumed","collision_reported"]);
     if (!e || !["sample_only","unknown"].includes(e.coverage) || !Array.isArray(e.counts) || e.counts.length > 6 || !Number.isSafeInteger(context.sampleSequence) || context.sampleSequence < 1) throw new Error("Geçersiz olay özeti.");
     lines.push("Örnek sıra: " + context.sampleSequence + "; olay kapsamı: " + (e.coverage === "sample_only" ? "yalnız gözlem aralığı" : "bilinmiyor"));
     for (const row of e.counts) {
@@ -441,7 +453,7 @@ async function loadSessions(preferred = $("session").value) {
   if (preferred && sessions.some(s => s.sessionId === preferred)) $("session").value = preferred;
   syncRecipients();
 }
-async function loadRooms(preferred) {
+async function loadRooms(preferred, preferredSession) {
   clearScopePanels(); sessions = []; rooms = [];
   fill("room", [], "roomId", r => r.name, "Oda yok");
   fill("session", [], "sessionId", s => s.label, "Oturum yok");
@@ -449,13 +461,13 @@ async function loadRooms(preferred) {
   rooms = $("workspace").value ? (await api("GET", workspacePath() + "/rooms")).rooms : [];
   fill("room", rooms, "roomId", r => r.name, "Oda yok");
   if (preferred && rooms.some(r => r.roomId === preferred)) $("room").value = preferred;
-  await loadSessions();
+  await loadSessions(preferredSession);
 }
-async function loadWorkspaces(preferred) {
+async function loadWorkspaces(preferred, preferredRoom, preferredSession) {
   workspaces = (await api("GET", "/api/workspaces")).workspaces;
   fill("workspace", workspaces, "workspaceId", w => w.name, "Çalışma alanı yok");
   if (preferred && workspaces.some(w => w.workspaceId === preferred)) $("workspace").value = preferred;
-  await loadRooms();
+  await loadRooms(preferredRoom, preferredSession);
 }
 async function run(action, message = "İşlem tamamlandı.") {
   if (busy) return;
@@ -526,11 +538,19 @@ on("create-workspace", () => run(async () => {
   const data = await api("POST", "/api/workspaces", { name: text("workspace-name") });
   clearPrivate(); clearRecommendation(); await loadWorkspaces(data.workspace.workspaceId); $("workspace-name").value = ""; output(data);
 }));
+on("refresh-scope", () => run(async () => {
+  const [ws,room,session] = [$("workspace").value,$("room").value,$("session").value];
+  clearPrivate(); clearRecommendation();
+  workspaces = []; rooms = []; sessions = [];
+  await loadWorkspaces(ws,room,session);
+}, "Alan ve oda yetkileri yenilendi."));
 on("create-room", () => run(async () => {
+  requireWriteScope(workspaceRole());
   const data = await api("POST", workspacePath() + "/rooms", { name: text("room-name") });
   clearPrivate(); await loadRooms(data.room.roomId); $("room-name").value = ""; output(data);
 }));
 on("template", () => run(async () => {
+  requireWriteScope(workspaceRole());
   const data = await api("POST", workspacePath() + "/room-templates/software-development/instantiate", {});
   clearPrivate(); await loadRooms(data.rooms[0]?.roomId); output(data);
 }));
@@ -538,6 +558,7 @@ on("catalog-load", () => run(loadCatalog, "Sürümlü oda kataloğu yüklendi.")
 $("catalog-template").addEventListener("change", () => { showCatalogDetail(); controls(); });
 on("catalog-create", () => run(async () => {
   requireCatalogScope();
+  requireWriteScope(workspaceRole());
   const choice = catalogChoice();
   if (!choice) throw new Error("Katalogdan geçerli bir sürüm seçin.");
   const data = await api("POST", workspacePath() + "/room-templates/" + path(choice.versionId) + "/instantiate", {});
@@ -559,6 +580,7 @@ on("refresh-sessions", () => run(async () => {
   clearPrivate(); await loadSessions();
 }));
 on("start", () => run(async () => {
+  requireWriteScope(roomRole());
   const data = await api("POST", "/api/acp/sessions", { roomId: $("room").value, provider: $("provider").value, label: text("session-label") });
   clearPrivate(); await loadSessions(data.session.sessionId); output(data);
 }));
@@ -567,17 +589,19 @@ on("stop", () => run(async () => {
   $("permission-list").replaceChildren(); await loadSessions(data.session.sessionId); output(data);
 }));
 on("consent", () => run(async () => {
+  requireWriteScope(roomRole());
   const data = await api("PATCH", sessionPath() + "/messaging", { enabled: !selected().messagingEnabled });
   await loadSessions(data.session.sessionId); output(data);
 }));
 on("send", () => run(async () => {
+  requireWriteScope(roomRole());
   output(await api("POST", "/api/messages", { senderSessionId: $("session").value, recipientSessionId: $("recipient").value, body: text("message") }));
   $("message").value = "";
 }));
 on("events", () => run(async () => output(await api("GET", acpPath() + "/events"))));
 on("history", () => run(async () => output(await api("GET", sessionPath() + "/messages"))));
 on("ask", async () => {
-  if (pending || busy || dirtyIdentity()) return;
+  if (pending || busy || dirtyIdentity() || !mayWrite(roomRole())) return;
   const started = generation;
   let prompt;
   try { prompt = text("prompt"); } catch (error) { $("prompt-status").textContent = error.message; return; }
@@ -597,7 +621,11 @@ on("ask", async () => {
   }
 });
 async function permissions() {
-  const { requests } = await api("GET", acpPath() + "/permissions");
+  requireWriteScope(roomRole());
+  const scopedSession = $("session").value, scopedGeneration = generation;
+  const permissionPath = acpPath() + "/permissions";
+  const { requests } = await api("GET", permissionPath);
+  if (scopedGeneration !== generation || scopedSession !== $("session").value || !mayWrite(roomRole())) return;
   const list = $("permission-list"); list.replaceChildren();
   if (!requests.length) { list.textContent = "Bekleyen izin yok."; return; }
   for (const request of requests) {
@@ -607,7 +635,8 @@ async function permissions() {
     for (const option of [...request.options.filter(o => ["allow_once", "reject_once"].includes(o.kind)), { optionId: null, name: "İptal" }]) {
       const button = document.createElement("button"); button.type = "button"; button.textContent = option.name;
       button.addEventListener("click", () => run(async () => {
-        await api("POST", acpPath() + "/permissions/" + path(request.permissionId), { optionId: option.optionId });
+        if (scopedGeneration !== generation || scopedSession !== $("session").value || !mayWrite(roomRole())) throw new Error("İzin isteğinin kapsamı değişti.");
+        await api("POST", permissionPath + "/" + path(request.permissionId), { optionId: option.optionId });
         await permissions();
       }));
       card.append(button);

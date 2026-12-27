@@ -82,6 +82,8 @@ export function cleanHttpSignal(value: unknown): DataChannelDescription {
       ["m", /^m=application [1-9][0-9]{0,4} UDP\/DTLS\/SCTP webrtc-datachannel$/.test(line)],
       ["c", connectionLine.test(line)],
       ["group", /^a=group:BUNDLE [0-9]{1,4}$/.test(line)],
+      // Chromium emits this bare session-level flag even for data-channel-only SDP.
+      ["extmap-allow-mixed", line === "a=extmap-allow-mixed"],
       ["msid-semantic", /^a=msid-semantic: ?WMS ?$/.test(line)],
       ["ufrag", /^a=ice-ufrag:[A-Za-z0-9+/]{4,256}$/.test(line)],
       ["pwd", /^a=ice-pwd:[A-Za-z0-9+/]{22,256}$/.test(line)],

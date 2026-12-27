@@ -3,6 +3,8 @@ import { createInterface } from "node:readline";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 
 let delayNextCatalog = false;
+let changeDuringCatalog = process.argv.includes("--initial-catalog-change");
+let churnCatalog = false;
 let tools = [
   {
     name: "echo",
@@ -25,6 +27,9 @@ let tools = [
     inputSchema: { type: "object", properties: {}, additionalProperties: false }
   }
 ];
+
+if (process.argv.includes("--duplicate-tools")) tools.push({ ...tools[0] });
+if (process.argv.includes("--ambiguous-tool")) tools.push({ ...tools[0], name: " echo " });
 
 function send(message) {
   process.stdout.write(JSON.stringify(message) + "\n");
@@ -56,6 +61,15 @@ input.on("line", (line) => {
   if (message.method === "notifications/initialized") return;
 
   if (message.method === "tools/list" && message.id !== undefined) {
+    if (changeDuringCatalog || churnCatalog) {
+      const snapshot = tools;
+      changeDuringCatalog = false;
+      tools = tools.filter(tool => tool.name !== "fail");
+      tools = [...tools.filter(tool => tool.name !== "fresh-tool"), {name:"fresh-tool", inputSchema:{type:"object"}}];
+      send({jsonrpc:"2.0",method:"notifications/tools/list_changed"});
+      result(message.id,{tools:snapshot});
+      return;
+    }
     if (delayNextCatalog) {
       delayNextCatalog = false;
       writeFileSync("catalog-refresh.started", "started");
@@ -98,6 +112,8 @@ input.on("line", (line) => {
     }
     if (name === "add-tool") {
       if (args.delayCatalog === true) delayNextCatalog = true;
+      if (args.changeDuringCatalog === true) changeDuringCatalog = true;
+      if (args.churnCatalog === true) churnCatalog = true;
       if (!tools.some((tool) => tool.name === "new-tool")) {
         tools = [...tools, {
           name: "new-tool",

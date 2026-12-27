@@ -53,3 +53,6 @@ Fonksiyonlar gözlem izinlerinin ardından yerel kullanım için tasarlanmışt�
 Mevcut kod bu SDK'yı otomatik polling, CDP event dinleyicisi, HTTP endpoint, Dashboard, oyuna özel adaptör veya eylem yürütücüye henüz bağlamıyor. Bu bir saf fonksiyon katmanıdır; canlı platform, Windows UIA ve oyun sınaması yapılmamıştır. Ancak gerçek Chromium CDP adaptörünün kodu, sahte CDP taşıma katmanı üzerinden iki örnek üreterek viewport daralması ve elemanın çerçeve dışına çıkması senaryosu ile entegre test edilmiştir. Bir üst olay/bağlam motoru, aynı kapsamda yetkilendirilmiş gözlemleri gerektiğinde alarak bu farkı kullanabilir. Sürekli gözlem ve sonuç iletimi ayrıca yetki, veri minimizasyonu ve iptal kurallarını uygulamalıdır.
 
 Test: `node --import tsx --test src/tests/structural-context.test.ts`.
+
+### Koordinat dönüşüm sözleşmesi
+`/api/coordinates/convert` bağımsız bir geometrik dönüşümdür. Ekran dışındaki çerçevelerde gerçek ekran ofseti bilinmiyorsa otomatik (0,0) varsayılmaz; iki ofseti birlikte açıkça verin. Bilinmeyen ofset ve oyun dünya koordinatları fiziksel piksele dönüştürülemez. Geçersiz eksen, birim, başlangıç noktası, boş öğe ve sayısal taşma 400 hatası üretir. Merkez tabanlı ters eksenler ile negatif ekran/ofset değerleri desteklenir; oyun dünyası için ayrı kamera projeksiyonu gerekir.

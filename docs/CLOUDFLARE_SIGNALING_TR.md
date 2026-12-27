@@ -1,6 +1,6 @@
 # Cloudflare sinyalleşme referansı (pilot, deneysel)
 
-**Henüz Cloudflare'a kurulmadı, gerçek cihazlar arasında doğrulanmadı.** Bu üç bağımsız modül bir sunucu-sinyalleşme referansı ve HTTP istemcisidir; kullanıcıların AI hesapları, dosyaları, çalışma alanları, iş sonuçları ve sohbet mesajlarını barındıran bir sunucu değildir.
+**Henüz Cloudflare'a kurulmadı, farklı fiziksel cihazlar arasında doğrulanmadı.** Yerel workerd/SQLite Durable Object ve iki gerçek Chromium bağlamı ile sinyalleşme + şifreli data channel testi yapıldı (aşağıda). Bu üç bağımsız modül bir sunucu-sinyalleşme referansı ve HTTP istemcisidir; kullanıcıların AI hesapları, dosyaları, çalışma alanları, iş sonuçları ve sohbet mesajlarını barındıran bir sunucu değildir.
 
 - src/collaboration/http-signaling-protocol.ts: ortak, sınırlı veri-kanalı SDP ve HTTP wire doğrulaması.
 - src/collaboration/cloudflare-signaling.ts: Cloudflare Workers HTTPS girişi ve bir tane özel SQLite-backed Durable Object için web-standard referans handler.
@@ -11,7 +11,7 @@
 1. Oda sahibi pilot provisioning yetkisiyle geçici bir bağlantı açar. Sunucu rastgele 128-bit bağlantı kimliği, 256-bit sahip capability ve tek kullanımlık 256-bit misafir bileti üretir.
 2. Kullanıcının cihazı misafire davet kodunu güvenli bir kanal üzerinden iletir. Cloudflare bileti ayrı, uygulama seviyesinde şifreleme daveti ayrı tutulur. **Misafirin Cloudflare hesabına veya operatör secret'ına ihtiyacı yoktur.**
 3. İki uç, sadece birer WebRTC data-channel SDP offer/answer ve içindeki ICE bağlantı bilgilerini HTTPS üzerinden değiştirir.
-4. Mevcut yerel WebRTC negotiation ile mesaj şifreleme/room lifecycle katmanları veri kanalını kullanır. Mesajlar Cloudflare signaling HTTP rotalarından geçmez. Direct WebRTC'nin gerçekten kurulması, gerekli STUN/TURN sunucularının güvenli seçimi, gerçek NAT geçişi ve uçtan uca şifreli entegrasyon ayrı doğrulama gerektirir.
+4. Mevcut yerel WebRTC negotiation ile mesaj şifreleme/room lifecycle katmanları veri kanalını kullanır. Mesajlar Cloudflare signaling HTTP rotalarından geçmez. Gerçek yerel Chromium WebRTC ve WebCrypto, yerel workerd HTTP adaptörü ile doğrulandı; fiziksel cihazlar arası NAT, güvenli STUN/TURN seçimi ve canlı Cloudflare hâlâ ayrı doğrulama gerektirir.
 5. Oda sahibi çıkarsa mevcut yerel oda/peer lifecycle'i bağlantıyı kapatır; signaling capability ile kapatma da mailbox'ı siler. Cloudflare heartbeat veya bulut oda sunucusu yoktur. Misafir cihazının fiziki ağ ayrılışı, signaling API'si tarafından canlı oda durumu olarak izlenmez.
 
 Pilot'ta **public, anonim create kapalıdır**. Proje operatörü ayrı random secret sağlayabilir; Cloudflare hesap parolası veya API token'ı kullanılmaz. Bu bir genel kullanıma açık kullanıcı hesabı ve provisioning sistemi değildir. Gerçek bir ürün açılışında herkesin oda açabilmesi için rate-limit edilmiş, scoped/kısa süreli create yetkisi aktarımı veya başka bir onaylı provisioning akışı gerekir; sahibi uzun ömürlü operatör secret'ını herkese dağıtmamalıdır. Son kullanıcıların kendi Cloudflare hesabı açması hedeflenmez.
@@ -43,7 +43,7 @@ endpoint yalnız açık HTTPS kökeni olmalıdır (path, query, fragment, kullan
 | poll | sahip/misafir capability | {connectionId} | {description: {...} veya null} |
 | close | sahip/misafir capability | {connectionId} | {ok:true} |
 
-Diğer yollar, query parametreleri, keyfi gövde alanları, WebSocket/Upgrade, ses/video medya SDP, text/JSON oda mesajları ve relay istekleri yoktur. HTTP gövdesi stream halinde 40 KiB ve 10 saniyelik okuma süresiyle sınırlanır; SDP ayrı 16 KiB ve 32 aday sınırı taşır. Ağ parser'ı bilinen data-channel SDP alanlarını ve aday uzantılarını allowlist eder. Bu **tam SDP parser veya DLP sistemi değildir**; geçerli ICE alanına keyfi veri saklama olasılığı bütünüyle önlenemez. Gerçek RTCPeerConnection son doğrulamayı yapmalıdır. Yeni tarayıcı SDP varyasyonlarında yanlış ret mümkün; gerçek tarayıcılar test edilmeden genel kullanım yok.
+Diğer yollar, query parametreleri, keyfi gövde alanları, WebSocket/Upgrade, ses/video medya SDP, text/JSON oda mesajları ve relay istekleri yoktur. HTTP gövdesi stream halinde 40 KiB ve 10 saniyelik okuma süresiyle sınırlanır; SDP ayrı 16 KiB ve 32 aday sınırı taşır. Ağ parser'ı bilinen data-channel SDP alanlarını ve aday uzantılarını allowlist eder. Bu **tam SDP parser veya DLP sistemi değildir**; geçerli ICE alanına keyfi veri saklama olasılığı bütünüyle önlenemez. Gerçek RTCPeerConnection son doğrulamayı yapmalıdır. Yeni tarayıcı SDP varyasyonlarında yanlış ret mümkün; Chromium 158 yerel testinde görülen `a=extmap-allow-mixed` yalnız çıplak, tekil flag olarak desteklenir. Diğer tarayıcılar doğrulanmadan genel kullanım yok.
 
 ## Cloudflare bağlama örneği (çalıştırılmadı)
 
@@ -90,6 +90,38 @@ node --import tsx --test src/tests/cloudflare-signaling.test.ts
 2. node --import tsx --test src/tests/cloudflare-signaling.test.ts çalıştır. Bu testler fake SQLite storage ve HTTPS Request/Response handler'ı, gerçek loopback HTTP wire ve sahte RTC çiftini kullanır. Test ortamında sahte provisioning değerleri üretilir; gerçek secret gerekmez.
 3. 13 signaling smoke/test senaryosunun başarılı çıkmasını bekle (sürüm değişirse güncel test sayısına bak). Bu, Wrangler dev veya Cloudflare runtime smoke değildir.
 
-Daha sonra ayrı onaylı, **yalnız yerel** Wrangler testinde örnek config'i elle seçmek gerekir; config dev.ip 127.0.0.1 ve local_protocol https, hiçbir remote binding/route açmaz. Config'te gerçek secret yoktur; test özel, geçici bir local secret ile yapılmalıdır. Gerçek TLS/certificate zinciri doğrulamasını atlama. Uzak ortam değişiklikleri veya kaynak provisioning ancak kullanıcının ayrı onayı ve erişim/maliyet/retention incelemesinden sonra düşünülmelidir. Bu teslimde Wrangler kurulmadı, çalıştırılmadı ve deployment komutu yürütülmedi.
+Daha sonra ayrı onaylı, **yalnız yerel** Wrangler testinde örnek config'i elle seçmek gerekir; config dev.ip 127.0.0.1 ve local_protocol https, hiçbir remote binding/route açmaz. Config'te gerçek secret yoktur; test özel, geçici bir local secret ile yapılmalıdır. Gerçek TLS/certificate zinciri doğrulamasını atlama. Uzak ortam değişiklikleri veya kaynak provisioning ancak kullanıcının ayrı onayı ve erişim/maliyet/retention incelemesinden sonra düşünülmelidir. Wrangler kurulmadı, çalıştırılmadı ve deployment komutu yürütülmedi. Aşağıdaki ayrı Miniflare/workerd fixture gerçek yerel runtime testidir, Wrangler config-schema doğrulaması değildir.
 
-Gerçek Cloudflare worker, gerçek WebRTC peer bağlantısı, canlı STUN/TURN, farklı WAN ağları, kullanıcı hesabı ve Windows/browser live doğrulanmadı. Pilot çalışma bir üretim hizmeti değildir; bu daldan deployment veya harcama yapılmadı.
+Canlı Cloudflare, farklı fiziksel cihazlar/WAN ağları, STUN/TURN, kullanıcı hesabı ve Windows doğrulanmadı. Pilot çalışma bir üretim hizmeti değildir; bu daldan deployment veya harcama yapılmadı.
+
+
+## Yerel gerçek workerd + Chromium entegrasyon testi (27 Aralık)
+
+Miniflare 5.20261217.1 (MIT; workerd 1.20261217.1) ayrı geçici test bağımlılığı
+olarak kuruldu. Platformun normal lockfile'ı ve üretim bağımlılıkları değişmedi.
+Miniflare v5 manifest konfigürasyonu derlenmiş üç Worker modülünü doğrudan yükler
+ve gerçek SQLite Durable Object çalıştırır. Testte rastgele operatör capability
+kullanılır. Telemetry kapalı, local loopback port, .invalid sentetik origin;
+dispatchFetch iç yönlendirmedir (canlı TLS sunucusu veya gerçek DNS testi değil).
+Test fixture dışında hiçbir hesap, remote binding veya Cloudflare deploy yoktur.
+
+```sh
+npm run build
+MINIFLARE_MODULE=/absolute/path/to/miniflare/dist/src/index.js \
+node scripts/cloudflare-local-runtime-smoke.mjs
+
+MINIFLARE_MODULE=/absolute/path/to/miniflare/dist/src/index.js \
+PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs \
+CHROMIUM_EXECUTABLE_PATH=/absolute/path/to/chromium \
+UAP_RTC_LOOPBACK=1 UAP_LOCAL_WORKER=1 node scripts/peer-browser-live-smoke.mjs
+```
+
+Testler gerçek SQLite DO transaction ile tek kullanımlık biletin eşzamanlı
+tüketimini, offer/answer alışverişini, exact CORS, mesaj rotası reddini ve
+kapatma ile capability geçersizliğini doğrular. İkinci test gerçek iki Chromium
+bağlamı, RTCDataChannel ve WebCrypto üzerinden çift yönlü şifreli mesajlaşır.
+Host'taki HttpSignalingProvider yalnız local workerd'e SDP aktarır; mesaj,
+uygulama daveti ve operatör secret'ı signaling JSON gövdesine girmez. İlk gerçek
+tarayıcı testinin bulduğu `extmap-allow-mixed` uyumsuzluğu exact allowlist ile
+düzeltildi. Gerçek Cloudflare alarm teslimi, live HTTPS, NAT/TURN, ücretsiz kota,
+operatör provisioning ve üretim güvenliği ayrıca doğrulanmalıdır.

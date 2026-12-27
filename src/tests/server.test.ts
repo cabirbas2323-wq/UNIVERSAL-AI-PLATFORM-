@@ -632,3 +632,21 @@ test("HTTP viewer downgrade stops only that member's room sessions and pages pri
  assert.equal((await req(`/api/sessions/${b.sessionId}/messaging`,"role-bob","PATCH",{enabled:true})).status,403);
  assert.equal((await req(url,"role-bob")).status,200);
 });
+
+test("coordinate endpoint rejects ungrounded and malformed geometry with 400", async () => {
+  const frame = { frameId: "test", space: "window", width: 800, height: 600 };
+  const convert = (body: unknown) => fetch(`${baseUrl}/api/coordinates/convert`, {
+    method: "POST", headers: {"content-type":"application/json"}, body: JSON.stringify(body)
+  });
+  for (const body of [
+    {frame, point:{x:1,y:2}},
+    {frame:{...frame,space:"bad"},point:{x:1,y:2}},
+    {frame:{...frame,space:"screen"},point:null},
+    {frame:{...frame,space:"screen"},rect:[]},
+    {frame:{...frame,space:"screen"}},
+    {frame:{...frame,space:"screen",scaleFactor:1e308},point:{x:99,y:2}}
+  ]) assert.equal((await convert(body)).status,400);
+  const success = await convert({frame:{...frame,screenOffsetX:-100,screenOffsetY:50},point:{x:1,y:2}});
+  assert.equal(success.status,200);
+  assert.deepEqual(await success.json(),{frameId:"test",screenPoint:{x:-99,y:52}});
+});

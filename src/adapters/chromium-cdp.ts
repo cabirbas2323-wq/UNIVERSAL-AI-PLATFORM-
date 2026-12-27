@@ -2,8 +2,10 @@
  * Read-only Chromium browser observer over the local Chrome DevTools Protocol.
  *
  * This deliberately uses only read commands: page metadata, the accessibility
- * tree, viewport metrics, and element box models. It never evaluates page
+ * tree, viewport metrics, and element box models. observe() never evaluates page
  * JavaScript, reads form values, reads cookies/storage, or captures screenshots.
+ * A separate opt-in host-owned visual session performs bounded screenshot
+ * capture only after structural evidence and explicit authorization checks.
  *
  * CDP is an optional Chromium-specific integration, not a stable cross-browser
  * API. The debug endpoint is restricted to loopback and must never be exposed
@@ -29,6 +31,16 @@ import {
   type ReadOnlyEnvironmentAdapter,
 } from "../environment/models.js";
 import { NotFoundError, PlatformError, ValidationError } from "../platform/models.js";
+import { VisualFallbackSession, type VisualStructuralEvidence, type VisualPixelSample } from "../environment/visual-fallback.js";
+
+export interface ChromiumVisualFallbackOptions {
+  readonly ownerId:string;
+  readonly environmentId:string;
+  /** Host authorization, not an HTTP request field. */
+  readonly authorize:(actor:string,environmentId:string)=>boolean;
+  /** Explicitly configured trusted PNG decoder; no dependency or network lookup. */
+  readonly decodePng:(bytes:Uint8Array)=>{width:number;height:number;rgba:Uint8Array};
+}
 
 interface CdpSocket {
   readonly readyState: number;
@@ -214,6 +226,25 @@ function documentBoundary(result: Record<string, unknown>): { identity: string; 
   return { identity: createHash("sha256").update(JSON.stringify([frame.id, frame.loaderId])).digest("hex"), origin: url.origin };
 }
 
+function visualViewport(layout:Record<string,unknown>): {width:number;height:number;x:number;y:number;scale:number} {
+  const v=layout.cssVisualViewport;
+  if(!isRecord(v))throw new ValidationError("Chrome visual viewport unavailable");
+  const {clientWidth:width,clientHeight:height,pageX:x,pageY:y,scale}=v;
+  if([width,height,x,y,scale].some(v=>typeof v!=="number"||!Number.isFinite(v))||
+     (width as number)<8||(height as number)<8||(width as number)>4096||(height as number)>4096||
+     (width as number)*(height as number)>8_388_608||(scale as number)<=0)throw new ValidationError("Chrome visual viewport outside capture bounds");
+  return {width:width as number,height:height as number,x:x as number,y:y as number,scale:scale as number};
+}
+function viewportIdentity(viewport:ReturnType<typeof visualViewport>):string { return createHash("sha256").update(JSON.stringify(viewport)).digest("hex"); }
+function boundedPng(data:unknown):{bytes:Uint8Array;width:number;height:number}{
+  if(typeof data!=="string"||data.length>1_800_000||data.length%4!==0||!/^[A-Za-z0-9+/]+={0,2}$/.test(data))throw new ValidationError("Invalid or oversized CDP screenshot");
+  const bytes=Buffer.from(data,"base64");
+  if(bytes.length<33||!bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))||
+     bytes.readUInt32BE(8)!==13||bytes.toString("ascii",12,16)!=="IHDR")throw new ValidationError("Invalid CDP PNG header");
+  const width=bytes.readUInt32BE(16),height=bytes.readUInt32BE(20);
+  if(width<8||height<8||width>4096||height>4096||width*height>8_388_608)throw new ValidationError("CDP PNG dimensions exceed visual bounds");
+  return {bytes,width,height};
+}
 function propertyMap(node: AccessibilityNode): Map<string, unknown> {
   const result = new Map<string, unknown>();
   for (const property of node.properties ?? []) {
@@ -547,6 +578,8 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         : isRecord(layout.cssLayoutViewport)
           ? layout.cssLayoutViewport
           : {};
+      let visualViewportIdentity:string|null=null;
+      try{visualViewportIdentity=viewportIdentity(visualViewport(layout));}catch{/* structural observation remains valid without visual readiness */}
       const width = Number(viewport.clientWidth);
       const height = Number(viewport.clientHeight);
       const pageX = typeof viewport.pageX === "number" ? viewport.pageX : 0;
@@ -649,6 +682,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
           viewportUnits: "css_pixels",
           pageOrigin: documentBefore.origin,
           documentIdentity: documentBefore.identity,
+          visualViewportIdentity,
           eventCoverage: "sample_only",
           eventsTruncated: eventSample.truncated,
           pageTitleIncluded: request.includePageTitle === true,
@@ -674,6 +708,45 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       }
       connection.close();
     }
+  }
+
+  /** Separate, opt-in host-owned session; observe() and HTTP routes remain
+   * structural-only. No encoded PNG or raw pixels leave this local fallback. */
+  createVisualFallbackSession(options:ChromiumVisualFallbackOptions):VisualFallbackSession {
+    const {ownerId,environmentId,authorize,decodePng}=options;
+    if(typeof decodePng!=="function"||typeof authorize!=="function")throw new ValidationError("Trusted PNG decoder and host authorization required");
+    return new VisualFallbackSession({ownerId,environmentId,structuralAdapterId:this.descriptor.adapterId,authorize,
+      capture:({actor,environmentId,structuralEvidence})=>this.captureDocumentVisual(actor,environmentId,structuralEvidence,authorize,decodePng)});
+  }
+
+  private async captureDocumentVisual(actor:string,environmentId:string,evidence:VisualStructuralEvidence,
+    authorize:ChromiumVisualFallbackOptions["authorize"],decodePng:ChromiumVisualFallbackOptions["decodePng"]):Promise<VisualPixelSample>{
+    const checkPermission=()=>{if(!authorize(actor,environmentId))throw new PlatformError("Chrome visual capture is not authorized",403);};
+    checkPermission();
+    if(!evidence.documentIdentity||!evidence.pageOrigin||!evidence.viewport||!evidence.viewportIdentity)throw new ValidationError("Chrome visual capture requires a known structural document and viewport");
+    const target=(await this.fetchTargets()).find(t=>t.id===environmentId);
+    if(!target||target.origin!==evidence.pageOrigin)throw new PlatformError("Chrome visual target changed; refresh structural observation",409);
+    checkPermission();
+    const connection=await CdpConnection.connect(target.webSocketDebuggerUrl,this.socketFactory,this.commandTimeoutMs);
+    try{
+      const before=documentBoundary(await connection.send("Page.getFrameTree"));
+      if(before.identity!==evidence.documentIdentity||before.origin!==evidence.pageOrigin)throw new PlatformError("Chrome document changed before visual capture",409);
+      const viewport=visualViewport(await connection.send("Page.getLayoutMetrics"));
+      if(viewport.width!==evidence.viewport.width||viewport.height!==evidence.viewport.height||viewportIdentity(viewport)!==evidence.viewportIdentity)throw new PlatformError("Chrome viewport changed before visual capture",409);
+      checkPermission();
+      const result=await connection.send("Page.captureScreenshot",{format:"png",fromSurface:true,captureBeyondViewport:false});
+      checkPermission();
+      const after=documentBoundary(await connection.send("Page.getFrameTree"));
+      const afterViewport=visualViewport(await connection.send("Page.getLayoutMetrics"));
+      if(after.identity!==before.identity||after.origin!==before.origin||JSON.stringify(afterViewport)!==JSON.stringify(viewport))throw new PlatformError("Chrome document or viewport changed during visual capture",409);
+      checkPermission();
+      const png=boundedPng(result.data);
+      const decoded=decodePng(png.bytes);
+      if(decoded.width!==png.width||decoded.height!==png.height||!(decoded.rgba instanceof Uint8Array)||decoded.rgba.length!==png.width*png.height*4)throw new ValidationError("Decoded PNG dimensions or byte count mismatch");
+      checkPermission();
+      return {environmentId,surfaceIdentity:createHash("sha256").update(JSON.stringify([before.identity,viewport])).digest("hex"),
+        capturedAt:new Date().toISOString(),width:decoded.width,height:decoded.height,rgba:decoded.rgba};
+    }finally{connection.close();}
   }
 
   private async fetchTargets(): Promise<CdpTarget[]> {

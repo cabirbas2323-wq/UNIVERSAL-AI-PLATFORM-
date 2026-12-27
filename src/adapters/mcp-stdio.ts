@@ -160,7 +160,10 @@ function cleanTool(value: unknown): McpToolDefinition {
   if (jsonSize(value.inputSchema) > MAX_TOOL_SCHEMA_BYTES) {
     throw new PlatformError("MCP tool input schema exceeded the size limit.", 502);
   }
-  const name = value.name.trim();
+  const name = value.name;
+  if (name !== name.trim() || /[\u0000-\u001f\u007f]/u.test(name)) {
+    throw new PlatformError("MCP tool name contains ambiguous whitespace or control characters.", 502);
+  }
   if (name.length > 128) {
     throw new PlatformError("MCP tool name exceeded the length limit.", 502);
   }
@@ -260,6 +263,7 @@ class McpStdioClient {
     const tools: McpToolDefinition[] = [];
     let cursor: string | undefined;
     const seenCursors = new Set<string>();
+    const seenNames = new Set<string>();
 
     for (let page = 0; page < MAX_TOOL_PAGES; page += 1) {
       const params = cursor ? { cursor } : {};
@@ -271,7 +275,10 @@ class McpStdioClient {
         if (tools.length >= MAX_TOOLS) {
           throw new PlatformError("MCP server advertised more than the 200-tool limit.", 502);
         }
-        tools.push(cleanTool(item));
+        const tool = cleanTool(item);
+        if (seenNames.has(tool.name)) throw new PlatformError("MCP server advertised a duplicate tool name.", 502);
+        seenNames.add(tool.name);
+        tools.push(tool);
         if (jsonSize(tools) > MAX_TOOL_CATALOG_BYTES) {
           throw new PlatformError("MCP tool catalog exceeded the 512KB limit.", 502);
         }
@@ -512,7 +519,8 @@ interface ManagedMcpServer {
   protocolVersion?: string;
   serverInfo?: { name: string; version: string };
   tools: McpToolDefinition[];
-  toolsStale: boolean;
+  catalogRevision: number;
+  loadedRevision: number;
   refreshPromise?: Promise<McpToolDefinition[]>;
 }
 
@@ -549,6 +557,7 @@ export class McpPlatformManager {
     // The directory resolution awaits I/O. Shutdown or another registration
     // can run in the meantime; recheck immediately before spawning.
     this.requireRegistrationCapacity(roomId);
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     const child = spawn(validated.command, validated.args, {
       cwd: workingDirectory,
       env: commonEnvironment(validated.envKeys),
@@ -571,14 +580,17 @@ export class McpPlatformManager {
       client: null as unknown as McpStdioClient,
       state: "connecting",
       tools: [],
-      toolsStale: false,
+      catalogRevision: 0,
+      loadedRevision: -1,
     };
     managed.client = new McpStdioClient(
       child,
       () => {
-        managed.toolsStale = true;
-        void this.refreshTools(managed).catch(() => {
-          if (managed.state !== "stopped") managed.state = "failed";
+        managed.catalogRevision++;
+        // While initializing, the initial refresh owns catalog loading.
+        // During operation coalesce all notifications into one bounded refresh.
+        if (managed.state === "connected") void this.refreshTools(managed).catch(() => {
+          if (managed.state === "connected" && managed.client.isClosed) managed.state = "failed";
         });
       },
       () => {
@@ -591,10 +603,12 @@ export class McpPlatformManager {
       const initialized = await managed.client.initialize();
       managed.protocolVersion = initialized.protocolVersion;
       managed.serverInfo = initialized.serverInfo;
-      managed.tools = await managed.client.listTools();
-      if (this.shuttingDown || managed.state === "stopped") {
+      await this.refreshTools(managed);
+      if (this.shuttingDown || managed.state !== "connecting" || managed.client.isClosed ||
+          this.servers.get(serverId) !== managed || managed.loadedRevision !== managed.catalogRevision) {
         throw new PlatformError("MCP manager is shutting down.", 503);
       }
+      this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
       managed.state = "connected";
       return this.summary(managed);
     } catch {
@@ -631,7 +645,10 @@ export class McpPlatformManager {
     if (managed.state !== "connected") {
       throw new PlatformError("MCP server is not connected.", 503);
     }
-    return this.refreshTools(managed);
+    const tools = await this.refreshTools(managed);
+    this.assertCurrentCatalog(managed);
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
+    return structuredClone(tools);
   }
 
   async callTool(
@@ -647,6 +664,7 @@ export class McpPlatformManager {
       throw new PlatformError("MCP server is not connected.", 503);
     }
     const tools = await this.refreshTools(managed);
+    this.assertCurrentCatalog(managed);
     if (!tools.some((tool) => tool.name === toolName)) {
       throw new NotFoundError("MCP tool was not found on this server.");
     }
@@ -694,20 +712,38 @@ export class McpPlatformManager {
     }
   }
 
+  private assertCurrentCatalog(managed: ManagedMcpServer): void {
+    if (this.shuttingDown || this.servers.get(managed.serverId) !== managed ||
+        managed.state !== "connected" || managed.client.isClosed ||
+        managed.loadedRevision !== managed.catalogRevision) {
+      throw new PlatformError("MCP catalog changed or is no longer available. Retry discovery.", 503);
+    }
+  }
+
   private async refreshTools(managed: ManagedMcpServer): Promise<McpToolDefinition[]> {
-    if (!managed.toolsStale && managed.tools.length >= 0 && !managed.refreshPromise) {
+    if (managed.loadedRevision === managed.catalogRevision && !managed.refreshPromise) {
       return managed.tools;
     }
     if (!managed.refreshPromise) {
-      managed.refreshPromise = managed.client.listTools()
-        .then((tools) => {
+      managed.refreshPromise = (async () => {
+        // A notification during pagination invalidates every page, not only
+        // the next page. Retry the entire listing with a bounded budget.
+        for (let attempt = 0; attempt < 3; attempt++) {
+          if (this.shuttingDown || managed.client.isClosed ||
+              !["connecting", "connected"].includes(managed.state)) {
+            throw new PlatformError("MCP server is no longer available.", 503);
+          }
+          const revision = managed.catalogRevision;
+          const tools = await managed.client.listTools();
+          if (managed.catalogRevision !== revision) continue;
           managed.tools = tools;
-          managed.toolsStale = false;
+          managed.loadedRevision = revision;
           return tools;
-        })
-        .finally(() => {
-          managed.refreshPromise = undefined;
-        });
+        }
+        throw new PlatformError("MCP catalog is changing too quickly. Retry discovery.", 503);
+      })().finally(() => {
+        managed.refreshPromise = undefined;
+      });
     }
     return managed.refreshPromise;
   }

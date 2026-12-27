@@ -442,3 +442,13 @@ test("non-close flood cannot monopolize close admission; invalid close remains b
   now += 10_000;
   assert.equal((await handler.fetch(request("create", operator, {}))).status, 201);
 });
+
+test("network parser accepts only the bare Chromium extmap-allow-mixed flag, never arbitrary payload", () => {
+  const chromiumOffer={...offer,sdp:offer.sdp.replace("a=group:BUNDLE 0\r\n","a=group:BUNDLE 0\r\na=extmap-allow-mixed\r\n")};
+  assert.notEqual(chromiumOffer.sdp,offer.sdp);
+  assert.deepEqual(cleanHttpSignal(chromiumOffer),chromiumOffer);
+  for(const line of ["a=extmap-allow-mixed:private","a=extmap-allow-mixed extra","a=extmap-allow-mixed\r\na=extmap-allow-mixed"]) {
+    const malformed={...chromiumOffer,sdp:chromiumOffer.sdp.replace("a=extmap-allow-mixed",line)};
+    assert.throws(()=>cleanHttpSignal(malformed));
+  }
+});

@@ -165,3 +165,25 @@ test("does not infer false visibility or enabled state when Touchpoint has no st
   assert.equal(observation.elements[0].visible, undefined);
   assert.equal(observation.elements[0].enabled, undefined);
 });
+
+test("desktop observation rejects invalid extents and ambiguous duplicate identities", async () => {
+  for (const response of [
+    {ok:true,windows:[windowFixture,windowFixture],elements:[]},
+    {ok:true,windows:[windowFixture],elements:[elementFixture,elementFixture]},
+    {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[0,0,-1,100]}]},
+    {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[Number.MAX_VALUE,0,Number.MAX_VALUE,100]}]}
+  ]) {
+    const {adapter}=adapterWith(response);
+    await assert.rejects(() => adapter.observe({environmentId:windowFixture.id,requestedBy:"owner"}), /invalid|duplicate/);
+  }
+});
+
+test("desktop contradictory visibility remains unknown and local clipping is reported", async () => {
+  const {adapter}=adapterWith({ok:true,windows:[windowFixture],elements:Array.from({length:121},(_,i)=>({
+    ...elementFixture,id:"test:"+i,states:["visible","offscreen"]
+  })),truncated:false});
+  const observation=await adapter.observe({environmentId:windowFixture.id,requestedBy:"owner"});
+  assert.equal(observation.elements[0].visible,undefined);
+  assert.equal(observation.elements.length,120);
+  assert.equal(observation.metadata.elementsTruncated,true);
+});

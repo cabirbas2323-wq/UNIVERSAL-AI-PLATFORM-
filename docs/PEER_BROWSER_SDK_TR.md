@@ -60,3 +60,18 @@ Bu hâlâ iki eşli PSK prototipi; davet sırrının sızması rol taklidine izi
 `disconnectGraceMs` varsayılanı 10 saniye (1–60.000 ms). Peer veya ICE `disconnected` durumu bildirdiğinde yeni uygulama mesajları reddedilir, kuyruklanmaz. Aynı bağlantı süre dolmadan gerçekten toparlanırsa yeniden gönderilebilir. Tekrarlanan disconnected/checking durumu süreyi uzatmaz; `failed`/`closed` anında, kalıcı kopukluk süre sonunda yerel oda, data channel ve sinyal yetkisini kapatır. Tarayıcı async şifreleme sırasında bağlantı kesilirse nonce/sequence atlamamak için oturum kapatılır. `onTransportAvailability` yalnız yerel boolean olay sağlar; bağlantı onarımı yeni oda/yeniden davet olmadan sunucuya sonuç taşımaz. Ağ kopuşunun saptanması tarayıcının ICE durumuna bağlıdır; bu bir heartbeat veya fiziksel cihazlar arası garanti değildir.
 
 Opsiyonel gerçek tarayıcı testi (Linux/Windows geliştirici ortamında kurulu güvenilir Playwright ve Chromium gerekir; repo bağımlılığına eklenmedi): önce `npm run build`; `PLAYWRIGHT_MODULE` değişkeninde kurulu Playwright `index.mjs` tam yolu ile `node scripts/peer-browser-live-smoke.mjs`. İki ayrı tarayıcı bağlamı ve loopback HTTP, varsayılan uzak ICE yok, gerçek RTC/WebCrypto, iki yön mesaj ve owner close doğrulaması hedeflenir. Tarayıcı sandbox açık tutulur. Bu gece ortamında Chromium binary eksik ve resmi Playwright indirmesi HTTP 403/400 ağ engeli verdi; script syntax geçti, canlı senaryo henüz çalışmadı.
+
+### İzole Linux CI'de gerçek WebRTC smoke (isteğe bağlı)
+
+`scripts/peer-browser-live-smoke.mjs` ile iki bağımsız Chromium bağlamı arasında gerçek RTCDataChannel ve WebCrypto testi yapılabilir. Bu senaryo internet veya gerçek cihazlar arası bağlantı testi değildir. Güvenilir yerel Playwright modülünün mutlak yolunu `PLAYWRIGHT_MODULE` değişkenine verin. Varsayılan Chromium yerine güvenilir kurulu yürütülebilir dosyayı kullanmak için mutlak `CHROMIUM_EXECUTABLE_PATH` belirtilebilir.
+
+27 Aralık 2026 doğrulamasında Playwright 1.62.1 ve npm'deki MIT lisanslı `@sparticuz/chromium@158.0.1` dağıtımı (Chromium 158.0.8127.0) ayrı geçici dizine kuruldu; normal proje bağımlılıklarına eklenmedi. Chromium sandbox açık tutuldu. Yalnız loopback ağı olan izole test makinesinde `UAP_RTC_LOOPBACK=1` kullanılarak sentetik medya aygıtı ile geçici test bağlamlarının mikrofon izni tanımlanır; medya akışı istenmez, gerçek mikrofon/hesap kullanılmaz. Bu mod iki SDP'de yalnız loopback ICE adayları olduğunu da doğrular, üretimde açılmamalıdır.
+
+```sh
+npm run build
+PLAYWRIGHT_MODULE=/mutlak/yol/playwright/index.mjs \
+CHROMIUM_EXECUTABLE_PATH=/mutlak/yol/chromium \
+UAP_RTC_LOOPBACK=1 node scripts/peer-browser-live-smoke.mjs
+```
+
+Başarılı senaryo: iki yönlü şifreli sentetik mesajlar, yalnız offer/answer sinyalleşmesi, davet ve test metninin sinyalleşme payload'ında bulunmaması, oda sahibi kapanınca misafirin bağlantısının kapanması. İki cihaz, NAT, uzak STUN/TURN, Cloudflare dağıtımı ve üretim güvenlik denetimi hâlâ gerçek ortamda doğrulanmalıdır.

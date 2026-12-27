@@ -111,3 +111,6 @@ Eleman kimlikleri yeni belgede yeniden üretilen opak `cdp:<sha256>` referanslar
 
 ### Sınırlı olay örneklemesi
 Yalnız açık, yetkilendirilmiş ve read-only CDP örnek bağlantısı sırasında dört tanınmış Page/DOM/AX bildiriminin türü kaydedilir. Ham parametreler saklanmaz, 256 olay sınırı ve `eventsTruncated` vardır. WebSocket kapandığında toplama biter; uzun süreli event stream, iframe ve Windows kapsamı henüz yok.
+
+### Host SDK: ayrı isteğe bağlı görsel fallback
+Yapısal `observe()` çağrısına screenshot özelliği eklenmedi. Sahibi ve sekmeyi açıkça izinli tutan ayrı `createVisualFallbackSession` yalnız yapısal sonuç yetersiz ve çağıran görsel opt-in verdiğinde sınırlı CDP PNG capture yapabilir. Belge kimliği ile viewport scroll/ölçek değişimi kapalı başarısızlığa yol açar; ham görüntü SDK sonucuna konmaz. Geliştirici sözleşmesi ve gerçek yerel test için [VISUAL_FALLBACK_TR.md](VISUAL_FALLBACK_TR.md).

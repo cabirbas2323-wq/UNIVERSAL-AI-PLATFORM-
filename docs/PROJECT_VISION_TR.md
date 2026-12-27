@@ -304,3 +304,22 @@ Sınırlar:
 Gerçek üretim kimliği, hesap/süreç izolasyonu, Windows ve gerçek sağlayıcı testleri, canlı iki cihaz WebRTC/TURN/Cloudflare doğrulaması, oyun ve görsel ortam adaptörleri, çoklu katılımcı P2P, kapsamlı otomatik oda organizasyonu ve bağlamsal eylem doğrulama hâlâ kısmen veya tamamen açıktır. Her kullanıcının kendi bilgisayarı ve AI hesabı ilkesi değişmedi. Cloudflare işlevi yalnız sinyalleşme olarak tasarlanmaktadır; sonuç/mesaj sunucuya kaydedilmez.
 
 Bu turdaki Cloudflare pilotu [SQLite Durable Object sinyalleşme referansı](CLOUDFLARE_SIGNALING_TR.md) ve tarayıcı/host HTTP istemcisidir. Yerel iki uçlu oda prototipi davet, katılım, şifreli hazır olma ve kapanışı sahte RTC ile doğrular. Cloudflare yalnız kısa ömürlü SDP/ICE, bağlantı anahtar hashleri ve sınır sayaçlarını tutar; mesaj/sonuç ve kişisel AI verileri cloud'a gönderilmez. ICE'nin kendisi ağ metadatası içerebilir; Cloudflare log/yedek/retention, gerçek ağ ve TURN doğrulaması olmadan üretime açılmamalıdır. Küçük pilot için 8/16 eşzamanlı iki eşli bağlantı sınırı vardır; 50 yerel mock ACP sınırıyla karıştırılmamalıdır.
+
+## 27 Aralık 2026 — güncel yerel checkpoint (10.00)
+
+Önceki durum tabloları tarihsel kayıttır. Projenin yukarıdaki orijinal
+hedefi ve Cloudflare'ın yalnız tanıştırma/sinyalleşme yapması değişmemiştir.
+
+| Bölüm | Şu anki doğrulama | Açık kalan |
+|---|---|---|
+| Core / çoklu oturum | Yerel, bağımsız ACP işlemleri; 50 sahte süreç iki Node sürümünde çalıştırıldı, yanıt verdi ve kapandı. | Gerçek 50 AI oturumu, sağlayıcı hesabı, sürdürülebilir gerçek oturum devamı ve kaynak tüketimi. |
+| Company / odalar | Üyelik, bağımsız alan ve oda rolleri, yedi sürümlü şablon, gerçek yerel Chromium dashboard. | Çok cihazlı şirket/ortak kaynak, ajan taşıma, canlı yetki değişikliği. |
+| Plugins | Yerel stdio MCP keşfi, sınırlı revision refresh, aday oda önerileri, exact grant. | Remote MCP, genel plugin manifestleri, onaylı otomatik kaynak/oda kurma. |
+| Environment / Perception | Gerçek Chromium AX, geometri ve izinli görsel fallback; Godot 4.8 gerçek 2B örnek ve olaylar. | Windows/macOS/Linux masaüstü canlı kapsamı, diğer oyunlar/3B, OCR, genel görsel algılama. |
+| Inference / Context | Yapısal farklar, kanıt ve sınırlar, stale koordinat/belge reddi; kaba görsel değişim. | Kanıtla kalibre edilmiş çok ortamlı durum tahmini, gerçek uygulama kapsamı. |
+| Actions / API | Varsayılan ret, kayıt, bağımsız kanıt sözleşmesi, host-only doğrulama prototipi. | Güvenli genel eylem yürütücüsü, gerçek uygulama sonuçları, üretim auth ve OS sandbox. |
+| P2P | Yerel workerd/SQLite DO yalnız SDP; iki gerçek Chromium bağlamı arasında şifreli WebRTC, sahibi + 3 misafir bağımsız çiftleri. | Gerçek fiziksel cihazlar/WAN, TURN, gerçek Cloudflare dağıtımı, üretimde güvenli oda açma, grup mesh/UI. |
+| Tests / Docs | 280/280 test hem Node 22.13 hem 24.24 Linux; yerel smoke, 50 mock load, ayrı genişletilmiş fixture runner. | Native Windows, canlı dış hizmet, bağımsız güvenlik ve üretim doğrulaması. |
+
+Bu paket yerel geliştirme kopyasıdır, GitHub ana dalında yayınlanmadı. Test
+artışı, ürünün tamamlanma yüzdesi değildir.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { WorkspaceRole } from "../platform/models.js";
+import { WorkspaceRole, RoomRole } from "../platform/models.js";
 
 process.env.NODE_ENV = "test";
 const { app, store, policy, mcpManager } = await import("../server.js");
@@ -152,7 +152,7 @@ test("viewer may see recommendations but cannot create rooms; server permission 
   const owner = "catalog_view_owner", viewer = "catalog_viewer";
   const workspace = store.createWorkspace("Viewer workspace",owner);
   store.addWorkspaceMember(workspace.workspaceId,owner,viewer,WorkspaceRole.VIEWER);
-  const {get} = await dashboard(viewer);
+  const {get,requests} = await dashboard(viewer);
   await get("connect").fire("click");
   await get("catalog-load").fire("click");
   get("recommend-input").value = JSON.stringify({tools:[{toolId:"docs",capabilities:["document.read"]}]});
@@ -160,7 +160,64 @@ test("viewer may see recommendations but cannot create rooms; server permission 
   assert.match(get("recommend-output").textContent,/research@1/);
   get("catalog-template").value="research@1";
   await get("catalog-template").fire("change");
+  assert.equal(get("catalog-create").disabled,true);
+  assert.equal(get("create-room").disabled,true);
+  const before=requests.length;
   await get("catalog-create").fire("click");
-  assert.match(get("status").textContent,/403/);
+  assert.match(get("status").textContent,/yetkiniz yok/);
+  assert.equal(requests.length,before);
+  assert.equal((await fetch(base+"/api/workspaces/"+workspace.workspaceId+"/room-templates/research/instantiate",{method:"POST",headers:{"x-actor-user-id":viewer,"content-type":"application/json"},body:"{}"})).status,403);
   assert.equal(store.listRooms(workspace.workspaceId,owner).length,0);
+});
+
+test("role snapshots reveal only the caller role and refresh safely after demotion", async () => {
+  const owner="scope_owner", member="scope_member";
+  const ws=store.createWorkspace("Role scope",owner);
+  const room=store.createRoom(ws.workspaceId,owner,"Role room");
+  store.addWorkspaceMember(ws.workspaceId,owner,member,WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId,owner,member,RoomRole.EDITOR);
+  const {get,requests}=await dashboard(member);
+  await get("connect").fire("click");
+  assert.equal(get("create-room").disabled,false);
+  assert.equal(get("start").disabled,false);
+  assert.match(get("scope-role").textContent,/Alan: Düzenleyici · Oda: Düzenleyici/);
+  const roleData=await fetch(base+"/api/workspaces/"+ws.workspaceId+"/rooms",{headers:{"x-actor-user-id":member}});
+  assert.equal(roleData.headers.get("cache-control"),"no-store");
+  const payload=await roleData.json() as {rooms:Array<{selfRole:string,roomId:string}>};
+  assert.equal(payload.rooms[0].selfRole,"editor");
+  assert.doesNotMatch(JSON.stringify(payload),/roomMembers|workspaceMembers/);
+  store.addWorkspaceMember(ws.workspaceId,owner,member,WorkspaceRole.VIEWER);
+  store.addRoomMember(room.roomId,owner,member,RoomRole.VIEWER);
+  await get("refresh-scope").fire("click");
+  assert.equal(get("workspace").value,ws.workspaceId);
+  assert.equal(get("room").value,room.roomId);
+  assert.equal(get("create-room").disabled,true);
+  assert.equal(get("start").disabled,true);
+  assert.equal(get("catalog-load").disabled,false);
+  assert.match(get("scope-role").textContent,/Alan: Görüntüleyici · Oda: Görüntüleyici/);
+  const count=requests.length;
+  await get("start").fire("click");
+  assert.equal(requests.length,count);
+  await get("disconnect").fire("click");
+  assert.match(get("scope-role").textContent,/Alan veya oda seçilmedi/);
+});
+
+test("workspace editor and room viewer roles are independent and room list hides other rooms", async () => {
+  const owner="scope_independent_owner", member="scope_independent_member";
+  const ws=store.createWorkspace("Independent roles",owner);
+  const visible=store.createRoom(ws.workspaceId,owner,"Visible");
+  const hidden=store.createRoom(ws.workspaceId,owner,"Private");
+  store.addWorkspaceMember(ws.workspaceId,owner,member,WorkspaceRole.EDITOR);
+  store.addRoomMember(visible.roomId,owner,member,RoomRole.VIEWER);
+  const {get}=await dashboard(member);
+  await get("connect").fire("click");
+  assert.equal(get("create-room").disabled,false);
+  assert.equal(get("start").disabled,true);
+  assert.equal(get("room").children.some(o=>o.value===hidden.roomId),false);
+  assert.match(get("scope-role").textContent,/Alan: Düzenleyici · Oda: Görüntüleyici/);
+  const forged=await fetch(base+"/api/rooms/"+visible.roomId+"/sessions",{method:"POST",
+    headers:{"x-actor-user-id":member,"content-type":"application/json"},
+    body:JSON.stringify({label:"forged",provider:"codex",selfRole:"owner"})});
+  assert.equal(forged.status,403);
+  assert.deepEqual(store.listRoomSessions(visible.roomId,owner),[]);
 });

@@ -41,14 +41,16 @@
       </fieldset>
       <fieldset id="navigation">
         <legend>Çalışma alanı kapsamı</legend>
+        <button id="refresh-scope" type="button">Alan ve oda yetkilerini yenile</button>
+        <p id="scope-role" class="hint" role="status" aria-live="polite">Alan veya oda seçilmedi.</p>
         <div class="grid">
           <div>
             <label for="workspace">Çalışma alanı</label><select id="workspace"><option value="">Önce alanları yükleyin</option></select>
-            <label for="workspace-name">Yeni çalışma alanı adı</label><div class="row"><input id="workspace-name" maxlength="120"><button type="button" id="create-workspace">Oluştur</button></div>
+            <label for="workspace-name">Yeni çalışma alanı adı</label><div class="row"><input id="workspace-name" maxlength="120"><button type="button" id="create-workspace">Alan oluştur</button></div>
           </div>
           <div>
             <label for="room">Oda</label><select id="room"><option value="">Önce alan seçin</option></select>
-            <label for="room-name">Yeni oda adı</label><div class="row"><input id="room-name" maxlength="120"><button type="button" id="create-room">Oluştur</button></div>
+            <label for="room-name">Yeni oda adı</label><div class="row"><input id="room-name" maxlength="120"><button type="button" id="create-room">Oda oluştur</button></div>
             <button id="template" type="button">Yazılım geliştirme için 3 hazır oda oluştur</button>
             <p class="hint">Hazır odalar hiçbir ajanı çalıştırmaz veya araç izni vermez.</p>
           </div>

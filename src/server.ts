@@ -352,7 +352,10 @@ app.get("/api/identity", (req: Request, res: Response) => {
 
 app.get("/api/workspaces", (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  res.json({ workspaces: store.listWorkspacesForUser(actor) });
+  res.set("Cache-Control", "no-store");
+  res.json({ workspaces: store.listWorkspacesForUser(actor).map(workspace => ({
+    ...workspace, selfRole: store.requireWorkspaceRole(workspace.workspaceId, actor, new Set(Object.values(WorkspaceRole))),
+  })) });
 });
 
 app.post("/api/workspaces", (req: Request, res: Response) => {
@@ -376,7 +379,10 @@ app.post("/api/workspaces/:workspaceId/members", (req: Request, res: Response) =
 
 app.get("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  res.json({ rooms: store.listRooms(param(req, "workspaceId"), actor) });
+  res.set("Cache-Control", "no-store");
+  res.json({ rooms: store.listRooms(param(req, "workspaceId"), actor).map(room => ({
+    ...room, selfRole: store.requireRoomRole(room.roomId, actor, new Set(Object.values(RoomRole))),
+  })) });
 });
 
 app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
@@ -755,7 +761,7 @@ app.post("/api/adapters/:adapterId/health", (req: Request, res: Response) => {
 
 app.post("/api/coordinates/convert", (req: Request, res: Response) => {
   const { frame: rawFrame, point, rect } = req.body ?? {};
-  if (!rawFrame || typeof rawFrame !== "object") {
+  if (!rawFrame || typeof rawFrame !== "object" || Array.isArray(rawFrame)) {
     res.status(400).json({ error: "frame configuration object is required" });
     return;
   }
@@ -773,11 +779,12 @@ app.post("/api/coordinates/convert", (req: Request, res: Response) => {
     screenOffsetY: rawFrame.screenOffsetY,
   });
 
+  if (point === undefined && rect === undefined) throw new ValidationError("point or rect is required");
   const result: Record<string, unknown> = { frameId: frame.frameId };
-  if (point) {
+  if (point !== undefined) {
     result.screenPoint = frame.toScreenPoint(point);
   }
-  if (rect) {
+  if (rect !== undefined) {
     result.screenRect = frame.toScreenRect(rect);
   }
   res.json(result);

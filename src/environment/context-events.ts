@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import type { EnvironmentObservation } from "./models.js";
 
-export const CONTEXT_EVENT_KINDS = ["viewport_resized", "page_loaded", "document_updated", "accessibility_updated", "window_activated", "window_visibility_changed"] as const;
+export const CONTEXT_EVENT_KINDS = ["viewport_resized", "page_loaded", "document_updated", "accessibility_updated", "window_activated", "window_visibility_changed", "entity_moved", "game_paused", "game_resumed", "collision_reported"] as const;
 export type ContextEventKind = typeof CONTEXT_EVENT_KINDS[number];
 const allowed = new Set<string>(CONTEXT_EVENT_KINDS);
 const MAX_EVENTS = 256;

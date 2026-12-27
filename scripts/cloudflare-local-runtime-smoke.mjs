@@ -1,0 +1,82 @@
+/** Local Cloudflare workerd/Miniflare smoke. No Wrangler account, deployment,
+ * real domain, remote binding, external fetch, or retained storage. */
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {randomBytes} from "node:crypto";
+import {isAbsolute,resolve} from "node:path";
+import {fileURLToPath,pathToFileURL} from "node:url";
+import {HttpSignalingProvider} from "../dist/collaboration/http-signaling.js";
+
+export async function createLocalWorkerFixture() {
+  const modulePath=process.env.MINIFLARE_MODULE;
+  if(!modulePath || !isAbsolute(modulePath))throw new Error("MINIFLARE_MODULE must identify an installed trusted Miniflare module");
+  const mod=await import(pathToFileURL(modulePath).href);
+  const Miniflare=mod.Miniflare ?? mod.default?.Miniflare;
+  const operator=randomBytes(32).toString("base64url");
+  const origin="https://uap-fixture.invalid";
+  const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
+  const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
+  const worker=new Miniflare({
+    host:"127.0.0.1",port:0,telemetry:{enabled:false},enableDevRegistry:false,logRequests:false,cf:false,
+    workers:[{config:{
+      name:"uap-local-fixture",compatibilityDate:"2026-12-26",workersDev:false,previewUrls:false,
+      manifest:{mainModule:"cloudflare-signaling.js",modulesRoot:root,modules},
+      env:{
+        SIGNALING_OPERATOR_TOKEN:{type:"text",value:operator},
+        SIGNALING_ALLOWED_ORIGIN:{type:"text",value:"http://127.0.0.1:3000"},
+        SIGNALING_MAILBOX:{type:"durable-object",worker:"uap-local-fixture",exportName:"SignalMailboxDurableObject"},
+      },
+      exports:{SignalMailboxDurableObject:{type:"durable-object",storage:"sqlite",state:"created"}},
+    }}],
+  });
+  const bodies=[];
+  try { await worker.ready; }
+  catch(error){await worker.dispose();throw error;}
+  const fetcher=async (url,init)=>{
+    assert.ok(String(url).startsWith(origin+"/v1/signaling/"));
+    assert.equal(init?.method,"POST");
+    bodies.push(String(init.body));
+    // dispatchFetch routes internally to local workerd; it does not resolve
+    // this .invalid host. No TLS bypass or remote fetch is performed.
+    const result=await worker.dispatchFetch(String(url),{method:init.method,headers:init.headers,body:init.body});
+    const data=await result.arrayBuffer();
+    if (!result.ok) console.log("Local worker response status",result.status);
+    return new Response(data,{status:result.status,headers:result.headers});
+  };
+  const host=new HttpSignalingProvider({endpoint:origin,provisionToken:operator,fetcher});
+  const guest=new HttpSignalingProvider({endpoint:origin,fetcher});
+  return {worker,host,guest,bodies,operator,origin,dispose:()=>worker.dispose()};
+}
+function sdp(id,type="offer"){
+  return {type,sdp:[
+    "v=0","o=- 123456789 2 IN IP4 127.0.0.1","s=-","t=0 0","a=group:BUNDLE 0",
+    "m=application 9 UDP/DTLS/SCTP webrtc-datachannel","c=IN IP4 0.0.0.0",
+    "a=ice-ufrag:"+id,"a=ice-pwd:"+"a".repeat(24),"a=ice-options:trickle",
+    "a=fingerprint:sha-256 "+Array.from({length:32},()=>"AA").join(":"),
+    "a=setup:"+(type==="offer"?"actpass":"active"),"a=mid:0","a=sctp-port:5000","",
+  ].join("\r\n")};
+}
+async function main(){
+  const f=await createLocalWorkerFixture();
+  try {
+    const {host,guest,worker,origin,operator,bodies}=f;
+    const provision=await host.create();
+    await host.publish(provision.owner,sdp("abcd"));
+    const joins=await Promise.allSettled([guest.join(provision.join),guest.join(provision.join)]);
+    assert.equal(joins.filter(r=>r.status==="fulfilled").length,1);
+    const ticket=joins.find(r=>r.status==="fulfilled").value;
+    assert.deepEqual(await guest.poll(ticket),sdp("abcd"));
+    await guest.publish(ticket,sdp("efgh","answer"));
+    assert.deepEqual(await host.poll(provision.owner),sdp("efgh","answer"));
+    const preflight=await worker.dispatchFetch(origin+"/v1/signaling/join",{method:"OPTIONS",headers:{
+      Origin:"http://127.0.0.1:3000","Access-Control-Request-Method":"POST","Access-Control-Request-Headers":"authorization, content-type"}});
+    assert.equal(preflight.status,204);
+    const bad=await worker.dispatchFetch(origin+"/v1/signaling/messages",{method:"POST",headers:{Authorization:"Bearer "+operator,"Content-Type":"application/json"},body:JSON.stringify({message:"must not relay"})});
+    assert.equal(bad.status,404);
+    for(const key of [operator,provision.owner.token,provision.join.ticket,ticket.token])assert.ok(!bodies.join("").includes(key));
+    await host.close(provision.owner);
+    await assert.rejects(guest.poll(ticket));
+    console.log("PASS real local workerd + SQLite Durable Object: create, one-use concurrent join, SDP two-way, exact CORS, no message route, close invalidates peer");
+  }finally{await f.dispose();}
+}
+if(process.argv[1] && resolve(process.argv[1])===fileURLToPath(import.meta.url))await main();

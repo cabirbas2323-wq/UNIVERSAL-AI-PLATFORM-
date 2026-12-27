@@ -38,6 +38,8 @@ export interface StructuralDelta {
   readonly pageOriginChanged: boolean;
   /** Same-origin reloads/navigation may replace element IDs as well. */
   readonly documentBoundaryChanged: boolean;
+  /** Changed or unknown game instance identity prevents entity matching. */
+  readonly worldBoundaryChanged: boolean;
   readonly changes: readonly StructuralChange[];
   /** True means additional change entries were omitted by this function. */
   readonly outputTruncated: boolean;
@@ -150,7 +152,10 @@ export function compareStructuralObservations(
   const pDocument = previous.metadata.documentIdentity, cDocument = current.metadata.documentIdentity;
   const documentBoundaryChanged = (pDocument !== undefined || cDocument !== undefined) &&
     (typeof pDocument !== "string" || !/^[a-f0-9]{64}$/.test(pDocument) || pDocument !== cDocument);
-  if (!pageOriginChanged && !documentBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
+  const pWorld = previous.metadata.worldIdentity, cWorld = current.metadata.worldIdentity;
+  const worldBoundaryChanged = (pWorld !== undefined || cWorld !== undefined) &&
+    (typeof pWorld !== "string" || !/^[a-f0-9]{64}$/.test(pWorld) || pWorld !== cWorld);
+  if (!pageOriginChanged && !documentBoundaryChanged && !worldBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
   const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
     typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
     previous.metadata[key] !== current.metadata[key]);
@@ -158,7 +163,7 @@ export function compareStructuralObservations(
     schemaVersion: 1, adapterId: current.adapterId, environmentId: current.environmentId,
     previous: ref(previous), current: ref(current),
     coverage: notTruncated(previous) && notTruncated(current) ? "adapter_reports_not_truncated" : "bounded_or_unknown",
-    pageOriginChanged, documentBoundaryChanged, changes, outputTruncated, windowStateChanged,
+    pageOriginChanged, documentBoundaryChanged, worldBoundaryChanged, changes, outputTruncated, windowStateChanged,
   };
 }
 
@@ -306,6 +311,10 @@ export class StructuralContextSession {
       const identity = observation.metadata.documentIdentity;
       metadata.documentIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
     }
+    if (observation.metadata.worldIdentity !== undefined) {
+      const identity = observation.metadata.worldIdentity;
+      metadata.worldIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
+    }
     const snapshot: EnvironmentObservation = {
       observationId: observation.observationId, capturedAt: observation.capturedAt,
       adapterId: observation.adapterId, environmentId: observation.environmentId,
@@ -323,7 +332,7 @@ export class StructuralContextSession {
     };
     if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
     const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
-    const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged;
+    const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
     const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
     const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
     this.#last = snapshot;

@@ -1,0 +1,57 @@
+/** Real local headless Godot engine + opt-in exporter + compiled UAP adapter.
+ * No external game, network, real inputs or user data. */
+import assert from "node:assert/strict";
+import {execFile} from "node:child_process";
+import {mkdtemp,rm} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {dirname,isAbsolute,join,resolve} from "node:path";
+import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
+import {GameStateAdapter} from "../dist/adapters/game-state.js";
+import {GODOT_STATE_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-state-line.js";
+import {StructuralContextSession} from "../dist/environment/context.js";
+
+const executable=process.env.GODOT_EXECUTABLE??"godot";
+if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
+const project=resolve(dirname(fileURLToPath(import.meta.url)),"../integrations/godot");
+const scratch=await mkdtemp(join(tmpdir(),"uap-godot-smoke-"));
+try{
+ const safeEnv=Object.fromEntries(["PATH","LANG","LC_ALL","SYSTEMROOT","SystemRoot","WINDIR","TEMP","TMP","LD_LIBRARY_PATH"].flatMap(key=>typeof process.env[key]==="string"?[[key,process.env[key]]]:[]));
+ const {stdout,stderr}=await promisify(execFile)(executable,["--headless","--path",project,"--script","res://demo/fixture.gd"],{
+   timeout:12000,maxBuffer:512*1024,cwd:project,windowsHide:true,
+   env:{...safeEnv,HOME:scratch,USERPROFILE:scratch,XDG_DATA_HOME:join(scratch,"data"),XDG_CACHE_HOME:join(scratch,"cache"),XDG_CONFIG_HOME:join(scratch,"config")}
+ });
+ assert.doesNotMatch(stderr,/SCRIPT ERROR|Parse Error|ERROR:/);
+ const lines=stdout.split(/\r?\n/).filter(line=>line.startsWith(GODOT_STATE_PREFIX));
+ assert.equal(lines.length,7);
+ let payload;
+ const adapter=new GameStateAdapter({environmentId:"godot-demo",readState:async()=>payload,authorize:actor=>actor==="fixture-owner"});
+ const context=new StructuralContextSession({adapterId:adapter.descriptor.adapterId,environmentId:"godot-demo"});
+ const samples=[];
+ for(const line of lines){
+   payload=parseGodotStateLine(line);
+   const sample=await adapter.observe({environmentId:"godot-demo",requestedBy:"fixture-owner"});
+   samples.push({sample,update:context.accept(sample)});
+ }
+ const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
+ const obj=samples[0].sample.elements.find(e=>e.role==="object");
+ const counts=(i)=>samples[i].update.eventSummary.counts;
+ assert.deepEqual(obj.bounds,{x:48,y:30,width:2,height:8});
+ assert.equal(player(0).bounds.x,8);
+ assert.equal(player(1).bounds.x,14);
+ assert.ok(samples[1].update.delta.changes.some(c=>c.id===player(1).elementId&&c.fields.includes("bounds")));
+ assert.deepEqual(counts(1),[{kind:"entity_moved",count:1}]);
+ assert.ok(player(2).bounds.x>player(1).bounds.x&&player(2).bounds.x+player(2).bounds.width<=28);
+ assert.deepEqual(counts(2),[{kind:"collision_reported",count:1}]);
+ assert.equal(samples[3].sample.metadata.gamePaused,true);
+ assert.deepEqual(counts(3),[{kind:"game_paused",count:1}]);
+ assert.deepEqual(player(3).bounds,player(4).bounds);
+ assert.equal(samples[5].sample.metadata.gamePaused,false);
+ assert.deepEqual(counts(5),[{kind:"game_resumed",count:1}]);
+ assert.equal(samples[6].sample.metadata.elementsTruncated,true);
+ assert.ok(samples[6].update.delta.changes.some(c=>c.id===obj.elementId&&c.kind==="no_longer_observed"));
+ assert.throws(()=>samples[0].sample.frames[0].toScreenPoint({x:8,y:8}));
+ assert.doesNotMatch(JSON.stringify(samples),/private_player_name_not_exported/);
+ console.log(stdout.split(/\r?\n/).find(line=>line.startsWith("Godot Engine"))??"Godot version unreported");
+ console.log("PASS 7 fresh real Godot samples: transformed AABB, movement, engine collision, pause/resume, removed-node incomplete coverage; context event counts and no screen projection");
+}finally{await rm(scratch,{recursive:true,force:true});}

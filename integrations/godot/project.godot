@@ -1,0 +1,6 @@
+; Minimal independently runnable headless fixture, not a user's game.
+config_version=5
+[application]
+config/name="UAP Godot Read-Only Fixture"
+[rendering]
+renderer/rendering_method="gl_compatibility"

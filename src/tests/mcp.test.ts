@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -159,4 +159,81 @@ test("malformed MCP RPC cannot crash host or sibling and does not expose provide
  await manager.removeServer(room.roomId,bad.serverId,"alice");
  }
  }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("MCP catalog refresh discards snapshots invalidated during discovery", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
+    await manager.callTool(room.roomId,server.serverId,"add-tool",{changeDuringCatalog:true},"alice",()=>undefined);
+    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
+    assert.ok(tools.some(t=>t.name==="fresh-tool"));
+    assert.ok(!tools.some(t=>t.name==="fail"));
+    let dispatched=false;
+    await assert.rejects(manager.callTool(room.roomId,server.serverId,"fail",{},"alice",()=>{dispatched=true;return undefined;}),/not found/);
+    assert.equal(dispatched,false);
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("MCP rapidly invalidated catalogs fail closed instead of dispatching stale tools", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
+    await manager.callTool(room.roomId,server.serverId,"add-tool",{churnCatalog:true},"alice",()=>undefined);
+    await assert.rejects(manager.listTools(room.roomId,server.serverId,"alice"),/changing too quickly/);
+    let dispatched=false;
+    await assert.rejects(manager.callTool(room.roomId,server.serverId,"echo",{},"alice",()=>{dispatched=true;return undefined;}),/changing too quickly/);
+    assert.equal(dispatched,false);
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("MCP rejects duplicate and ambiguous tool identifiers at registration", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    for (const flag of ["--duplicate-tools","--ambiguous-tool"]) {
+      await assert.rejects(manager.registerServer(room.roomId,"alice",{name:"bad fixture",command:process.execPath,args:[fixturePath,flag]}),/Could not connect/);
+      assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
+    }
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("MCP returned catalog cannot mutate the manager's private cached permissions surface", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
+    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
+    tools[0].inputSchema.type="tampered";
+    tools.splice(0,tools.length,{name:"invented-tool",inputSchema:{}});
+    const fresh=await manager.listTools(room.roomId,server.serverId,"alice");
+    assert.equal(fresh[0].name,"echo");
+    assert.equal(fresh[0].inputSchema.type,"object");
+    assert.ok(!fresh.some(t=>t.name==="invented-tool"));
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("MCP initial catalog observes change notifications before registration completes", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath,"--initial-catalog-change"]});
+    const tools=await manager.listTools(room.roomId,server.serverId,"alice");
+    assert.ok(tools.some(t=>t.name==="fresh-tool"));
+    assert.ok(!tools.some(t=>t.name==="fail"));
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("MCP removal during an in-flight catalog read prevents returning obsolete metadata", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
+    await manager.callTool(room.roomId,server.serverId,"add-tool",{delayCatalog:true},"alice",()=>undefined);
+    const start=join(server.workingDirectory,"catalog-refresh.started");
+    const deadline=Date.now()+2000;
+    while(!existsSync(start) && Date.now()<deadline) await new Promise(r=>setTimeout(r,10));
+    assert.ok(existsSync(start));
+    const read=manager.listTools(room.roomId,server.serverId,"alice");
+    const rejected=assert.rejects(read);
+    await manager.removeServer(room.roomId,server.serverId,"alice");
+    await rejected;
+    assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });
