@@ -207,3 +207,65 @@ başlatmaz, erişim izni vermez, hedef seçmez ve sağlık kaydı yazmaz.
 Gerçek hedef gözlemi yalnız ayrı ve açık kapsamlı `observe()` çağrısıyla
 gerçekleşebilir. Buradaki filtreleme SDK sonucuna uygulanır; mevcut
 sahip-yetkili ham registry HTTP rotası değişmemiştir.
+
+### Seçili hedefleri süre ve örnek bütçesiyle izleme
+
+TypeScript istemcisindeki `watch()`, mevcut owner-only loopback
+`observe` rotasını istek üzerine örnekler. İlk `next()` çağrısına
+kadar ağ isteği veya süre sayacı başlamaz. Bir çağrı beklerken ikinci
+`next()` reddedilir. Tüketici ilerlemediğinde yeni istek başlatılmaz.
+İzleyici aynı kapsamdaki sunucu snapshot/TTL sınırına uyar.
+
+```ts
+const watch = client.watch(
+  { adapterId: "chromium-cdp-browser", environmentId: approvedTargetId },
+  {
+    elementIds: [selectedElementId],
+    includeGeometry: true,
+    maxSamples: 12,
+    maxDurationMs: 20_000,
+    minIntervalMs: 500,
+    maxIntervalMs: 2_000,
+    signal: controller.signal,
+  },
+);
+for await (const item of watch) {
+  consumeStructuralEvidence(item);
+  if (item.kind === "refresh") break;
+}
+```
+
+En çok 16 hedef, 128 örnek ve 300 saniye seçilebilir. Hedef listesi
+teşhis ve deltaya uygulanır; geometri ayrıca açılır. İstek aralığı en az
+250 ms, en fazla 10 saniyedir. Varsayılan aralık 500 ms'den başlar ve boş
+değişikliklerde en çok 4 saniyeye kadar ikiye katlanır. Anlamlı bir
+yanıt aralığı başlangıç değerine döndürür. Bütçe, bastırılan örnekleri de
+sayar. Gövde boyutu sınırı mevcut istemcinin sınırıdır.
+
+- `initial` ilk örneğin seçili kanıtını verir. Sunucunun daha önceki
+  oturumuna ait olabilecek delta başlangıç çıktısına eklenmez.
+- `update` seçili durum, delta, olay veya kapsam değişikliğini neden
+  koduyla verir. Olay özeti yalnız örnek düzeyindedir. Yeni olay penceresi
+  boşluğu açıkça işaretlenir.
+- `checkpoint` dört ardışık sessiz örnekte veya örnek sayısı tükenirken
+  yalnız son gözlem referansı, zaman, sıra ve kapsamı verir. Aradaki
+  örnek sayısı `coalescedSamples` olarak taşınır. Eşdeğer görünen örnekler,
+  gerçek dünyanın arada değişmediğini kanıtlamaz.
+- `refresh` belge/dünya sınırını, sunucu tabanının kaybını veya sıralama
+  kopukluğunu bildirir ve izleyiciyi sonlandırır. Örneğin aynı kapsamda
+  başka bir manuel gözlem araya girerse onun deltasından sonuç çıkarılmaz.
+  Bu çıktıda yalnız referans ve neden bulunur. Çağıran gerekirse hedefi
+  yeniden seçip açıkça yeni bir izleyici başlatır.
+
+İzin ve taşıma hataları izleyiciyi kapatır ve istemci hatası olarak
+iletilir. İptal, `return()` veya süre sonu beklemeyi ve devam eden istemci
+isteğini kapatır. Sessiz örnekler bu durumda sonradan teslim edilmez.
+İzleyici kendiliğinden yeniden başlamaz. OS push aboneliği açmaz ve
+Context reset, ekran görüntüsü veya eylem çağrısı yapmaz.
+
+
+İlk watch çıktısında paylaşılan önceki delta kapsamı referans kabul edilmez;
+watch coverage unknown başlar. Süre sınırı, önceden başarıyla ve yetkili
+olarak alınmış sessiz örnekleri coalescing sırasında keserse son kabul
+edilmiş gözlemin kısa checkpoint'i bir kez döner. Açık çağıran iptali,
+iterator return, izin veya taşıma hatasında sonra veri döndürülmez.

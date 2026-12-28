@@ -20,12 +20,13 @@ calls = []
 
 
 def configure(**options):
-    assert not options["cdp_discover"] and not options["fallback_input"]
+    assert not options["cdp_discover"] and not options["cdp_ports"] and not options["fallback_input"]
 
 
 def elements(**options):
     calls.append(options)
     assert options["window_id"] == window.id and options["max_elements"] == 120
+    assert options["source"] == "native"
     return [root]
 
 
@@ -56,3 +57,43 @@ assert not run('{"operation":"observe","environmentId":"missing"}')["windows"]
 assert not run("x" * 5000, 1)["ok"]
 assert len(calls) == 1
 print("PASS real Python helper, simulated UI Automation: bounded request/window/tree, explicit target, private fields omitted")
+
+# Exercise the new Windows fixture validator offline. This is not native proof
+# and does not import Touchpoint, launch GUI, or inspect Windows.
+native = runpy.run_path(str(Path(__file__).with_name("touchpoint-windows-native-smoke.py")))
+validate = native["assert_projection"]
+failure = native["Failed"]
+marker = "a" * 32
+selected_id = "uia:1234:42.42"
+projected = {
+    "ok": True, "truncated": False,
+    "windows": [{"id": selected_id, "position": [0, 0], "size": [400, 210],
+                 "is_active": False, "is_visible": True}],
+    "elements": [
+        {"id": selected_id + ":" + str(index), "role": role,
+         "bounds": [10, 10 + index * 20, 100, 15], "states": ["visible", "enabled"]}
+        for index, role in enumerate(("button", "text_field", "check_box"))
+    ],
+}
+validate(projected, selected_id, marker)
+for bad in (
+    {**projected, "windows": [{**projected["windows"][0], "title": "private"}]},
+    {**projected, "elements": [{**projected["elements"][0], "id": "uia:other:root"}, *projected["elements"][1:]]},
+    {**projected, "elements": [{**projected["elements"][0], "name": marker}, *projected["elements"][1:]]},
+    {**projected, "elements": [{**projected["elements"][0], "states": ["offscreen"]}, *projected["elements"][1:]]},
+    {**projected, "elements": [{**projected["elements"][0], "bounds": [0, 0, float("inf"), 10]}, *projected["elements"][1:]]},
+):
+    try:
+        validate(bad, selected_id, marker)
+    except failure:
+        pass
+    else:
+        raise AssertionError("fixture-only projection accepted unsafe or malformed synthetic evidence")
+if sys.platform != "win32":
+    try:
+        native["check_desktop"]()
+    except native["Blocked"] as error:
+        assert error.code == "not_windows"
+    else:
+        raise AssertionError("non-Windows cannot prove native UIA")
+print("PASS fixture-only validator offline contract; no native desktop proof")

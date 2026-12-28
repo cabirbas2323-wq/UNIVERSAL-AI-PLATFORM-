@@ -225,8 +225,8 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       access_mode: "read_only_sidecar",
       supported_platforms: "Windows UI Automation, macOS Accessibility, Linux AT-SPI2",
       labels: "opt_in",
-      values: "never_collected",
-      descriptions: "never_collected",
+      values: "not_forwarded",
+      descriptions: "not_forwarded",
       screenshots: "never_collected",
       actions: "not_exposed",
       cdp_auto_discovery: "disabled",
@@ -342,6 +342,8 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
         windowActive: window.is_active,
         elementsTruncated: payload.truncated === true || payload.elements === undefined || payload.elements.length > MAX_ELEMENTS,
         elementCount: elements.length,
+        // Legacy wire flags describe data exposed by UAP, not properties
+        // the upstream UIA library may read internally.
         valuesCollected: false,
         descriptionsCollected: false,
         screenshotsCollected: false,

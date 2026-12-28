@@ -77,6 +77,8 @@ test("observes native accessibility roles and window-relative geometry without s
   assert.equal(observation.frames[0].space, "window");
   assert.equal(observation.frames[0].screenOffsetX, 100);
   assert.equal(observation.frames[0].screenOffsetY, 200);
+  assert.equal(adapter.descriptor.metadata.values, "not_forwarded");
+  assert.equal(adapter.descriptor.metadata.descriptions, "not_forwarded");
   assert.equal(observation.metadata.valuesCollected, false);
   assert.equal(observation.metadata.descriptionsCollected, false);
   assert.equal(observation.metadata.screenshotsCollected, false);

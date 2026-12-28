@@ -3,8 +3,10 @@ import { request as httpsRequest } from "node:https";
 import type { IncomingMessage } from "node:http";
 import type { StructuralContextUpdate } from "./context.js";
 import { projectEnvironmentAdapterDiscovery, type DiscoveredEnvironmentAdapter } from "./adapter-discovery.js";
+import { createContextWatch, type ContextWatchOptions } from "./context-watch.js";
 import { contextId, contextResponse, resetResponse, type ContextResetResult } from "./context-client-validation.js";
 
+export type { ContextWatchOptions, ContextWatchItem, ContextWatchUpdateReason } from "./context-watch.js";
 export type { ContextResetResult } from "./context-client-validation.js";
 export type ContextClientAuth =
   | { readonly kind: "bearer"; readonly token: string }
@@ -146,6 +148,16 @@ export function createStructuralContextClient(options: ContextClientOptions) {
     }
   }
 
+  async function observe(input: ContextObserveRequest, call: ContextCallOptions = {}): Promise<StructuralContextUpdate> {
+    const payload = { ...readScope(input), diagnoseElementIds: selection(input.diagnoseElementIds),
+      geometryElementIds: selection(input.geometryElementIds), deltaElementIds: selection(input.deltaElementIds) };
+    const result = contextResponse(await request("observe", payload, call), payload);
+    if (!result || (secret && JSON.stringify(result).includes(secret))) {
+      throw new StructuralContextClientError("invalid_response");
+    }
+    return result;
+  }
+
   return {
     /** List registered built-in adapters; does not probe or observe any target. */
     async discoverAdapters(call: ContextCallOptions = {}): Promise<readonly DiscoveredEnvironmentAdapter[]> {
@@ -155,14 +167,9 @@ export function createStructuralContextClient(options: ContextClientOptions) {
       }
       return result;
     },
-    async observe(input: ContextObserveRequest, call: ContextCallOptions = {}): Promise<StructuralContextUpdate> {
-      const payload = { ...readScope(input), diagnoseElementIds: selection(input.diagnoseElementIds),
-        geometryElementIds: selection(input.geometryElementIds), deltaElementIds: selection(input.deltaElementIds) };
-      const result = contextResponse(await request("observe", payload, call), payload);
-      if (!result || (secret && JSON.stringify(result).includes(secret))) {
-        throw new StructuralContextClientError("invalid_response");
-      }
-      return result;
+    observe,
+    watch(scope: ContextScope, options: ContextWatchOptions) {
+      return createContextWatch((payload, signal) => observe(payload, { signal }), readScope(scope), options);
     },
     async reset(input: ContextScope, call: ContextCallOptions = {}): Promise<ContextResetResult> {
       const result = resetResponse(await request("reset", readScope(input), call));
