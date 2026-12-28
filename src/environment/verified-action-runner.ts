@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { ActionStatus, type ActionPolicy, type ActionRecord, type BeginActionInput } from "../platform/security.js";
 import { PlatformError, ValidationError } from "../platform/models.js";
 import { EnvironmentActionStatus, EvidenceSource, type EnvironmentObservation, type ObservationRequest } from "./models.js";
-import { verifyStructuralAction, validWorldGeometry, validWorldIdentity, worldApiEvidenceAt, worldGeometry2D, type StructuralExpectation } from "./action-verification.js";
+import { verifyStructuralAction, validWorldGeometry, validWorldIdentity, worldApiEvidenceAt, worldGeometry2D, applicationApiReferenceAt, applicationIdentityMatches, applicationFrameMatches, type StructuralExpectation } from "./action-verification.js";
 
 export const STRUCTURAL_ACTION_RESOURCE_TYPE = "structural_action";
 const MAX_TIMEOUT_MS = 30_000;
@@ -40,9 +40,9 @@ function normalizeTarget(target: HostStructuralTarget): Readonly<HostStructuralT
     !validId(target.operation, 128) || !/^[a-z][a-z0-9_.:-]*$/.test(target.operation) ||
     !e || !validId(e.elementId, 512)) throw new ValidationError("Invalid structural action target.");
   let expectation: StructuralExpectation;
-  if ((e.kind === "visibility" || e.kind === "enabled") && typeof e.expected === "boolean") {
+  if ((e.kind === "visibility" || e.kind === "enabled" || e.kind === "application_visibility" || e.kind === "application_enabled") && typeof e.expected === "boolean") {
     expectation = { kind: e.kind, elementId: e.elementId, expected: e.expected };
-  } else if ((e.kind === "position_changed" || e.kind === "world_position_changed" || e.kind === "world_position_changed_2d") && Number.isFinite(e.minDistance) && e.minDistance > 0) {
+  } else if ((e.kind === "position_changed" || e.kind === "world_position_changed" || e.kind === "world_position_changed_2d" || e.kind === "application_position_changed") && Number.isFinite(e.minDistance) && e.minDistance > 0) {
     expectation = { kind: e.kind, elementId: e.elementId, minDistance: e.minDistance };
   } else throw new ValidationError("Invalid structural expectation.");
   return Object.freeze({ adapterId: target.adapterId, environmentId: target.environmentId,
@@ -88,7 +88,7 @@ function captureProjection(o: EnvironmentObservation, expectation: StructuralExp
   // Check the selected local-position target before projecting. An invalid
   // world geometry would otherwise be erased by the bounded projection and
   // a mixed observation could authorize dispatch despite being unverifiable.
-  if(expectation.kind==="position_changed"&&o.elements.some(e=>
+  if((expectation.kind==="position_changed"||expectation.kind==="application_position_changed")&&o.elements.some(e=>
     e.elementId===expectation.elementId&&e.worldGeometry3D!=null)) {
     throw new ValidationError("Mixed world and local movement evidence is not supported.");
   }
@@ -106,7 +106,8 @@ function captureProjection(o: EnvironmentObservation, expectation: StructuralExp
           width:e.worldGeometry3D.bounds.width,height:e.worldGeometry3D.bounds.height,depth:e.worldGeometry3D.bounds.depth},
       } : null,
       frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
-    evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "" })),
+    evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "",
+      ...(typeof e.reference==="string"&&/^app-sample:[a-f0-9]{64}$/.test(e.reference)?{reference:e.reference}:{}) })),
     events: [], metadata: { pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity, worldIdentity: o.metadata?.worldIdentity, gameDimension: o.metadata?.gameDimension, gameTick: o.metadata?.gameTick },
   };
 }
@@ -118,21 +119,24 @@ function validateBefore(observation: EnvironmentObservation, target: HostStructu
     !Array.isArray(observation.evidence) || observation.evidence.length > 5000) return "invalid";
   const captured = Date.parse(observation.capturedAt);
   const world2D=target.expectation.kind==="world_position_changed_2d";
+  const appCondition=target.expectation.kind==="application_visibility"||target.expectation.kind==="application_enabled"||target.expectation.kind==="application_position_changed";
   if (!Number.isFinite(captured) || captured > now || now - captured > 60_000 ||
-    (world2D ? !worldApiEvidenceAt(observation,captured,"2d") :
+    (appCondition ? !applicationApiReferenceAt(observation,captured) :
+      world2D ? !worldApiEvidenceAt(observation,captured,"2d") :
       (!observation.evidence.some(e => e?.source === EvidenceSource.STRUCTURAL && Date.parse(e.capturedAt) === captured) &&
       !(target.expectation.kind==="world_position_changed"&&worldApiEvidenceAt(observation,captured))))) return "invalid";
   const matches = observation.elements.filter(e => e?.elementId === target.expectation.elementId);
   if (matches.length !== 1 || !validId(matches[0].role, 512)) return "invalid";
   const e = matches[0];
+  if(appCondition&&!applicationIdentityMatches(observation,e))return "invalid";
   if (target.expectation.kind === "world_position_changed_2d") {
     return validWorldIdentity(observation.metadata?.worldIdentity) && worldGeometry2D(observation,e) ? "ready" : "invalid";
   }
   if (target.expectation.kind === "world_position_changed") {
     return validWorldIdentity(observation.metadata?.worldIdentity) && validWorldGeometry(e.worldGeometry3D) ? "ready" : "invalid";
   }
-  if (target.expectation.kind !== "position_changed") {
-    const v = target.expectation.kind === "visibility" ? e.visible : e.enabled;
+  if (target.expectation.kind !== "position_changed" && target.expectation.kind !== "application_position_changed") {
+    const v = target.expectation.kind === "visibility" || target.expectation.kind === "application_visibility" ? e.visible : e.enabled;
     if (typeof v !== "boolean") return "invalid";
     return v === target.expectation.expected ? "already_satisfied" : "ready";
   }
@@ -142,6 +146,7 @@ function validateBefore(observation: EnvironmentObservation, target: HostStructu
   const frames = observation.frames.filter(f => f?.frameId === e.frameId);
   if (frames.length !== 1) return "invalid";
   const f = frames[0];
+  if(appCondition&&!applicationFrameMatches(observation,f))return "invalid";
   if (!["screen", "window", "viewport", "document", "application"].includes(f.space) ||
     !["pixel", "dip"].includes(f.unit) || !["center", "top_left"].includes(f.origin) ||
     !["positive_left", "positive_right"].includes(f.xAxis) || !["positive_up", "positive_down"].includes(f.yAxis) ||

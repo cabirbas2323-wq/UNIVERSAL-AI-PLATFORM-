@@ -11,11 +11,13 @@ import { AdapterRegistry } from "../registry.js";
 
 const owner = "fixture-owner";
 const reader = "fixture-reader";
+const secondOwner = "fixture-owner-2";
 
 interface InventoryRow {
   readonly id: string;
   readonly label: string;
   readonly secret: string;
+  readonly role: "button" | "status";
   x: number;
 }
 
@@ -23,20 +25,23 @@ export async function startHostApplicationLoopbackFixture(options: { beforeRead?
   const scope = Object.freeze({ adapterId: "fixture-inventory", environmentId: "shared-inventory" });
   const ownerToken = randomBytes(32).toString("base64url");
   const readerToken = randomBytes(32).toString("base64url");
+  const secondOwnerToken = randomBytes(32).toString("base64url");
   const identity = loadLocalIdentity({ HOST: "127.0.0.1",
     UAP_LOCAL_AUTH_JSON: JSON.stringify([
       { actorId: owner, sha256: localBearerFingerprint(ownerToken) },
       { actorId: reader, sha256: localBearerFingerprint(readerToken) },
+      { actorId: secondOwner, sha256: localBearerFingerprint(secondOwnerToken) },
     ]),
   });
   if (!identity) throw new Error("Fixture identity provider unavailable");
 
-  const shared: InventoryRow = { id: "shared-item", label: "private-inventory-label", secret: "private-inventory-secret", x: 20 };
-  const privateRow: InventoryRow = { id: "private-item", label: "unshared-row-label", secret: "unshared-row-secret", x: 100 };
+  const shared: InventoryRow = { id: "shared-item", role: "button", label: "private-inventory-label", secret: "private-inventory-secret", x: 20 };
+  const privateRow: InventoryRow = { id: "private-item", role: "status", label: "unshared-row-label", secret: "unshared-row-secret", x: 100 };
   const rows = [shared, privateRow];
   const sharedIds = new Set([shared.id]);
-  const owners = new Set([owner]);
-  const hostReaders = new Set([owner]);
+  const owners = new Set([owner, secondOwner]);
+  const hostReaders = new Set([owner, secondOwner]);
+  let ownerSharingRevision = 0;
   let instanceId = "fixture-view-1";
   let revision = 1;
   let now = Date.now();
@@ -51,6 +56,9 @@ export async function startHostApplicationLoopbackFixture(options: { beforeRead?
   const adapter = new HostApplicationAdapter({
     ...scope,
     authorize: (actor, id) => id === scope.environmentId && hostReaders.has(actor),
+    canShareEntity: (actor, id, entityId) => id === scope.environmentId &&
+      (actor === owner ? sharedIds.has(entityId) : actor === secondOwner && entityId === privateRow.id),
+    sharingRevision: actor => actor === owner ? ownerSharingRevision : 0,
     now: () => now,
     async readState(): Promise<HostApplicationState> {
       reads++;
@@ -59,8 +67,8 @@ export async function startHostApplicationLoopbackFixture(options: { beforeRead?
         schemaVersion: 1, environmentId: scope.environmentId, instanceId, revision,
         capturedAt: new Date(capturedAt).toISOString(),
         frame: { width: 400, height: 300, unit: CoordinateUnit.DIP },
-        elements: rows.filter(row => sharedIds.has(row.id)).map(row => ({
-          id: row.id, role: "button", visible: true, enabled: null,
+        elements: rows.map(row => ({
+          id: row.id, role: row.role, visible: true, enabled: null,
           bounds: { x: row.x, y: 10, width: 40, height: 25 },
         })),
         elementsTruncated: false, eventCoverage: "sample_only", events: [],
@@ -109,14 +117,15 @@ export async function startHostApplicationLoopbackFixture(options: { beforeRead?
   const origin = "http://127.0.0.1:" + address.port;
   const client = createStructuralContextClient({ origin, auth: { kind: "bearer", token: ownerToken } });
   const nonOwnerClient = createStructuralContextClient({ origin, auth: { kind: "bearer", token: readerToken } });
+  const secondOwnerClient = createStructuralContextClient({ origin, auth: { kind: "bearer", token: secondOwnerToken } });
 
   return {
-    scope, origin, client, nonOwnerClient,
+    scope, origin, client, nonOwnerClient, secondOwnerClient,
     reads: () => reads,
     /** Explicit, in-process target handoff from the trusted host. No discovery route. */
-    async selectSharedElement() {
+    async selectSharedElement(actor = owner) {
       const observation = await registry.getAdapter(scope.adapterId).observe({
-        environmentId: scope.environmentId, requestedBy: owner,
+        environmentId: scope.environmentId, requestedBy: actor,
       });
       if (observation.elements.length !== 1) throw new Error("Fixture shared selection unavailable");
       return observation.elements[0].elementId;
@@ -124,17 +133,22 @@ export async function startHostApplicationLoopbackFixture(options: { beforeRead?
     moveShared(x: number) { shared.x = x; update(); },
     movePrivate(x: number) { privateRow.x = x; update(); },
     shareShared(allowed: boolean) {
+      if (allowed === sharedIds.has(shared.id)) return;
       if (allowed) sharedIds.add(shared.id);
       else sharedIds.delete(shared.id);
-      update();
+      ownerSharingRevision++;
     },
     allowOwner(allowed: boolean) {
+      if (allowed === owners.has(owner)) return;
       if (allowed) owners.add(owner);
       else owners.delete(owner);
+      ownerSharingRevision++;
     },
     allowHostReader(allowed: boolean) {
+      if (allowed === hostReaders.has(owner)) return;
       if (allowed) hostReaders.add(owner);
       else hostReaders.delete(owner);
+      ownerSharingRevision++;
     },
     replaceView() {
       instanceId = "fixture-view-" + randomBytes(8).toString("hex");

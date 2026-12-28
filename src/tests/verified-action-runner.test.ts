@@ -377,3 +377,34 @@ test("local movement host refuses mixed geometry before dispatch, even if invali
   assert.equal(result.dispatchAttempted,false);
   assert.equal(dispatches,0);
 });
+
+test("host application verification runs only with its distinct grant and trusted local fixture",async()=>{
+  const {HostApplicationAdapter}=await import("../adapters/host-application.js");
+  const {CoordinateUnit}=await import("../environment/coordinates.js");
+  const s=setup();
+  let visible=false,revision=1,reads=0,dispatches=0;
+  const real=new HostApplicationAdapter({
+    adapterId:"fixture-inventory",environmentId:"fixture-app",authorize:actor=>actor==="alice",
+    readState:()=>{reads++;return {schemaVersion:1,environmentId:"fixture-app",instanceId:"view-one",revision,capturedAt:new Date().toISOString(),
+      frame:{width:100,height:100,unit:CoordinateUnit.DIP},
+      elements:[{id:"control",role:"button",visible,bounds:{x:1,y:2,width:4,height:4}}]};},
+  });
+  const elementId=(await real.observe({environmentId:"fixture-app",requestedBy:"alice"})).elements[0].elementId;
+  const input:HostStructuralActionInput={...s.input,adapterId:"fixture-inventory",environmentId:"fixture-app",operation:"fixture.show",
+    expectation:{kind:"application_visibility",elementId,expected:true}};
+  const adapter:HostStructuralAdapter={
+    adapterId:input.adapterId,
+    async observe(req){await sleep(4);const o=await real.observe(req);await sleep(4);return o;},
+    async dispatch(){dispatches++;await sleep(3);visible=true;revision++;},
+  };
+  assert.equal((await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"denied"})).action.status,ActionStatus.DENIED);
+  assert.equal(reads,1);assert.equal(dispatches,0);
+  const surface=structuralActionResourceId(input);
+  assert.notEqual(surface,structuralActionResourceId({...input,expectation:{kind:"visibility",elementId,expected:true}}));
+  s.policy.grantActionPermission({...input,resourceType:STRUCTURAL_ACTION_RESOURCE_TYPE,resourceId:surface});
+  const result=await runVerifiedStructuralAction(s.policy,adapter,input);
+  assert.equal(result.action.status,ActionStatus.SUCCEEDED);
+  assert.equal(result.dispatchAttempted,true);assert.equal(dispatches,1);assert.equal(reads,3);
+  assert.equal((await runVerifiedStructuralAction(s.policy,adapter,input)).replayed,true);
+  assert.equal(dispatches,1);
+});

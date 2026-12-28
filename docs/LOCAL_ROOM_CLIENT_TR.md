@@ -69,3 +69,25 @@ await peer.decideHandoff("recipient_session", task.taskId, { decision: "complete
 ```
 
 `setMessaging`, görev teklifi ve karar ayrı çağrılardır. İki taraf da mesajlaşmaya izin vermelidir. Kullanıcının erişimi ya da onayı eksikse `error.status === 403` durumunu ele alın. Revizyon değiştiğinde, karar mevcut durumla uyuşmadığında veya tekrar anahtarı çakıştığında `error.status === 409` durumunda güncel kaydı inceleyin. İstemci beklenmeyen yanıt alanlarını, istekle uyuşmayan dönüş kimliklerini ve bearer anahtarını yansıtan yanıtları reddeder. MCP öneri yanıtı oda ve sunucu kimliğini tekrar etmez. Kapsamı istek yolu ve sunucunun erişim denetimi belirler.
+
+## Kayıtlı MCP araçları için açık çağrı
+
+`listMcpServers(roomId)` erişebildiğiniz odadaki sunucuların kısa özetini verir. Sunucu sahibi için API yanıtında bulunabilen çalıştırma komutu, argümanlar, çalışma dizini ve ortam değişkeni adları istemci sonucuna geçirilmez. `readMcpCatalog(roomId, serverId)` kayıtlı sunucudan araç adlarını ve katalog revizyonunu okur. Araç açıklamaları ve ham şemalar özet dışında kalır. Argüman sözleşmesini önceden onaylanmış araç tanımından alın.
+
+```ts
+const servers = await rooms.listMcpServers("room_from_overview");
+const serverId = "user_selected_registered_server";
+const catalog = await rooms.readMcpCatalog("room_from_overview", serverId);
+
+// Yalnızca kullanıcı bu aracı ve argümanları seçip çağrıyı onayladığında.
+const outcome = await rooms.callMcpTool("room_from_overview", serverId, "approved_tool", {
+  sessionId: "authorized_session",
+  expectedCatalogRevision: catalog.catalogRevision,
+  idempotencyKey: "unique-key-for-this-intent",
+  arguments: { text: "onaylanmış girdi" },
+});
+```
+
+Çağrı, kayıtlı ve bağlı bir sunucu ile o odadaki çağırana ait yetkili bir oturum gerektirir. İstemci sunucu kaydı, süreç başlatma veya izin verme isteği göndermez. Argüman sınırı sunucuyla uyumlu olarak 64.000 bayttır. Araç sonucu için üst sınır 128.000 bayttır ve ham çıktı loglanmaz.
+
+HTTP 200, işlemin doğrulandığı anlamına gelmez. İstemci, erişim denetiminden geçen çıktıyı `outcome: "unverified"` ve `verified: false` ile sunar. Aracın kendi hata sonucu `outcome: "failed"` döner. 403 durumunda izinleri inceleyin. 409 durumunda katalog revizyonu değişmiş veya tekrar anahtarı kullanılmış olabilir. Yeniden çağrı göndermeden önce katalog ve işlemin durumunu inceleyin. SDK otomatik yeniden deneme yapmaz. Katalog API'si oda ve sunucu kimliğini yanıtta tekrarlamaz; kapsam mevcut yetkilendirilmiş istek yoluyla belirlenir.

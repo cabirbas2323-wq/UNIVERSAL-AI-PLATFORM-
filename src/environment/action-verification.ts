@@ -11,7 +11,10 @@ export type StructuralExpectation =
   | { readonly kind: "enabled"; readonly elementId: string; readonly expected: boolean }
   | { readonly kind: "position_changed"; readonly elementId: string; readonly minDistance: number }
   | { readonly kind: "world_position_changed"; readonly elementId: string; readonly minDistance: number }
-  | { readonly kind: "world_position_changed_2d"; readonly elementId: string; readonly minDistance: number };
+  | { readonly kind: "world_position_changed_2d"; readonly elementId: string; readonly minDistance: number }
+  | { readonly kind: "application_visibility"; readonly elementId: string; readonly expected: boolean }
+  | { readonly kind: "application_enabled"; readonly elementId: string; readonly expected: boolean }
+  | { readonly kind: "application_position_changed"; readonly elementId: string; readonly minDistance: number };
 
 export interface ActionVerificationWindow {
   readonly actionId: string;
@@ -98,6 +101,22 @@ export function worldApiEvidenceAt(o:EnvironmentObservation,captured:number,dime
     validWorldIdentity(o.metadata.worldIdentity) && validMs(o.metadata.gameTick) &&
     evidenceAt(o,captured,EvidenceSource.API);
 }
+/** Explicit host application API reference; not a signature or OS proof. */
+export function applicationApiReferenceAt(o: EnvironmentObservation, captured: number): string | null {
+  if (!validWorldIdentity(o.metadata?.documentIdentity) || !Array.isArray(o.evidence) || o.evidence.length > MAX_ITEMS) return null;
+  const matches = o.evidence.filter(e=>e?.source===EvidenceSource.API && dateMs(e.capturedAt)===captured &&
+    typeof e.reference==="string" && /^app-sample:[a-f0-9]{64}$/.test(e.reference));
+  return matches.length===1 ? matches[0].reference! : null;
+}
+export function applicationIdentityMatches(o: EnvironmentObservation, e: ElementSnapshot): boolean {
+  return /^app:[a-f0-9]{64}$/.test(e.elementId) &&
+    validWorldIdentity(o.metadata?.documentIdentity) && e.worldGeometry3D == null;
+}
+export function applicationFrameMatches(o: EnvironmentObservation, frame: CoordinateFrame): boolean {
+  return frameValid(frame) && frame.space===CoordinateSpace.APPLICATION &&
+    frame.frameId==="app-frame:"+o.metadata?.documentIdentity &&
+    frame.screenOffsetX===null && frame.screenOffsetY===null;
+}
 function target(o: EnvironmentObservation, elementId: string): ElementSnapshot | undefined {
   if (!Array.isArray(o.elements) || o.elements.length > MAX_ITEMS) return undefined;
   const elements = o.elements.filter(e => e?.elementId === elementId);
@@ -142,8 +161,8 @@ export function verifyStructuralAction(
 ): StructuralVerificationResult {
   if (!before || !after || !window || !expectation ||
     !id(window.actionId) || !id(expectation.elementId) ||
-    (expectation.kind !== "visibility" && expectation.kind !== "enabled" && expectation.kind !== "position_changed" && expectation.kind !== "world_position_changed" && expectation.kind !== "world_position_changed_2d") ||
-    ((expectation.kind === "position_changed" || expectation.kind === "world_position_changed" || expectation.kind === "world_position_changed_2d") ? !finitePositive(expectation.minDistance) : typeof expectation.expected !== "boolean")) {
+    (expectation.kind !== "visibility" && expectation.kind !== "enabled" && expectation.kind !== "position_changed" && expectation.kind !== "world_position_changed" && expectation.kind !== "world_position_changed_2d" && expectation.kind !== "application_visibility" && expectation.kind !== "application_enabled" && expectation.kind !== "application_position_changed") ||
+    ((expectation.kind === "position_changed" || expectation.kind === "world_position_changed" || expectation.kind === "world_position_changed_2d" || expectation.kind === "application_position_changed") ? !finitePositive(expectation.minDistance) : typeof expectation.expected !== "boolean")) {
     return unsure("invalid_input");
   }
   const { startedAtMs: start, completedAtMs: end, verifiedAtMs: now } = window;
@@ -161,7 +180,11 @@ export function verifyStructuralAction(
   const world2D=expectation.kind==="world_position_changed_2d";
   const dimension=world2D?"2d":"3d";
   const worldApiPair=(world2D||expectation.kind==="world_position_changed")&&worldApiEvidenceAt(before,bTime,dimension)&&worldApiEvidenceAt(after,aTime,dimension);
-  if ((world2D&&!worldApiPair)||(!structuralPair&&!worldApiPair)) return unsure("structural_evidence_missing");
+  const appCondition=expectation.kind==="application_visibility"||expectation.kind==="application_enabled"||expectation.kind==="application_position_changed";
+  const beforeApp=appCondition?applicationApiReferenceAt(before,bTime):null;
+  const afterApp=appCondition?applicationApiReferenceAt(after,aTime):null;
+  if (appCondition ? (!beforeApp||!afterApp) : ((world2D&&!worldApiPair)||(!structuralPair&&!worldApiPair))) return unsure("structural_evidence_missing");
+  if (appCondition && beforeApp===afterApp) return unsure("stale_or_unordered_observation");
   if (worldApiPair && (after.metadata.gameTick as number)<=(before.metadata.gameTick as number)) return unsure("stale_or_unordered_observation");
   // A known origin boundary is incompatible with stable target identity; no actual origin string is returned.
   const bOrigin = before.metadata?.pageOrigin, aOrigin = after.metadata?.pageOrigin;
@@ -179,7 +202,8 @@ export function verifyStructuralAction(
       (!validWorldIdentity(bWorld) || bWorld!==aWorld)) return unsure("world_changed_or_unknown");
   const b = target(before, expectation.elementId), a = target(after, expectation.elementId);
   if (!b || !a) return unsure("target_missing_or_ambiguous");
-  if (!id(b.role) || b.role !== a.role) return unsure("identity_mismatch");
+  if (!id(b.role) || b.role !== a.role ||
+      (appCondition&&(!applicationIdentityMatches(before,b)||!applicationIdentityMatches(after,a)))) return unsure("identity_mismatch");
   // Digest binds the outcome to an action, matched scope and specific observations, without raw private labels.
   function result(status: typeof SUCCESS | typeof FAILED, reason: VerificationReason, facts: unknown[]): StructuralVerificationResult {
     const digest = createHash("sha256").update(JSON.stringify([
@@ -189,13 +213,14 @@ export function verifyStructuralAction(
     ])).digest("hex");
     return { status, reason, evidenceRef: "structural:v1:sha256:" + digest };
   }
-  if (expectation.kind === "visibility" || expectation.kind === "enabled") {
-    const prop = expectation.kind === "visibility" ? "visible" : "enabled";
+  if (expectation.kind === "visibility" || expectation.kind === "enabled" ||
+      expectation.kind === "application_visibility" || expectation.kind === "application_enabled") {
+    const prop = expectation.kind === "visibility" || expectation.kind === "application_visibility" ? "visible" : "enabled";
     const bv = b[prop], av = a[prop];
     if (typeof bv !== "boolean" || typeof av !== "boolean") return unsure("state_unreported");
-    if (av !== expectation.expected) return result(FAILED, "postcondition_not_met", [prop, bv, av, expectation.expected]);
+    if (av !== expectation.expected) return result(FAILED, "postcondition_not_met", appCondition?[expectation.kind,prop,bv,av,expectation.expected,beforeApp,afterApp]:[prop,bv,av,expectation.expected]);
     if (bv === expectation.expected) return unsure("already_satisfied");
-    return result(SUCCESS, "transition_observed", [prop, bv, av, expectation.expected]);
+    return result(SUCCESS, "transition_observed", appCondition?[expectation.kind,prop,bv,av,expectation.expected,beforeApp,afterApp]:[prop,bv,av,expectation.expected]);
   }
   if (expectation.kind === "world_position_changed_2d") {
     const bg=worldGeometry2D(before,b),ag=worldGeometry2D(after,a);
@@ -228,14 +253,14 @@ export function verifyStructuralAction(
   }
   if (b.frameId !== a.frameId) return unsure("frame_changed");
   const bf = findFrame(before, b.frameId), af = findFrame(after, a.frameId);
-  if (!bf || !af) return unsure("geometry_unavailable");
+  if (!bf || !af || (appCondition&&(!applicationFrameMatches(before,bf)||!applicationFrameMatches(after,af)))) return unsure("geometry_unavailable");
   if (JSON.stringify(frameProjection(bf)) !== JSON.stringify(frameProjection(af))) return unsure("frame_changed");
   if (b.bounds.width !== a.bounds.width || b.bounds.height !== a.bounds.height) {
     return unsure("local_bounds_changed");
   }
   const distance = Math.hypot(a.bounds.x - b.bounds.x, a.bounds.y - b.bounds.y);
   if (!Number.isFinite(distance)) return unsure("geometry_unavailable");
-  const facts = ["position_changed", frameProjection(bf),
+  const facts = [expectation.kind, ...(appCondition?[beforeApp,afterApp]:[]), frameProjection(bf),
     [b.bounds.x, b.bounds.y, b.bounds.width, b.bounds.height],
     [a.bounds.x, a.bounds.y, a.bounds.width, a.bounds.height], expectation.minDistance];
   return distance >= expectation.minDistance ? result(SUCCESS, "transition_observed", facts)

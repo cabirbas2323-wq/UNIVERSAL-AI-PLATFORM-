@@ -164,3 +164,72 @@ test("host reader exception messages do not escape the adapter", async () => {
     return error.message === "Application state reader failed";
   });
 });
+
+test("entity filter runs before hidden fields and rejects a rolled-back sharing revision", async () => {
+  let revision = 2;
+  let privateAccesses = 0;
+  const hidden = {
+    id: "hidden-control",
+    get role(): "status" { privateAccesses++; throw new Error("private role"); },
+    get bounds(): null { privateAccesses++; throw new Error("private geometry"); },
+  };
+  const adapter = new HostApplicationAdapter({
+    adapterId, environmentId, authorize: () => true, now: () => start,
+    canShareEntity: (_actor, _environment, id) => {
+      if (id === hidden.id) throw new Error("private policy failure");
+      return true;
+    },
+    sharingRevision: () => revision,
+    readState: () => state({ elements: [state().elements[0], hidden],
+      events: [{ id: "unattributed-event", kind: "document_updated", occurredAt: new Date(start).toISOString() }],
+    }),
+  });
+  const observation = await adapter.observe(request);
+  assert.equal(privateAccesses, 0);
+  assert.equal(observation.elements.length, 1);
+  assert.equal(observation.metadata.elementsTruncated, true);
+  assert.equal(observation.metadata.eventCoverage, "unknown");
+  assert.equal(observation.metadata.eventsTruncated, true);
+  assert.deepEqual(observation.events, []);
+  revision--;
+  await assert.rejects(adapter.observe(request), { statusCode: 403 });
+  assert.equal(privateAccesses, 0);
+});
+
+test("selected deltas keep equivalent selected geometry and diagnosis with a bounded JSON cost", async () => {
+  let now = start;
+  const entities = Array.from({ length: 96 }, (_, n) => ({
+    id: "fixture-item-" + n, role: "button" as const,
+    bounds: { x: 2 * n, y: 10, width: 10, height: 10 },
+  }));
+  let current = state({ elements: entities });
+  const adapter = new HostApplicationAdapter({
+    adapterId, environmentId, authorize: () => true, now: () => now,
+    canShareEntity: (_actor, _environment, id) => id !== entities[0].id,
+    sharingRevision: () => 0,
+    readState: () => current,
+  });
+  const full = new StructuralContextSession({ adapterId, environmentId });
+  const selected = new StructuralContextSession({ adapterId, environmentId });
+  const baseline = await adapter.observe(request);
+  const ids = baseline.elements.slice(0, 4).map(element => element.elementId);
+  assert.equal(baseline.elements.length, 95);
+  full.accept(baseline);
+  selected.accept(baseline);
+  now++;
+  current = state({ revision: 2, capturedAt: new Date(now).toISOString(),
+    elements: entities.map(element => ({ ...element, bounds: { ...element.bounds, x: element.bounds.x + 10 } })),
+  });
+  const next = await adapter.observe(request);
+  const all = full.accept(next, ids.slice(0, 2), ids.slice(0, 2));
+  const filtered = selected.accept(next, ids.slice(0, 2), ids.slice(0, 2), ids);
+  assert.equal(all.delta?.changes.length, 95);
+  assert.deepEqual(filtered.delta?.changes, all.delta?.changes.filter(change => ids.includes(change.id)));
+  assert.deepEqual(filtered.diagnoses, all.diagnoses);
+  assert.deepEqual(filtered.geometry, all.geometry);
+  assert.deepEqual(filtered.eventSummary, all.eventSummary);
+  assert.equal(filtered.delta?.coverage, "bounded_or_unknown");
+  assert.equal(filtered.delta?.outputTruncated, false);
+  const bytes = (context: typeof all) => Buffer.byteLength(JSON.stringify({ context }), "utf8");
+  assert.ok(bytes(filtered) * 2 < bytes(all));
+});

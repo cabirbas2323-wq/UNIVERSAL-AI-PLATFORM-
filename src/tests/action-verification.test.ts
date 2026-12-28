@@ -198,3 +198,31 @@ test("local movement cannot be verified from a relocated resize or a mixed world
       bounds: { x: 0, y: 0, z: 0, width: 1, height: 1, depth: 1 } },
   }), moving), "geometry_unavailable");
 });
+
+test("trusted host application samples verify explicit application conditions but not generic structural ones",async()=>{
+  const {HostApplicationAdapter}=await import("../adapters/host-application.js");
+  let now=start-100, revision=1, x=0, enabled=false;
+  let sharing=0;
+  const adapter=new HostApplicationAdapter({
+    adapterId:"fixture-app",environmentId:"fixture-view",now:()=>now,
+    authorize:actor=>actor==="owner",canShareEntity:()=>true,sharingRevision:()=>sharing,
+    readState:()=>({schemaVersion:1,environmentId:"fixture-view",instanceId:"view-one",revision,
+      capturedAt:new Date(now).toISOString(),frame:{width:100,height:100,unit:CoordinateUnit.DIP},
+      elements:[{id:"control",role:"button",visible:true,enabled,bounds:{x,y:0,width:10,height:10}}]}),
+  });
+  const req={environmentId:"fixture-view",requestedBy:"owner"};
+  const before=await adapter.observe(req);
+  const elementId=before.elements[0].elementId;
+  now=start+150; revision=2;x=6;enabled=true;
+  const after=await adapter.observe(req);
+  const appMove:StructuralExpectation={kind:"application_position_changed",elementId,minDistance:5};
+  assert.equal(verifyStructuralAction(before,after,appMove,window).status,EnvironmentActionStatus.SUCCEEDED);
+  assert.equal(verifyStructuralAction(before,after,{...appMove,minDistance:7},window).status,EnvironmentActionStatus.FAILED);
+  assert.equal(verifyStructuralAction(before,after,{kind:"application_enabled",elementId,expected:true},window).status,EnvironmentActionStatus.SUCCEEDED);
+  assert.equal(verifyStructuralAction(before,after,{kind:"position_changed",elementId,minDistance:5},window).reason,"structural_evidence_missing");
+  assert.equal(verifyStructuralAction(before,{...after,evidence:[{...after.evidence[0],reference:"other"}]},appMove,window).reason,"structural_evidence_missing");
+  assert.equal(verifyStructuralAction(before,{...after,evidence:[{...after.evidence[0],reference:before.evidence[0].reference}]},appMove,window).reason,"stale_or_unordered_observation");
+  sharing++; now=start+160; revision++;
+  const changedPermission=await adapter.observe(req);
+  assertUnverified(verifyStructuralAction(before,changedPermission,appMove,window),"document_changed_or_unknown");
+});

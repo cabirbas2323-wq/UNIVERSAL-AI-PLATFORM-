@@ -103,7 +103,7 @@ try {
 Üretim entegrasyonunda opak hedef kimliğini güvenilir host, mevcut izinli
 uygulama akışı üzerinden seçip aktarır. Fixture bunu süreç içi bir çağrıyla
 gösterir. Kimlik sahibi kontrolü HTTP katmanında, uygulama okuyucusu izni
-host katmanında ve paylaşılacak nesnelerin seçimi reader içinde yapılır.
+host katmanında ve paylaşılacak nesnelerin seçimi adaptörün host paylaşım politikasıyla yapılır.
 Hedef listesi yanıt kapsamını daraltır; paylaşım iznini host belirler.
 
 Yetki kaldırıldığı zaman host yeni okumaları keser ve oturum tabanını
@@ -112,3 +112,37 @@ kendi Context oturumunu resetleyebilir. Hesap sahibi de yetkisini
 kaybettiyse yaşam döngüsündeki reseti yetkili host yönetir. Görünüm
 değiştiğinde önceki hedef referansları geçersizleşir ve host yeni hedefi
 seçer. Süresi dolmuş örnek reddedilir; sonraki taze örnek yeni taban olur.
+
+
+### Nesne bazında paylaşım
+
+Birden çok nesne döndüren ortak reader için `canShareEntity` ve
+`sharingRevision` birlikte verilmelidir. İlki doğrulanmış aktörü, ortamı ve
+kaynak eleman kimliğini alır. Açık `true` dışındaki sonuçlar veya callback
+hatası o elemanı gizler. Kaynak kimliği politika kontrolü için kullanılır.
+Gizlenen elemanın rolü ve koordinatları okunmaz. Kapsam eksik işaretlenir.
+Nesneye bağlanamayan örnek olayları da kısmi görünümde gizlenir.
+
+```ts
+const adapter = new HostApplicationAdapter({
+  ...scope,
+  readState: readInventoryStructure,
+  authorize: canReadInventoryView,
+  canShareEntity: (actor, environmentId, id) => grants.canRead(actor, environmentId, id),
+  sharingRevision: (actor, environmentId) => grants.revision(actor, environmentId),
+});
+```
+
+Host, etkili izinler her değiştiğinde ilgili aktörün monoton paylaşım
+revizyonunu artırmalıdır. İznin kaldırılıp hemen geri verildiği durumlarda
+da artış gerekir. Örnek okuma sırasında revizyon değişirse örnek reddedilir.
+Yeni paylaşım revizyonu, eski opak hedefleri geçersiz kılar ve Context
+oturumu görünüm sınırı bildirir. Aktörler ayrı hedef kimlikleri kullanır.
+Kaynak revizyonu ile paylaşım revizyonu bağımsızdır. Gizlenen özellikler
+yapısal parmak izine girmez. Adaptör ömründe en çok 64 aktörün sürüm bilgisi
+tutulur.
+
+Önceden kapsamlandırılmış mevcut reader’lar için iki callback isteğe
+bağlıdır. Bu modda reader, paylaşım kapsamı dışında kalan hiçbir nesneyi
+girdi olarak vermemelidir. Varsayılan gözlem yetkisi her iki modda da
+reddir. Eksik politika çifti yapılandırma hatasıdır.

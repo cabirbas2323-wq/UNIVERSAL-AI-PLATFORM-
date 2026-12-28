@@ -61,8 +61,9 @@ test("loopback owner and host scope, entity revocation, reset and stale data are
     fixture.shareShared(false);
     const revokedEntity = await client.observe(selected);
     assert.equal(revokedEntity.geometry?.[0].presence, "not_observed");
-    assert.equal(revokedEntity.diagnoses[0].continuity, "no_longer_observed");
-    assert.deepEqual(revokedEntity.delta?.changes, [{ subject: "element", id, kind: "no_longer_observed", fields: [] }]);
+    assert.equal(revokedEntity.diagnoses[0].continuity, "document_boundary");
+    assert.equal(revokedEntity.delta?.coverage, "bounded_or_unknown");
+    assert.equal(revokedEntity.delta?.changes.some(change => change.subject === "element"), false);
 
     fixture.allowOwner(false);
     await assert.rejects(client.observe(selected), { status: 403 });
@@ -73,13 +74,16 @@ test("loopback owner and host scope, entity revocation, reset and stale data are
     assert.deepEqual(await client.reset(scope), { reset: true, pendingObservation: false });
     fixture.allowHostReader(true);
     fixture.shareShared(true);
-    const afterReset = await client.observe(selected);
+    const restoredId = await fixture.selectSharedElement();
+    assert.notEqual(restoredId, id);
+    const restored = { ...scope, geometryElementIds: [restoredId], deltaElementIds: [restoredId] };
+    const afterReset = await client.observe(restored);
     assert.equal(afterReset.sampleSequence, 1);
     assert.equal(afterReset.delta, null);
     fixture.expireState();
     await assert.rejects(client.observe(selected), { status: 502 });
     fixture.moveShared(120);
-    const fresh = await client.observe(selected);
+    const fresh = await client.observe(restored);
     assert.equal(fresh.sampleSequence, 1);
     assert.equal(fresh.delta, null);
     assert.equal(fresh.geometry?.[0].local2D?.bounds.x, 120);
@@ -116,6 +120,38 @@ test("host scope loss during a live HTTP observation suppresses state and leaves
     assert.equal((await client.observe(scope)).delta, null);
   } finally {
     resume();
+    await fixture.close();
+  }
+});
+
+test("entity policy isolates two owners and seals pre-revocation references after regrant", async () => {
+  const fixture = await startHostApplicationLoopbackFixture();
+  try {
+    const { client, secondOwnerClient, scope } = fixture;
+    const ownerId = await fixture.selectSharedElement();
+    const secondId = await fixture.selectSharedElement("fixture-owner-2");
+    const request = { ...scope, geometryElementIds: [ownerId, secondId], diagnoseElementIds: [secondId] };
+    const first = await client.observe(request);
+    assert.equal(first.geometry?.[0].local2D?.bounds.x, 20);
+    assert.deepEqual(first.geometry?.[1], { elementId: secondId, presence: "not_observed", local2D: null, world3D: null });
+    assert.ok(first.diagnoses[0].findings.some(finding => finding.code === "observation_bounded_or_unknown"));
+    assert.equal(first.eventSummary.truncated, true);
+    const other = await secondOwnerClient.observe(request);
+    assert.deepEqual(other.geometry?.[0], { elementId: ownerId, presence: "not_observed", local2D: null, world3D: null });
+    assert.equal(other.geometry?.[1].local2D?.bounds.x, 100);
+
+    // The host advances only policy revision. No caller samples the denied interval.
+    fixture.shareShared(false);
+    fixture.shareShared(true);
+    const next = await client.observe(request);
+    assert.equal(next.delta?.documentBoundaryChanged, true);
+    assert.equal(next.delta?.changes.some(change => change.subject === "element"), false);
+    assert.equal(next.geometry?.every(item => item.presence === "not_observed"), true);
+    const newId = await fixture.selectSharedElement();
+    assert.notEqual(newId, ownerId);
+    assert.equal((await client.observe({ ...scope, geometryElementIds: [newId] })).geometry?.[0].local2D?.bounds.x, 20);
+    assert.doesNotMatch(JSON.stringify([first, other, next]), /private-inventory|unshared-row|shared-item|private-item/);
+  } finally {
     await fixture.close();
   }
 });

@@ -45,6 +45,10 @@ export interface HostApplicationAdapterOptions {
   readonly readState: () => HostApplicationState | Promise<HostApplicationState>;
   /** An omitted authorizer denies all observations. */
   readonly authorize?: (actor: string, environmentId: string) => boolean;
+  /** Optional for legacy readers that already enforce the complete entity sharing policy. */
+  readonly canShareEntity?: (actor: string, environmentId: string, entityId: string) => boolean;
+  /** Required with canShareEntity. Increment per actor on every change to effective sharing. */
+  readonly sharingRevision?: (actor: string, environmentId: string) => number;
   readonly now?: () => number;
 }
 
@@ -87,14 +91,24 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
   readonly #readState: HostApplicationAdapterOptions["readState"];
   readonly #authorize: NonNullable<HostApplicationAdapterOptions["authorize"]>;
   readonly #now: () => number;
+  readonly #canShareEntity?: HostApplicationAdapterOptions["canShareEntity"];
+  readonly #sharingRevision?: HostApplicationAdapterOptions["sharingRevision"];
   #busy = false;
-  #last?: { instance: string; revision: number; time: number; fingerprint: string };
+  #last?: { instance: string; revision: number; time: number };
+  readonly #actorState = new Map<string, { sharingRevision: number; instance: string; revision: number; fingerprint: string }>();
   readonly #retired = new Set<string>();
 
   constructor(options: HostApplicationAdapterOptions) {
     if (!validId(options.adapterId) || !validId(options.environmentId) || typeof options.readState !== "function") {
       throw new ValidationError("Invalid host application adapter configuration");
     }
+    if (options.canShareEntity !== undefined || options.sharingRevision !== undefined) {
+      if (typeof options.canShareEntity !== "function" || typeof options.sharingRevision !== "function") {
+        throw new ValidationError("Application entity sharing requires both policy callbacks");
+      }
+    }
+    this.#canShareEntity = options.canShareEntity;
+    this.#sharingRevision = options.sharingRevision;
     this.#environmentId = options.environmentId;
     this.#readState = options.readState;
     this.#authorize = options.authorize ?? (() => false);
@@ -103,7 +117,8 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
       adapterId: options.adapterId, displayName: "Host application structure", version: "1.0.0",
       supportedSpaces: [CoordinateSpace.APPLICATION],
       capabilities: ["observe.application.structure", "observe.application.local-geometry", "observe.application.events"],
-      metadata: { source: "explicit_host_reader", visualEvidence: "unavailable" },
+      metadata: { source: "explicit_host_reader", visualEvidence: "unavailable",
+        entitySharing: this.#canShareEntity ? "host_policy" : "pre_scoped_reader" },
     };
   }
 
@@ -116,6 +131,24 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
     if (!allowed) throw new PlatformError("Application observation is not authorized", 403);
   }
 
+  #readSharingRevision(actor: string): number {
+    if (!this.#sharingRevision) return 0;
+    let revision: number;
+    try { revision = this.#sharingRevision(actor, this.#environmentId); }
+    catch { throw new PlatformError("Application entity policy is unavailable", 403); }
+    if (!Number.isSafeInteger(revision) || revision < 0 ||
+        revision < (this.#actorState.get(actor)?.sharingRevision ?? 0)) {
+      throw new PlatformError("Application entity policy revision is invalid", 403);
+    }
+    return revision;
+  }
+
+  #mayShare(actor: string, entityId: string): boolean {
+    if (!this.#canShareEntity) return true;
+    try { return this.#canShareEntity(actor, this.#environmentId, entityId) === true; }
+    catch { return false; }
+  }
+
   async observe(request: ObservationRequest): Promise<EnvironmentObservation> {
     const { requestedBy, environmentId } = request;
     this.#requireAuthorization(requestedBy, environmentId);
@@ -125,17 +158,24 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
     if (this.#busy) throw new PlatformError("Application observation already in progress", 409);
     this.#busy = true;
     try {
+      if (!this.#actorState.has(requestedBy) && this.#actorState.size >= 64) {
+        throw new PlatformError("Application actor scope limit reached", 429);
+      }
+      const sharingRevision = this.#readSharingRevision(requestedBy);
       let input: HostApplicationState;
       try { input = await this.#readState(); }
       catch { throw new PlatformError("Application state reader failed", 502); }
       this.#requireAuthorization(requestedBy, environmentId);
-      return this.#project(input, requestedBy);
+      if (this.#readSharingRevision(requestedBy) !== sharingRevision) {
+        throw new PlatformError("Application entity sharing changed during observation", 403);
+      }
+      return this.#project(input, requestedBy, sharingRevision);
     } finally {
       this.#busy = false;
     }
   }
 
-  #project(input: HostApplicationState, actor: string): EnvironmentObservation {
+  #project(input: HostApplicationState, actor: string, sharingRevision: number): EnvironmentObservation {
     if (!input || input.schemaVersion !== 1 || input.environmentId !== this.#environmentId ||
         !validId(input.instanceId) || !Number.isSafeInteger(input.revision) || input.revision < 0 ||
         (input.elementsTruncated !== undefined && typeof input.elementsTruncated !== "boolean") ||
@@ -147,9 +187,11 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
     const now = this.#now();
     if (!Number.isFinite(now) || time < now - MAX_AGE_MS || time > now + 1_000 ||
         (this.#last && time < this.#last.time)) throw new ValidationError("Application state is stale or unordered");
-    const binding = [this.#identitySalt, this.descriptor.adapterId, this.#environmentId, input.instanceId];
+    const source = [this.#identitySalt, this.descriptor.adapterId, this.#environmentId, input.instanceId];
+    const instance = digest(["source", ...source]);
+    const binding = [...source, actor, String(sharingRevision)];
     const viewIdentity = digest(["view", ...binding]);
-    if (this.#retired.has(viewIdentity)) throw new ValidationError("Retired application view cannot be replayed");
+    if (this.#retired.has(instance)) throw new ValidationError("Retired application view cannot be replayed");
     if (!Array.isArray(input.elements) || input.elements.length > MAX_ELEMENTS ||
         (input.events !== undefined && (!Array.isArray(input.events) || input.events.length > MAX_EVENTS))) {
       throw new ValidationError("Invalid application observation list or size");
@@ -167,23 +209,30 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
     }
     const ids = new Set<string>();
     const elements: ElementSnapshot[] = [];
+    let withheld = false;
     for (const entry of input.elements) {
-      if (!entry || !validId(entry.id) || ids.has(entry.id) || !roles.includes(entry.role) ||
-          !knownState(entry.visible) || !knownState(entry.enabled) ||
-          (entry.bounds != null && (!sourceFrame || !validBounds(entry.bounds)))) {
-        throw new ValidationError("Invalid or duplicate application element");
+      const id = entry?.id;
+      if (!validId(id) || ids.has(id)) throw new ValidationError("Invalid or duplicate application element identity");
+      ids.add(id);
+      if (!this.#mayShare(actor, id)) {
+        withheld = true;
+        continue;
       }
-      ids.add(entry.id);
+      if (!roles.includes(entry.role) || !knownState(entry.visible) || !knownState(entry.enabled) ||
+          (entry.bounds != null && (!sourceFrame || !validBounds(entry.bounds)))) {
+        throw new ValidationError("Invalid application element");
+      }
       const bounds = entry.bounds;
       elements.push({
-        elementId: "app:" + digest(["element", ...binding, entry.id]), role: entry.role,
+        elementId: "app:" + digest(["element", ...binding, id]), role: entry.role,
         visible: entry.visible ?? null, enabled: entry.enabled ?? null,
         ...(bounds && { frameId, bounds: { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } }),
       });
     }
     const eventIds = new Set<string>();
     const events: EnvironmentEvent[] = [];
-    for (const entry of input.events ?? []) {
+    // These events have no entity attribution, so no safe per-entity projection is possible.
+    for (const entry of withheld ? [] : input.events ?? []) {
       if (!entry || !validId(entry.id) || eventIds.has(entry.id) || !kinds.includes(entry.kind)) {
         throw new ValidationError("Invalid or duplicate application event");
       }
@@ -193,20 +242,27 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
       events.push({ eventId: "app-event:" + digest(["event", ...binding, entry.id]), eventType: entry.kind,
         schemaVersion: 1, occurredAt: entry.occurredAt, payload: {} });
     }
+    const elementsTruncated = withheld ? true : input.elementsTruncated;
     const fingerprint = digest([JSON.stringify([
-      frames, [...elements].sort((a, b) => a.elementId.localeCompare(b.elementId)), input.elementsTruncated,
+      frames, [...elements].sort((a, b) => a.elementId.localeCompare(b.elementId)), elementsTruncated,
     ])]);
-    if (this.#last?.instance === viewIdentity) {
-      if (input.revision < this.#last.revision ||
-          (input.revision === this.#last.revision && fingerprint !== this.#last.fingerprint)) {
-        throw new ValidationError("Application revision is stale or does not match the observed structure");
-      }
+    if (this.#last?.instance === instance) {
+      if (input.revision < this.#last.revision) throw new ValidationError("Application revision is stale");
     } else if (this.#last && this.#retired.size >= 64) {
       throw new ValidationError("Application view history limit reached");
     }
+    const previous = this.#actorState.get(actor);
+    if (previous?.instance === instance && previous.revision === input.revision &&
+        previous.sharingRevision === sharingRevision && previous.fingerprint !== fingerprint) {
+      throw new ValidationError("Application revision does not match the observed structure");
+    }
     this.#requireAuthorization(actor, this.#environmentId);
-    if (this.#last && this.#last.instance !== viewIdentity) this.#retired.add(this.#last.instance);
-    this.#last = { instance: viewIdentity, revision: input.revision, time, fingerprint };
+    if (this.#readSharingRevision(actor) !== sharingRevision) {
+      throw new PlatformError("Application entity sharing changed during observation", 403);
+    }
+    if (this.#last && this.#last.instance !== instance) this.#retired.add(this.#last.instance);
+    this.#last = { instance, revision: input.revision, time };
+    this.#actorState.set(actor, { sharingRevision, instance, revision: input.revision, fingerprint });
     const capturedAt = new Date(time).toISOString();
     return {
       observationId: randomUUID(), environmentId: this.#environmentId, adapterId: this.descriptor.adapterId,
@@ -214,8 +270,9 @@ export class HostApplicationAdapter implements ReadOnlyEnvironmentAdapter {
       evidence: [{ source: EvidenceSource.API, description: "Bounded host-reported application structure.",
         reference: "app-sample:" + digest(["sample", ...binding, String(input.revision)]), capturedAt }],
       metadata: { documentIdentity: viewIdentity,
-        ...(input.elementsTruncated !== undefined && { elementsTruncated: input.elementsTruncated }),
-        eventCoverage: input.events === undefined ? "unknown" : input.eventCoverage ?? "unknown", eventsTruncated: input.eventsTruncated ?? false },
+        ...(elementsTruncated !== undefined && { elementsTruncated }),
+        eventCoverage: withheld || input.events === undefined ? "unknown" : input.eventCoverage ?? "unknown",
+        eventsTruncated: withheld || input.eventsTruncated === true },
     };
   }
 }
