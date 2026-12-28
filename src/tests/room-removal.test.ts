@@ -86,6 +86,8 @@ test("removal synchronously blocks old live ACP even if a trusted store caller r
     const live=await manager.startSession({roomId:room.roomId,actorUserId:"bob",provider:"gemini",label:"Fixture"});
     const config=store.createAgentSession(room.roomId,"bob","gemini","Old config");
     store.removeRoomMember(room.roomId,"alice","bob");
+    assert.equal(store.getAgentSession(config.sessionId,"bob").status,SessionStatus.STOPPED);
+    assert.equal(store.getAgentSession(live.session.sessionId,"bob").status,SessionStatus.READY);
     store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
     await assert.rejects(manager.prompt(live.session.sessionId,"bob","old live"),/stopping/);
     await assert.rejects(manager.startExistingSession(config.sessionId,"bob"),{statusCode:409});
@@ -95,7 +97,7 @@ test("removal synchronously blocks old live ACP even if a trusted store caller r
   }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });
 
-test("SQLite room removal transaction rolls back membership, consent and grants together and persists scoped revocation",()=>{
+test("SQLite room removal transaction rolls back membership, consent and grants together and persists scoped revocation",async()=>{
   const directory=mkdtempSync(join(tmpdir(),"uap-room-removal-"));
   const path=join(directory,"state.sqlite");
   let store=new SQLitePlatformStore(path);
@@ -103,6 +105,8 @@ test("SQLite room removal transaction rolls back membership, consent and grants 
     let policy=new SQLiteActionPolicy(store,store.database);
     const {room,other}=setup(store);
     const target=ready(store,room.roomId,"bob");
+    const oldConfig=store.createAgentSession(room.roomId,"bob","gemini","Old unstarted config").sessionId;
+    const untouchedConfig=store.createAgentSession(other.roomId,"bob","gemini","Other config").sessionId;
     const otherTarget=ready(store,other.roomId,"bob");
     const selected=action(room.roomId,PrincipalType.SESSION,target);
     const userAction=action(room.roomId,PrincipalType.USER,"bob");
@@ -114,9 +118,13 @@ test("SQLite room removal transaction rolls back membership, consent and grants 
     store.database.exec("DROP TRIGGER fixture_remove_fail");
     assert.equal(store.isRoomMember(room.roomId,"bob"),true);
     assert.equal(store.getAgentSession(target,"bob").messagingEnabled,true);
+    assert.equal(store.getAgentSession(oldConfig,"bob").status,SessionStatus.CREATED);
     assert.equal(policy.capturePermissionFence(selected),before);
     assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM room_members WHERE room_id=? AND user_id=?").get(room.roomId,"bob")!.count,1);
     assert.equal(store.removeRoomMember(room.roomId,"alice","bob").removed,true);
+    assert.equal(store.getAgentSession(oldConfig,"bob").status,SessionStatus.STOPPED);
+    assert.equal(store.getAgentSession(target,"bob").status,SessionStatus.READY);
+    assert.equal(store.getAgentSession(untouchedConfig,"bob").status,SessionStatus.CREATED);
     assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM room_members WHERE room_id=? AND user_id=?").get(room.roomId,"bob")!.count,0);
     assert.equal(policy.listActionPermissionGrants(room.roomId,"alice").filter(g=>g.revokedAt!==null).length,2);
     // Another policy mutation must not overwrite durable revokedAt with stale memory.
@@ -129,6 +137,13 @@ test("SQLite room removal transaction rolls back membership, consent and grants 
     assert.equal(policy.listActionPermissionGrants(other.roomId,"alice")[0].revokedAt,null);
     store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
     assert.equal(policy.authorizeAction(userAction).allowed,false);
+    assert.equal(store.getAgentSession(oldConfig,"bob").status,SessionStatus.STOPPED);
+    assert.equal(store.getAgentSession(untouchedConfig,"bob").status,SessionStatus.CREATED);
+    const restartedManager=new ACPPlatformSessionManager(store);
+    // Simulate crash after membership commit but before any runtime cleanup:
+    // old unstarted ID is terminal after reopening and membership re-add.
+    await assert.rejects(restartedManager.startExistingSession(oldConfig,"bob"),{statusCode:409});
+    await restartedManager.stopAll();
     // Recovery marks old READY sessions failed; reinstatement still cannot revive grants.
     store.updateAgentSessionStatus(target,"bob",SessionStatus.CONNECTING);
     store.updateAgentSessionStatus(target,"bob",SessionStatus.READY);
@@ -188,6 +203,11 @@ test("loopback DELETE scopes removal and cleanup, blocks re-add while unresolved
     assert.ok(await bob.activeAcpPrompt(selected.sessionId));
     await assert.rejects(bob.removeRoomMember(room.roomId,"carol"),{code:"http",status:403});
     await assert.rejects(alice.removeRoomMember(room.roomId,"alice"),{code:"http",status:400});
+    const noncanonical=await fetch(baseUrl+`/api/rooms/${room.roomId}/members/%20bob%20`,{
+      method:"DELETE",headers:{"X-Actor-User-Id":"alice"},
+    });
+    assert.equal(noncanonical.status,400);
+    assert.equal(store.isRoomMember(room.roomId,"bob"),true);
     const oldStop=acpManager.stopSession.bind(acpManager);
     const calls:string[]=[];let failOnce=true;
     const stopMock=t.mock.method(acpManager,"stopSession",async(id:string,actor:string)=>{

@@ -524,7 +524,7 @@ app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
 app.delete("/api/rooms/:roomId/members/:memberUserId", async (req:Request,res:Response)=>{
   const actor=actorFrom(req);
   const roomId=requiredText("room_id",param(req,"roomId"),128);
-  const member=requiredText("member_user_id",param(req,"memberUserId"),128);
+  const member=param(req,"memberUserId");
   if(!LOCAL_MEMBER_ID.test(member) || Object.keys(req.query).length!==0 ||
     (req.body!==undefined && (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length!==0))) {
     throw new ValidationError("Room membership removal accepts only the selected local member.");

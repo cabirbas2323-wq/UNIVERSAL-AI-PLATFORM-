@@ -710,7 +710,7 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     withTransaction(this.database,()=>{
       this.database.prepare("DELETE FROM room_members WHERE room_id=? AND user_id=?")
         .run(removal.roomId,removal.memberUserId);
-      this.database.prepare("UPDATE agent_sessions SET messaging_enabled=0,updated_at=? WHERE room_id=? AND owner_user_id=? AND messaging_enabled=1")
+      this.database.prepare("UPDATE agent_sessions SET status=CASE WHEN status='created' THEN 'stopped' ELSE status END,messaging_enabled=0,updated_at=? WHERE room_id=? AND owner_user_id=? AND (messaging_enabled=1 OR status='created')")
         .run(removal.revokedAt,removal.roomId,removal.memberUserId);
       this.database.prepare("UPDATE permission_grants SET revoked_at=? WHERE room_id=? AND revoked_at IS NULL AND ((principal_type='user' AND principal_id=?) OR (principal_type='session' AND principal_id IN (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?)))")
         .run(removal.revokedAt,removal.roomId,removal.memberUserId,removal.roomId,removal.memberUserId);

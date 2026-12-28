@@ -527,9 +527,15 @@ export class InMemoryPlatformStore {
     if (removal.removed) this.roomRoleEpochs.set(JSON.stringify([roomId,memberUserId]),randomUUID());
     for (const id of affectedSessionIds) {
       const session = this.sessions.get(id)!;
-      if (session.messagingEnabled) {
-        this.sessions.set(id,{...session,messagingEnabled:false,updatedAt:revokedAt});
-        this.messagingConsentEpochs.set(id,randomUUID());
+      // CREATED is a configuration, not a live provider process. Retire
+      // that ID durably so a crash before runtime cleanup cannot later let
+      // the re-added member launch the old config. Live/failed session
+      // status is still finalized by the actual runtime stop.
+      if (session.status===SessionStatus.CREATED || session.messagingEnabled) {
+        this.sessions.set(id,{...session,
+          status:session.status===SessionStatus.CREATED?SessionStatus.STOPPED:session.status,
+          messagingEnabled:false,updatedAt:revokedAt});
+        if(session.messagingEnabled)this.messagingConsentEpochs.set(id,randomUUID());
       }
     }
     // Persisted stores call this only after the targeted SQL transaction.
