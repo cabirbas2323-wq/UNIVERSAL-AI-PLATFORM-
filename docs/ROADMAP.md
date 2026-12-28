@@ -50,7 +50,7 @@ different from a real user's account, computer, external game or network.
 - [x] Actual native Windows hosted-CI UIA diagnostic on an owned synthetic C# WinForms window (pinned sidecar, own PID/HWND/challenge, bounded roles/states/geometry, cleanup). See [recorded own-window evidence](DESKTOP_TOUCHPOINT_SETUP.md). Not a test of the user's desktop, all apps or arbitrary window tracking.
 - [x] Coordinate/frame validation, scale/origin/axis definitions and selected 2D/3D geometry. Unknown mappings remain unknown.
 - [x] Environment capability/health registry and explicit discovery boundary; discovering a capability does not authorize actions.
-- [x] Host-only permission-checked structural action runner and evidence-backed postcondition results, tested with trusted injected mock drivers and synthetic owned-engine observations. Fresh before/after scope and target identity are required; missing/contradictory evidence remains `unverified`.
+- [x] Host-only permission-checked structural action runner and evidence-backed postcondition results, tested with trusted injected mock drivers, synthetic owned-engine observations and fixed host callbacks with actual fresh local Chromium CDP evidence. Fresh before/after scope and target identity are required; missing/contradictory evidence remains `unverified`.
 - [ ] User-host live Chrome/desktop acceptance, Firefox/WebKit and other native environments; broader reliable incremental/event coverage.
 - [ ] Approved general browser/desktop/game action execution, OS-specific adapters and production isolation. The platform does not expose an arbitrary native action endpoint, and sending a command does not itself prove success.
 

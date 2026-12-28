@@ -1,6 +1,6 @@
 # Host içinde yapısal eylem doğrulama akışı
 
-`src/environment/verified-action-runner.ts` yetkili yerel host için örnek bir orchestration katmanıdır; hiçbir gerçek fare/klavye/tarayıcı/uygulama eyleyicisini içermez. HTTP'de veya dış ağda yayınlanmaz. Testlerde yalnızca sahte eyleyici ve gerçek yerel InMemory ActionPolicy kullanılır.
+`src/environment/verified-action-runner.ts` yetkili yerel host için örnek bir orchestration katmanıdır; hiçbir gerçek fare/klavye/tarayıcı/uygulama eyleyicisini içermez. HTTP'de veya dış ağda yayınlanmaz. Otomatik testlerde sahte eyleyici ve gerçek yerel InMemory ActionPolicy kullanılır; ayrı isteğe bağlı sentetik host fixture gerçek Chromium CDP yapısal kanıtını doğrular.
 
 ## Sınırlar
 
@@ -14,7 +14,7 @@
 - `world_position_changed_2d` ayrı kaynak kimliği gerektirir; yalnız açık 2B game-state SDK API örneği, doğrulanmış dünya kimliği, değişmemiş dünya çerçevesi ve artan tick ile değerlendirilir. Yanlış/karma veya ekran çerçevesi dispatch öncesi reddedilir.
 - `world_position_changed` ayrı kaynak kimliği ile yetkilendirilir; 3B dünya kimliği ve kutu geçerli değilse dispatch yapılmaz. Bu koşulda açık host game-state-3d API gözlemi (artan gameTick) veya taze yapısal kanıt kabul edilir. Host yine gerçek eyleyiciyi sağlar; ürün motorlara kontrol komutu eklemez.
 - Gözlem çağrısı `includeLabels: false, includePageTitle: false, includeVisualEvidence: false` ile yapılır. Önceki snapshot, adaptörün nesneleri sonradan değiştirmesine karşı gerekli minimal alanlara kopyalanır; kayıt ve loglarda ham gözlem metni, özel form değeri veya adaptör hata mesajı yoktur. Güvenilir host adaptörünün bu veri sınırlarına uyması gerekir.
-- Terminal kaydı persiste edilemezse exception host'a döner; ikinci dispatch denenmez. SQLite başlangıçta kesintiye uğrayan RUNNING kayıtları UNVERIFIED olarak kurtarır (mevcut altyapı). Bu tur yalnızca gerçek InMemory politikayı ve sahte adapter'ı çalıştırmıştır.
+- Terminal kaydı persiste edilemezse exception host'a döner; ikinci dispatch denenmez. SQLite başlangıçta kesintiye uğrayan RUNNING kayıtları UNVERIFIED olarak kurtarır (mevcut altyapı). Yerel doğrulama InMemory politikasıyla yapılır; gerçek dış eyleyici veya üretim ortamı garantisi değildir.
 
 ## Örnek (yalnızca yetkili host)
 
@@ -42,3 +42,54 @@ Host eyleyicisi iki yöntem sağlar: `observe(request, signal)` (yapısal read-o
 ## Generic HTTP güvenlik sınırı
 
 Mevcut generic HTTP action-authorize ve action-begin yolları `structural_action` kaynak türünü reddeder; action-finish ise istemci tarafından bu türün kayıtlarını tamamlamayı reddeder (MCP kaynak türü rezervasyonuna benzer). Sahip, ayrı izin uç noktasıyla yetki verebilir, ancak generic HTTP üzerinden host eylemi veya sahte sonuç üretemez. Host yalnızca kendi ürettiği doğrulama sonucunu kaydetmelidir. Bu kısıtlar gerçek yerel HTTP entegrasyon testinde doğrulanmıştır. Orchestrator hâlâ HTTP üzerinden çağrılamaz; genel başka kaynak türlerinin istemci bildirimli davranışı değişmedi. Native adaptörler, canlı tarayıcı, gerçek Windows/oyun işlemleri, üretim authentication/sandbox ve kalıcı kanıt deposu ayrı işlerdir.
+
+## İsteğe bağlı gerçek Chromium yapısal doğrulama fixture'ı
+
+`scripts/verified-action-browser-smoke.mjs` yalnız host'un kendi sentetik
+loopback sayfasındaki tek düğme için ayrı izin verilen, sabit test callback'i
+kullanır. Kullanıcıdan veya API'den JS, selector, hedef URL ya da komut
+almaz; normal platforma genel bir eyleyici eklemez. Geometri bilgisi
+gerçek Chromium'un read-only CDP adaptöründen, callback öncesi/sonrası
+taze örneklerle gelir. Otomatik unit testler sahte eyleyici kullanmaya
+devam eder; bu isteğe bağlı smoke ayrı bir sentetik gerçek CDP kanıtıdır.
+
+Güvenilir yerel, sabit sürümlü araçlarla (Playwright 1.66.1, Chromium
+158.0.8127.0) depo kökünden çalıştırın:
+
+~~~sh
+npm run build
+export PLAYWRIGHT_MODULE=/trusted/path/playwright/index.mjs
+export CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium
+node scripts/verified-action-browser-smoke.mjs
+~~~
+
+Script araçları kendisi indirmez, kişisel tarayıcı profilini açmaz ve
+sandbox olmadan yeniden denemez. Uygulama istekleri yalnız kendi
+127.0.0.1 HTTP fixture ve loopback CDP portuna gider. Context sayfa
+istekleri bu fixture dışında engellenir. Screenshot, görsel veri,
+özel label ve title istenmez. Normal tarayıcı/host işletim sistemi
+için ağ izolasyonu veya üretim yetkilendirme kanıtı değildir.
+
+Kontrol edilen koşullar:
+
+- Varsayılan ret ve beklenen minimum mesafesi farklı grant: sıfır gözlem,
+  sıfır callback.
+- Tam ayrı izin: gerçek CDP öncesi/sonrası düğme 170 CSS piksel yer
+  değiştirir (beklenen en az 100); SUCCEEDED ve kanıt digest.
+- Aynı idempotency key tekrarında ek callback veya gözlem yok.
+- Host yalnız 10 piksel hareket ettirir, beklenen en az 100: FAILED
+  ve gözlenmiş başarısız koşul digest.
+- Callback sonrası izin kaldırılır: ikinci gözlem yok, UNVERIFIED,
+  digest yok.
+- Host kendi fixture düğmesini kaldırır: taze ikinci CDP örneğinde
+  hedef bulunmaz; UNVERIFIED, digest yok.
+
+Başarı çıktısı yalnız sentetik koşul adlarını, gözlem/callback
+sayılarını, ölçülen sentetik CSS mesafesini ve digest var/yok bilgisini
+içerir. Ham gözlem, URL, hedef/actor kimliği, özel label, gerçek kullanıcı
+uygulaması veya ekran görüntüsü yazılmaz. Hata/engelde yalnız sabit
+aşama kodu çıkar; başarılı yapısal kanıt iddia edilmez.
+
+Gerçek betik, Node 24.24.0 ve 22.13.0 üzerinde sabit araç
+sürümleriyle başarılı çalıştı; geçici tarayıcı/HTTP fixture temizliği
+tamamlandı. Bu yalnız sahip olunan sentetik fixture kanıtıdır.
