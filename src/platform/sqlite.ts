@@ -844,16 +844,15 @@ export class SQLiteActionPolicy extends ActionPolicy {
     return this.commitMutation(() => super.revokeActionPermission(grantId, actorUserId));
   }
 
-  override authorizeAction(params: {
-    roomId: string;
-    actorUserId: string;
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: string;
-    resourceId: string;
-    operation: string;
-  }): ReturnType<ActionPolicy["authorizeAction"]> {
-    return this.commitMutation(() => super.authorizeAction(params));
+  protected override persistAuthorizationAudit(event: Readonly<AuditEvent>): void {
+    withTransaction(this.database, () => {
+      // A decision only appends this audit row. Never replay grants, actions
+      // or earlier audit INSERTs (including their triggers) on authorization.
+      this.database.prepare(
+        "INSERT INTO audit_events(event_id, room_id, actor_user_id, event_type, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      ).run(event.eventId, event.roomId, event.actorUserId, event.eventType,
+        JSON.stringify(event.details), event.createdAt);
+    });
   }
 
   override beginActionOnce(params: BeginActionInput): BeginActionResult {

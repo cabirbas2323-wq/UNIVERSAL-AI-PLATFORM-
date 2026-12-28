@@ -66,7 +66,7 @@ The platform is not another foundation model and has no platform-owned planner o
 
 - Production authentication and secure session/token validation are not implemented. Production startup is deliberately blocked.
 - The current development identity accepts caller-provided identity only when UAP_ENABLE_INSECURE_DEV_AUTH=true and only binds to loopback. It is not authentication.
-- SQLite persistence currently uses transactional snapshot upserts to preserve existing domain validation. This is a migration bridge, not yet optimized for high write volume or large datasets.
+- SQLite persistence still uses transactional snapshot upserts for most domain mutations. Standalone authorization decisions now append exactly one audit row in a transaction rather than replaying historical policy writes; this is a scoped write-count improvement, not a latency or high-write production guarantee. The migration bridge remains for other operations.
 - The implementation uses Node's built-in node:sqlite module. Review the API stability of your target runtime before production use.
 - The ACP runtime is implemented, but provider smoke tests require the corresponding CLI to be installed and authenticated on the host. GitHub CI exercises the protocol with a fake ACP subprocess, not paid provider accounts.
 - Browser observation currently supports local Chromium/Chrome only through CDP. It does not automate page actions or run arbitrary JavaScript, and does not support Firefox/WebKit. CI exercises a fake CDP transport; opt-in local Chromium smoke also succeeded against synthetic pages. Verify your own browser/profile before relying on the observer.
@@ -169,7 +169,7 @@ See [docs/ACP_SETUP.md](docs/ACP_SETUP.md) for installing Gemini CLI / Codex ACP
 
 ## Development roadmap
 
-See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the implementation sequence and [docs/ROADMAP.md](docs/ROADMAP.md) for milestone status. Security boundaries and known gaps are described in [docs/SECURITY.md](docs/SECURITY.md).
+See [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) for the implementation sequence and [docs/ROADMAP.md](docs/ROADMAP.md) for milestone status. Security boundaries and known gaps are described in [docs/SECURITY.md](docs/SECURITY.md). See the [source delivery and dependency provenance screen](docs/RELEASE_PROVENANCE_TR.md) for scoped license-metadata evidence and distribution limits.
 
 ## Experimental peer messaging
 

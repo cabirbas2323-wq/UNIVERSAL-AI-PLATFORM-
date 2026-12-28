@@ -312,7 +312,7 @@ export class ActionPolicy {
       resourceId,
       operation
     );
-    const auditEventId = this.audit(
+    const event = this.createAuditEvent(
       roomId,
       actorUserId,
       allowed ? "action.authorized" : "action.denied",
@@ -326,8 +326,19 @@ export class ActionPolicy {
         reason,
       }
     );
-    return { allowed, reason, auditEventId };
+    // This decision has no grant/action mutation. Commit its one audit event
+    // before publishing to memory or returning, so persistence failure leaves
+    // the existing policy state and audit history untouched.
+    this.persistAuthorizationAudit(event);
+    this.auditEvents.push(event);
+    return { allowed, reason, auditEventId: event.eventId };
   }
+
+  /** Durable adapters may commit only this freshly constructed decision audit.
+   * Implementations must be synchronous and must not mutate the event or policy.
+   * Other mutation paths continue through their existing transaction boundaries.
+   */
+  protected persistAuthorizationAudit(_event: Readonly<AuditEvent>): void {}
 
   /**
    * Internal opaque snapshot of the relevant grant history for a dispatched
@@ -604,13 +615,13 @@ export class ActionPolicy {
     return { allowed: false, reason: "no_matching_grant" };
   }
 
-  private audit(
+  private createAuditEvent(
     roomId: string,
     actorUserId: string,
     eventType: string,
     details: Record<string, unknown>
-  ): string {
-    const event: AuditEvent = {
+  ): AuditEvent {
+    return {
       eventId: newId("audit"),
       roomId,
       actorUserId,
@@ -618,6 +629,15 @@ export class ActionPolicy {
       details,
       createdAt: nowIso(),
     };
+  }
+
+  private audit(
+    roomId: string,
+    actorUserId: string,
+    eventType: string,
+    details: Record<string, unknown>
+  ): string {
+    const event = this.createAuditEvent(roomId, actorUserId, eventType, details);
     this.auditEvents.push(event);
     return event.eventId;
   }
