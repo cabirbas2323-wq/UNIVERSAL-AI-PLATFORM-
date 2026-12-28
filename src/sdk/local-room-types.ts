@@ -217,3 +217,28 @@ export interface HandoffOffer {
 export type HandoffDecision =
   | { decision: "accept" | "decline" | "withdraw"; result?: never }
   | { decision: "complete"; result: string };
+
+export interface LocalWorkspaceSummary {
+  workspaceId: string;
+  name: string;
+  selfRole: import("../platform/models.js").WorkspaceRole;
+}
+
+export interface LocalRoomSummary {
+  roomId: string;
+  workspaceId: string;
+  name: string;
+  templateId: string | null;
+  selfRole: RoomRole;
+}
+
+export interface LocalSessionConfiguration extends Omit<LocalAcpSession, "status"> {
+  status: SessionStatus.CREATED;
+}
+
+
+/** Room-shared structural status. Labels of other owners are not projected. */
+export type LocalRoomSessionSummary = Omit<LocalAcpSession, "label"> & {
+  readonly ownedBySelf: boolean;
+  readonly label?: string;
+};

@@ -1,4 +1,4 @@
-import type { AgentSession } from "../platform/models.js";
+import { RoomRole, WorkspaceRole, type AgentSession, type Workspace, type Room } from "../platform/models.js";
 import type { RoomTemplate } from "../platform/room-templates.js";
 import type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
 
@@ -7,7 +7,7 @@ export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
-  McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision,
+  LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
@@ -15,7 +15,7 @@ export type {
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery,
-  HandoffTask, HandoffPage, HandoffOffer, HandoffDecision,
+  HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
 } from "./local-room-types.js";
 import { LocalRoomClientError } from "./local-room-errors.js";
 export { LocalRoomClientError } from "./local-room-errors.js";
@@ -27,6 +27,11 @@ import { ACP_PROVIDER, ACP_EVENT_KINDS, acpUuid, acpSummary, isAcpProviders, isA
 import type { WireAcpPrompt, WireAcpEvent, WireAcpPermission } from "./local-room-acp-guards.js";
 import { MAX_MCP_ARGUMENT_BYTES, isMcpServerList, mcpToolName, isMcpCatalog, isBoundedMcpObject, isMcpResult, mcpServerPath } from "./local-room-mcp-guards.js";
 import type { WireMcpResult } from "./local-room-mcp-guards.js";
+
+import {
+  isWorkspace, isRoom, isSetupSession, isListedWorkspace, isListedRoom, isSessionSummary, setupList, setupText,
+} from "./local-room-setup-guards.js";
+import type { ListedWorkspace, ListedRoom } from "./local-room-setup-guards.js";
 
 /**
  * Direct Node.js HTTP client for an explicitly configured numeric loopback listener.
@@ -41,6 +46,84 @@ export class LocalRoomClient {
 
   constructor(options: LocalRoomClientOptions) {
     this.#transport = new LocalRoomTransport(options);
+  }
+
+  async listWorkspaces(): Promise<LocalWorkspaceSummary[]> {
+    const actorId = await this.#setupActor();
+    const { workspaces } = await this.#call("/api/workspaces",
+      (value): value is { workspaces: ListedWorkspace[] } => only(value, "workspaces") &&
+        setupList(value.workspaces, isListedWorkspace, (entry) => entry.workspaceId) &&
+        value.workspaces.every((entry) => (entry.selfRole === "owner") === (entry.ownerUserId === actorId)));
+    return workspaces.map(({ workspaceId, name, selfRole }) => ({ workspaceId, name, selfRole }));
+  }
+
+  async createWorkspace(name: string): Promise<LocalWorkspaceSummary> {
+    if (!setupText(name, 120)) throw new LocalRoomClientError("input");
+    const actorId = await this.#setupActor();
+    const { workspace } = await this.#transport.call("/api/workspaces",
+      (value): value is { workspace: Workspace } => only(value, "workspace") && isWorkspace(value.workspace) &&
+        value.workspace.name === name.trim() && value.workspace.ownerUserId === actorId,
+      { name: name.trim() }, "POST", undefined, 201);
+    return { workspaceId: workspace.workspaceId, name: workspace.name, selfRole: WorkspaceRole.OWNER };
+  }
+
+  async listRooms(workspaceId: string): Promise<LocalRoomSummary[]> {
+    const path = `/api/workspaces/${localId(workspaceId)}/rooms`;
+    const actorId = await this.#setupActor();
+    const { rooms } = await this.#call(path,
+      (value): value is { rooms: ListedRoom[] } => only(value, "rooms") &&
+        setupList(value.rooms, isListedRoom, (entry) => entry.roomId) &&
+        value.rooms.every((entry) => entry.workspaceId === workspaceId.trim() &&
+          (entry.selfRole === "owner") === (entry.ownerUserId === actorId)));
+    return rooms.map(({ roomId, workspaceId, name, templateId, selfRole }) => ({
+      roomId, workspaceId, name, templateId, selfRole,
+    }));
+  }
+
+  async createRoom(workspaceId: string, name: string): Promise<LocalRoomSummary> {
+    const path = `/api/workspaces/${localId(workspaceId)}/rooms`;
+    if (!setupText(name, 120)) throw new LocalRoomClientError("input");
+    const actorId = await this.#setupActor();
+    const { room } = await this.#transport.call(path,
+      (value): value is { room: Room } => only(value, "room") && isRoom(value.room) &&
+        value.room.workspaceId === workspaceId.trim() && value.room.name === name.trim() &&
+        value.room.ownerUserId === actorId && value.room.templateId === null,
+      { name: name.trim() }, "POST", undefined, 201);
+    return { roomId: room.roomId, workspaceId: room.workspaceId, name: room.name, templateId: null,
+      selfRole: RoomRole.OWNER };
+  }
+
+  async listRoomSessions(roomId: string): Promise<LocalRoomSessionSummary[]> {
+    const path = `/api/rooms/${localId(roomId)}/session-summaries`;
+    const { sessions } = await this.#call(path,
+      (value): value is { sessions: LocalRoomSessionSummary[] } => only(value, "sessions") &&
+        setupList(value.sessions, isSessionSummary, (entry) => entry.sessionId) &&
+        value.sessions.every((entry) => entry.roomId === roomId.trim()));
+    return sessions;
+  }
+
+  async createSessionConfiguration(roomId: string, provider: string, label: string): Promise<LocalSessionConfiguration> {
+    const path = `/api/rooms/${localId(roomId)}/sessions`;
+    if (typeof provider !== "string" || !ACP_PROVIDER.test(provider.trim().toLowerCase()) || !setupText(label, 120)) {
+      throw new LocalRoomClientError("input");
+    }
+    const selected = provider.trim().toLowerCase();
+    const actorId = await this.#setupActor();
+    const { session } = await this.#transport.call(path,
+      (value): value is { session: LocalSessionConfiguration & AgentSession } => only(value, "session") &&
+        isSetupSession(value.session) && value.session.ownerUserId === actorId && value.session.roomId === roomId.trim() &&
+        value.session.provider === selected && value.session.label === label.trim() &&
+        value.session.status === "created" && !value.session.messagingEnabled,
+      { provider: selected, label: label.trim() }, "POST", undefined, 201);
+    const { sessionId, roomId: confirmedRoomId, provider: confirmedProvider, label: confirmedLabel, status } = session;
+    return { sessionId, roomId: confirmedRoomId, provider: confirmedProvider, label: confirmedLabel, status };
+  }
+
+  async #setupActor(): Promise<string> {
+    const { actorId } = await this.#call("/api/identity",
+      (value): value is { actorId: string } => only(value, "actorId", "mode") &&
+        setupText(value.actorId, 128) && this.#transport.matchesIdentity(value.actorId, value.mode));
+    return actorId;
   }
 
   async listTemplates(): Promise<RoomTemplate[]> {

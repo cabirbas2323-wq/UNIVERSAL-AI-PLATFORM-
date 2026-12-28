@@ -7,12 +7,12 @@ UAP, kullanıcının kendi cihazında ve hesabında çalışan AI'yı, izinli g�
 | Alan | Bu sürümde doğrulanan | Sonraki kabul koşulu |
 | --- | --- | --- |
 | Birleşik taban | Doğrulanmış v1 ortak atası üzerinden bire bir Dot v3 ve Sol dalları üç yönlü birleşti. Dot’un ACP değişiklikleri ile Sol’un Bedrock ve diğer oyun SDK’ları korundu. | Ürünün açılış, taşıma ve yükseltme süreçlerini dağıtım ortamlarında doğrula. |
-| Şirket, oda, BYO ACP | Sahip/oda/sağlayıcı/çalışma dizini denetimli `session/load`, izinli yerel görev teklifi, kabul/ret, sonuç ve geri çekme. Oda/ajan izinleri çağrı sırasında yeniden denetleniyor. | Yerel hesap sahibiyle üç gerçek sağlayıcıyı doğrula. Sağlayıcı sürümü ve tarihli uyum matrisi oluştur. |
-| P2P / sinyalleşme | Mevcut oda, davet, süresi dolma, kapatma ve Wire SDK testleri. Yerel workerd/SQLite Durable Object sinyal akışı ve dört bağımsız Node sürecinde iki oda için şifreli IPC fixture. İsteğe bağlı TLS TURN yapılandırma yardımcısı. | İki ayrı cihaz, gerçek NAT/TURN/TLS ve WAN testi. Gerçek hesap kullanılmadan yerel iş akışı tekrarlanabilir olmalı. |
-| MCP / hazır oda | Mevcut katalog, izin, açık oda onayı, tekrar çağrı engeli ve sınırlı öneriler. İstemcinin gözden geçirdiği katalog revizyonu geçersizse çalıştırmadan 409. | Üretim eklenti dağıtımı, özel OS hizmet hesabı ve daha geniş, bağımsız SDK paketlemesi. |
+| Şirket, oda, BYO ACP | Sahip/oda/sağlayıcı/çalışma dizini denetimli session/load, açık CREATED yapılandırma başlatma ve taşıma, izinli yerel görev teklifi, kabul/ret, sonuç ve geri çekme. 50 eşzamanlı mock ACP; Windows synthetic npm shim ve bilinen Windows canlı parent/helper cleanup testleri. Oda/ajan izinleri çağrı sırasında yeniden denetleniyor. | Yerel hesap sahibiyle üç gerçek sağlayıcıyı doğrula. Sağlayıcı sürümü ve tarihli uyum matrisi oluştur. |
+| P2P / sinyalleşme | Oda/davet/expiry/owner close. Gerçek yerel Chromium + Workerd SQLite DO ile üç bağımsız şifreli çift ve TLS relay-only; ayrıca opt-in browser peer SDK, gerçek selected host–host, mixed host–relay ve relay–relay TLS. Worker mesaj/sonuç/credential taşımaz; kısa ömürlü sinyal. | İki ayrı fiziksel cihaz, gerçek NAT/WAN, canlı Cloudflare ve uzak TURN sağlayıcısı; doğrudan bağlantı gerçekten kaybedildikten sonraki otomatik fallback/reconnect ayrı kabul testi. Yerel relay/ICE seçimi kanıtlandı, dış servis değil. |
+| MCP / hazır oda | Katalog/izin/açık oda onayı, tekrar çağrı engeli ve sınırlı öneriler. Bildirim kataloğu stale yapar; boşta tekrar keşif yapmaz. İstemcinin gözden geçirdiği katalog revizyonu geçersizse çalıştırmadan 409. Yedi oda şablonunun SQLite v2 ile scope ve TTL bounded yeniden başlatma retry. | Üretim eklenti dağıtımı, özel OS hizmet hesabı ve dış uygulamalara daha geniş SDK entegrasyonu. |
 | Ortam ve doğrulama | Godot 2B/3B, Luanti, Minecraft, Unity ve Roblox SDK girdileri birleşti. Node tarafında koordinat/olay/izinli kanıt, sonuç doğrulama ve UAP bağlam regresyonları. | Gerçek Windows UIA, macOS ve Linux masaüstü; canlı Minecraft/Unity/Roblox. Gerçek masaüstü katmanını tarayıcı ve motor testlerinden ayrı raporla. |
 | Dashboard | ACP sürdürme ve görev devri, mevcut kimlik/oda/session sınırlarında. Canlı yerel tarayıcı ve HTTP akışlarının sonuçları teslim günlüğünde. | Ekran okuyucu, yüksek kontrast ve kapsam değişirken uzun etkileşimlere daha geniş regresyon. |
-| Çalıştırma / veri | SQLite uygulama açılışında kanonik şema denetimi ve aynı dosyada ikinci UAP yazıcısını durduran yerel kilit, tekrar kullanılabilir snapshot ve geri yükleme araçları, tam Node matrisi ve Windows çalışma kılavuzu. | Gerçek Windows çalışma, raf ömrü olan migration ve yedek geri yükleme tatbikatı, çoklu yazıcı süreç izolasyonu ve üretim kimliği. |
+| Çalıştırma / veri | SQLite uygulama açılışında kanonik şema denetimi ve aynı dosyada ikinci UAP yazıcısını durduran yerel kilit, tekrar kullanılabilir snapshot ve geri yükleme araçları, tam Node matrisi ve Windows çalışma kılavuzu. Windows Node22/24 sentetik ACP/MCP yerel süreç testleri geçti. | Gerçek kullanıcı Windows/macOS masaüstü, hesabına bağlı sağlayıcı, backup restore tatbikatı, çoklu yazıcı ve üretim kimliği henüz ayrı kabul. |
 
 ## ACP oturum sürdürme
 
@@ -44,10 +44,10 @@ Oda öneri API'si aynı katalog revizyonunu döndürür; `expectedCatalogRevisio
 
 ## İsteğe bağlı TLS TURN
 
-Tarayıcı hostu `relayOnlyRtcConfig` çıktısını mevcut `BrowserRoomOptions.rtcConfig` alanına verebilir. Aşağıdaki adres ve değerler yer tutucudur. Üretimde operatör kullanıcıya kısa ömürlü kimlik bilgisi sağlar. Bilgiler URL’ye, davete, Cloudflare isteğine, HTML kaynağına veya loga girmez.
+Tarayıcı hostu peer-sdk içinde host-only (varsayılan), direct-preferred veya relay-only açık ICE politikasını seçebilir; eski low-level BrowserRoomOptions.rtcConfig uyumlu. Aşağıdaki adres ve değerler yer tutucudur. Üretimde operatör kullanıcıya kısa ömürlü kimlik bilgisi sağlar. Bilgiler URL’ye, davete, Cloudflare isteğine, HTML kaynağına veya loga girmez.
 
 ```js
-import { relayOnlyRtcConfig } from "/sdk/peer-ice-config.js";
+import { relayOnlyRtcConfig } from "universal-ai-platform/peer-sdk"; // ya da /peer-sdk/peer-ice-config.js
 
 const rtcConfig = relayOnlyRtcConfig([{
   url: "turns:relay.example.invalid:5349?transport=tcp",
@@ -57,7 +57,7 @@ const rtcConfig = relayOnlyRtcConfig([{
 }]);
 ```
 
-SDK varsayılanında yapılandırılmış STUN/TURN yoktur. Bu yardımcı relay-only ICE seçer. Mesajlar, mevcut uçtan uca şifreli WebRTC veri kanalı üzerinden kalır. Yardımcı relaya ulaşılabilirliği, kimlik bilgisinin sağlayıcı tarafından kabulünü veya ağ koşullarını kanıtlamaz. Bunlar ayrı testlerdir.
+SDK varsayılanında yapılandırılmış STUN/TURN yoktur. Bu yardımcı relay-only ICE seçer. directPreferredRtcConfig açıkça sağlanan kısa ömürlü TLS TURN ile hem direct hem relay adaylarına izin verir; tarayıcı seçer. Mesajlar uçtan uca şifreli WebRTC kanalı üzerinden kalır. 28 Aralık yerel gerçek Chromium/Workerd/Coturn deneylerinde direct-preferred host-host, mixed host-relay ve relay-only relay-relay seçimi gerçek ICE istatistiğiyle doğrulandı. Direct seçilse bile TURN allocation oluşabilir. Bunlar uzak hizmet, fiziksel WAN, otomatik bağlantı kaybı sonrası fallback veya maliyet garantisi değildir.
 
 ## Windows ve SQLite çalışma kılavuzu
 

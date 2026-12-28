@@ -5,10 +5,11 @@ import { integer } from "./local-room-validation.js";
 
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 
-async function readJson(reply: IncomingMessage): Promise<unknown> {
+async function readJson(reply: IncomingMessage, expectedStatus?: number): Promise<unknown> {
   const status = reply.statusCode ?? 0;
   if (status >= 300 && status < 400) throw new LocalRoomClientError("redirect", status);
   if (status < 200 || status >= 300) throw new LocalRoomClientError("http", status);
+  if (expectedStatus !== undefined && status !== expectedStatus) throw new LocalRoomClientError("response", status);
   if (!/^application\/json(?:\s*;|$)/i.test(reply.headers["content-type"] ?? "")) {
     throw new LocalRoomClientError("response");
   }
@@ -57,7 +58,13 @@ export class LocalRoomTransport {
     return this.#headers["x-actor-user-id"] === undefined || this.#headers["x-actor-user-id"] === ownerUserId;
   }
 
-  async call<T>(path: string, guard: (value: unknown) => value is T, input?: object, method = input === undefined ? "GET" : "POST", timeoutMs = this.#timeoutMs): Promise<T> {
+  matchesIdentity(actorId: string, mode: unknown): boolean {
+    return this.#headers.authorization === undefined
+      ? mode === "development-header" && this.matchesDevelopmentActor(actorId)
+      : mode === "local-bearer";
+  }
+
+  async call<T>(path: string, guard: (value: unknown) => value is T, input?: object, method = input === undefined ? "GET" : "POST", timeoutMs = this.#timeoutMs, expectedStatus?: number): Promise<T> {
     const body = input === undefined ? undefined : JSON.stringify(input);
     if (body !== undefined && Buffer.byteLength(body) > 256 * 1024) throw new LocalRoomClientError("input");
     const headers = body === undefined ? this.#headers : {
@@ -69,7 +76,7 @@ export class LocalRoomTransport {
         const outgoing = request(new URL(path, this.#origin), {
           agent: false, method, headers, signal,
         }, (reply) => {
-          readJson(reply).then(resolve, (error: unknown) => {
+          readJson(reply, expectedStatus).then(resolve, (error: unknown) => {
             reply.destroy();
             reject(error);
           });

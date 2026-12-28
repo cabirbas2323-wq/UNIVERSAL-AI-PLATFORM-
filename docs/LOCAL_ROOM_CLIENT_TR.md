@@ -155,3 +155,41 @@ Yeni revizyon, eski revizyona bağlı çağrıları dispatch öncesi reddeder.
 Bu davranış araç erişimi veya izin vermez; uygulanan işlemin sonucunu
 doğrulamaz. Bir sunucu sürekli katalog bildirimi yaparsa, aktif keşif de
 sınırlı deneme sonrası güvenli şekilde başarısız olur.
+
+## Çalışma alanı ve başlatılmamış ajanları hazırlama
+
+```ts
+import { LocalRoomClient } from "universal-ai-platform/sdk";
+
+const token = process.env.UAP_LOCAL_ROOM_TOKEN;
+if (!token) throw new Error("Yerel bearer anahtarı gerekli.");
+const rooms = new LocalRoomClient({
+  baseUrl: "http://127.0.0.1:3000",
+  auth: { mode: "bearer", token },
+});
+
+// Kullanıcının açıkça seçtiği kurulum.
+const workspace = await rooms.createWorkspace("Film incelemesi");
+const custom = await rooms.createRoom(workspace.workspaceId, "İnceleme");
+const templated = await rooms.instantiate(workspace.workspaceId, "video-editing@1", {
+  roomKeys: ["assets"], idempotencyKey: "film-varliklari-1",
+});
+
+const reviewer = await rooms.createSessionConfiguration(custom.roomId, "gemini", "İnceleyen");
+await rooms.createSessionConfiguration(custom.roomId, "codex", "Bağımsız kontrol");
+await rooms.createSessionConfiguration(templated.rooms[0].roomId, "gemini", "Varlık incelemesi");
+
+// Kullanıcı belirli bir CREATED kaydını başlatmayı ayrıca seçtiğinde.
+await rooms.startExistingAcpSession(reviewer.sessionId);
+```
+
+`listWorkspaces()`, `listRooms(workspaceId)` ve `listRoomSessions(roomId)` yalnızca erişilebilen kayıtları gösterir. Çalışma alanı veya oda listesi kendi rolünüzü gösterir. Oturum özeti kimlik, oda, sağlayıcı, etiket ve kayıtlı durum alanlarıyla sınırlıdır. Liste başına 1.000 kayıt ve tüm SDK yanıtları için 2 MiB sınırı uygulanır. Büyük oda listelerinde sayfalı `roomOverview` kullanılabilir.
+
+Yeni oluşturma yöntemleri sunucunun `201` yanıtını, seçilen kapsamı ve oluşturulan kaydın kimliğini doğrular. SDK yeni oluşturma isteğini otomatik tekrar göndermez. Bağlantı kesilirse tekrar oluşturmadan önce ilgili listeyi kontrol edin. Yeni oturum yapılandırması `CREATED` durumunda ve mesajlaşma kapalı olarak kaydedilir. Kurulum araç izni vermez ve sağlayıcı süreci başlatmaz. Açık başlatma çağrısı mevcut sunucu kurallarına tabidir. Yerel bearer kipinde süreç başlatmak için platform sahibi ve ilgili odada yetkili oturum sahibi olmak gerekir.
+
+
+Oda oturum listesi oda üyelerine yalnız yapılandırma kimliği, sağlayıcı,
+durum ve kendi kaydı olup olmadığı (ownedBySelf) bilgisini verir. Etiket
+yalnız çağıranın kendi oturumunda döndürülür. Başka sahibin etiketi,
+hesap kimliği, prompt geçmişi ve kimlik bilgileri SDK projeksiyonunda
+gösterilmez. SDK yeni /api/rooms/:roomId/session-summaries rotasını kullanır; güvenli projeksiyon HTTP yanıtından önce yapılır. Mevcut eski /sessions listesi yerel dashboard uyumluluğu için değişmedi.

@@ -242,6 +242,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/workspaces/:workspaceId/rooms",
       "POST /api/rooms/:roomId/members",
       "GET /api/rooms/:roomId/sessions",
+      "GET /api/rooms/:roomId/session-summaries",
       "POST /api/rooms/:roomId/sessions",
       "POST /api/sessions/:sessionId/move",
       "PATCH /api/sessions/:sessionId/status",
@@ -489,6 +490,19 @@ app.get("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   const sessions = store.listRoomSessions(param(req, "roomId"), actor);
   res.json({ sessions: sessions.map(session => ({
     ...session, canResume: acpManager.canResume(session, actor),
+  })) });
+});
+
+// Minimal, room-authorized SDK projection. Do not send other owners' labels,
+// identity, timestamps, consent or private configuration through this route.
+app.get("/api/rooms/:roomId/session-summaries", (req: Request, res: Response) => {
+  const actor = actorFrom(req).trim();
+  const sessions = store.listRoomSessions(param(req, "roomId"), actor);
+  if (sessions.length > 1_000) throw new PlatformError("Room session summary capacity exceeded. Use room overview.", 413);
+  res.set("Cache-Control", "no-store");
+  res.json({ sessions: sessions.map(({ sessionId, roomId, provider, status, ownerUserId, label }) => ({
+    sessionId, roomId, provider, status, ownedBySelf: ownerUserId === actor,
+    ...(ownerUserId === actor ? { label } : {}),
   })) });
 });
 
