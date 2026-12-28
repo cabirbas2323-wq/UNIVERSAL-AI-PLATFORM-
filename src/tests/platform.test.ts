@@ -224,3 +224,33 @@ test("bounded message page cursors are exclusive and owner-scoped",()=>{
  assert.throws(()=>store.listAgentMessagePage(a.sessionId,"bob"),AccessDeniedError);
  for(const limit of [0,101,1.5,NaN])assert.throws(()=>store.listAgentMessagePage(a.sessionId,"alice",limit));
 });
+
+test("action permission fence detects transient room role and session activity loss, not unrelated state",()=>{
+ const store=new InMemoryPlatformStore(),policy=new ActionPolicy(store);
+ const ws=store.createWorkspace("continuity","alice"),room=store.createRoom(ws.workspaceId,"alice","room");
+ store.addWorkspaceMember(ws.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+ store.addWorkspaceMember(ws.workspaceId,"alice","carol",WorkspaceRole.EDITOR);
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+ store.addRoomMember(room.roomId,"alice","carol",RoomRole.EDITOR);
+ const session=store.createAgentSession(room.roomId,"bob","codex","fixture");
+ store.updateAgentSessionStatus(session.sessionId,"bob",SessionStatus.CONNECTING);
+ store.updateAgentSessionStatus(session.sessionId,"bob",SessionStatus.READY);
+ const scope={roomId:room.roomId,actorUserId:"bob",principalType:PrincipalType.SESSION,principalId:session.sessionId,resourceType:"mcp_tool",resourceId:"fixture:echo",operation:"call"};
+ policy.grantActionPermission({...scope,actorUserId:"alice"});
+ const initial=policy.capturePermissionFence(scope);
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+ store.addRoomMember(room.roomId,"alice","carol",RoomRole.VIEWER);
+ store.updateAgentSessionStatus(session.sessionId,"bob",SessionStatus.BUSY);
+ store.updateAgentSessionStatus(session.sessionId,"bob",SessionStatus.READY);
+ assert.equal(policy.capturePermissionFence(scope),initial);
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+ assert.throws(()=>policy.capturePermissionFence(scope),AccessDeniedError);
+ store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+ const restored=policy.capturePermissionFence(scope);
+ assert.notEqual(restored,initial);
+ store.updateAgentSessionStatus(session.sessionId,"bob",SessionStatus.FAILED);
+ assert.throws(()=>policy.capturePermissionFence(scope));
+ store.updateAgentSessionStatus(session.sessionId,"bob",SessionStatus.CONNECTING);
+ store.updateAgentSessionStatus(session.sessionId,"bob",SessionStatus.READY);
+ assert.notEqual(policy.capturePermissionFence(scope),restored);
+});

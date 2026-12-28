@@ -331,3 +331,25 @@ test("SQLite writer lease prevents duplicate recovery and releases after close",
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("SQLite role continuity invalidates old process-local permission fence even after promotion",()=>{
+ const store=new SQLitePlatformStore(":memory:");
+ try{
+   const policy=new SQLiteActionPolicy(store,store.database);
+   const ws=store.createWorkspace("continuity","alice"),room=store.createRoom(ws.workspaceId,"alice","room");
+   store.addWorkspaceMember(ws.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+   const scope={roomId:room.roomId,actorUserId:"bob",principalType:PrincipalType.USER,principalId:"bob",resourceType:"local_resource",resourceId:"fixture",operation:"review"};
+   policy.grantActionPermission({...scope,actorUserId:"alice"});
+   const fence=policy.capturePermissionFence(scope);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+   assert.equal(policy.capturePermissionFence(scope),fence);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+   assert.notEqual(policy.capturePermissionFence(scope),fence);
+   const promoted=policy.capturePermissionFence(scope);
+   // Rollback/restore cannot resurrect any in-flight pre-rollback authorization.
+   assert.throws(()=>store.addRoomMember(room.roomId,"bob","missing",RoomRole.EDITOR));
+   assert.notEqual(policy.capturePermissionFence(scope),promoted);
+ }finally{store.close();}
+});

@@ -93,6 +93,17 @@ input.on("line", (line) => {
       if (args.text === "malformed-rpc-null") { send(null);return; }
       if (args.text === "malformed-rpc-error") {send({jsonrpc:"2.0",id:message.id,error:{code:{toString:"bad"},message:"private malformed error"}});return;}
       if (args.text === "malformed-rpc-mixed") {send({jsonrpc:"2.0",id:message.id,result:{content:[]},error:{code:-1,message:"private malformed error"}});return;}
+      if (args.text === "delayed-private-result") {
+        appendFileSync("delayed-result.started", "started\n");
+        const stopAt = Date.now() + 4000;
+        const timer = setInterval(() => {
+          if (existsSync("delayed-result.release") || Date.now() >= stopAt) {
+            clearInterval(timer);
+            result(message.id, { content: [{ type: "text", text: "private fixture result" }] });
+          }
+        }, 10);
+        return;
+      }
       // Test-only tool which deliberately receives but never responds.
       if (args.text === "hold-open") {
         appendFileSync("hold-open.started", "started\n");

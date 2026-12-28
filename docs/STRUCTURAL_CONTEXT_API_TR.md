@@ -61,6 +61,8 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
 }
 ```
 
+İsteğe bağlı `geometryElementIds` ile seçilen en çok 64 benzersiz elemanın yalnız sayısal geometrisini alabilirsiniz. Varsayılan cevapta `geometry` yoktur. Örnek: `{"adapterId":"chromium-cdp-browser","environmentId":"tab-id-from-local-target-list","geometryElementIds":["cdp:opaque-element-id-from-observation"]}`. Her sonuç `elementId`, `presence` (observed/not_observed), `local2D` (bildirilen sınır kutusu + çerçeve ID, space, birim, eksen, origin, boyut, ölçek ve biliniyorsa ekran ofseti) ve `world3D` (ayrı dünya koordinatları) içerir. Bilinmeyen veya geçersiz yerel geometri null; gözlenmeyen eleman silinmiş sayılmaz. Dünya koordinatı ekran konumuna çevrilmez. Seçilmeyen elemanların geometri değerleri, etiketler, URL, screenshot, serbest metadata verilmez. Yetki kontrolü ve reset sınırları aynı; yalnız yerel, açık istek. Önceki/yeni örnekler aynı kapsamda değerlendirilmelidir.
+
 İkinci başarılı çağrıda (aynı actor, adapter, environment ve TTL içinde), `delta` yapısal değişim ve önceki/yeni gözlem referanslarını içerir. Teşhisler eleman kimliği ve ayrı kanıt temelli bulgular ile döner. Ham gözlem, etiket, başlık, özellik değerleri, screenshot, orijinal evidence veya event payload'ları dışarı verilmez. Kimlik ve zaman bilgileri de yerel bağlamdır; ortak oda ile otomatik paylaşılmaz. `Cache-Control: no-store` eklenir.
 
 `POST /api/environment/context/reset`

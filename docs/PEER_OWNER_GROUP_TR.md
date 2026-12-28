@@ -24,7 +24,7 @@ await group.remove("local-peer-a");
 await group.close();
 ```
 
-Her gönderim çağrısı açık, tekil hedef listesi ister; durumlar: transport_accepted (yerel taşıma kabulü, uzak teslim kanıtı değil), not_ready, busy, failed, closed. Kısmi sonucu saklamaz veya otomatik tekrar göndermez. Aynı eşte paralel şifreleme yoktur. Ayrılma/iptal yalnız seçilen eşin transport/mailbox'ını kapatır; sahip kapanınca tüm eşler geçersiz kılınır, gecikmiş davet sonuçları kapanır. Close hatası olursa yerel grup kapanmış kalır ve doğrulanamayan cleanup hatası döner. Kapalı veya bağlanmamış eşten yeni mesaj aktarılmaz.
+Her gönderim çağrısı açık, tekil hedef listesi ister; durumlar: transport_accepted (yerel taşıma kabulü, uzak teslim kanıtı değil), not_ready, busy, failed, closed. Kısmi sonucu saklamaz veya otomatik tekrar göndermez. Aynı eşte paralel şifreleme yoktur. Ayrılma/iptal yalnız seçilen eşin transport/mailbox'ını kapatır; sahip kapanınca tüm eşler geçersiz kılınır, gecikmiş davet sonuçları kapanır. Close hatası olursa yerel grup kapanmış kalır ve doğrulanamayan cleanup hatası döner. Kapalı veya bağlanmamış eşten yeni mesaj aktarılmaz. Kaldırılmış fakat henüz tamamlanmamış davet veya transport temizliği kapasiteyi tutmaya devam eder. Aynı yerel kimlik veya dolu kapasite ile yeni davet reddedilir; temizleme tamamlanınca tekrar denenebilir. Sağlayıcı yanıtı hiç dönmezse ilgili slot yeniden kullanılmaz (sınırsız bağlantı açılması yerine güvenli kapasite reddi).
 
 ## Gerçek yerel test (opsiyonel)
 ```sh

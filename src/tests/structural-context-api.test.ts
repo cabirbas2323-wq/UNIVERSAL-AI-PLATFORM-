@@ -232,3 +232,28 @@ test("event summaries use the existing owner-only scope and never expose event p
   assert.doesNotMatch(JSON.stringify([first,next,other]),/private-id|private content/);
  }finally{await f.close();}
 });
+
+test("owner can request only selected coordinate geometry; invalid/unauthorized requests never observe", async () => {
+  const f = await fixture();
+  try {
+    const body = {...scope,geometryElementIds:["node","missing"]};
+    assert.equal((await f.send("observe",body,"guest")).status,403);
+    for (const ids of [true,["node","node"],[""],["a\n"],Array.from({length:65},(_,i)=>String(i))]) {
+      assert.equal((await f.send("observe",{...scope,geometryElementIds:ids},"owner")).status,400);
+    }
+    assert.equal((await f.send("reset",body,"owner")).status,400);
+    assert.equal(f.calls.length,0);
+    const first=await (await f.send("observe",scope,"owner")).json();
+    assert.equal(first.context.geometry,undefined);
+    const response=await f.send("observe",body,"owner");
+    assert.equal(response.status,200);assert.equal(response.headers.get("cache-control"),"no-store");
+    const result=await response.json();
+    assert.deepEqual(result.context.geometry.map((g: any)=>[g.elementId,g.presence]),[["node","observed"],["missing","not_observed"]]);
+    assert.deepEqual(result.context.geometry[0].local2D.bounds,{x:20,y:0,width:25,height:25});
+    assert.equal(result.context.geometry[0].local2D.frame.space,"viewport");
+    assert.equal(result.context.geometry[0].local2D.frame.screenOffsetX,null);
+    assert.equal(result.context.geometry[1].local2D,null);
+    assert.doesNotMatch(JSON.stringify(result),/private|raw|secret|internal.test/i);
+    assert.deepEqual(f.calls[1],{environmentId:"tab",requestedBy:"owner",includeVisualEvidence:false,includeLabels:false,includePageTitle:false});
+  } finally {await f.close();}
+});

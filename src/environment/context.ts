@@ -267,12 +267,46 @@ export function diagnoseStructuralElement(observation: EnvironmentObservation, e
   return { schemaVersion: 1, elementId, observation: ref(observation), findings };
 }
 
+/** Explicitly requested numeric geometry only, scoped to this observation.
+ * 2D and world 3D are distinct; a missing frame or invalid rectangle is unknown.
+ * No label, attributes, text, actions, or automatic screen projection. */
+export interface StructuralElementGeometry {
+  readonly elementId: string;
+  readonly presence: "observed" | "not_observed";
+  readonly local2D: { readonly frame: Pick<CoordinateFrame, "frameId" | FrameField>; readonly bounds: Rect } | null;
+  readonly world3D: WorldGeometry3D | null;
+}
+function projectGeometry(snapshot: EnvironmentObservation, ids: readonly string[]): StructuralElementGeometry[] {
+  const elements = boundedMap(snapshot.elements, e => e.elementId);
+  const frames = boundedMap(snapshot.frames, f => f.frameId);
+  return ids.map(elementId => {
+    requireId(elementId);
+    const e = elements.get(elementId);
+    if (!e) return { elementId, presence: "not_observed", local2D: null, world3D: null };
+    const f = typeof e.frameId === "string" ? frames.get(e.frameId) : undefined;
+    const r = e.bounds;
+    return {
+      elementId, presence: "observed",
+      local2D: f && r && rectValid(r) ? {
+        frame: {
+          frameId: f.frameId, space: f.space, width: f.width, height: f.height,
+          unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis,
+          scaleFactor: f.scaleFactor, screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY,
+        },
+        bounds: { x: r.x, y: r.y, width: r.width, height: r.height },
+      } : null,
+      world3D: cloneWorldGeometry(e.worldGeometry3D),
+    };
+  });
+}
 export interface StructuralContextUpdate {
   readonly schemaVersion: 1;
   readonly observation: ObservationReference;
   /** Null on the first sample after construction or reset. */
   readonly delta: StructuralDelta | null;
   readonly diagnoses: readonly ElementDiagnosis[];
+  /** Absent unless a caller explicitly selects geometry targets. */
+  readonly geometry?: readonly StructuralElementGeometry[];
   /** Monotonic within this sampling session; reset starts a new sequence. */
   readonly sampleSequence: number;
   readonly eventSummary: ContextEventSummary;
@@ -300,7 +334,7 @@ export class StructuralContextSession {
 
   reset(): void { this.#last = null; this.#recentEvents = []; this.#sequence = 0; }
 
-  accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = []): StructuralContextUpdate {
+  accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = [], geometryIds: readonly string[] = []): StructuralContextUpdate {
     validateObservation(observation);
     if (observation.adapterId !== this.#adapterId || observation.environmentId !== this.#environmentId) {
       throw new ValidationError("Observation is outside this context session's scope");
@@ -311,6 +345,10 @@ export class StructuralContextSession {
     if (new Set(diagnoseIds).size !== diagnoseIds.length) {
       throw new ValidationError("Duplicate element diagnosis request");
     }
+    if (!Array.isArray(geometryIds) || geometryIds.length > 64 || new Set(geometryIds).size !== geometryIds.length) {
+      throw new ValidationError("At most 64 unique element geometry targets per update");
+    }
+    for (const id of geometryIds) requireId(id);
     // Validate limits before cloning, and keep inputs detached from later mutations.
     boundedMap(observation.frames, f => f.frameId);
     boundedMap(observation.elements, e => e.elementId);
@@ -353,9 +391,10 @@ export class StructuralContextSession {
     const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
     const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
     const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
+    const geometry = geometryIds.length ? projectGeometry(snapshot, geometryIds) : undefined;
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;
-    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
+    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

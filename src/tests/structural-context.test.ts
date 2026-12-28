@@ -249,3 +249,34 @@ test("context event projection always bounds per-sample input",()=>{
   const update=session.accept({...sample,events:Array.from({length:300},(_,i)=>({eventId:"event"+i,eventType:"document_updated",occurredAt:sample.capturedAt,schemaVersion:1,payload:{}}))});
   assert.deepEqual(update.eventSummary,{coverage:"unknown",counts:[{kind:"document_updated",count:256}],truncated:true});
 });
+
+test("explicit geometry targets opt in to bounded numeric facts without labels or screen guesses", () => {
+  const session = new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
+  const source = observation({
+    elements: [node("selected", {label:"private label",attributes:{secret:"raw"},bounds:{x:-10,y:20,width:50,height:25}}),
+      node("not-selected",{bounds:{x:777,y:0,width:10,height:10}}),
+      node("unknown-frame",{frameId:"missing"}), node("invalid",{bounds:{x:NaN,y:0,width:10,height:10}})],
+  });
+  assert.equal(session.accept(source).geometry, undefined);
+  const update = session.accept({...source,observationId:"o2"}, [], ["selected","unknown-frame","invalid","absent"]);
+  assert.deepEqual(update.geometry, [
+    {elementId:"selected",presence:"observed",local2D:{frame:{frameId:"v",space:"viewport",width:800,height:600,unit:"dip",origin:"top_left",xAxis:"positive_right",yAxis:"positive_down",scaleFactor:2,screenOffsetX:null,screenOffsetY:null},bounds:{x:-10,y:20,width:50,height:25}},world3D:null},
+    {elementId:"unknown-frame",presence:"observed",local2D:null,world3D:null},
+    {elementId:"invalid",presence:"observed",local2D:null,world3D:null},
+    {elementId:"absent",presence:"not_observed",local2D:null,world3D:null},
+  ]);
+  assert.doesNotMatch(JSON.stringify(update.geometry),/private|secret|raw|777|not-selected/);
+});
+test("3D world geometry stays separate from 2D, invalid selections do not advance sample", () => {
+  const session = new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
+  const world = {frameId:"world",basis:"right_handed_y_up" as const,unit:"world" as const,bounds:{x:2,y:3,z:-5,width:1,height:2,depth:3}};
+  const sample = observation({elements:[node("entity",{frameId:null,bounds:null,worldGeometry3D:world})]});
+  for (const ids of [["entity","entity"],[""],Array.from({length:65},(_,i)=>String(i))]) {
+    assert.throws(()=>session.accept(sample,[],ids),ValidationError);
+  }
+  const result = session.accept(sample,[],["entity"]);
+  assert.equal(result.sampleSequence,1);assert.equal(result.delta,null);
+  assert.deepEqual(result.geometry,[{elementId:"entity",presence:"observed",local2D:null,world3D:world}]);
+  world.bounds.x=999;
+  assert.equal(result.geometry?.[0].world3D?.bounds.x,2);
+});

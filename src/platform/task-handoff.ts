@@ -16,12 +16,27 @@ interface TaskHandoff {
   expiresAt: number;
 }
 
+interface StoredHandoff {
+  task: TaskHandoff;
+  authorityRevision: string;
+}
+
 const MAX_TASKS = 256;
 const TTL_MS = 30 * 60_000;
+const MAX_REQUEST_KEYS = MAX_TASKS;
+
+interface RequestKeyRecord {
+  taskId: string;
+  expiresAt: number;
+}
 
 /** Local, temporary handoff queue. Operations are synchronous and never invoke an agent. */
 export class TaskHandoffQueue {
-  readonly #tasks = new Map<string, TaskHandoff>();
+  readonly #tasks = new Map<string, StoredHandoff>();
+  // Separate, bounded retry markers survive a revocation until their original
+  // expiry. A revoked offer must not silently reappear on a delayed retry.
+  // Markers contain no body, result, recipient data, or credentials.
+  readonly #requestKeys = new Map<string, RequestKeyRecord>();
 
   constructor(
     private readonly store: InMemoryPlatformStore,
@@ -30,12 +45,22 @@ export class TaskHandoffQueue {
   ) {}
 
   revoke(sessionId: string): void {
-    for (const [id, task] of this.#tasks) if (this.#other(task, sessionId)) this.#tasks.delete(id);
+    for (const [id, { task }] of this.#tasks) if (this.#other(task, sessionId)) this.#tasks.delete(id);
   }
 
   #expire(): void {
     const now = this.now();
-    for (const [id, task] of this.#tasks) if (task.expiresAt <= now) this.#tasks.delete(id);
+    for (const [id, { task, authorityRevision }] of this.#tasks) {
+      // An asynchronous provider failure or direct store mutation may bypass
+      // HTTP revocation hooks. Never resurrect body/result after re-opt-in.
+      if (task.expiresAt <= now ||
+          this.store.captureHandoffAuthorityRevision(task.senderSessionId, task.recipientSessionId) !== authorityRevision) {
+        this.#tasks.delete(id);
+      }
+    }
+    for (const [key, record] of this.#requestKeys) {
+      if (record.expiresAt <= now) this.#requestKeys.delete(key);
+    }
   }
 
   #check(senderId: string, recipientId: string, actor: string, body: string) {
@@ -45,13 +70,34 @@ export class TaskHandoffQueue {
     return scope;
   }
 
-  offer(senderId: string, recipientId: string, actor: string, body: string) {
+  offer(senderId: string, recipientId: string, actor: string, body: string, rawKey?: unknown) {
+    // Always revalidate ownership, current room role, opt-in and session state
+    // even for a retry. A key must never replay data after consent is lost.
     const scope = this.#check(senderId, recipientId, actor, body);
     this.#expire();
+    const key = rawKey === undefined ? undefined : requiredText("idempotency_key", rawKey, 128);
+    const scopedKey = key === undefined ? undefined : JSON.stringify([scope.senderSessionId, key]);
+    if (scopedKey !== undefined) {
+      const record = this.#requestKeys.get(scopedKey);
+      if (record) {
+        const prior = this.#tasks.get(record.taskId)?.task;
+        if (!prior) throw new ConflictError("This task request is no longer available; use a new key for a deliberate new offer.");
+        if (prior.recipientSessionId !== scope.recipientSessionId || prior.roomId !== scope.roomId || prior.body !== scope.body) {
+          throw new ConflictError("The idempotency key was already used for a different task.");
+        }
+        return { task: { ...prior }, created: false };
+      }
+      if (this.#requestKeys.size >= MAX_REQUEST_KEYS) throw new PlatformError("Local task retry key capacity is full.", 429);
+    }
     if (this.#tasks.size >= MAX_TASKS) throw new PlatformError("Local task handoff queue is full.", 429);
     const task: TaskHandoff = { ...scope, taskId: randomUUID(), state: "offered", expiresAt: this.now() + TTL_MS };
-    this.#tasks.set(task.taskId, task);
-    return { ...task };
+    const authorityRevision = this.store.captureHandoffAuthorityRevision(task.senderSessionId, task.recipientSessionId);
+    if (authorityRevision === null) throw new NotFoundError("Task handoff is unavailable.");
+    this.#tasks.set(task.taskId, {task, authorityRevision});
+    if (scopedKey !== undefined) {
+      this.#requestKeys.set(scopedKey, { taskId: task.taskId, expiresAt: task.expiresAt });
+    }
+    return { task: { ...task }, created: true };
   }
 
   list(sessionId: string, actor: string) {
@@ -59,7 +105,7 @@ export class TaskHandoffQueue {
     if (session.ownerUserId !== actor) throw new AccessDeniedError("Task handoffs are private to session owners.");
     this.#expire();
     const tasks: TaskHandoff[] = [];
-    for (const task of this.#tasks.values()) {
+    for (const { task } of this.#tasks.values()) {
       const other = this.#other(task, session.sessionId);
       if (!other) continue;
       try {
@@ -82,9 +128,10 @@ export class TaskHandoffQueue {
     const session = this.store.getAgentSession(sessionId, actor);
     if (session.ownerUserId !== actor) throw new AccessDeniedError("Only the session owner can act on a handoff.");
     this.#expire();
-    const task = this.#tasks.get(requiredText("task_id", rawId, 128));
+    const stored = this.#tasks.get(requiredText("task_id", rawId, 128));
+    const task = stored?.task;
     const other = task && this.#other(task, session.sessionId);
-    if (!other || !task) throw new NotFoundError("Task handoff is unavailable.");
+    if (!other || !task || !stored) throw new NotFoundError("Task handoff is unavailable.");
     this.#check(session.sessionId, other, actor, task.body);
 
     let state: TaskState;
@@ -109,7 +156,7 @@ export class TaskHandoffQueue {
       ...task, state,
       ...(decision === "complete" ? { result: requiredText("result", result, 4000) } : {}),
     };
-    this.#tasks.set(task.taskId, updated);
+    this.#tasks.set(task.taskId, {task: updated, authorityRevision: stored.authorityRevision});
     return { ...updated };
   }
 }

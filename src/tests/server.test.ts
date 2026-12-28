@@ -426,9 +426,11 @@ test("host-local observations and adapter inspection require default workspace o
   assert.equal(invalid.status, 400);
 });
 
-test("revoking MCP permission during catalog refresh prevents dispatch", { timeout: 12000 }, async () => {
+for (const regrant of [false,true]) {
+test("revoking MCP permission during catalog refresh prevents dispatch; regrant="+regrant, { timeout: 12000 }, async () => {
   const headers = { "x-actor-user-id": "user_owner", "content-type": "application/json" };
   const roomUrl = baseUrl + "/api/rooms/room_default";
+  const key="revoked-during-catalog-refresh-"+regrant;
   let serverId = "";
   let workingDirectory = "";
   async function post(url: string, body: unknown, expected: number) {
@@ -470,22 +472,23 @@ test("revoking MCP permission during catalog refresh prevents dispatch", { timeo
       method: "POST", headers, signal: AbortSignal.timeout(6000),
       body: JSON.stringify({
         sessionId: session.sessionId, arguments: { text: "hold-open" },
-        idempotencyKey: "revoked-during-catalog-refresh",
+        idempotencyKey: key,
       }),
     }).then(response => ({ response }), error => ({ error }));
     await waitUntil(() => policy.exportSnapshot().actions.some(action =>
-      action.idempotencyKey === "revoked-during-catalog-refresh" && action.status === "running"
+      action.idempotencyKey === key && action.status === "running"
     ));
     const revoked = await fetch(baseUrl + "/api/grants/" + echoGrant.grant.grantId, {
       method: "DELETE", headers,
     });
     assert.equal(revoked.status, 200);
+    if(regrant)await grant("echo");
     writeFileSync(join(workingDirectory, "catalog-refresh.release"), "release");
     const outcome = await pending;
     assert.ok("response" in outcome, "Request must complete without dispatch");
     assert.equal(outcome.response.status, 403, await outcome.response.text());
     const action = policy.exportSnapshot().actions.find(item =>
-      item.idempotencyKey === "revoked-during-catalog-refresh"
+      item.idempotencyKey === key
     );
     assert.equal(action?.status, "cancelled");
     assert.equal(action?.errorCode, "mcp_dispatch_denied");
@@ -495,6 +498,80 @@ test("revoking MCP permission during catalog refresh prevents dispatch", { timeo
     if (serverId) await fetch(roomUrl + "/mcp/servers/" + serverId, { method: "DELETE", headers });
   }
 });
+
+}
+
+for (const mode of ["revoked", "regranted", "transient-deny", "session-recovered", "unrelated-grant"] as const) {
+ test("MCP result authorization fence: "+mode, {timeout: 12000}, async () => {
+  const headers = {"x-actor-user-id":"user_owner","content-type":"application/json"};
+  const roomUrl = baseUrl + "/api/rooms/room_default";
+  let serverId = "", workingDirectory = "";
+  const post = (url:string, body:unknown) => fetch(url,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(6000)});
+  try {
+    const registration = await post(roomUrl+"/mcp/servers",{name:"Result race",command:process.execPath,args:[fakeMcpServerPath]});
+    assert.equal(registration.status,201);
+    ({serverId,workingDirectory} = (await registration.json()).server);
+    const session = store.createAgentSession("room_default","user_owner","mock","Result race");
+    store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.READY);
+    const grantBody = {principalType:"session",principalId:session.sessionId,resourceType:"mcp_tool",
+      resourceId:serverId+":echo",operation:"call",effect:"allow"};
+    const grant = await post(roomUrl+"/grants",grantBody);
+    assert.equal(grant.status,201);
+    const grantId = (await grant.json()).grant.grantId;
+    const callUrl = roomUrl+"/mcp/servers/"+serverId+"/tools/echo/call";
+    const body = {sessionId:session.sessionId,arguments:{text:"delayed-private-result"},idempotencyKey:"result-race-"+session.sessionId};
+    const pending = post(callUrl,body);
+    const start = Date.now();
+    while (!existsSync(join(workingDirectory,"delayed-result.started"))) {
+      if (Date.now()-start>3000) throw new Error("Tool did not receive request");
+      await new Promise(r=>setTimeout(r,10));
+    }
+    if (mode === "revoked" || mode === "regranted") {
+      assert.equal((await fetch(baseUrl+"/api/grants/"+grantId,{method:"DELETE",headers})).status,200);
+      if (mode === "regranted") assert.equal((await post(roomUrl+"/grants",grantBody)).status,201);
+    } else if (mode === "transient-deny") {
+      const denial = await post(roomUrl+"/grants",{...grantBody,effect:"deny"});
+      assert.equal(denial.status,201);
+      const denialId = (await denial.json()).grant.grantId;
+      assert.equal((await fetch(baseUrl+"/api/grants/"+denialId,{method:"DELETE",headers})).status,200);
+    } else if(mode==="session-recovered") {
+      // Synthetic runtime lifecycle only, no real provider account/process.
+      store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.FAILED);
+      store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.CONNECTING);
+      store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.READY);
+    } else {
+      const unrelated = await post(roomUrl+"/grants",{...grantBody,resourceId:serverId+":fail"});
+      assert.equal(unrelated.status,201);
+    }
+    writeFileSync(join(workingDirectory,"delayed-result.release"),"release");
+    const blocked = await pending;
+    if (mode === "unrelated-grant") {
+      assert.equal(blocked.status,200);
+      assert.equal((await blocked.json()).result.content[0].text,"private fixture result");
+      return;
+    }
+    assert.equal(blocked.status,403);
+    const output = await blocked.text();
+    assert.ok(output.includes("withheld"));
+    assert.ok(!output.includes("private fixture result"));
+    const action = policy.exportSnapshot().actions.find(a=>a.idempotencyKey===body.idempotencyKey);
+    assert.equal(action?.status,"unverified");
+    assert.equal(action?.errorCode,"mcp_result_access_denied");
+    if (mode === "revoked") assert.equal((await post(roomUrl+"/grants",grantBody)).status,201);
+    const retry = await post(callUrl,body);
+    assert.equal(retry.status,409);
+    assert.ok(!(await retry.text()).includes("private fixture result"));
+    const fresh = await post(callUrl,{sessionId:session.sessionId,arguments:{text:"fresh"},idempotencyKey:body.idempotencyKey+"-new"});
+    assert.equal(fresh.status,200);
+    assert.equal((await fresh.json()).result.content[0].text,"echo: fresh");
+  } finally {
+    if (workingDirectory) writeFileSync(join(workingDirectory,"delayed-result.release"),"release");
+    if (serverId) await fetch(roomUrl+"/mcp/servers/"+serverId,{method:"DELETE",headers});
+  }
+});
+
+}
 
 test("local dashboard serves separated assets with CSP and accessible labels", async () => {
   const response = await fetch(baseUrl + "/", { headers: { accept: "text/html" } });
@@ -669,12 +746,16 @@ test("local task handoff requires same-room bilateral opt-in and an explicit rec
       headers: { "x-actor-user-id": actor, "content-type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     });
-  const offer = { recipientSessionId: recipient.sessionId, body: "Review the approved local fixture." };
+  const offer = { recipientSessionId: recipient.sessionId, body: "Review the approved local fixture.", idempotencyKey: "fixture-request-1" };
   assert.equal((await api(sender, sender.ownerUserId, offer)).status, 403);
   for (const session of [sender, recipient]) store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
   const offered = await api(sender, sender.ownerUserId, offer);
   assert.equal(offered.status, 201);
   const id = (await offered.json()).task.taskId;
+  const duplicate = await api(sender, sender.ownerUserId, offer);
+  assert.equal(duplicate.status, 200);
+  assert.equal((await duplicate.json()).task.taskId, id);
+  assert.equal((await api(sender, sender.ownerUserId, {...offer, body: "Changed"})).status,409);
   const route = "/" + id + "/decision";
   assert.equal((await api(recipient, sender.ownerUserId)).status, 403);
   assert.equal((await api(sender, sender.ownerUserId, { decision: "accept" }, route)).status, 403);
@@ -691,11 +772,24 @@ test("local task handoff requires same-room bilateral opt-in and an explicit rec
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Unavailable" }, route)).status, 404);
   store.setAgentMessaging(sender.sessionId, sender.ownerUserId, true);
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Old task" }, route)).status, 404);
-  const fresh = (await (await api(sender, sender.ownerUserId, offer)).json()).task;
+  assert.equal((await api(sender, sender.ownerUserId, offer)).status,409);
+  const fresh = (await (await api(sender, sender.ownerUserId, {...offer, idempotencyKey: "fixture-request-2"})).json()).task;
   const freshRoute = "/" + fresh.taskId + "/decision";
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "accept" }, freshRoute)).status, 200);
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Fixture reviewed" }, freshRoute)).status, 200);
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Replay" }, freshRoute)).status, 409);
   const inbox = await api(sender, sender.ownerUserId);
   assert.equal((await inbox.json()).tasks[0].result, "Fixture reviewed");
+  // Provider failure/reconnect can change the store independently of HTTP
+  // revocation hooks. An old result must not reappear after fresh opt-in.
+  store.updateAgentSessionStatus(recipient.sessionId, recipient.ownerUserId, SessionStatus.FAILED);
+  store.updateAgentSessionStatus(recipient.sessionId, recipient.ownerUserId, SessionStatus.CONNECTING);
+  store.updateAgentSessionStatus(recipient.sessionId, recipient.ownerUserId, SessionStatus.READY);
+  store.setAgentMessaging(recipient.sessionId, recipient.ownerUserId, true);
+  for (const session of [sender, recipient]) {
+    assert.deepEqual(await (await api(session,session.ownerUserId)).json(), {tasks:[]});
+  }
+  assert.equal((await api(sender,sender.ownerUserId,{...offer,idempotencyKey:"fixture-request-2"})).status,409);
+  assert.equal((await api(recipient,recipient.ownerUserId,{decision:"complete",result:"Old"},freshRoute)).status,404);
+  assert.equal((await api(sender,sender.ownerUserId,{...offer,idempotencyKey:"fixture-request-3"})).status,201);
 });

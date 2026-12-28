@@ -498,8 +498,9 @@ app.get("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
 
 app.post("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  const { recipientSessionId, body } = req.body ?? {};
-  res.status(201).json({ task: handoffs.offer(param(req, "sessionId"), recipientSessionId, actor, body) });
+  const { recipientSessionId, body, idempotencyKey } = req.body ?? {};
+  const { task, created } = handoffs.offer(param(req, "sessionId"), recipientSessionId, actor, body, idempotencyKey);
+  res.status(created ? 201 : 200).json({ task });
 });
 
 app.post("/api/sessions/:sessionId/handoffs/:taskId/decision", (req: Request, res: Response) => {
@@ -719,8 +720,14 @@ app.post(
       return;
     }
 
+    const permissionScope = {
+      roomId, actorUserId: actor, principalType: PrincipalType.SESSION,
+      principalId: session.sessionId, resourceType: "mcp_tool", resourceId, operation: "call",
+    };
+    let dispatchFence: string | undefined;
     let result: Awaited<ReturnType<typeof mcpManager.callTool>>;
     try {
+      const requestFence=policy.capturePermissionFence(permissionScope);
       result = await mcpManager.callTool(
         roomId,
         serverId,
@@ -741,6 +748,8 @@ app.post(
           if (!decision.allowed) {
             throw new PlatformError("MCP permission changed before dispatch; tool was not invoked.", 403);
           }
+          dispatchFence = policy.capturePermissionFence(permissionScope);
+          if(dispatchFence!==requestFence)throw new PlatformError("MCP permission changed before dispatch; tool was not invoked.",403);
           return undefined;
         },
         revision
@@ -757,6 +766,39 @@ app.post(
         errorCode: outcomeUnknown ? "mcp_outcome_unknown" :
           deniedBeforeDispatch ? "mcp_dispatch_denied" : "mcp_tool_failed",
       });
+      throw error;
+    }
+    // A remote tool can return after a local grant, membership, or session
+    // has been revoked. Dispatch already happened; never expose result content
+    // under a stale authorization, and never imply the tool was cancelled.
+    try {
+      if (runtimeDraining) throw new PlatformError("Runtime is shutting down.", 503);
+      acpManager.assertNotStopping(session.sessionId);
+      const decision = policy.authorizeAction({
+        roomId,
+        actorUserId: actor,
+        principalType: PrincipalType.SESSION,
+        principalId: session.sessionId,
+        resourceType: "mcp_tool",
+        resourceId,
+        operation: "call",
+      });
+      if (!decision.allowed || dispatchFence === undefined ||
+          policy.capturePermissionFence(permissionScope) !== dispatchFence) {
+        throw new PlatformError("MCP result access denied.", 403);
+      }
+    } catch (error) {
+      policy.finishAction({
+        actionId: action.actionId,
+        actorUserId: actor,
+        status: ActionStatus.UNVERIFIED,
+        errorCode: "mcp_result_access_denied",
+      });
+      // Do not return provider output, even if it reported an error, and do
+      // not return the action record to an actor who may have lost membership.
+      if (error instanceof PlatformError) {
+        throw new PlatformError("MCP result withheld because current access could not be verified.", 403);
+      }
       throw error;
     }
     // If persisting after a successful dispatch fails, do not mislabel the
@@ -1003,7 +1045,7 @@ const structuralContextApi = registerStructuralContextRoutes(app, {
 registerMcpRoomRecommendationApi(app, {
   actorFrom,
   requireRoomRole: (roomId, actor, allowed) => store.requireRoomRole(roomId, actor, allowed),
-  listTools: (roomId, serverId, actor) => mcpManager.listTools(roomId, serverId, actor),
+  readCatalog: (roomId, serverId, actor) => mcpManager.readCatalog(roomId, serverId, actor),
 });
 
 // Error handler

@@ -89,6 +89,31 @@ export class InMemoryPlatformStore {
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
+  // Internal process-local authority epochs; no private grant/session metadata
+  // exported. Snapshot restore (including failed persistence rollback) must
+  // invalidate in-flight fences rather than resurrect an old authorization.
+  private authorityGeneration = randomUUID();
+  private readonly roomRoleEpochs = new Map<string, string>();
+  private readonly sessionActivityEpochs = new Map<string, string>();
+  private readonly messagingConsentEpochs = new Map<string, string>();
+
+  captureActionAuthorityRevision(roomId: string, userId: string, sessionId?: string): string {
+    return JSON.stringify([this.authorityGeneration,
+      this.roomRoleEpochs.get(JSON.stringify([roomId,userId])) ?? null,
+      sessionId === undefined ? null : this.sessionActivityEpochs.get(sessionId) ?? null]);
+  }
+
+
+  /** Internal continuity token. Never include it in a handoff or public API. */
+  captureHandoffAuthorityRevision(senderSessionId: string, recipientSessionId: string): string | null {
+    const sender = this.sessions.get(senderSessionId);
+    const recipient = this.sessions.get(recipientSessionId);
+    if (!sender || !recipient || sender.roomId !== recipient.roomId) return null;
+    return JSON.stringify([sender, recipient].map(session => [
+      this.captureActionAuthorityRevision(session.roomId, session.ownerUserId, session.sessionId),
+      this.messagingConsentEpochs.get(session.sessionId) ?? null,
+    ]));
+  }
 
   exportSnapshot(): PlatformStoreSnapshot {
     return {
@@ -116,6 +141,10 @@ export class InMemoryPlatformStore {
   }
 
   restoreSnapshot(snapshot: PlatformStoreSnapshot): void {
+    this.authorityGeneration = randomUUID();
+    this.roomRoleEpochs.clear();
+    this.sessionActivityEpochs.clear();
+    this.messagingConsentEpochs.clear();
     this.workspaces.clear();
     this.workspaceMembers.clear();
     this.rooms.clear();
@@ -281,7 +310,11 @@ export class InMemoryPlatformStore {
     if (!wsMembers?.has(cleanMember)) {
       throw new AccessDeniedError("room members must first belong to the workspace");
     }
-    this.roomMembers.get(cleanRoom)!.set(cleanMember, role);
+    const members = this.roomMembers.get(cleanRoom)!;
+    if (members.get(cleanMember) !== role) {
+      this.roomRoleEpochs.set(JSON.stringify([cleanRoom,cleanMember]),randomUUID());
+    }
+    members.set(cleanMember, role);
     // Downgrade withdraws all existing sharing consent. Promotion never silently
     // resurrects it. The HTTP runtime separately stops affected live processes.
     if (role === RoomRole.VIEWER) for (const [id, session] of this.sessions) {
@@ -444,6 +477,11 @@ export class InMemoryPlatformStore {
       updatedAt: nowIso(),
     };
     this.sessions.set(cleanSession, updated);
+    // READY/BUSY is one authorization class. Failed/reconnected or stopped
+    // sessions lose continuity even if later represented as active again.
+    if (ACTIVE_SESSION_STATES.has(current.status) !== ACTIVE_SESSION_STATES.has(status)) {
+      this.sessionActivityEpochs.set(cleanSession,randomUUID());
+    }
     return updated;
   }
 
@@ -474,6 +512,9 @@ export class InMemoryPlatformStore {
       updatedAt: nowIso(),
     };
     this.sessions.set(cleanSession, updated);
+    if (current.messagingEnabled !== enabled) {
+      this.messagingConsentEpochs.set(cleanSession, randomUUID());
+    }
     return updated;
   }
 

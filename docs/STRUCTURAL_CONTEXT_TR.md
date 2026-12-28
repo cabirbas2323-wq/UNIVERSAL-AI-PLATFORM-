@@ -56,3 +56,7 @@ Test: `node --import tsx --test src/tests/structural-context.test.ts`.
 
 ### Koordinat dönüşüm sözleşmesi
 `/api/coordinates/convert` bağımsız bir geometrik dönüşümdür. Ekran dışındaki çerçevelerde gerçek ekran ofseti bilinmiyorsa otomatik (0,0) varsayılmaz; iki ofseti birlikte açıkça verin. Bilinmeyen ofset ve oyun dünya koordinatları fiziksel piksele dönüştürülemez. Geçersiz eksen, birim, başlangıç noktası, boş öğe ve sayısal taşma 400 hatası üretir. Merkez tabanlı ters eksenler ile negatif ekran/ofset değerleri desteklenir; oyun dünyası için ayrı kamera projeksiyonu gerekir.
+
+## İsteğe bağlı seçili sayısal konumlar
+
+`context.accept(current, diagnosisIds, geometryIds)` üçüncü parametrede en çok 64 benzersiz eleman kimliği verildiğinde `geometry` çıktısını ekler. Varsayılan önceki değişim/teşhis formatı değişmez. Her kimliğin gözlenip gözlenmediği ve ayrı `local2D` / `world3D` alanları vardır; bilinmeyen geometri null. 2B çerçeve boyutu, birimi, eksenleri, başlangıç, ölçek ve bilinen ekran ofseti, 3B dünya kutusu kendi çerçevesiyle aktarılır. Ham veriler veya etiketler yok; seçilmeyen elemanlar aktarılmaz. Bu sayılar sadece adaptörün bildirdiği örnektir; tıklanabilirlik, görünürlük ya da kamera projeksiyonu garantisi değildir. Yerel yetkili HTTP yolu da `geometryElementIds` kabul eder; fotoğraf/screenshot veya eylem çalıştırmaz.

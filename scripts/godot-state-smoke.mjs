@@ -10,6 +10,7 @@ import {promisify} from "node:util";
 import {GameStateAdapter} from "../dist/adapters/game-state.js";
 import {GODOT_STATE_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-state-line.js";
 import {StructuralContextSession} from "../dist/environment/context.js";
+import {verifyStructuralAction} from "../dist/environment/action-verification.js";
 
 const executable=process.env.GODOT_EXECUTABLE??"godot";
 if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
@@ -41,6 +42,13 @@ try{
  assert.equal(player(1).bounds.x,14);
  assert.ok(samples[1].update.delta.changes.some(c=>c.id===player(1).elementId&&c.fields.includes("bounds")));
  assert.deepEqual(counts(1),[{kind:"entity_moved",count:1}]);
+ const timing=stdout.split(/\r?\n/).find(line=>line.startsWith("UAP_FIXTURE_MOVE_WINDOW "));
+ assert.ok(timing);
+ const [,startText,endText]=timing.split(" ");
+ const window={actionId:"synthetic-godot-2d-fixture-move",startedAtMs:Number(startText),completedAtMs:Number(endText),verifiedAtMs:Date.now()};
+ const expectation={kind:"world_position_changed_2d",elementId:player(0).elementId,minDistance:5};
+ assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,expectation,window).status,"succeeded");
+ assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,{...expectation,minDistance:7},window).status,"failed");
  assert.ok(player(2).bounds.x>player(1).bounds.x&&player(2).bounds.x+player(2).bounds.width<=28);
  assert.deepEqual(counts(2),[{kind:"collision_reported",count:1}]);
  assert.equal(samples[3].sample.metadata.gamePaused,true);
@@ -53,5 +61,5 @@ try{
  assert.throws(()=>samples[0].sample.frames[0].toScreenPoint({x:8,y:8}));
  assert.doesNotMatch(JSON.stringify(samples),/private_player_name_not_exported/);
  console.log(stdout.split(/\r?\n/).find(line=>line.startsWith("Godot Engine"))??"Godot version unreported");
- console.log("PASS 7 fresh real Godot samples: transformed AABB, movement, engine collision, pause/resume, removed-node incomplete coverage; context event counts and no screen projection");
+ console.log("PASS 7 fresh real Godot samples: transformed AABB, movement, engine collision, pause/resume, removed-node incomplete coverage; context event counts, recorded fixture movement window (5/7-unit positive/negative checks) and no screen projection");
 }finally{await rm(scratch,{recursive:true,force:true});}

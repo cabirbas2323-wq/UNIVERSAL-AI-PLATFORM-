@@ -42,3 +42,13 @@ korunmalıdır.
   istemi, iptali doğrulamayan sağlayıcı sonucunu ve kimlik ayrıldıktan sonra
   gecikmiş yanıtın başka bir istemi iptal etmediğini kontrol eder.
   Extended doğrulama listesine dahil; gerçek model hesabı kullanılmaz.
+
+### Seçili yapısal koordinatlar (28 Aralık)
+
+Derlemeden sonra izole ve güvenilir Chromium/Playwright yolu ile:
+```sh
+PLAYWRIGHT_MODULE=/absolute/playwright/index.mjs \
+CHROMIUM_EXECUTABLE_PATH=/absolute/chromium \
+node scripts/structural-geometry-browser-smoke.mjs
+```
+Bu test sentetik localhost sayfasında gerçek CDP ile önce 800x600, sonra 400x300 viewport ölçülerini ve seçilmiş düğmenin 50→220 yatay hareketini doğrular. Kişisel profil, screenshot, harici site ve UI eylem çalıştırıcısı yok. Mevcut `godot-state-3d-smoke.mjs` ayrıca seçili oyuncunun 3B dünya koordinatlarını doğrular; ekran koordinatı üretilmez. `godot-state-smoke.mjs` ve `godot-state-3d-smoke.mjs` sentetik gerçek motor fixture hareketlerinin ölçülen zaman penceresindeki 6 dünya birimlik hareket için 5 birim başarı / 7 birim başarısızlık doğrulaması yapar. Harici oyunda komut/otomasyon yoktur.

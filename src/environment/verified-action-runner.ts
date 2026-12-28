@@ -1,9 +1,9 @@
 /** Host-only orchestration. No browser/native executor or HTTP routes. */
 import { createHash } from "node:crypto";
 import { ActionStatus, type ActionPolicy, type ActionRecord, type BeginActionInput } from "../platform/security.js";
-import { ValidationError } from "../platform/models.js";
+import { PlatformError, ValidationError } from "../platform/models.js";
 import { EnvironmentActionStatus, EvidenceSource, type EnvironmentObservation, type ObservationRequest } from "./models.js";
-import { verifyStructuralAction, type StructuralExpectation } from "./action-verification.js";
+import { verifyStructuralAction, validWorldGeometry, validWorldIdentity, worldApiEvidenceAt, worldGeometry2D, type StructuralExpectation } from "./action-verification.js";
 
 export const STRUCTURAL_ACTION_RESOURCE_TYPE = "structural_action";
 const MAX_TIMEOUT_MS = 30_000;
@@ -42,7 +42,7 @@ function normalizeTarget(target: HostStructuralTarget): Readonly<HostStructuralT
   let expectation: StructuralExpectation;
   if ((e.kind === "visibility" || e.kind === "enabled") && typeof e.expected === "boolean") {
     expectation = { kind: e.kind, elementId: e.elementId, expected: e.expected };
-  } else if (e.kind === "position_changed" && Number.isFinite(e.minDistance) && e.minDistance > 0) {
+  } else if ((e.kind === "position_changed" || e.kind === "world_position_changed" || e.kind === "world_position_changed_2d") && Number.isFinite(e.minDistance) && e.minDistance > 0) {
     expectation = { kind: e.kind, elementId: e.elementId, minDistance: e.minDistance };
   } else throw new ValidationError("Invalid structural expectation.");
   return Object.freeze({ adapterId: target.adapterId, environmentId: target.environmentId,
@@ -55,7 +55,7 @@ export function structuralActionResourceId(target: HostStructuralTarget): string
   const e = t.expectation;
   return "structural:v1:" + createHash("sha256").update(JSON.stringify([
     t.adapterId, t.environmentId, e.elementId, e.kind,
-    e.kind === "position_changed" ? e.minDistance : e.expected,
+    "minDistance" in e ? e.minDistance : e.expected,
   ])).digest("hex");
 }
 
@@ -84,6 +84,7 @@ function captureProjection(o: EnvironmentObservation): EnvironmentObservation {
   if (!o || !Array.isArray(o.elements) || o.elements.length > 5000 ||
     !Array.isArray(o.frames) || o.frames.length > 5000 ||
     !Array.isArray(o.evidence) || o.evidence.length > 5000) throw new ValidationError("Invalid structural snapshot.");
+  if(o.adapterId==="game-state-2d"&&o.elements.some(e=>e.worldGeometry3D!=null))throw new ValidationError("Mixed game geometry is not supported.");
   return {
     observationId: o.observationId, adapterId: o.adapterId,
     environmentId: o.environmentId, capturedAt: o.capturedAt,
@@ -92,9 +93,14 @@ function captureProjection(o: EnvironmentObservation): EnvironmentObservation {
       screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY }) as typeof f),
     elements: o.elements.map(e => ({ elementId: e.elementId, role: e.role,
       bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
+      worldGeometry3D: validWorldGeometry(e.worldGeometry3D) ? {
+        frameId:e.worldGeometry3D.frameId,basis:e.worldGeometry3D.basis,unit:e.worldGeometry3D.unit,
+        bounds:{x:e.worldGeometry3D.bounds.x,y:e.worldGeometry3D.bounds.y,z:e.worldGeometry3D.bounds.z,
+          width:e.worldGeometry3D.bounds.width,height:e.worldGeometry3D.bounds.height,depth:e.worldGeometry3D.bounds.depth},
+      } : null,
       frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
     evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "" })),
-    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity },
+    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity, worldIdentity: o.metadata?.worldIdentity, gameDimension: o.metadata?.gameDimension, gameTick: o.metadata?.gameTick },
   };
 }
 
@@ -104,11 +110,20 @@ function validateBefore(observation: EnvironmentObservation, target: HostStructu
     !validId(observation.observationId, 512) || !Array.isArray(observation.elements) || observation.elements.length > 5000 ||
     !Array.isArray(observation.evidence) || observation.evidence.length > 5000) return "invalid";
   const captured = Date.parse(observation.capturedAt);
+  const world2D=target.expectation.kind==="world_position_changed_2d";
   if (!Number.isFinite(captured) || captured > now || now - captured > 60_000 ||
-    !observation.evidence.some(e => e?.source === EvidenceSource.STRUCTURAL && Date.parse(e.capturedAt) === captured)) return "invalid";
+    (world2D ? !worldApiEvidenceAt(observation,captured,"2d") :
+      (!observation.evidence.some(e => e?.source === EvidenceSource.STRUCTURAL && Date.parse(e.capturedAt) === captured) &&
+      !(target.expectation.kind==="world_position_changed"&&worldApiEvidenceAt(observation,captured))))) return "invalid";
   const matches = observation.elements.filter(e => e?.elementId === target.expectation.elementId);
   if (matches.length !== 1 || !validId(matches[0].role, 512)) return "invalid";
   const e = matches[0];
+  if (target.expectation.kind === "world_position_changed_2d") {
+    return validWorldIdentity(observation.metadata?.worldIdentity) && worldGeometry2D(observation,e) ? "ready" : "invalid";
+  }
+  if (target.expectation.kind === "world_position_changed") {
+    return validWorldIdentity(observation.metadata?.worldIdentity) && validWorldGeometry(e.worldGeometry3D) ? "ready" : "invalid";
+  }
   if (target.expectation.kind !== "position_changed") {
     const v = target.expectation.kind === "visibility" ? e.visible : e.enabled;
     if (typeof v !== "boolean") return "invalid";
@@ -174,7 +189,16 @@ export async function runVerifiedStructuralAction(
   });
   try {
     ensureActive();
-    // beginActionOnce has already performed policy authorization synchronously.
+    // Capture continuity from reservation through both asynchronous reads.
+    const fence=policy.capturePermissionFence(params);
+    const stillAuthorized=():boolean=>{
+      try {
+        return policy.authorizeAction(params).allowed && policy.capturePermissionFence(params)===fence;
+      } catch(error) {
+        if(error instanceof PlatformError&&[403,404,409].includes(error.statusCode))return false;
+        throw error;
+      }
+    };
     const before = captureProjection(await bounded(signal, () => adapter.observe(request, signal)));
     ensureActive();
     const state = validateBefore(before, target, Date.now());
@@ -184,8 +208,7 @@ export async function runVerifiedStructuralAction(
     } else {
       ensureActive();
       // No await between this permission decision and invocation.
-      const decision = policy.authorizeAction(params);
-      if (!decision.allowed) {
+      if (!stillAuthorized()) {
         status = ActionStatus.CANCELLED;
         errorCode = "structural_dispatch_denied";
       } else {
@@ -198,14 +221,14 @@ export async function runVerifiedStructuralAction(
         const completedAtMs = Date.now();
         ensureActive();
         // Revocation after dispatch also forbids collecting a second snapshot.
-        if (!policy.authorizeAction(params).allowed) {
+        if (!stillAuthorized()) {
           status = ActionStatus.UNVERIFIED;
           errorCode = "structural_verification_denied";
         } else {
           const after = captureProjection(await bounded(signal, () => { ensureActive(); return adapter.observe(request, signal); }));
           ensureActive();
           // Avoid publishing evidence when authorization was revoked during asynchronous capture.
-          if (!policy.authorizeAction(params).allowed) {
+          if (!stillAuthorized()) {
             status = ActionStatus.UNVERIFIED;
             errorCode = "structural_verification_denied";
           } else {

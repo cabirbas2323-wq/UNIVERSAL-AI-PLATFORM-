@@ -45,23 +45,26 @@ function id(value: unknown, field: string): string {
   }
   return value;
 }
-function parseBody(raw: unknown, observe: boolean): { adapterId: string; environmentId: string; diagnoseIds: string[] } {
+function parseBody(raw: unknown, observe: boolean): { adapterId: string; environmentId: string; diagnoseIds: string[]; geometryIds: string[] } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ValidationError("A JSON object is required");
   }
   const body = raw as Record<string, unknown>;
-  const keys = observe ? new Set(["adapterId", "environmentId", "diagnoseElementIds"]) :
+  const keys = observe ? new Set(["adapterId", "environmentId", "diagnoseElementIds", "geometryElementIds"]) :
     new Set(["adapterId", "environmentId"]);
   for (const key of Object.keys(body)) if (!keys.has(key)) throw new ValidationError("Unsupported context request field");
   const adapterId = id(body.adapterId, "adapterId");
   const environmentId = id(body.environmentId, "environmentId");
-  const requested = body.diagnoseElementIds;
-  if (requested !== undefined && (!Array.isArray(requested) || requested.length > 64)) {
-    throw new ValidationError("diagnoseElementIds must contain at most 64 IDs");
+  function targets(field: "diagnoseElementIds" | "geometryElementIds"): string[] {
+    const requested = body[field];
+    if (requested !== undefined && (!Array.isArray(requested) || requested.length > 64)) {
+      throw new ValidationError(field + " must contain at most 64 IDs");
+    }
+    const ids = (requested as unknown[] | undefined ?? []).map(value => id(value, field + " entry"));
+    if (new Set(ids).size !== ids.length) throw new ValidationError("Duplicate context target identity");
+    return ids;
   }
-  const diagnoseIds = (requested as unknown[] | undefined ?? []).map(value => id(value, "diagnoseElementIds entry"));
-  if (new Set(diagnoseIds).size !== diagnoseIds.length) throw new ValidationError("Duplicate diagnosis identity");
-  return { adapterId, environmentId, diagnoseIds };
+  return { adapterId, environmentId, diagnoseIds: targets("diagnoseElementIds"), geometryIds: targets("geometryElementIds") };
 }
 
 /**
@@ -113,7 +116,7 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
     res.set("Cache-Control", "no-store");
     const actor = id(options.authorizeOwner(req), "authenticated actor");
     ensureOpen();
-    const { adapterId, environmentId, diagnoseIds } = parseBody(req.body, true);
+    const { adapterId, environmentId, diagnoseIds, geometryIds } = parseBody(req.body, true);
     const adapter = options.resolveAdapter(adapterId, actor);
     if (adapter.descriptor.adapterId !== adapterId) throw new PlatformError("Structural adapter identity mismatch", 503);
     const key = scopeKey(actor, adapterId, environmentId);
@@ -187,7 +190,7 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
       }
       let update;
       try {
-        update = active.session.accept(observation, diagnoseIds);
+        update = active.session.accept(observation, diagnoseIds, geometryIds);
       } catch {
         throw new PlatformError("Structural adapter returned incompatible observation", 502);
       }

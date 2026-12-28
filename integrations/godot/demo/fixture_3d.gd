@@ -47,10 +47,15 @@ func _run() -> void:
     await physics_frame
     _emit()
     await create_timer(0.06,true).timeout
+    var action_start := floori(Time.get_unix_time_from_system() * 1000.0)
     var collision := _player.move_and_collide(Vector3(0,0,6))
+    var action_end := floori(Time.get_unix_time_from_system() * 1000.0)
+    # This timing record is fixture-only, separate from the read-only exporter.
+    print("UAP_FIXTURE_MOVE_WINDOW %d %d" % [action_start, action_end])
     if collision != null:
         quit(4)
         return
+    await create_timer(0.02,true).timeout
     _emit(["entity_moved"])
     await physics_frame
     await create_timer(0.06,true).timeout
