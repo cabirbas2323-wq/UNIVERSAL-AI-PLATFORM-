@@ -173,3 +173,35 @@ yetkiye 403 döndü; şifreli mesajlaşma devam etti, mesajlar/TURN parolası
 ve davet/yetki token'ları sinyalleşme gövdesine gitmedi. Son olarak owner
 close misafiri kapattı. Bu, gerçek yerel seçili yol doğrulamasıdır; fiziksel
 WAN veya ağ değişimi sonrası otomatik ICE restart/fallback kanıtı değildir.
+
+
+### Aynı yerel sinyal hizmetinde iki bağımsız TLS TURN odası
+
+```sh
+npm run build
+PLAYWRIGHT_MODULE=/mutlak/playwright/index.mjs \
+CHROMIUM_EXECUTABLE_PATH=/mutlak/chromium \
+MINIFLARE_MODULE=/mutlak/miniflare/dist/src/index.js \
+UAP_TURN_SERVER=/mutlak/turnserver \
+UAP_RTC_LOOPBACK=1 node scripts/peer-multiroom-turn-live-smoke.mjs
+```
+
+`UAP_TURN_LIBRARY_PATH` isteğe bağlı, güvenilir izole coturn kütüphane
+dizini içindir. Aynı **yerel** Workerd/SQLite DO ve coturn sürecine bağlı
+dört sandbox'lı Chromium bağlamı kullanıldı. İki ayrı sahip odası misafir
+katılmadan önce eşzamanlı açıldı; bir odanın sahip token'ı veya davet bileti
+öbür oda için 403 aldı. Her iki bağlantı hazır olunca iki mailbox
+temizlendi ve eski sahip/misafir yetkileri ile davet biletleri 403 aldı.
+Dört gerçek seçili ICE yolu relay–relay ve yerel relay protokolü TLS idi.
+
+A ve B odalarının her iki yönünde aynı anda farklı sentetik mesajlar
+gönderildi; diğer odaya sızıntı olmadan ve sinyal HTTP istek sayısını
+artırmadan ulaştı. A sahibi ayrılınca sadece A misafiri kapandı; B odası
+hazır ve TLS relay yolunda kaldı, yeni mesaj aldı, ardından B de kapandı.
+Sinyal istekleri yalnız izinli signaling alanlarını içerdi; uygulama
+mesajları, davet sırları, bilet, yetki ve TURN parolaları gövdelere gitmedi.
+Geçici tarayıcı, coturn ve worker fixture temizliği tamamlandı. Node 24.24.0
+ve Node 22.19.0 ile gerçek yerel test geçti; genişletilmiş runner'da `UAP_TURN_SERVER`
+verildiğinde ayrı senaryo olarak çalışır. Bu kontrollü iki oda testidir,
+fiziksel cihazlar arası WAN/NAT, genel multi-tenant servis izolasyonu
+veya saldırgan host ortamı güvenliği iddiası değildir.

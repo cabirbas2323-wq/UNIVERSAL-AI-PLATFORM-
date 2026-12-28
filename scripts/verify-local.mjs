@@ -49,6 +49,7 @@ if(extended){
   script("Local workerd + owner + 3 guest RTC pairs","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1"});
   if(env.UAP_TURN_SERVER){
     script("Local workerd + owner + 3 guest RTC pairs over TLS TURN","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1",UAP_LOCAL_TURN:"1"});
+    script("Local workerd + two independent owner rooms over TLS TURN","peer-multiroom-turn-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   }
   script("Local owner group UI + 2 guest + workerd","peer-group-ui-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   script("Synthetic visual fallback","visual-fallback-browser-smoke.mjs");
