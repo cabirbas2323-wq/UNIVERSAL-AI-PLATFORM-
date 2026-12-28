@@ -1,0 +1,517 @@
+import { request, type IncomingMessage } from "node:http";
+import type { AgentSession, Room, RoomRole, SessionStatus } from "../platform/models.js";
+import type { RoomTemplate } from "../platform/room-templates.js";
+
+import type { McpCapabilityDeclaration, McpRoomCapabilityCandidate } from "../platform/mcp-room-classification.js";
+import type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
+
+export type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
+
+export interface McpRecommendationInput {
+  declarations?: readonly McpCapabilityDeclaration[];
+  resources?: readonly string[];
+  expectedCatalogRevision?: number;
+}
+
+export interface McpRoomRecommendations extends Omit<RoomRecommendations, "source" | "unmatchedDeclaredCapabilities"> {
+  source: "mcp-tools-list-metadata";
+  rulesetVersion: 1;
+  catalogRevision: number;
+  candidates: readonly Omit<McpRoomCapabilityCandidate, "serverId" | "toolName">[];
+  permissionReview: readonly {
+    toolId: string;
+    capabilities: readonly string[];
+    effectHint: "possible_write_or_execution" | "read_like_unverified" | "unknown";
+    requiresSeparateAuthorization: true;
+    verified: false;
+  }[];
+  unclassifiedToolCount: number;
+  unknownDeclaredCapabilities: readonly string[];
+}
+
+export type { RoomTemplate } from "../platform/room-templates.js";
+
+export type LocalRoomAuth =
+  | { mode: "bearer"; token: string }
+  | { mode: "development"; actorId: string };
+
+export interface LocalRoomClientOptions {
+  baseUrl: string;
+  auth: LocalRoomAuth;
+  timeoutMs?: number;
+}
+
+export interface InstantiateRoomsInput {
+  roomKeys?: readonly string[];
+  idempotencyKey?: string;
+}
+
+export interface RoomInstantiation {
+  templateId: string;
+  requiredResources: string[];
+  rooms: Room[];
+  capabilityHints: { roomKey: string; recommendedAgentRole: string; capabilities: string[] }[];
+  resourcesBound: false;
+  agentSessionsCreated: false;
+  permissionsGranted: false;
+}
+
+export interface RoomOverviewPage {
+  workspaceId: string;
+  source: "local-platform-registry";
+  rooms: {
+    roomId: string;
+    name: string;
+    selfRole: RoomRole;
+    templateId: string | null;
+    templateInCatalog: boolean | null;
+    sessionCount: number;
+    sessions: Pick<AgentSession, "sessionId" | "provider" | "status">[];
+    sessionsTruncated: boolean;
+  }[];
+  nextOffset: number | null;
+}
+
+export interface SessionMove {
+  sourceSession: AgentSession & { status: SessionStatus.STOPPED; messagingEnabled: false };
+  session: AgentSession & { status: SessionStatus.CREATED; messagingEnabled: false };
+}
+
+const HANDOFF_STATES = ["offered", "accepted", "completed", "declined", "withdrawn"] as const;
+
+export type HandoffState = (typeof HANDOFF_STATES)[number];
+export interface HandoffQuery {
+  state?: HandoffState;
+  direction?: "sent" | "received";
+  limit?: number;
+  offset?: number;
+}
+
+export interface HandoffTask {
+  taskId: string;
+  roomId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  body: string;
+  result?: string;
+  state: HandoffState;
+  expiresAt: number;
+}
+
+export interface HandoffPage {
+  tasks: HandoffTask[];
+  nextOffset: number | null;
+}
+
+export interface HandoffOffer {
+  recipientSessionId: string;
+  body: string;
+  idempotencyKey?: string;
+}
+
+export type HandoffDecision =
+  | { decision: "accept" | "decline" | "withdraw"; result?: never }
+  | { decision: "complete"; result: string };
+
+const MESSAGES = {
+  input: "Invalid local room client input.",
+  http: "Local room server rejected the request.",
+  redirect: "Local room server returned a redirect.",
+  timeout: "Local room request timed out.",
+  transport: "Local room server connection failed.",
+  response: "Invalid local room server JSON response.",
+  response_size: "Local room server response exceeded the size limit.",
+} as const;
+
+export class LocalRoomClientError extends Error {
+  constructor(readonly code: keyof typeof MESSAGES, readonly status?: number) {
+    super(MESSAGES[code]);
+    this.name = "LocalRoomClientError";
+  }
+}
+
+const TOOL_ID = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/;
+const CAPABILITY = /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/;
+const RESOURCE = /^[a-z][a-z0-9-]{0,63}$/;
+const MCP_SERVER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+const MCP_EVIDENCE_ID = /^mcp\.[0-9a-f]{64}$/;
+const DECISION_STATES = { accept: "accepted", decline: "declined", withdraw: "withdrawn", complete: "completed" } as const;
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const SESSION_STATUSES = ["created", "connecting", "ready", "busy", "failed", "stopped"];
+const ROOM_ROLES = ["owner", "editor", "viewer"];
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function only(value: unknown, ...allowed: string[]): value is Record<string, unknown> {
+  return record(value) && Object.keys(value).every((key) => allowed.includes(key));
+}
+function strings(value: unknown, ...keys: string[]): boolean {
+  return record(value) && keys.every((key) => typeof value[key] === "string");
+}
+function texts(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
+function integer(value: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
+}
+function choices(value: unknown, allowed: readonly string[]): boolean {
+  return typeof value === "string" && allowed.includes(value);
+}
+function nullableText(value: unknown): boolean {
+  return value === null || typeof value === "string";
+}
+function localId(value: string): string {
+  if (typeof value !== "string" || !value.trim() || Buffer.byteLength(value) > 128 ||
+      /[\/\\\u0000-\u001f\u007f]/.test(value) || value.trim() === "." || value.trim() === "..") {
+    throw new LocalRoomClientError("input");
+  }
+  try { return encodeURIComponent(value); } catch { throw new LocalRoomClientError("input"); }
+}
+
+function isCatalog(value: unknown): value is { templates: RoomTemplate[] } {
+  return only(value, "templates") && Array.isArray(value.templates) && value.templates.every((template: unknown) =>
+    only(template, "templateId", "version", "name", "description", "requiredResources", "rooms") &&
+    strings(template, "templateId", "name", "description") &&
+    integer(template.version, 1) && texts(template.requiredResources) &&
+    Array.isArray(template.rooms) && template.rooms.every((room: unknown) =>
+      only(room, "key", "name", "purpose", "recommendedAgentRole", "capabilityHints") &&
+      strings(room, "key", "name", "purpose", "recommendedAgentRole") && texts(room.capabilityHints)
+    )
+  );
+}
+
+function isInstantiation(value: unknown): value is RoomInstantiation {
+  return only(value, "templateId", "requiredResources", "rooms", "capabilityHints", "resourcesBound", "agentSessionsCreated", "permissionsGranted") &&
+    strings(value, "templateId") && texts(value.requiredResources) &&
+    Array.isArray(value.rooms) && value.rooms.every((room: unknown) =>
+      only(room, "roomId", "workspaceId", "name", "ownerUserId", "createdAt", "templateId") &&
+      strings(room, "roomId", "workspaceId", "name", "ownerUserId", "createdAt") &&
+      nullableText(room.templateId)
+    ) &&
+    Array.isArray(value.capabilityHints) && value.capabilityHints.every((hint: unknown) =>
+      only(hint, "roomKey", "recommendedAgentRole", "capabilities") && strings(hint, "roomKey", "recommendedAgentRole") && texts(hint.capabilities)
+    ) && value.resourcesBound === false && value.agentSessionsCreated === false && value.permissionsGranted === false;
+}
+
+function isOverview(value: unknown): value is RoomOverviewPage {
+  return only(value, "workspaceId", "source", "rooms", "nextOffset") && strings(value, "workspaceId") && value.source === "local-platform-registry" &&
+    (value.nextOffset === null || integer(value.nextOffset, 1)) &&
+    Array.isArray(value.rooms) && value.rooms.length <= 20 && value.rooms.every((room: unknown) =>
+      only(room, "roomId", "name", "selfRole", "templateId", "templateInCatalog", "sessionCount", "sessions", "sessionsTruncated") &&
+      strings(room, "roomId", "name") && choices(room.selfRole, ROOM_ROLES) &&
+      nullableText(room.templateId) && (room.templateInCatalog === null || typeof room.templateInCatalog === "boolean") &&
+      integer(room.sessionCount) && typeof room.sessionsTruncated === "boolean" &&
+      Array.isArray(room.sessions) && room.sessions.length <= 10 && room.sessions.every((session: unknown) =>
+        only(session, "sessionId", "provider", "status") && strings(session, "sessionId", "provider") && choices(session.status, SESSION_STATUSES)
+      )
+    );
+}
+
+function isSession(value: unknown): value is AgentSession {
+  return only(value, "sessionId", "roomId", "ownerUserId", "provider", "label", "createdAt", "updatedAt", "status", "messagingEnabled") &&
+    strings(value, "sessionId", "roomId", "ownerUserId", "provider", "label", "createdAt", "updatedAt") &&
+    choices(value.status, SESSION_STATUSES) && typeof value.messagingEnabled === "boolean";
+}
+function isMove(value: unknown): value is SessionMove {
+  return only(value, "sourceSession", "session") && isSession(value.sourceSession) && isSession(value.session) &&
+    value.sourceSession.status === "stopped" && value.session.status === "created" &&
+    !value.sourceSession.messagingEnabled && !value.session.messagingEnabled;
+}
+function isTask(task: unknown): task is HandoffTask {
+  return only(task, "taskId", "roomId", "senderSessionId", "recipientSessionId", "body", "result", "state", "expiresAt") &&
+    strings(task, "taskId", "roomId", "senderSessionId", "recipientSessionId", "body") &&
+    task.senderSessionId !== task.recipientSessionId &&
+    choices(task.state, HANDOFF_STATES) && integer(task.expiresAt) &&
+    (task.state === "completed" ? typeof task.result === "string" : task.result === undefined);
+}
+function isHandoffPage(value: unknown): value is HandoffPage {
+  return only(value, "tasks", "nextOffset") && (value.nextOffset === null || integer(value.nextOffset, 1, 256)) &&
+    Array.isArray(value.tasks) && value.tasks.length <= 50 && value.tasks.every(isTask);
+}
+
+function identifiers(value: unknown, maximum: number, pattern: RegExp): value is string[] {
+  return Array.isArray(value) && value.length <= maximum &&
+    value.every((entry) => typeof entry === "string" && pattern.test(entry));
+}
+function boundedText(value: unknown, maximum: number): value is string {
+  return typeof value === "string" && !!value.trim() && value.trim().length <= maximum;
+}
+function evidence(value: unknown, toolId: RegExp): boolean {
+  return Array.isArray(value) && value.every((entry: unknown) =>
+    only(entry, "capability", "declaredToolIds") && typeof entry.capability === "string" && CAPABILITY.test(entry.capability) &&
+    identifiers(entry.declaredToolIds, 128, toolId)
+  );
+}
+function recommendationBase(value: Record<string, unknown>, toolId: RegExp): boolean {
+  return value.verified === false && value.permissionsGranted === false && value.toolsExecuted === false &&
+    value.roomsCreated === false && value.agentSessionsCreated === false && value.resourcesBound === false &&
+    Array.isArray(value.recommendations) && value.recommendations.every((entry: unknown) =>
+      only(entry, "templateId", "templateVersion", "templateVersionId", "templateName", "matches", "matchedCapabilityCount",
+        "totalCapabilityHints", "missingCapabilityHints", "missingDeclaredResources", "rooms") &&
+      strings(entry, "templateId", "templateVersionId", "templateName") &&
+      integer(entry.templateVersion, 1) && entry.templateVersionId === `${entry.templateId}@${entry.templateVersion}` &&
+      integer(entry.matchedCapabilityCount, 1) && integer(entry.totalCapabilityHints, entry.matchedCapabilityCount) &&
+      identifiers(entry.missingCapabilityHints, 128, CAPABILITY) && identifiers(entry.missingDeclaredResources, 64, RESOURCE) &&
+      evidence(entry.matches, toolId) && Array.isArray(entry.rooms) && entry.rooms.every((room: unknown) =>
+        only(room, "roomKey", "name", "purpose", "recommendedAgentRole", "missingCapabilityHints", "matches") &&
+        strings(room, "roomKey", "name", "purpose", "recommendedAgentRole") &&
+        identifiers(room.missingCapabilityHints, 128, CAPABILITY) && evidence(room.matches, toolId)
+      )
+    );
+}
+
+const RECOMMENDATION_KEYS = ["source", "verified", "recommendations", "permissionsGranted", "toolsExecuted",
+  "roomsCreated", "agentSessionsCreated", "resourcesBound"] as const;
+
+function isMetadataRecommendation(value: unknown): value is RoomRecommendations {
+  return only(value, ...RECOMMENDATION_KEYS, "unmatchedDeclaredCapabilities") && value.source === "caller-declared-metadata" &&
+    identifiers(value.unmatchedDeclaredCapabilities, 4096, CAPABILITY) && recommendationBase(value, TOOL_ID);
+}
+function isMcpRecommendation(value: unknown): value is McpRoomRecommendations {
+  return only(value, ...RECOMMENDATION_KEYS, "rulesetVersion", "catalogRevision", "candidates", "permissionReview",
+    "unclassifiedToolCount", "unknownDeclaredCapabilities") && value.source === "mcp-tools-list-metadata" && value.rulesetVersion === 1 &&
+    integer(value.catalogRevision) && integer(value.unclassifiedToolCount, 0, 200) &&
+    identifiers(value.unknownDeclaredCapabilities, 6400, CAPABILITY) && recommendationBase(value, MCP_EVIDENCE_ID) &&
+    Array.isArray(value.candidates) && value.candidates.every((entry: unknown) =>
+      only(entry, "toolId", "capability", "source", "supportedByRoomCatalog", "verified") &&
+      typeof entry.toolId === "string" && MCP_EVIDENCE_ID.test(entry.toolId) && typeof entry.capability === "string" && CAPABILITY.test(entry.capability) &&
+      choices(entry.source, ["exact-canonical-name", "exact-known-alias", "caller-declaration"]) &&
+      typeof entry.supportedByRoomCatalog === "boolean" && entry.verified === false
+    ) &&
+    Array.isArray(value.permissionReview) && value.permissionReview.every((entry: unknown) =>
+      only(entry, "toolId", "capabilities", "effectHint", "requiresSeparateAuthorization", "verified") &&
+      typeof entry.toolId === "string" && MCP_EVIDENCE_ID.test(entry.toolId) && identifiers(entry.capabilities, 64, CAPABILITY) &&
+      choices(entry.effectHint, ["possible_write_or_execution", "read_like_unverified", "unknown"]) &&
+      entry.requiresSeparateAuthorization === true && entry.verified === false
+    );
+}
+
+async function readJson(reply: IncomingMessage): Promise<unknown> {
+  const status = reply.statusCode ?? 0;
+  if (status >= 300 && status < 400) throw new LocalRoomClientError("redirect", status);
+  if (status < 200 || status >= 300) throw new LocalRoomClientError("http", status);
+  if (!/^application\/json(?:\s*;|$)/i.test(reply.headers["content-type"] ?? "")) {
+    throw new LocalRoomClientError("response");
+  }
+  if (Number(reply.headers["content-length"]) > MAX_RESPONSE_BYTES) {
+    throw new LocalRoomClientError("response_size");
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of reply) {
+    size += chunk.length;
+    if (size > MAX_RESPONSE_BYTES) throw new LocalRoomClientError("response_size");
+    chunks.push(chunk);
+  }
+  try {
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, size))) as unknown;
+  } catch {
+    throw new LocalRoomClientError("response");
+  }
+}
+
+/** Direct Node.js HTTP client for an explicitly configured numeric loopback listener. */
+export class LocalRoomClient {
+  readonly #origin: string;
+  readonly #headers: Record<string, string>;
+  readonly #timeoutMs: number;
+
+  constructor({ baseUrl, auth, timeoutMs = 5_000 }: LocalRoomClientOptions) {
+    if (typeof baseUrl !== "string" || !/^http:\/\/(?:127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?\/?$/.test(baseUrl) ||
+        !integer(timeoutMs, 1, 30_000)) {
+      throw new LocalRoomClientError("input");
+    }
+    try { this.#origin = new URL(baseUrl).origin; } catch { throw new LocalRoomClientError("input"); }
+    this.#timeoutMs = timeoutMs;
+    this.#headers = { accept: "application/json" };
+    if (auth?.mode === "bearer" && typeof auth.token === "string" && /^[A-Za-z0-9_-]{43}$/.test(auth.token)) {
+      this.#headers.authorization = `Bearer ${auth.token}`;
+    } else if (auth?.mode === "development" && typeof auth.actorId === "string" &&
+        auth.actorId.trim() && /^[ -~]{1,128}$/.test(auth.actorId)) {
+      this.#headers["x-actor-user-id"] = auth.actorId.trim();
+    } else {
+      throw new LocalRoomClientError("input");
+    }
+  }
+
+  async listTemplates(): Promise<RoomTemplate[]> {
+    return (await this.#call("/api/room-templates", isCatalog)).templates;
+  }
+
+  async recommendTemplates(workspaceId: string, input: RoomRecommendationInput): Promise<RoomRecommendations> {
+    if (!Array.isArray(input?.tools) || input.tools.length > 128 ||
+        (input.resources !== undefined && !identifiers(input.resources, 64, RESOURCE))) {
+      throw new LocalRoomClientError("input");
+    }
+    const ids = new Set<string>();
+    const tools = input.tools.map((entry) => {
+      if (!entry || typeof entry.toolId !== "string" || !TOOL_ID.test(entry.toolId) ||
+          ids.has(entry.toolId) || !identifiers(entry.capabilities, 32, CAPABILITY)) {
+        throw new LocalRoomClientError("input");
+      }
+      ids.add(entry.toolId);
+      return { toolId: entry.toolId, capabilities: entry.capabilities };
+    });
+    return this.#call(`/api/workspaces/${localId(workspaceId)}/room-template-recommendations`,
+      isMetadataRecommendation, { tools, resources: input.resources });
+  }
+
+  async recommendMcpTemplates(roomId: string, serverId: string, input: McpRecommendationInput = {}): Promise<McpRoomRecommendations> {
+    const { declarations = [], resources, expectedCatalogRevision } = input;
+    if (typeof serverId !== "string" || !MCP_SERVER.test(serverId) ||
+        !Array.isArray(declarations) || declarations.length > 200 ||
+        (resources !== undefined && !identifiers(resources, 64, RESOURCE)) ||
+        (expectedCatalogRevision !== undefined && !integer(expectedCatalogRevision))) {
+      throw new LocalRoomClientError("input");
+    }
+    const names = new Set<string>();
+    const entries = declarations.map((entry) => {
+      if (!entry || !boundedText(entry.toolName, 128) || entry.toolName.trim() !== entry.toolName ||
+          /[\u0000-\u001f\u007f]/.test(entry.toolName) || names.has(entry.toolName) ||
+          !identifiers(entry.capabilities, 32, CAPABILITY)) {
+        throw new LocalRoomClientError("input");
+      }
+      names.add(entry.toolName);
+      return { toolName: entry.toolName, capabilities: entry.capabilities };
+    });
+    return this.#call(`/api/rooms/${localId(roomId)}/mcp/servers/${localId(serverId)}/room-template-recommendations`,
+      (value): value is McpRoomRecommendations => isMcpRecommendation(value) &&
+        (expectedCatalogRevision === undefined || value.catalogRevision === expectedCatalogRevision),
+      { declarations: entries, resources, expectedCatalogRevision });
+  }
+
+  async instantiate(workspaceId: string, templateId: string, input: InstantiateRoomsInput = {}): Promise<RoomInstantiation> {
+    const { roomKeys, idempotencyKey } = input;
+    if (roomKeys !== undefined && (!texts(roomKeys) || roomKeys.length === 0 || roomKeys.length > 20 ||
+        new Set(roomKeys).size !== roomKeys.length || roomKeys.some((key) => !/^[a-z][a-z0-9-]{0,63}$/.test(key)))) {
+      throw new LocalRoomClientError("input");
+    }
+    if (idempotencyKey !== undefined && (typeof idempotencyKey !== "string" ||
+        !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(idempotencyKey))) {
+      throw new LocalRoomClientError("input");
+    }
+    return this.#call(`/api/workspaces/${localId(workspaceId)}/room-templates/${localId(templateId)}/instantiate`,
+      (value): value is RoomInstantiation => isInstantiation(value) &&
+        (templateId.includes("@") ? value.templateId === templateId : value.templateId.split("@")[0] === templateId) &&
+        value.rooms.length > 0 && value.rooms.length === value.capabilityHints.length &&
+        new Set(value.rooms.map((room) => room.roomId)).size === value.rooms.length &&
+        value.rooms.every((room) => room.workspaceId === workspaceId.trim() && room.templateId === value.templateId &&
+          this.#matchesDevelopmentActor(room.ownerUserId)) &&
+        (roomKeys === undefined || (value.capabilityHints.length === roomKeys.length &&
+          roomKeys.every((key) => value.capabilityHints.some((hint) => hint.roomKey === key)))),
+      { roomKeys, idempotencyKey });
+  }
+
+  async roomOverview(workspaceId: string, offset = 0): Promise<RoomOverviewPage> {
+    if (!integer(offset)) throw new LocalRoomClientError("input");
+    return this.#call(`/api/workspaces/${localId(workspaceId)}/room-overview?offset=${offset}`, (value): value is RoomOverviewPage =>
+      isOverview(value) && value.workspaceId === workspaceId.trim() &&
+      new Set(value.rooms.map((room) => room.roomId)).size === value.rooms.length &&
+      (value.nextOffset === null || (value.rooms.length === 20 && value.nextOffset === offset + value.rooms.length))
+    );
+  }
+
+  async moveCreatedSession(sessionId: string, destinationRoomId: string): Promise<SessionMove> {
+    localId(destinationRoomId);
+    return this.#call(`/api/sessions/${localId(sessionId)}/move`, (value): value is SessionMove =>
+      isMove(value) && value.sourceSession.sessionId === sessionId.trim() &&
+      value.session.sessionId !== value.sourceSession.sessionId && value.session.roomId === destinationRoomId.trim() &&
+      value.sourceSession.roomId !== value.session.roomId && value.sourceSession.ownerUserId === value.session.ownerUserId &&
+      this.#matchesDevelopmentActor(value.session.ownerUserId) &&
+      value.sourceSession.provider === value.session.provider && value.sourceSession.label === value.session.label,
+    { destinationRoomId });
+  }
+
+  async listHandoffs(sessionId: string, { state, direction, limit = 50, offset = 0 }: HandoffQuery = {}): Promise<HandoffPage> {
+    if ((state !== undefined && !choices(state, HANDOFF_STATES)) ||
+        (direction !== undefined && direction !== "sent" && direction !== "received") ||
+        !integer(limit, 1, 50) || !integer(offset, 0, 256)) {
+      throw new LocalRoomClientError("input");
+    }
+    const query = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (state !== undefined) query.set("state", state);
+    if (direction !== undefined) query.set("direction", direction);
+    return this.#call(`/api/sessions/${localId(sessionId)}/handoffs?${query}`, (value): value is HandoffPage =>
+      isHandoffPage(value) && value.tasks.length <= limit && value.tasks.every((task) =>
+        (state === undefined || task.state === state) &&
+        ((direction !== "received" && task.senderSessionId === sessionId.trim()) ||
+         (direction !== "sent" && task.recipientSessionId === sessionId.trim()))
+      ));
+  }
+
+  async setMessaging(sessionId: string, enabled: boolean): Promise<AgentSession> {
+    if (typeof enabled !== "boolean") throw new LocalRoomClientError("input");
+    const reply = await this.#call(`/api/sessions/${localId(sessionId)}/messaging`,
+      (value): value is { session: AgentSession } => only(value, "session") && isSession(value.session) &&
+        value.session.sessionId === sessionId.trim() && this.#matchesDevelopmentActor(value.session.ownerUserId) &&
+        value.session.messagingEnabled === enabled,
+      { enabled }, "PATCH");
+    return reply.session;
+  }
+
+  async offerHandoff(sessionId: string, input: HandoffOffer): Promise<HandoffTask> {
+    const { recipientSessionId, body, idempotencyKey } = input;
+    localId(recipientSessionId);
+    if (typeof sessionId === "string" && sessionId.trim() === recipientSessionId.trim() || !boundedText(body, 4000) ||
+        (idempotencyKey !== undefined && !boundedText(idempotencyKey, 128))) {
+      throw new LocalRoomClientError("input");
+    }
+    const reply = await this.#call(`/api/sessions/${localId(sessionId)}/handoffs`,
+      (value): value is { task: HandoffTask } => only(value, "task") && isTask(value.task) &&
+        value.task.senderSessionId === sessionId.trim() && value.task.recipientSessionId === recipientSessionId.trim() &&
+        value.task.body === body.trim(),
+      { recipientSessionId, body: body.trim(), idempotencyKey: idempotencyKey?.trim() });
+    return reply.task;
+  }
+
+  async decideHandoff(sessionId: string, taskId: string, input: HandoffDecision): Promise<HandoffTask> {
+    const { decision, result } = input;
+    if (!Object.hasOwn(DECISION_STATES, decision) ||
+        (decision === "complete" ? !boundedText(result, 4000) : result !== undefined)) {
+      throw new LocalRoomClientError("input");
+    }
+    const reply = await this.#call(`/api/sessions/${localId(sessionId)}/handoffs/${localId(taskId)}/decision`,
+      (value): value is { task: HandoffTask } => only(value, "task") && isTask(value.task) &&
+        value.task.taskId === taskId.trim() && value.task.state === DECISION_STATES[decision] &&
+        (decision === "withdraw" ? value.task.senderSessionId : value.task.recipientSessionId) === sessionId.trim() &&
+        value.task.result === result?.trim(),
+      { decision, result: result?.trim() });
+    return reply.task;
+  }
+
+  #matchesDevelopmentActor(ownerUserId: string): boolean {
+    return this.#headers["x-actor-user-id"] === undefined || this.#headers["x-actor-user-id"] === ownerUserId;
+  }
+
+  async #call<T>(path: string, guard: (value: unknown) => value is T, input?: object, method = input === undefined ? "GET" : "POST"): Promise<T> {
+    const body = input === undefined ? undefined : JSON.stringify(input);
+    if (body !== undefined && Buffer.byteLength(body) > 256 * 1024) throw new LocalRoomClientError("input");
+    const headers = body === undefined ? this.#headers : {
+      ...this.#headers, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)),
+    };
+    const signal = AbortSignal.timeout(this.#timeoutMs);
+    try {
+      const value = await new Promise<unknown>((resolve, reject) => {
+        const outgoing = request(new URL(path, this.#origin), {
+          agent: false, method, headers, signal,
+        }, (reply) => {
+          readJson(reply).then(resolve, (error: unknown) => {
+            reply.destroy();
+            reject(error);
+          });
+        });
+        outgoing.once("error", reject);
+        outgoing.end(body);
+      });
+      const bearer = this.#headers.authorization?.slice("Bearer ".length);
+      if ((bearer !== undefined && JSON.stringify(value).includes(bearer)) || !guard(value)) {
+        throw new LocalRoomClientError("response");
+      }
+      return value;
+    } catch (error) {
+      if (error instanceof LocalRoomClientError) throw error;
+      throw new LocalRoomClientError(signal.aborted ? "timeout" : "transport");
+    }
+  }
+}
