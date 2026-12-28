@@ -5,3 +5,7 @@ export type { ContextClientAuth, ContextClientOptions, ContextScope, ContextObse
 export { guideStructuralContext } from "../environment/context-guidance.js";
 export type { ContextGuidance, ContextGuidanceTarget, ContextGuidanceGoal, ContextGuidanceOptions } from "../environment/context-guidance.js";
 export type { DiscoverableEnvironmentAdapterId, DiscoverableEnvironmentCapability, DiscoveredEnvironmentAdapter } from "../environment/adapter-discovery.js";
+export { createPluginDescriptorRegistry } from "../platform/plugin-descriptors.js";
+export type { PluginToolDescriptorInput, PluginDescriptorInput, PluginDescriptor, PluginMetadataOnly,
+  PluginDescriptorCatalog, PluginCapabilityCandidate, PluginEffectHint, PluginPermissionReview,
+  PluginRecommendationOptions, PluginRoomRecommendations, PluginDescriptorReader, PluginDescriptorRegistry } from "../platform/plugin-descriptors.js";

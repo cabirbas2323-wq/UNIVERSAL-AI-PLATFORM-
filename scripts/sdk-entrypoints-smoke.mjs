@@ -1,12 +1,16 @@
 // Public package self-resolution after build. No external I/O or user credentials.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { LocalRoomClient, createStructuralContextClient, guideStructuralContext } from "universal-ai-platform/sdk";
+import { LocalRoomClient, createStructuralContextClient, guideStructuralContext, createPluginDescriptorRegistry } from "universal-ai-platform/sdk";
 import { HostApplicationAdapter, GameStateAdapter, StructuralContextSession, AdapterRegistry, CoordinateFrame, CoordinateSpace,
   verifyStructuralAction, runVerifiedStructuralAction, createLocalGameStream, createGamePublisher } from "universal-ai-platform/environment-sdk";
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom, createBrowserOwnerPeerGroup, peerRtcConfig, readSelectedPeerIcePath }
   from "universal-ai-platform/peer-sdk";
 assert.equal(typeof LocalRoomClient,"function");
+const plugins=createPluginDescriptorRegistry();
+assert.equal(plugins.reader.catalog().catalogRevision,0);
+assert.equal(plugins.reader.catalog().permissionsGranted,false);
+assert.equal(typeof plugins.reader.recommend,"function");
 for (const api of [createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom, createBrowserOwnerPeerGroup, peerRtcConfig, readSelectedPeerIcePath]) assert.equal(typeof api,"function");
 assert.deepEqual(peerRtcConfig(),{iceServers:[],iceCandidatePoolSize:0});
 for(const api of [createStructuralContextClient,guideStructuralContext,HostApplicationAdapter,GameStateAdapter,
