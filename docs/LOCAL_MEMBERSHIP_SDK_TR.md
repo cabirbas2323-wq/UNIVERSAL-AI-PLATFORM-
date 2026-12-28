@@ -36,3 +36,30 @@ Oda viewer değişikliği mevcut paylaşım rızasını geri çeker ve yalnız
 hedef aktörün o odadaki süreçlerinin durdurulmasını ister. Yeniden
 editor verme eski rızayı etkinleştirmez. SDK rol POST'unu otomatik
 tekrarlamaz. Ağ hatası oluşursa değişiklik sonucu belirsiz kalabilir.
+
+## Oda üyesini tamamen kaldırma
+
+```ts
+const removal = await client.removeRoomMember(selectedRoomId, selectedLocalActorId);
+// status: verified | membership_unverified | cleanup_unverified
+```
+
+Yalnız oda sahibi seçtiği yerel üyeyi kaldırabilir; kendi üyeliğini veya başka
+bir oda/çalışma alanı üyeliğini silemez. SQLite v2'de üyelik silme, mesaj
+onayının ve kapsam içindeki mevcut kullanıcı/oturum eylem izinlerinin geri
+çekilmesi, çalıştırılmamış CREATED yapılandırmalarının terminal STOPPED olması
+ve gerçek silmeye ait tek `room.member_removed` denetim kaydı aynı işlemdedir.
+Denetim kaydı süreç temizliğini doğrulamaz. Rollback veya üye zaten yokken
+yinelenen temizlik yeni silme kaydı oluşturmaz.
+
+Yerel runtime eski seçili oturumları durdurur; 503 `cleanup_unverified`
+sonucunda üyelik silinmiş fakat süreç temizliği doğrulanmamış olabilir.
+Aynı kaldırmayı açıkça yeniden istemek, süreç-içi eski oturum listesinin
+temizliğini yeniden dener. SDK otomatik tekrar yapmaz; çözümlenmemiş kayıt
+var olduğu sürece yeniden ekleme engellenir. Runtime yeniden başlatılması
+sonrası eski CREATED kimliği ve iptal edilmiş izinler geri gelmez; ancak
+önceki runtime'a ait süreçlerin öldüğünü veya daha önce paylaşılan verileri
+geri aldığımızı garanti etmeyiz. Bu işlem Cloudflare/P2P üyeliği, harici
+hesap veya özel geçmiş silme değildir.
+
+Ayrıntılar: [Yerel oda istemcisi](LOCAL_ROOM_CLIENT_TR.md#yerel-oda-üyesini-tamamen-kaldırma).

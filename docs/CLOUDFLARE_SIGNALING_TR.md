@@ -125,3 +125,14 @@ uygulama daveti ve operatör secret'ı signaling JSON gövdesine girmez. İlk ge
 tarayıcı testinin bulduğu `extmap-allow-mixed` uyumsuzluğu exact allowlist ile
 düzeltildi. Gerçek Cloudflare alarm teslimi, live HTTPS, NAT/TURN, ücretsiz kota,
 operatör provisioning ve üretim güvenliği ayrıca doğrulanmalıdır.
+
+### Yerel test runtime sürümü
+
+Miniflare 5.20261217.1 ve onun undici 8.13.1 bağımlılığı Node >=22.19.0
+gerektirir. Projenin çekirdek testleri Node 22.13.0 üzerinde geçmesine rağmen
+Miniflare fixture bu minimum sürümde başlatılamaz. Node 22.19.0 ve 24.24.0
+üzerinde gerçek yerel workerd/SQLite Durable Object, Chromium WebRTC ve yerel
+TLS TURN ile dört tarayıcı bağlamı/üç şifreli eş bağlantısı doğrulandı.
+Node 22.13.0 üzerinde in-memory signaling ile aynı gerçek Chromium/TLS TURN
+fixture ayrıca geçti. Bu fark isteğe bağlı test aracına aittir; canlı
+Cloudflare veya fiziksel WAN doğrulaması değildir.
