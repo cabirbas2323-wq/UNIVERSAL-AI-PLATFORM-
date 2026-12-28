@@ -78,6 +78,19 @@ function boundedMap<T>(items: T[], getId: (item: T) => string): Map<string, T> {
   }
   return result;
 }
+interface StructuralObservationIndex {
+  readonly elements: ReadonlyMap<string, ElementSnapshot>;
+  readonly frames: ReadonlyMap<string, CoordinateFrame>;
+}
+
+/** Local to one validated observation. Never cache adapter-owned objects. */
+function structuralIndex(observation: EnvironmentObservation): StructuralObservationIndex {
+  return {
+    elements: boundedMap(observation.elements, e => e.elementId),
+    frames: boundedMap(observation.frames, f => f.frameId),
+  };
+}
+
 function validateObservation(o: EnvironmentObservation): void {
   requireId(o.observationId);
   requireId(o.adapterId);
@@ -252,8 +265,12 @@ function validLocalFrame(f: CoordinateFrame): boolean {
 export function diagnoseStructuralElement(observation: EnvironmentObservation, elementId: string): ElementDiagnosis {
   validateObservation(observation);
   requireId(elementId);
-  const elements = boundedMap(observation.elements, e => e.elementId);
-  const frames = boundedMap(observation.frames, f => f.frameId);
+  return diagnoseIndexedElement(observation, elementId, structuralIndex(observation));
+}
+
+/** Internal only; caller validates the observation, selected ID and index. */
+function diagnoseIndexedElement(observation: EnvironmentObservation, elementId: string,
+  { elements, frames }: StructuralObservationIndex): ElementDiagnosis {
   const findings: StructuralDiagnostic[] = [];
   const add = (code: DiagnosticFinding, basis: StructuralDiagnostic["basis"], ...evidence: string[]) => {
     findings.push({ code, basis, observation: ref(observation), evidence });
@@ -319,9 +336,7 @@ export interface StructuralElementGeometry {
   readonly local2D: { readonly frame: Pick<CoordinateFrame, "frameId" | FrameField>; readonly bounds: Rect } | null;
   readonly world3D: WorldGeometry3D | null;
 }
-function projectGeometry(snapshot: EnvironmentObservation, ids: readonly string[]): StructuralElementGeometry[] {
-  const elements = boundedMap(snapshot.elements, e => e.elementId);
-  const frames = boundedMap(snapshot.frames, f => f.frameId);
+function projectGeometry({ elements, frames }: StructuralObservationIndex, ids: readonly string[]): StructuralElementGeometry[] {
   return ids.map(elementId => {
     requireId(elementId);
     const e = elements.get(elementId);
@@ -440,8 +455,20 @@ export class StructuralContextSession {
     const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
     const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
     const priorElementIds = new Set(this.#last?.elements.map(element => element.elementId));
+    // Reuse a validated index of only the detached structural snapshot for
+    // this call. No raw observation objects or index survive the accept().
+    // The delta path retains its independent validation and previous baseline.
+    let selectedIndex: StructuralObservationIndex | undefined;
+    function indexForSelection(): StructuralObservationIndex {
+      if (!selectedIndex) {
+        validateObservation(snapshot);
+        selectedIndex = structuralIndex(snapshot);
+      }
+      return selectedIndex;
+    }
     const diagnoses = diagnoseIds.map(id => {
-      const diagnosis = diagnoseStructuralElement(snapshot, id);
+      requireId(id);
+      const diagnosis = diagnoseIndexedElement(snapshot, id, indexForSelection());
       if (delta?.pageOriginChanged || delta?.documentBoundaryChanged) {
         return { ...diagnosis, continuity: "document_boundary" as const };
       }
@@ -451,7 +478,7 @@ export class StructuralContextSession {
       }
       return diagnosis;
     });
-    const geometry = geometryIds.length ? projectGeometry(snapshot, geometryIds) : undefined;
+    const geometry = geometryIds.length ? projectGeometry(indexForSelection(), geometryIds) : undefined;
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;

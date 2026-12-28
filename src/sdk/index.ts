@@ -9,3 +9,7 @@ export { createPluginDescriptorRegistry } from "../platform/plugin-descriptors.j
 export type { PluginToolDescriptorInput, PluginDescriptorInput, PluginDescriptor, PluginMetadataOnly,
   PluginDescriptorCatalog, PluginCapabilityCandidate, PluginEffectHint, PluginPermissionReview,
   PluginRecommendationOptions, PluginRoomRecommendations, PluginDescriptorReader, PluginDescriptorRegistry } from "../platform/plugin-descriptors.js";
+export { createAcpProviderPreflight } from "../platform/acp-provider-preflight.js";
+export type { AcpPreflightProviderId, AcpPreflightPlatform, AcpCandidateMetadata, AcpCandidateStatus,
+  AcpPreflightRequest, AcpPreflightCandidate, AcpProviderPreflightHost,
+  AcpProviderPreflightResult, AcpProviderPreflight } from "../platform/acp-provider-preflight.js";

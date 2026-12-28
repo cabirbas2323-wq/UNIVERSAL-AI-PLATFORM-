@@ -20,6 +20,7 @@ import { HostApplicationAdapter, StructuralContextSession, AdapterRegistry } fro
 
 - [LocalRoomClient](LOCAL_ROOM_CLIENT_TR.md): oda kataloğu, seçili şablon, yerel oturumlar, ajan yapılandırmasını taşıma, handoff, MCP ve ACP çağrıları. Kullanıcı kimliği açık verilir. Her yan etkili yöntem ayrı çağrıdır; otomatik izin/oda/agent veya planner yok.
 - [Context API ve TypeScript client](STRUCTURAL_CONTEXT_API_TR.md): yetkili observe/reset, seçili koordinat/delta/teşhis, hata ve scope kontrolü.
+- [ACP sağlayıcı aday ön kontrolü](ACP_PROVIDER_PREFLIGHT_TR.md): yalnız açık, güvenilen host metadata callback’i ve yerel operatör yetkisi; PATH taraması, süreç, kurulum veya hesap doğrulaması yok.
 - [Yerel eklenti bildirim kataloğu](PLUGIN_DESCRIPTORS_TR.md): MCP dışı açık host beyanları, salt-okuma önerileri, ayrı izin incelemesi; eklenti yükleme/çalıştırma yok.
 - [Yapısal karar desteği](STRUCTURAL_CONTEXT_GUIDANCE_TR.md): kanıta dayalı nedenler; kullanıcının AI'sı sonraki adımı belirler.
 - [HostApplicationAdapter](HOST_APPLICATION_SDK_TR.md), [oyun SDK](GAME_ENVIRONMENT_STREAM_TR.md): açık host-owned read-only reader ve izinler. Kullanıcının bilgisayarındaki uygulama/oyun gerçek erişimi henüz ayrı entegrasyon gerektirir.
