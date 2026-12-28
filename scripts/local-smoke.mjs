@@ -1,5 +1,6 @@
 /** Offline end-to-end smoke against the compiled local server and disposable SQLite. */
 import assert from "node:assert/strict";
+import { LocalRoomClient } from "../dist/sdk/local-room-client.js";
 import { spawn } from "node:child_process";
 import { copyFileSync, chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -218,7 +219,8 @@ try {
 
   const demoted = await bob("POST", "/acp/sessions", {roomId,provider:"codex",label:"Role downgrade fixture"},201);
   await bob("PATCH","/sessions/"+demoted.session.sessionId+"/messaging",{enabled:true});
-  await alice("POST", room + "/members", {memberUserId:"smoke_bob",role:"viewer"},204);
+  const membership = new LocalRoomClient({ baseUrl: base, auth: { mode: "development", actorId: "smoke_alice" } });
+  assert.equal((await membership.setMembershipRole({ kind: "room", id: roomId }, "smoke_bob", "viewer")).status, "verified");
   assert.throws(()=>process.kill(demoted.processId,0),{code:"ESRCH"});
   const remaining=await alice("GET",room+"/sessions");
   assert.equal(remaining.sessions.find(s=>s.sessionId===demoted.session.sessionId).status,"stopped");

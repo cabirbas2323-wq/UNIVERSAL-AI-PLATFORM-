@@ -1,3 +1,4 @@
+import type { LocalMembershipScope } from "./platform/membership-contract.js";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import express, { NextFunction, Request, Response } from "express";
@@ -241,6 +242,8 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/workspaces/:workspaceId/rooms",
       "GET /api/workspaces/:workspaceId/room-overview",
       "POST /api/workspaces/:workspaceId/rooms",
+      "GET /api/workspaces/:workspaceId/members",
+      "GET /api/rooms/:roomId/members",
       "POST /api/rooms/:roomId/members",
       "GET /api/rooms/:roomId/sessions",
       "GET /api/rooms/:roomId/session-summaries",
@@ -400,6 +403,29 @@ app.post("/api/workspaces", (req: Request, res: Response) => {
   const { name, workspaceId } = req.body ?? {};
   const workspace = store.createWorkspace(name, actor, { workspaceId });
   res.status(201).json({ workspace });
+});
+
+function readMemberships(req: Request, res: Response, scope: LocalMembershipScope): void {
+  const actor = actorFrom(req);
+  const { actorId, limit, offset } = req.query;
+  if (Object.keys(req.query).some(key => key !== "actorId" && key !== "limit" && key !== "offset") ||
+      (actorId !== undefined && typeof actorId !== "string") ||
+      [limit, offset].some(value => value !== undefined &&
+        (typeof value !== "string" || !/^(?:0|[1-9][0-9]{0,15})$/.test(value)))) {
+    throw new ValidationError("Invalid local membership query");
+  }
+  res.set("Cache-Control", "no-store").json(store.listLocalMemberships(scope, actor, {
+    actorId, limit: limit === undefined ? undefined : Number(limit),
+    offset: offset === undefined ? undefined : Number(offset),
+  }));
+}
+
+app.get("/api/workspaces/:workspaceId/members", (req: Request, res: Response) => {
+  readMemberships(req, res, { kind: "workspace", id: param(req, "workspaceId") });
+});
+
+app.get("/api/rooms/:roomId/members", (req: Request, res: Response) => {
+  readMemberships(req, res, { kind: "room", id: param(req, "roomId") });
 });
 
 app.post("/api/workspaces/:workspaceId/members", (req: Request, res: Response) => {

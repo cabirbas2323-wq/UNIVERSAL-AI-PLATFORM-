@@ -338,3 +338,12 @@ Bu bölüm önceki tarihli durum notlarının üstüne eklenir; proje hedefleri 
 - Doğrulama: 28 Aralık ilgili GitHub kontrolünde dört Linux/Windows Node22/24 işi başarılı; Windows synthetic .cmd ACP başlangıç/prompt/kapanış/temizlik ayrıca doğrulandı. Windows'ta önceden var olan POSIX sinyal testi koşulmadı; gerçek sağlayıcı hesapları, kullanıcı Windows/macOS masaüstü ve gerçek dış oyun motorları ayrı kabul aşamasıdır.
 
 Bunlar erken yerel prototip kanıtlarıdır. Üretim kimliği/OS izolasyonu, canlı dış servisler, bütün ortamlar, gerçek 50 AI hesabı ve nihai ürün deneyimi tamamlanmış sayılmaz. Güncel doğrulamayı ilgili kaynak commit'i ve CI kaydından kontrol edin.
+
+
+15.23 TRT ek kanıt: GitHub Windows Node24 koşusunda gerçek UI Automation
+üzerinden kendi C# WinForms test penceremizin yapısal rol/konum/durum
+projeksiyonu ve Node adaptörü doğrulandı (nativeVerified:true). Bu, özel
+kullanıcı pencerelerine erişim veya bütün Windows uygulamalarının otomatik
+anlaşılması değildir. Gerçek yerel Godot 2D/3D ve Luanti fixture'larında
+seçili dünya geometrisi ve hareket/kaldırma deltaları da iki Node sürümünde
+doğrulandı; görsel yorumlama bağlı AI'ya aittir.

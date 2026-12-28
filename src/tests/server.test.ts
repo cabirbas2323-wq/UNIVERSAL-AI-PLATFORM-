@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { request } from "node:http";
+import { LocalRoomClient } from "../sdk/local-room-client.js";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 process.env.NODE_ENV = "test";
 delete process.env.UAP_TOUCHPOINT_ENABLED;
 
-const { app, assertRuntimeConfiguration, mcpManager, store, policy } = await import("../server.js");
+const { app, assertRuntimeConfiguration, acpManager, mcpManager, store, policy } = await import("../server.js");
 const { SessionStatus, WorkspaceRole } = await import("../platform/models.js");
 const { fileURLToPath } = await import("node:url");
 const fakeMcpServerPath = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
@@ -927,4 +928,79 @@ test("HTTP moves only the owner's unstarted agent configuration into an authoriz
   assert.ok(store.exportSnapshot().messages.every((message) =>
     message.senderSessionId !== result.session.sessionId && message.recipientSessionId !== result.session.sessionId
   ));
+});
+
+test("local membership SDK pages owner-only scope and verifies explicit changes without creating room grants", async () => {
+  const ownerId = "membership-owner", memberId = "membership-viewer", outsider = "membership-outsider";
+  const ws = store.createWorkspace("Membership fixture", ownerId);
+  const room = store.createRoom(ws.workspaceId, ownerId, "Membership room");
+  const otherWs = store.createWorkspace("Separate fixture", outsider);
+  store.addWorkspaceMember(ws.workspaceId, ownerId, "private@example.invalid", WorkspaceRole.VIEWER);
+  const client = (actorId: string) => new LocalRoomClient({ baseUrl, auth: { mode: "development", actorId } });
+  const owner = client(ownerId);
+  const wsScope = { kind: "workspace", id: ws.workspaceId } as const;
+  const roomScope = { kind: "room", id: room.roomId } as const;
+  assert.deepEqual(await owner.setMembershipRole(wsScope, memberId, "viewer"),
+    { scope: wsScope, actorId: memberId, requestedRole: "viewer", observedRole: "viewer", status: "verified" });
+  const first = await owner.listMemberships(wsScope, { limit: 1 });
+  const next = await owner.listMemberships(wsScope, { limit: 1, offset: first.nextOffset! });
+  assert.deepEqual(first, { scope: wsScope, members: [{ actorId: ownerId, role: "owner" }], nextOffset: 1 });
+  assert.deepEqual(next, { scope: wsScope, members: [{ actorId: memberId, role: "viewer" }], nextOffset: null });
+  assert.doesNotMatch(JSON.stringify([first, next]), /example.invalid|ownerUserId|session|credential/i);
+  const wire=await fetch(baseUrl+"/api/workspaces/"+ws.workspaceId+"/members?limit=1",{
+    headers:{"x-actor-user-id":ownerId},
+  });
+  assert.equal(wire.status,200);
+  assert.equal(wire.headers.get("cache-control"),"no-store");
+  assert.deepEqual(await wire.json(),first);
+  await assert.rejects(owner.setMembershipRole(wsScope,memberId+"\n","editor"),{code:"input"});
+  assert.equal((await owner.listMemberships(wsScope,{actorId:memberId})).members[0].role,"viewer");
+  assert.deepEqual((await owner.listMemberships(roomScope, { actorId: memberId })).members, []);
+  await assert.rejects(client(memberId).listMemberships(wsScope), { status: 403 });
+  await assert.rejects(client(memberId).listMemberships(roomScope), { status: 403 });
+  await assert.rejects(owner.listMemberships({ kind: "workspace", id: otherWs.workspaceId }), { status: 403 });
+  await assert.rejects(owner.setMembershipRole(roomScope, outsider, "editor"), { status: 403 });
+  await assert.rejects(owner.setMembershipRole(wsScope, ownerId, "viewer"), { status: 400 });
+  assert.equal((await owner.setMembershipRole(roomScope, memberId, "viewer")).status, "verified");
+  await assert.rejects(client(memberId).setMembershipRole(roomScope, memberId, "editor"), { status: 403 });
+  await assert.rejects(owner.listMemberships(wsScope, { limit: 51 }), { code: "input" });
+});
+
+test("room viewer cleanup failure returns observed role but no verified completion or retry", async t => {
+  const ownerId = "cleanup-owner", memberId = "cleanup-member";
+  const ws = store.createWorkspace("Cleanup fixture", ownerId);
+  const room = store.createRoom(ws.workspaceId, ownerId, "Target room");
+  const otherRoom = store.createRoom(ws.workspaceId, ownerId, "Other room");
+  const { RoomRole } = await import("../platform/models.js");
+  store.addWorkspaceMember(ws.workspaceId, ownerId, memberId, WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId, ownerId, memberId, RoomRole.EDITOR);
+  store.addRoomMember(otherRoom.roomId, ownerId, memberId, RoomRole.EDITOR);
+  const target = store.createAgentSession(room.roomId, memberId, "local", "Private targeted label");
+  const other = store.createAgentSession(otherRoom.roomId, memberId, "local", "Private other-room label");
+  const ownerSession = store.createAgentSession(room.roomId, ownerId, "local", "Private owner label");
+  for (const session of [target, other, ownerSession]) {
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.READY);
+    store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
+  }
+  const attempted: string[] = [];
+  const mock = t.mock.method(acpManager, "stopSession", async (id: string) => {
+    attempted.push(id);
+    throw new Error("private fixture cleanup detail");
+  });
+  const owner = new LocalRoomClient({ baseUrl, auth: { mode: "development", actorId: ownerId } });
+  const scope = { kind: "room", id: room.roomId } as const;
+  try {
+    const result = await owner.setMembershipRole(scope, memberId, "viewer");
+    assert.deepEqual(result, { scope, actorId: memberId, requestedRole: "viewer", observedRole: "viewer", status: "cleanup_unverified" });
+    assert.deepEqual(attempted, [target.sessionId]);
+    assert.equal(store.getAgentSession(target.sessionId, memberId).messagingEnabled, false);
+    for (const session of [other, ownerSession]) {
+      assert.equal(store.getAgentSession(session.sessionId, session.ownerUserId).messagingEnabled, true);
+      assert.equal(store.getAgentSession(session.sessionId, session.ownerUserId).status, SessionStatus.READY);
+    }
+    assert.doesNotMatch(JSON.stringify(result), /private|session/i);
+  } finally { mock.mock.restore(); }
+  assert.equal((await owner.setMembershipRole(scope, memberId, "editor")).status, "verified");
+  assert.equal(store.getAgentSession(target.sessionId, memberId).messagingEnabled, false);
 });

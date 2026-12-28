@@ -20,6 +20,9 @@ import {
   WorkspaceRole,
 } from "./models.js";
 
+import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipPage,
+  type LocalMembershipQuery, type LocalMembershipScope, type LocalMembershipRole } from "./membership-contract.js";
+
 export interface RoomCreationInput {
   workspaceId: string;
   actorUserId: string;
@@ -254,6 +257,43 @@ export class InMemoryPlatformStore {
       }
     }
     return result.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  listLocalMemberships(scope: LocalMembershipScope, requestedBy: string, query: LocalMembershipQuery = {}): LocalMembershipPage {
+    const id = requiredText("membership scope", scope.id, 128);
+    const actor = requiredText("requested_by", requestedBy, 128);
+    let members: ReadonlyMap<string, LocalMembershipRole>;
+    if (scope.kind === "workspace") {
+      this.requireWorkspaceRole(id, actor, new Set([WorkspaceRole.OWNER]));
+      members = this.workspaceMembers.get(id)!;
+    } else if (scope.kind === "room") {
+      this.requireRoomRole(id, actor, new Set([RoomRole.OWNER]));
+      members = this.roomMembers.get(id)!;
+    } else {
+      throw new ValidationError("Unsupported membership scope");
+    }
+    const { limit = MAX_MEMBER_PAGE, offset = 0, actorId } = query;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_MEMBER_PAGE ||
+        !Number.isSafeInteger(offset) || offset < 0 ||
+        (actorId !== undefined && (typeof actorId !== "string" || !LOCAL_MEMBER_ID.test(actorId) || offset !== 0))) {
+      throw new ValidationError("Invalid local membership query");
+    }
+    const page: LocalMembershipPage = { scope: { kind: scope.kind, id }, members: [], nextOffset: null };
+    if (actorId !== undefined) {
+      const role = members.get(actorId);
+      if (role) page.members.push({ actorId, role });
+      return page;
+    }
+    let visited = 0;
+    for (const [memberId, role] of members) {
+      if (!LOCAL_MEMBER_ID.test(memberId) || visited++ < offset) continue;
+      if (page.members.length === limit) {
+        page.nextOffset = offset + limit;
+        break;
+      }
+      page.members.push({ actorId: memberId, role });
+    }
+    return page;
   }
 
   addWorkspaceMember(

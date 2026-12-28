@@ -1,3 +1,8 @@
+import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipScope, type LocalMembershipQuery,
+  type LocalMembershipPage, type LocalAssignableRole, type LocalMembershipRole,
+  type LocalRoleChangeReceipt } from "../platform/membership-contract.js";
+export type { LocalMembershipScope, LocalMembershipQuery, LocalMembershipPage, LocalMembership,
+  LocalMembershipRole, LocalAssignableRole, LocalRoleChangeReceipt } from "../platform/membership-contract.js";
 import { RoomRole, WorkspaceRole, type AgentSession, type Workspace, type Room } from "../platform/models.js";
 import type { RoomTemplate } from "../platform/room-templates.js";
 import type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
@@ -55,6 +60,61 @@ export class LocalRoomClient {
 
   constructor(options: LocalRoomClientOptions) {
     this.#transport = new LocalRoomTransport(options);
+  }
+
+  #membershipPath(scope: LocalMembershipScope): string {
+    if (!scope || (scope.kind !== "workspace" && scope.kind !== "room") || typeof scope.id !== "string" || scope.id.trim() !== scope.id) {
+      throw new LocalRoomClientError("input");
+    }
+    return `/api/${scope.kind}s/${localId(scope.id)}/members`;
+  }
+
+  async listMemberships(scope: LocalMembershipScope, query: LocalMembershipQuery = {}): Promise<LocalMembershipPage> {
+    const path = this.#membershipPath(scope);
+    const { kind, id } = scope;
+    const { limit = MAX_MEMBER_PAGE, offset = 0, actorId } = query;
+    if (!integer(limit, 1, MAX_MEMBER_PAGE) || !integer(offset) ||
+        (actorId !== undefined && (typeof actorId !== "string" || !LOCAL_MEMBER_ID.test(actorId) || offset !== 0))) {
+      throw new LocalRoomClientError("input");
+    }
+    const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (actorId !== undefined) params.set("actorId", actorId);
+    return this.#call(path + "?" + params, (value): value is LocalMembershipPage =>
+      only(value, "scope", "members", "nextOffset") && only(value.scope, "kind", "id") &&
+      value.scope.kind === kind && value.scope.id === id && Array.isArray(value.members) &&
+      value.members.length <= (actorId === undefined ? limit : 1) &&
+      value.members.every(row => only(row, "actorId", "role") && typeof row.actorId === "string" &&
+        LOCAL_MEMBER_ID.test(row.actorId) && (actorId === undefined || row.actorId === actorId) &&
+        choices(row.role, ["owner", "editor", "viewer"])) &&
+      new Set(value.members.map(row => row.actorId)).size === value.members.length &&
+      (value.nextOffset === null || (actorId === undefined && value.members.length === limit &&
+        integer(value.nextOffset) && value.nextOffset === offset + limit)));
+  }
+
+  async setMembershipRole(scope: LocalMembershipScope, actorId: string, role: LocalAssignableRole): Promise<LocalRoleChangeReceipt> {
+    const path = this.#membershipPath(scope);
+    const selectedScope = { kind: scope.kind, id: scope.id } as LocalMembershipScope;
+    if (typeof actorId !== "string" || !LOCAL_MEMBER_ID.test(actorId) || !choices(role, ["editor", "viewer"])) {
+      throw new LocalRoomClientError("input");
+    }
+    let cleanupUnverified = false;
+    try {
+      await this.#transport.call(path, (value): value is undefined => value === undefined,
+        { memberUserId: actorId, role }, "POST", undefined, 204);
+    } catch (error) {
+      if (!(error instanceof LocalRoomClientError) || error.code !== "http" || error.status !== 503 ||
+          selectedScope.kind !== "room" || role !== "viewer") throw error;
+      cleanupUnverified = true;
+    }
+    let observedRole: LocalMembershipRole | null = null;
+    try {
+      const page = await this.listMemberships(selectedScope, { actorId, limit: 1 });
+      observedRole = page.members[0]?.role ?? null;
+    } catch {
+      // The POST may already have committed. Never retry it.
+    }
+    return { scope: selectedScope, actorId, requestedRole: role, observedRole,
+      status: cleanupUnverified ? "cleanup_unverified" : observedRole === role ? "verified" : "role_unverified" };
   }
 
   async listWorkspaces(): Promise<LocalWorkspaceSummary[]> {

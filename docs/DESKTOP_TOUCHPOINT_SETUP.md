@@ -233,3 +233,21 @@ temporary file, and does not transmit the raw text. A missing framework
 compiler/reference or timeout is an explicit blocker; a compile failure is
 a diagnostic failure, not native success. No startup or probe status proves
 native observation.
+
+
+### 28 Aralık 2026: gerçek native Windows fixture kanıtı
+
+[GitHub Actions 52293989263](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52293989263)
+Windows Node 24 işinde pinned Touchpoint 0.3.0 capability probe hazır ve
+own-window fixture **nativeVerified:true** döndürdü. Sabit C# WinForms
+fixture .NET Framework csc ile izole geçici dizinde derlendi (exit 0).
+Kendi PID/HWND/challenge'ı eşleşti, pencere yönetilen ve gerçek native
+durumda görünürdü, UIA worker tamamlandı, çocuk süreç temizlendi.
+Gerçek UIA'dan seçili pencerenin bounded yapısal rol, durum ve geometri
+projeksiyonu, UAP Node adaptörü içinde doğrulandı; ham değer, etiket,
+başlık, açıklama, screenshot veya action metadata aktarılmadı.
+Bu, kullanıcının masaüstü veya rastgele dış uygulamalar değil, yalnız
+kontrollü kendi fixture'ımızdır. Normal platform discovery ve fiziksel
+Windows/macOS/Linux uygulama uyumu ayrı test gerektirir. Upstream
+Touchpoint'un iç kontrol-property okumaları ve OS izin sınırları hakkında
+önceki kısıtlar geçerlidir.

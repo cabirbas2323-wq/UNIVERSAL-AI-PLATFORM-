@@ -10,6 +10,12 @@ async function readJson(reply: IncomingMessage, expectedStatus?: number): Promis
   if (status >= 300 && status < 400) throw new LocalRoomClientError("redirect", status);
   if (status < 200 || status >= 300) throw new LocalRoomClientError("http", status);
   if (expectedStatus !== undefined && status !== expectedStatus) throw new LocalRoomClientError("response", status);
+  if (expectedStatus === 204) {
+    if ((reply.headers["content-length"] !== undefined && reply.headers["content-length"] !== "0") ||
+        reply.headers["transfer-encoding"] !== undefined) throw new LocalRoomClientError("response", status);
+    for await (const chunk of reply) if (chunk.length > 0) throw new LocalRoomClientError("response", status);
+    return undefined;
+  }
   if (!/^application\/json(?:\s*;|$)/i.test(reply.headers["content-type"] ?? "")) {
     throw new LocalRoomClientError("response");
   }
@@ -85,7 +91,7 @@ export class LocalRoomTransport {
         outgoing.end(body);
       });
       const bearer = this.#headers.authorization?.slice("Bearer ".length);
-      if ((bearer !== undefined && JSON.stringify(value).includes(bearer)) || !guard(value)) {
+      if (!guard(value) || (bearer !== undefined && JSON.stringify(value)?.includes(bearer))) {
         throw new LocalRoomClientError("response");
       }
       return value;
