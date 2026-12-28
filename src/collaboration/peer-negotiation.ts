@@ -9,6 +9,7 @@ import { cleanDataChannelSignal } from "./peer-sdp.js";
 const LABEL = "uap-peer-v1";
 const MAX_TIMEOUT = 5 * 60_000;
 const DEFAULT_POLL_MS = 750;
+const MAX_POLL_MS = 5000;
 const DEFAULT_DISCONNECT_GRACE_MS = 10_000;
 const MAX_DISCONNECT_GRACE_MS = 60_000;
 
@@ -21,7 +22,12 @@ export interface NegotiationOptions {
   rtcConfig?: RTCConfiguration;
   rtcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   timeoutMs?: number;
+  /** Initial interval after an empty poll; specifying this alone preserves
+   * the previous fixed-delay behavior. Default: 750ms with adaptive backoff. */
   pollIntervalMs?: number;
+  /** Cap for doubling after empty polls, 100–5000ms and >= initial interval.
+   * Defaults to 5000ms when the initial interval is omitted; otherwise fixed. */
+  maxPollIntervalMs?: number;
   /** Disconnected may recover without restarting the room, but never indefinitely. */
   disconnectGraceMs?: number;
   /** False during a known transport outage; no application payload is carried here. */
@@ -50,11 +56,13 @@ function fail(): never { throw new Error("Peer negotiation failed, closed or tim
 function validOptions(options: NegotiationOptions) {
   const timeoutMs = options.timeoutMs ?? MAX_TIMEOUT;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const maxPollIntervalMs = options.maxPollIntervalMs ?? (options.pollIntervalMs === undefined ? MAX_POLL_MS : pollIntervalMs);
   const disconnectGraceMs = options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT ||
-    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000 ||
+    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > MAX_POLL_MS ||
+    !Number.isInteger(maxPollIntervalMs) || maxPollIntervalMs < pollIntervalMs || maxPollIntervalMs > MAX_POLL_MS ||
     !Number.isInteger(disconnectGraceMs) || disconnectGraceMs < 1 || disconnectGraceMs > MAX_DISCONNECT_GRACE_MS) fail();
-  return { timeoutMs, pollIntervalMs, disconnectGraceMs };
+  return { timeoutMs, pollIntervalMs, maxPollIntervalMs, disconnectGraceMs };
 }
 function checkSignal(description: SignalDescription, expected: "offer" | "answer"): SignalDescription {
   const clean = cleanDataChannelSignal(description);
@@ -70,6 +78,7 @@ class NegotiationScope {
   readonly pc: RTCPeerConnection;
   readonly options: NegotiationOptions;
   readonly pollMs: number;
+  readonly maxPollMs: number;
   readonly #controller = new AbortController();
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #detach = new Set<() => void>();
@@ -87,7 +96,7 @@ class NegotiationScope {
   #resolveChannel!: (value: RTCDataChannel) => void;
   constructor(options: NegotiationOptions) {
     const validated = validOptions(options);
-    this.options = options; this.pollMs = validated.pollIntervalMs;
+    this.options = options; this.pollMs = validated.pollIntervalMs; this.maxPollMs = validated.maxPollIntervalMs;
     if (options.signal?.aborted) fail();
     this.pc = (options.rtcFactory ?? (c => new RTCPeerConnection(c)))(config(options));
     this.#channelPromise = new Promise(resolve => { this.#resolveChannel = resolve; });
@@ -201,11 +210,16 @@ class NegotiationScope {
   async poll(type: "offer" | "answer"): Promise<SignalDescription> {
     const capability = this.#capability;
     if (!capability) fail();
+    // Always poll immediately, then back off on empty (not error) responses.
+    // Each wait remains cancellable by the original negotiation deadline,
+    // owner close or abort. Never extend signaling TTL or retry denials.
+    let interval = this.pollMs;
     while (true) {
       this.check();
       const description = await this.wait(this.options.signaling.poll(capability));
       if (description !== null) return checkSignal(description, type);
-      await this.sleep(this.pollMs);
+      await this.sleep(interval);
+      interval = Math.min(this.maxPollMs, interval * 2);
     }
   }
   async eventUntil(target: EventTarget, event: string, condition: () => boolean): Promise<void> {

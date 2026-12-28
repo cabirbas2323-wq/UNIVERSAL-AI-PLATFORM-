@@ -480,3 +480,135 @@ test("slow mailbox retirement never delays transport readiness; explicit owner c
     assert.equal(ownerAttempts, 1);
   } finally { release(); await owner.close(); await guest.close(); }
 });
+
+function immediateGather(peer: FakePeer): void {
+  peer.setLocalDescription = async desc => {
+    peer.localDescription = desc;
+    peer.iceGatheringState = "complete";
+  };
+}
+
+test("default adaptive polling bounds a five-minute pending owner invitation to 62 polls", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const provider = new RecordingProvider(), fake = fakePair();
+  immediateGather(fake.owner);
+  let polls = 0;
+  const basePoll = provider.poll.bind(provider);
+  provider.poll = async capability => { polls++; return basePoll(capability); };
+  const owner = await prepareOwnerNegotiation({ signaling: provider, rtcFactory: () => fake.owner.asRtc(), onChannel: () => {} });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  try {
+    await flush();
+    assert.equal(polls, 1);
+    const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
+    // Immediate first poll, then 750 / 1500 / 3000 / capped 5000ms.
+    for (const interval of [750, 1500, 3000, ...Array(58).fill(5000)]) {
+      const prior: number = polls;
+      await tick(interval - 1);
+      assert.equal(polls, prior);
+      await tick(1);
+      assert.equal(polls, prior + 1);
+    }
+    assert.equal(polls, 62); // now 295250ms, before the 300000ms hard deadline.
+    await tick(4750);
+    await assert.rejects(owner.ready);
+    assert.equal(fake.owner.closed, true);
+    await assert.rejects(provider.inner.join(owner.join));
+    await tick(5000);
+    assert.equal(polls, 62);
+  } finally { await owner.close(); }
+});
+
+test("adaptive wait detects a guest answer at the next capped poll, without extra requests", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const provider = new RecordingProvider(), fake = fakePair();
+  immediateGather(fake.owner); immediateGather(fake.guest);
+  let ownerPolls = 0, guestPolls = 0;
+  const basePoll = provider.poll.bind(provider);
+  provider.poll = async cap => {
+    if (cap.token === provider.created!.owner.token) ownerPolls++; else guestPolls++;
+    return basePoll(cap);
+  };
+  const common = { signaling: provider, timeoutMs: 3000, pollIntervalMs: 100, maxPollIntervalMs: 400, onChannel: () => {} };
+  const owner = await prepareOwnerNegotiation({ ...common, rtcFactory: () => fake.owner.asRtc() });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
+  try {
+    await flush();
+    await tick(100); await tick(200); await tick(400);
+    assert.equal(ownerPolls, 4);
+    const guest = joinGuestNegotiation(owner.join, { ...common, rtcFactory: () => fake.guest.asRtc() });
+    await flush();
+    assert.equal(guestPolls, 1); // existing offer is fetched immediately.
+    await tick(399);
+    assert.equal(ownerPolls, 4);
+    await tick(1);
+    const [a,b] = await Promise.all([owner.ready,guest]);
+    assert.equal(a.channel.readyState, "open");
+    assert.equal(b.channel.readyState, "open");
+    assert.equal(ownerPolls, 5);
+    await tick(1000);
+    assert.equal(ownerPolls, 5);
+    await b.close();
+  } finally { await owner.close(); }
+});
+
+test("explicit polling stays fixed; owner close and guest abort cancel pending sleep; errors do not retry", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const provider = new RecordingProvider(), fake = fakePair();
+  immediateGather(fake.owner);
+  let polls = 0;
+  const basePoll = provider.poll.bind(provider);
+  provider.poll = async cap => { polls++; return basePoll(cap); };
+  const owner = await prepareOwnerNegotiation({ signaling: provider, timeoutMs: 2000, pollIntervalMs: 100,
+    rtcFactory: () => fake.owner.asRtc(), onChannel: () => {} });
+  const flush = () => new Promise<void>(resolve => setImmediate(resolve));
+  const tick = async (ms: number) => { t.mock.timers.tick(ms); await flush(); };
+  try {
+    await flush();
+    await tick(100); await tick(100); await tick(100);
+    assert.equal(polls, 4);
+    await owner.close();
+    await assert.rejects(owner.ready);
+    await tick(1000);
+    assert.equal(polls, 4);
+  } finally { await owner.close(); }
+
+  const provision = await provider.inner.create(); // guest waits for an unpublished offer
+  const abort = new AbortController(), peer = fakePair().guest;
+  const waiting = joinGuestNegotiation(provision.join, { signaling: provider, signal: abort.signal, timeoutMs: 5000,
+    rtcFactory: () => peer.asRtc(), onChannel: () => {} });
+  void waiting.catch(() => {});
+  await flush();
+  assert.equal(polls, 5);
+  abort.abort();
+  await assert.rejects(waiting);
+  await tick(3000);
+  assert.equal(polls, 5);
+  assert.equal(peer.closed, true);
+  await assert.rejects(provider.inner.poll(provision.owner));
+
+  const denied = new RecordingProvider(), badPeer = fakePair().owner;
+  immediateGather(badPeer);
+  let deniedCalls = 0;
+  denied.poll = async () => { deniedCalls++; throw Error("synthetic denied"); };
+  const pending = await prepareOwnerNegotiation({ signaling: denied, rtcFactory: () => badPeer.asRtc(), onChannel: () => {} });
+  await assert.rejects(pending.ready);
+  await tick(3000);
+  assert.equal(deniedCalls, 1);
+});
+
+test("invalid polling caps reject before creating any RTC transport", async () => {
+  let created = 0;
+  for (const options of [
+    { maxPollIntervalMs: 749 },
+    { pollIntervalMs: 200, maxPollIntervalMs: 199 },
+    { maxPollIntervalMs: 5001 },
+    { maxPollIntervalMs: NaN },
+    { maxPollIntervalMs: 1000.5 },
+  ]) {
+    await assert.rejects(prepareOwnerNegotiation({ ...options, signaling: new RecordingProvider(),
+      rtcFactory: () => { created++; return fakePair().owner.asRtc(); }, onChannel: () => {} }));
+  }
+  assert.equal(created, 0);
+});
