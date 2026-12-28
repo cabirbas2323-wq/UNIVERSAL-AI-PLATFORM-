@@ -129,7 +129,20 @@ export class ActionPolicy {
   private readonly actions = new Map<string, ActionRecord>();
   private readonly auditEvents: AuditEvent[] = [];
 
-  constructor(private readonly store: InMemoryPlatformStore) {}
+  constructor(private readonly store: InMemoryPlatformStore) {
+    // SQLite commits the equivalent targeted revocation before this
+    // notification; in-memory policy cannot later overwrite it with old grants.
+    store.observeRoomMemberRemoval(({roomId,memberUserId,affectedSessionIds,revokedAt}) => {
+      const sessions=new Set(affectedSessionIds);
+      for (const grant of this.grants.values()) {
+        if (grant.roomId===roomId && grant.revokedAt===null &&
+          (grant.principalType===PrincipalType.USER && grant.principalId===memberUserId ||
+           grant.principalType===PrincipalType.SESSION && sessions.has(grant.principalId))) {
+          grant.revokedAt=revokedAt;
+        }
+      }
+    });
+  }
 
   exportSnapshot(): ActionPolicySnapshot {
     return {

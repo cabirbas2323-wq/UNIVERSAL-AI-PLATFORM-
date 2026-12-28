@@ -18,7 +18,7 @@ import type {
   Workspace,
 } from "./models.js";
 import { InMemoryPlatformStore, newId, nowIso, TEMPLATE_RETRY_CAPACITY, TEMPLATE_RETRY_TTL_MS } from "./store.js";
-import type { PlatformStoreSnapshot, RoomCreationInput, TemplateInstantiationInput, TemplateInstantiationRetry } from "./store.js";
+import type { PlatformStoreSnapshot, RoomCreationInput, TemplateInstantiationInput, TemplateInstantiationRetry, RoomMemberRemoval } from "./store.js";
 import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
 import type {
   ActionPermissionGrant,
@@ -700,6 +700,22 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     role: RoomRole
   ): void {
     this.commitMutation(() => super.addRoomMember(roomId, actorUserId, memberUserId, role));
+  }
+
+  override removeRoomMember(roomId: string, actorUserId: string, memberUserId: string): RoomMemberRemoval {
+    const removal=this.prepareRoomMemberRemoval(roomId,actorUserId,memberUserId);
+    // No full snapshot replacement: delete exactly the membership row,
+    // withdraw consent and revoke relevant existing permission grants
+    // together. Failure leaves both memory and durable state untouched.
+    withTransaction(this.database,()=>{
+      this.database.prepare("DELETE FROM room_members WHERE room_id=? AND user_id=?")
+        .run(removal.roomId,removal.memberUserId);
+      this.database.prepare("UPDATE agent_sessions SET messaging_enabled=0,updated_at=? WHERE room_id=? AND owner_user_id=? AND messaging_enabled=1")
+        .run(removal.revokedAt,removal.roomId,removal.memberUserId);
+      this.database.prepare("UPDATE permission_grants SET revoked_at=? WHERE room_id=? AND revoked_at IS NULL AND ((principal_type='user' AND principal_id=?) OR (principal_type='session' AND principal_id IN (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?)))")
+        .run(removal.revokedAt,removal.roomId,removal.memberUserId,removal.roomId,removal.memberUserId);
+    });
+    return this.applyRoomMemberRemoval(removal);
   }
 
   override createAgentSession(

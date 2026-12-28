@@ -670,6 +670,19 @@ export class ACPPlatformSessionManager {
     if (this.maxSessionsPerRoom > this.maxSessions) {
       throw new ValidationError("Per-room ACP session limit cannot exceed the total limit.");
     }
+    store.observeRoomMemberRemoval(({affectedSessionIds})=>{
+      for(const id of affectedSessionIds) {
+        this.resumable.delete(id);
+        this.cancelPermissionsForSession(id);
+        const session=this.store.getSessionInternal(id);
+        // Publish the stopping barrier synchronously with membership loss,
+        // even before the HTTP cleanup begins or if a trusted store caller
+        // later restores the role without going through the route.
+        if (session && (session.status!==SessionStatus.STOPPED || this.managed.has(id) || this.reserved.has(id))) {
+          this.stopping.add(id);
+        }
+      }
+    });
   }
 
   private assertCapacity(roomId: string): void {
@@ -906,6 +919,10 @@ export class ACPPlatformSessionManager {
   /** Generic status changes must never impersonate a locally managed process. */
   async setSessionStatus(sessionId: string, actorUserId: string, status: SessionStatus): Promise<AgentSession> {
     const id = requiredText("session_id", sessionId, 128);
+    if (this.stopping.has(id)) {
+      if (status!==SessionStatus.STOPPED) throw new ConflictError("ACP session is stopping.");
+      return this.stopSession(id,actorUserId);
+    }
     if (!this.tracked.has(id)) return this.store.updateAgentSessionStatus(id, actorUserId, status);
     const current = this.store.getSessionInternal(id);
     if (!current) throw new NotFoundError("ACP session was not found.");
@@ -1081,10 +1098,12 @@ export class ACPPlatformSessionManager {
     this.cancelPermissionsForSession(sessionId);
     const managed = this.managed.get(sessionId);
     if (managed) {
+      const stopAuthority = this.store.captureActionAuthorityRevision(current.roomId,current.ownerUserId,sessionId);
       const canResume = requestedByOwner && managed.canLoadSession && !managed.busy && current.status === SessionStatus.READY &&
         !this.shuttingDown && this.canOperate(sessionId);
       await managed.client.stop(managed.acpSessionId);
-      if (canResume && !this.shuttingDown && this.canOperate(sessionId)) {
+      if (canResume && !this.shuttingDown && this.canOperate(sessionId) &&
+        this.store.captureActionAuthorityRevision(current.roomId,current.ownerUserId,sessionId)===stopAuthority) {
         this.resumable.set(sessionId, {
           acpSessionId: managed.acpSessionId,
           workingDirectory: managed.workingDirectory,

@@ -1,4 +1,4 @@
-import type { LocalMembershipScope } from "./platform/membership-contract.js";
+import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membership-contract.js";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import express, { NextFunction, Request, Response } from "express";
@@ -30,7 +30,7 @@ import {
   PermissionEffect,
   PrincipalType,
 } from "./platform/security.js";
-import { InMemoryPlatformStore } from "./platform/store.js";
+import { InMemoryPlatformStore, requiredText } from "./platform/store.js";
 import { loadLocalIdentity, type LocalIdentityProvider } from "./platform/local-identity.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
@@ -86,6 +86,12 @@ export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
 export const mcpManager = new McpPlatformManager(store);
 const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id));
+// Process-local cleanup receipts contain only the exact pre-removal session
+// IDs. Keep a bounded failure receipt until the owner explicitly retries.
+const pendingRoomRemovals = new Map<string,{ sessionIds: string[]; running?: Promise<boolean> }>();
+const MAX_PENDING_ROOM_REMOVALS=256;
+const roomRemovalKey=(roomId:string,memberId:string)=>JSON.stringify([roomId.trim(),memberId.trim()]);
+
 
 const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
 registry.register(chromiumBrowserAdapter);
@@ -245,6 +251,7 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/workspaces/:workspaceId/members",
       "GET /api/rooms/:roomId/members",
       "POST /api/rooms/:roomId/members",
+      "DELETE /api/rooms/:roomId/members/:memberUserId",
       "GET /api/rooms/:roomId/sessions",
       "GET /api/rooms/:roomId/session-summaries",
       "POST /api/rooms/:roomId/sessions",
@@ -496,6 +503,10 @@ app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { memberUserId, role } = req.body ?? {};
   const roomId = param(req, "roomId");
+  store.requireRoomRole(roomId,actor,new Set([RoomRole.OWNER]));
+  if (typeof memberUserId==="string" && pendingRoomRemovals.has(roomRemovalKey(roomId,memberUserId))) {
+    throw new PlatformError("Room member cleanup is unresolved. Explicitly retry the removal before re-adding.",409);
+  }
   store.addRoomMember(roomId, actor, memberUserId, role as RoomRole);
   if (role === RoomRole.VIEWER) {
     // First commit the role/consent barrier, then retire that user's room
@@ -507,6 +518,45 @@ app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
       throw new PlatformError("Room role changed; at least one old session could not yet be stopped. Retry cleanup.", 503);
     }
   }
+  res.status(204).send();
+});
+
+app.delete("/api/rooms/:roomId/members/:memberUserId", async (req:Request,res:Response)=>{
+  const actor=actorFrom(req);
+  const roomId=requiredText("room_id",param(req,"roomId"),128);
+  const member=requiredText("member_user_id",param(req,"memberUserId"),128);
+  if(!LOCAL_MEMBER_ID.test(member) || Object.keys(req.query).length!==0 ||
+    (req.body!==undefined && (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length!==0))) {
+    throw new ValidationError("Room membership removal accepts only the selected local member.");
+  }
+  store.requireRoomRole(roomId,actor,new Set([RoomRole.OWNER]));
+  const key=roomRemovalKey(roomId,member);
+  let receipt=pendingRoomRemovals.get(key);
+  if(receipt && store.isRoomMember(roomId,member)) {
+    // Defensive barrier if an internal caller bypassed the re-add route.
+    throw new PlatformError("Membership changed during previous cleanup; no new sessions were stopped.",409);
+  }
+  if(!receipt){
+    if(pendingRoomRemovals.size>=MAX_PENDING_ROOM_REMOVALS) throw new PlatformError("Room removal cleanup capacity reached.",429);
+    // Authorization/consent/grants commit synchronously before any process
+    // stop awaits. SQLite DELETE and grant revocation are one transaction.
+    const removal=store.removeRoomMember(roomId,actor,member);
+    receipt={sessionIds:removal.affectedSessionIds};
+    pendingRoomRemovals.set(key,receipt);
+  }
+  if(!receipt.running) {
+    for(const id of receipt.sessionIds) handoffs.revoke(id);
+    // Explicit stop retry is scoped to captured IDs, and parallel duplicates
+    // join the same receipt instead of starting another cleanup.
+    const selected=receipt;
+    selected.running=Promise.allSettled(selected.sessionIds.map(id=>acpManager.stopSession(id,actor))).then(outcomes=>{
+      const complete=outcomes.every(outcome=>outcome.status==="fulfilled");
+      if(complete)pendingRoomRemovals.delete(key);
+      else selected.running=undefined;
+      return complete;
+    });
+  }
+  if(!await receipt.running) throw new PlatformError("Room membership removed; one or more old sessions could not yet be stopped. Explicitly retry cleanup.",503);
   res.status(204).send();
 });
 

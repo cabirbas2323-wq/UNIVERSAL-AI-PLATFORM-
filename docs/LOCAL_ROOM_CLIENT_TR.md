@@ -225,3 +225,9 @@ reddedilir. FAILED/STOPPED oturumlar için yeni izin kararı yazılmaz; eski
 exact kayıtları inceleme ve kaldırma mevcut yetkiyle yapılabilir. Yeni
 karar, katalog değişirse otomatik iptal edilmez; yeni çağrı öncesi katalog
 ve izni yeniden inceleyin.
+
+### Yerel oda üyesini tamamen kaldırma
+
+`await rooms.removeRoomMember(roomId, actorId)` yalnız odanın sahibi tarafından seçilmiş yerel oda üyesi için açık bir DELETE isteğidir. Çalışma alanı üyeliğini, hesabı, başka odaları veya önceden paylaşılmış özel geçmişi silmez; oda sahibi kendini kaldıramaz. SQLite v2'de üyelik satırının silinmesi, hedef oturumların mesaj onayının geri alınması ve o oda/üye ile eski oturumlarına ait mevcut eylem izinlerinin iptali aynı transaction içindedir. Geçici kaldırıp yeniden ekleme, eski izinleri, handoff verisini, bekleyen eylem sonucunu veya ACP resume yetkisini canlandırmaz.
+
+Runtime yalnız eski hedef oturumları durdurur. `verified` sonucu yerel üyeliğin yokluğunun ve runtime durdurma işlemlerinin doğrulandığını belirtir. `cleanup_unverified` sonucunda üyelik kaldırılmış olabilir fakat süreç kapatması doğrulanmamıştır; sahibi aynı üyeyi açıkça kaldırmayı tekrar isteyebilir (otomatik retry yok). Bekleyen yerel cleanup süresince yeniden ekleme engellenir. Yeniden eklenen kullanıcı yeni görev için ayrı olarak izin alır. Eski özel mesaj geçmişi yalnız eski oturum sahibince okunmaya devam eder; daha önce paylaşılan verilerin geri alınması, dış eylemlerin geri çevrilmesi, çöken runtime tarafından yetim bırakılmış harici süreçlerin veya Cloudflare/P2P üyeliğinin silinmesi garanti edilmez.

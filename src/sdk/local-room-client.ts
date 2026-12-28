@@ -1,8 +1,8 @@
 import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipScope, type LocalMembershipQuery,
   type LocalMembershipPage, type LocalAssignableRole, type LocalMembershipRole,
-  type LocalRoleChangeReceipt } from "../platform/membership-contract.js";
+  type LocalRoleChangeReceipt, type LocalRoomRemovalReceipt } from "../platform/membership-contract.js";
 export type { LocalMembershipScope, LocalMembershipQuery, LocalMembershipPage, LocalMembership,
-  LocalMembershipRole, LocalAssignableRole, LocalRoleChangeReceipt } from "../platform/membership-contract.js";
+  LocalMembershipRole, LocalAssignableRole, LocalRoleChangeReceipt, LocalRoomRemovalReceipt } from "../platform/membership-contract.js";
 import { RoomRole, WorkspaceRole, type AgentSession, type Workspace, type Room } from "../platform/models.js";
 import type { RoomTemplate } from "../platform/room-templates.js";
 import type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
@@ -115,6 +115,29 @@ export class LocalRoomClient {
     }
     return { scope: selectedScope, actorId, requestedRole: role, observedRole,
       status: cleanupUnverified ? "cleanup_unverified" : observedRole === role ? "verified" : "role_unverified" };
+  }
+
+  async removeRoomMember(roomId: string, actorId: string): Promise<LocalRoomRemovalReceipt> {
+    const scope={kind:"room" as const,id:roomId};
+    const path=this.#membershipPath(scope);
+    if(typeof actorId!=="string"||!LOCAL_MEMBER_ID.test(actorId))throw new LocalRoomClientError("input");
+    let cleanupUnverified=false;
+    try {
+      await this.#transport.call(path+"/"+localId(actorId),(value):value is undefined=>value===undefined,
+        undefined,"DELETE",undefined,204);
+    } catch(error) {
+      if(!(error instanceof LocalRoomClientError)||error.code!=="http"||error.status!==503)throw error;
+      cleanupUnverified=true;
+    }
+    let observedRole:LocalMembershipRole|null=null;
+    let verified=false;
+    try {
+      const page=await this.listMemberships(scope,{actorId,limit:1});
+      observedRole=page.members[0]?.role??null;
+      verified=true;
+    }catch{/* No implicit retry of a committed removal. */}
+    return {roomId,actorId,observedRole,status:cleanupUnverified?"cleanup_unverified":
+      verified&&observedRole===null?"verified":"membership_unverified"};
   }
 
   async listWorkspaces(): Promise<LocalWorkspaceSummary[]> {

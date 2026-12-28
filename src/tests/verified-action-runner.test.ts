@@ -408,3 +408,31 @@ test("host application verification runs only with its distinct grant and truste
   assert.equal((await runVerifiedStructuralAction(s.policy,adapter,input)).replayed,true);
   assert.equal(dispatches,1);
 });
+
+
+test("host verification copies only selected target geometry and current evidence, preserving ambiguity", async () => {
+  const s=setup();s.grant();
+  let unrelatedReads=0;
+  const adapter:HostStructuralAdapter={...s.adapter,async observe(request,signal){
+    const snapshot=await s.adapter.observe(request,signal);
+    const unrelated=Array.from({length:1000},(_,i)=>({
+      elementId:"unrelated-"+i,
+      get role(){unrelatedReads++;throw new Error("unrelated role read");},
+      get bounds(){unrelatedReads++;throw new Error("unrelated geometry read");},
+    }));
+    const unrelatedFrame={frameId:"unrelated-frame",get width(){unrelatedReads++;throw new Error("unrelated frame read");}};
+    return {...snapshot,elements:[...snapshot.elements,...unrelated] as EnvironmentObservation["elements"],
+      frames:[unrelatedFrame] as unknown as EnvironmentObservation["frames"]};
+  }};
+  const result=await runVerifiedStructuralAction(s.policy,adapter,s.input);
+  assert.equal(result.action.status,ActionStatus.SUCCEEDED);
+  assert.equal(unrelatedReads,0);
+  const ambiguous=setup();ambiguous.grant();
+  const duplicate:HostStructuralAdapter={...ambiguous.adapter,async observe(request,signal){
+    const snapshot=await ambiguous.adapter.observe(request,signal);
+    return {...snapshot,elements:[...snapshot.elements,...snapshot.elements]};
+  }};
+  const rejected=await runVerifiedStructuralAction(ambiguous.policy,duplicate,ambiguous.input);
+  assert.equal(rejected.action.status,ActionStatus.FAILED);
+  assert.equal(rejected.dispatchAttempted,false);
+});

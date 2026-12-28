@@ -29,3 +29,11 @@ export interface LocalRoleChangeReceipt {
   observedRole: LocalMembershipRole | null;
   status: "verified" | "role_unverified" | "cleanup_unverified";
 }
+
+/** Membership readback and cleanup receipt; not account or history deletion. */
+export interface LocalRoomRemovalReceipt {
+  roomId: string;
+  actorId: string;
+  observedRole: LocalMembershipRole | null;
+  status: "verified" | "membership_unverified" | "cleanup_unverified";
+}

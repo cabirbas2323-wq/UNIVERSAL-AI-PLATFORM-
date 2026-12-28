@@ -92,13 +92,19 @@ function captureProjection(o: EnvironmentObservation, expectation: StructuralExp
     e.elementId===expectation.elementId&&e.worldGeometry3D!=null)) {
     throw new ValidationError("Mixed world and local movement evidence is not supported.");
   }
+  // The verifier compares exactly one selected element and its frame. Keep
+  // every matching duplicate so ambiguity still fails closed, but do not
+  // read/copy unrelated elements' bounds or unrelated frame geometry.
+  const selected = o.elements.filter(e => e?.elementId === expectation.elementId);
+  const frameIds = new Set(selected.map(e=>e.frameId).filter(id=>typeof id==="string"));
+  const captured=Date.parse(o.capturedAt);
   return {
     observationId: o.observationId, adapterId: o.adapterId,
     environmentId: o.environmentId, capturedAt: o.capturedAt,
-    frames: o.frames.map(f => ({ frameId: f.frameId, space: f.space, width: f.width, height: f.height,
+    frames: o.frames.filter(f=>f && frameIds.has(f.frameId)).map(f => ({ frameId: f.frameId, space: f.space, width: f.width, height: f.height,
       unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis, scaleFactor: f.scaleFactor,
       screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY }) as typeof f),
-    elements: o.elements.map(e => ({ elementId: e.elementId, role: e.role,
+    elements: selected.map(e => ({ elementId: e.elementId, role: e.role,
       bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
       worldGeometry3D: validWorldGeometry(e.worldGeometry3D) ? {
         frameId:e.worldGeometry3D.frameId,basis:e.worldGeometry3D.basis,unit:e.worldGeometry3D.unit,
@@ -106,7 +112,8 @@ function captureProjection(o: EnvironmentObservation, expectation: StructuralExp
           width:e.worldGeometry3D.bounds.width,height:e.worldGeometry3D.bounds.height,depth:e.worldGeometry3D.bounds.depth},
       } : null,
       frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
-    evidence: o.evidence.map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "",
+    evidence: o.evidence.filter(e=>e && (e.source===EvidenceSource.STRUCTURAL || e.source===EvidenceSource.API) &&
+      Date.parse(e.capturedAt)===captured).map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "",
       ...(typeof e.reference==="string"&&/^app-sample:[a-f0-9]{64}$/.test(e.reference)?{reference:e.reference}:{}) })),
     events: [], metadata: { pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity, worldIdentity: o.metadata?.worldIdentity, gameDimension: o.metadata?.gameDimension, gameTick: o.metadata?.gameTick },
   };

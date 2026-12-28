@@ -35,6 +35,15 @@ export interface CreatedAgentSessionMove {
   session: AgentSession;
 }
 
+/** Internal removal receipt; session IDs are used for scoped runtime cleanup. */
+export interface RoomMemberRemoval {
+  roomId: string;
+  memberUserId: string;
+  removed: boolean;
+  affectedSessionIds: string[];
+  revokedAt: string;
+}
+
 export interface TemplateInstantiationRetry {
   workspaceId: string;
   actorUserId: string;
@@ -134,6 +143,12 @@ export class InMemoryPlatformStore {
   private readonly roomRoleEpochs = new Map<string, string>();
   private readonly sessionActivityEpochs = new Map<string, string>();
   private readonly messagingConsentEpochs = new Map<string, string>();
+  private readonly removalObservers = new Set<(removal: RoomMemberRemoval) => void>();
+
+  /** Trusted local subsystems synchronize revocation only after removal commits. */
+  observeRoomMemberRemoval(observer: (removal: RoomMemberRemoval) => void): void {
+    this.removalObservers.add(observer);
+  }
 
   captureActionAuthorityRevision(roomId: string, userId: string, sessionId?: string): string {
     return JSON.stringify([this.authorityGeneration,
@@ -482,6 +497,45 @@ export class InMemoryPlatformStore {
         this.sessions.set(id, { ...session, messagingEnabled: false, updatedAt: nowIso() });
       }
     }
+  }
+
+  removeRoomMember(roomId: string, actorUserId: string, memberUserId: string): RoomMemberRemoval {
+    return this.applyRoomMemberRemoval(this.prepareRoomMemberRemoval(roomId, actorUserId, memberUserId));
+  }
+
+  protected prepareRoomMemberRemoval(roomId: string, actorUserId: string, memberUserId: string): RoomMemberRemoval {
+    const cleanRoom = requiredText("room_id", roomId, 128);
+    const actor = requiredText("actor_user_id", actorUserId, 128);
+    const member = requiredText("member_user_id", memberUserId, 128);
+    if (!LOCAL_MEMBER_ID.test(member)) throw new ValidationError("Invalid local member ID.");
+    this.requireRoomRole(cleanRoom, actor, new Set([RoomRole.OWNER]));
+    if (member === this.rooms.get(cleanRoom)!.ownerUserId || member === actor) {
+      throw new ValidationError("The room owner cannot be removed.");
+    }
+    return {
+      roomId: cleanRoom, memberUserId: member,
+      removed: this.roomMembers.get(cleanRoom)!.has(member),
+      affectedSessionIds: Array.from(this.sessions.values()).filter(s =>
+        s.roomId === cleanRoom && s.ownerUserId === member).map(s => s.sessionId),
+      revokedAt: nowIso(),
+    };
+  }
+
+  protected applyRoomMemberRemoval(removal: RoomMemberRemoval): RoomMemberRemoval {
+    const {roomId,memberUserId,affectedSessionIds,revokedAt} = removal;
+    this.roomMembers.get(roomId)!.delete(memberUserId);
+    if (removal.removed) this.roomRoleEpochs.set(JSON.stringify([roomId,memberUserId]),randomUUID());
+    for (const id of affectedSessionIds) {
+      const session = this.sessions.get(id)!;
+      if (session.messagingEnabled) {
+        this.sessions.set(id,{...session,messagingEnabled:false,updatedAt:revokedAt});
+        this.messagingConsentEpochs.set(id,randomUUID());
+      }
+    }
+    // Persisted stores call this only after the targeted SQL transaction.
+    // Runtime policy/resume listeners never copy old grants to a new membership.
+    for (const observer of this.removalObservers) observer(removal);
+    return removal;
   }
 
   getRoom(roomId: string, requestedBy: string): Room {
