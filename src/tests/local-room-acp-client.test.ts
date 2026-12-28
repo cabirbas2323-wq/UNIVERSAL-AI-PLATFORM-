@@ -9,6 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { LocalRoomClient, LocalRoomClientError } from "../sdk/local-room-client.js";
 import { RoomRole, WorkspaceRole } from "../platform/models.js";
+import { ActionStatus, PrincipalType } from "../platform/security.js";
 
 async function listen(server: Server): Promise<string> {
   server.listen(0, "127.0.0.1");
@@ -44,7 +45,7 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
   chmodSync(providerPath, 0o700);
   process.env.PATH = fixturesOnlyPath;
   try {
-    const { app, store, acpManager } = await import("../server.js");
+    const { app, store, acpManager, policy } = await import("../server.js");
     const server = createServer(app);
     const baseUrl = await listen(server);
     try {
@@ -111,16 +112,71 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
       assert.deepEqual(pending.options.map((option) => option.kind), ["allow_once", "reject_once"]);
       assert.equal((await client.listAcpPermissions(id))[0].permissionId, pending.permissionId);
       await assert.rejects(another.listAcpPermissions(id), { code: "http", status: 403 });
-      const permissionRun = await waitFor(() => client.activeAcpPrompt(id, permissionNonce));
-      await client.cancelAcpPrompt(id, permissionRun.promptRunId);
-      assert.equal((await permissionPrompt).response, "permission rejected");
+      const selected = { decision: "allow-once", optionId: "allow-once" } as const;
+      await assert.rejects(another.decideAcpPermission(id, pending.permissionId, selected), { code: "http", status: 403 });
+      const unrelated = store.createAgentSession(room.roomId, editor, "local", "Other session");
+      await assert.rejects(client.decideAcpPermission(unrelated.sessionId, pending.permissionId, selected), { code: "conflict", status: 409 });
+      await assert.rejects(client.decideAcpPermission(id, pending.permissionId, { ...selected, optionId: "allow-always" }),
+        { code: "conflict", status: 409 });
+      await assert.rejects(client.decideAcpPermission(id, pending.permissionId, { ...selected, optionId: "reject-once" }),
+        { code: "conflict", status: 409 });
+      const receipt = await client.decideAcpPermission(id, pending.permissionId, selected);
+      assert.deepEqual(receipt, { permissionId: pending.permissionId, decision: "allow-once", recorded: true });
+      assert.equal((await permissionPrompt).response, "permission granted");
+      await assert.rejects(client.decideAcpPermission(id, pending.permissionId, selected), { code: "conflict", status: 409 });
       assert.deepEqual(await client.listAcpPermissions(id), []);
+
+      for (const decision of [{ decision: "reject-once", optionId: "reject-once" }, { decision: "cancel" }] as const) {
+        const prompt = client.promptAcpSession(id, { text: "ask-permission", clientRequestId: randomUUID(), timeoutMs: 10_000 });
+        void prompt.catch(() => {});
+        const fresh = await waitFor(async () => (await client.listAcpPermissions(id))[0]);
+        assert.notEqual(fresh.permissionId, pending.permissionId);
+        assert.equal((await client.decideAcpPermission(id, fresh.permissionId, decision)).recorded, true);
+        assert.equal((await prompt).response, "permission rejected");
+      }
+
+      const principal = {
+        roomId: room.roomId, principalType: PrincipalType.USER, principalId: editor, resourceType: "fixture",
+        resourceId: "/private/provider-input", operation: "read",
+      };
+      policy.grantActionPermission({ ...principal, actorUserId: owner });
+      const action = policy.beginAction({ ...principal, actorUserId: editor, idempotencyKey: "private-idempotency" });
+      const running = await ownerClient.readRoomAudit(room.roomId, 1);
+      assert.deepEqual(running.observedActions.map(({ actionId, status }) => ({ actionId, status })),
+        [{ actionId: action.actionId, status: "running" }]);
+      policy.finishAction({ actionId: action.actionId, actorUserId: editor, status: ActionStatus.UNVERIFIED,
+        evidenceRef: "/private/evidence-path" });
+      const policyBeforeAudit = policy.exportSnapshot();
+      const audit = await ownerClient.readRoomAudit(room.roomId);
+      assert.equal(audit.roomId, room.roomId);
+      assert.equal(audit.source, "room-audit-window");
+      assert.deepEqual(audit.observedActions.map(({ actionId, status }) => ({ actionId, status })),
+        [{ actionId: action.actionId, status: "unverified" }]);
+      assert.ok(audit.events.some((event) => event.category === "permission.granted"));
+      assert.doesNotMatch(JSON.stringify(audit), /private|actorUserId|mcp-sdk|details/);
+      await assert.rejects(client.readRoomAudit(room.roomId), { code: "http", status: 403 });
+      await assert.rejects(client.readRoomAudit(hidden.roomId), { code: "http", status: 403 });
+      assert.deepEqual(policy.exportSnapshot(), policyBeforeAudit);
 
       const next = await client.promptAcpSession(id, { text: "reuse after cancel", clientRequestId: randomUUID() });
       assert.equal(next.response, "fake reply: reuse after cancel");
       assert.equal(next.session.sessionId, id);
       assert.equal((await client.stopAcpSession(id)).status, "stopped");
       assert.equal(await client.activeAcpPrompt(id), null);
+      // Root prompt continuity hardening invalidates an earlier permission
+      // even if the owner is re-promoted before deciding. Test separately.
+      const revoked = await client.startAcpSession(room.roomId, "gemini", "Revoked ACP");
+      const revokedPrompt = client.promptAcpSession(revoked.sessionId, {text:"ask-permission",clientRequestId:randomUUID(),timeoutMs:10_000});
+      void revokedPrompt.catch(()=>{});
+      const oldPermission = await waitFor(async()=> (await client.listAcpPermissions(revoked.sessionId))[0]);
+      const revokedRun = await waitFor(()=>client.activeAcpPrompt(revoked.sessionId));
+      store.addRoomMember(room.roomId, owner, editor, RoomRole.VIEWER);
+      await assert.rejects(client.decideAcpPermission(revoked.sessionId, oldPermission.permissionId, selected), {code:"http",status:403});
+      store.addRoomMember(room.roomId, owner, editor, RoomRole.EDITOR);
+      assert.deepEqual(await client.listAcpPermissions(revoked.sessionId),[]);
+      await assert.rejects(client.decideAcpPermission(revoked.sessionId, oldPermission.permissionId, selected),{code:"conflict",status:409});
+      await client.cancelAcpPrompt(revoked.sessionId,revokedRun.promptRunId);
+      await assert.rejects(revokedPrompt,{code:"http",status:502});
       assert.deepEqual(acpManager.managedSessionIds(editor), []);
     } finally {
       try { await acpManager.stopAll(); } finally { await close(server); }
@@ -175,6 +231,79 @@ test("ACP SDK rejects mis-scoped responses and projects away provider and runtim
       toolCall: { title: "fixture", name: "fixture", kind: "execute" },
       options: [{ optionId: "fake", name: "Allow Once", kind: "allow_once" }] }] };
     await assert.rejects(client.listAcpPermissions(session.sessionId), { code: "response" });
+
+    const permissionId = randomUUID();
+    const options = [{ optionId: "fake", name: "Allow Once", kind: "allow_once" }];
+    const tool = { title: "fixture", name: "fixture", kind: "execute" };
+    const permission = { permissionId, sessionId: session.sessionId, createdAt: "fixture", options };
+    const expected = [{ ...permission, tool }];
+    response = { requests: [{ ...permission, toolCall: tool }] };
+    assert.deepEqual(await client.listAcpPermissions(session.sessionId), expected);
+    response = { requests: [{ ...permission, toolCall: {
+      ...tool, locations: [{ path: "/private/path" }], locationsTruncated: true,
+    } }] };
+    assert.deepEqual(await client.listAcpPermissions(session.sessionId), expected);
+    for (const locationsTruncated of [false, null, "true", 1]) {
+      response = { requests: [{ ...permission, toolCall: { ...tool, locationsTruncated } }] };
+      await assert.rejects(client.listAcpPermissions(session.sessionId), { code: "response" });
+    }
+  } finally {
+    await close(server);
+  }
+});
+
+test("ACP decision SDK never posts an ambiguous choice and audit rejects mixed-room success responses", async () => {
+  const permissionId = randomUUID();
+  const runId = randomUUID();
+  const token = "D".repeat(43);
+  let mode = "duplicate";
+  let posts = 0;
+  let selectedBody: unknown;
+  const server = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.method === "POST") {
+      posts++;
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        selectedBody = JSON.parse(Buffer.concat(chunks).toString());
+        res.writeHead(404).end(JSON.stringify({ error: token }));
+      });
+    } else if (req.url?.endsWith("/permissions")) {
+      const one = { optionId: "picked", name: "Allow once", kind: "allow_once" };
+      const options = mode === "duplicate" ? [one, { ...one, kind: "reject_once" }] : [one];
+      res.end(JSON.stringify({ requests: [{ permissionId, sessionId: "local", createdAt: "fixture",
+        toolCall: { title: "fixture", name: "fixture", kind: "execute" }, options }] }));
+    } else if (req.url?.endsWith("/active-prompt")) {
+      res.end(JSON.stringify({ activePrompt: { promptRunId: runId, cancelRequested: false, clientRequestId: null } }));
+    } else {
+      const event = {
+        eventId: `audit_${"1".repeat(32)}`, roomId: "local", actorUserId: "private-actor", eventType: "action.started",
+        details: { action_id: `action_${"2".repeat(32)}`, status: "running", raw: "private details" }, createdAt: "2026-01-01T00:00:00.000Z",
+      };
+      const wrongRoom = { ...event, eventId: `audit_${"3".repeat(32)}`, roomId: "other" };
+      res.end(JSON.stringify({ events: mode === "wrong" ? [event, wrongRoom] : [event] }));
+    }
+  });
+  const baseUrl = await listen(server);
+  try {
+    const client = new LocalRoomClient({ baseUrl, auth: { mode: "bearer", token } });
+    const input = { decision: "allow-once", optionId: "picked" } as const;
+    await assert.rejects(client.decideAcpPermission("local", permissionId, input), { code: "conflict", status: 409 });
+    assert.equal(posts, 0);
+    mode = "stale-after-read";
+    await assert.rejects(client.decideAcpPermission("local", permissionId, input), (error) =>
+      error instanceof LocalRoomClientError && error.code === "http" && error.status === 404 && !error.message.includes(token)
+    );
+    assert.equal(posts, 1);
+    assert.deepEqual(selectedBody, { optionId: "picked" });
+    const projected = await client.readRoomAudit("local", 1);
+    assert.equal(projected.observedActions[0].status, "running");
+    assert.doesNotMatch(JSON.stringify(projected), /private|actorUserId|details/);
+    mode = "wrong";
+    await assert.rejects(client.readRoomAudit("local"), { code: "response" });
+    await assert.rejects(client.readRoomAudit("local", 101), { code: "input" });
+    assert.equal(posts, 1);
   } finally {
     await close(server);
   }

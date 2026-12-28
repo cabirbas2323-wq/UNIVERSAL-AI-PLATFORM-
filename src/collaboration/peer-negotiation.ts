@@ -77,6 +77,7 @@ class NegotiationScope {
   #disconnectTimer?: ReturnType<typeof setTimeout>;
   #transportAvailable = true;
   #capability?: SignalingCapability;
+  #mailboxCleanup?: Promise<void>;
   #channel?: RTCDataChannel;
   #closed = false;
   #cleanup?: Promise<void>;
@@ -236,6 +237,27 @@ class NegotiationScope {
     this.check();
     return { connection: this.pc, channel, close: () => this.close() };
   }
+  /** Once the owner has consumed the answer and established the RTC data
+   * channel, signaling has no further role. Retire the ephemeral mailbox
+   * without waiting on network I/O before exposing the local transport.
+   * Closing the room shares an in-flight cleanup or retries a prior failure. */
+  retireMailbox(): Promise<void> {
+    if (this.#mailboxCleanup) return this.#mailboxCleanup;
+    const cap = this.#capability;
+    if (!cap) return Promise.resolve();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = Promise.resolve().then(() => this.options.signaling.close(cap)).then(
+      () => { if (this.#capability === cap) this.#capability = undefined; },
+      () => { /* Preserve capability for a later close retry. TTL remains the fallback. */ },
+    );
+    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); });
+    const pending = Promise.race([attempt, deadline]).finally(() => {
+      clearTimeout(timer);
+      if (this.#mailboxCleanup === pending) this.#mailboxCleanup = undefined;
+    });
+    this.#mailboxCleanup = pending;
+    return pending;
+  }
   close(): Promise<void> {
     if (this.#closed) return this.#cleanup ?? Promise.resolve();
     this.#closed = true;
@@ -253,15 +275,9 @@ class NegotiationScope {
     try { this.#channel?.close(); } catch {}
     try { this.pc.close(); } catch {}
     try { this.options.onClosed?.(); } catch {}
-    const cap = this.#capability;
     // Cleanup of the ephemeral signaling mailbox is best effort only. The
     // transport has already closed, and a compliant provider enforces TTL.
-    if (cap) {
-      const timer = setTimeout(finish, 3000);
-      Promise.resolve().then(() => this.options.signaling.close(cap)).then(
-        () => { clearTimeout(timer); finish(); },
-        () => { clearTimeout(timer); finish(); });
-    } else finish();
+    void this.retireMailbox().then(finish, finish);
     return this.#cleanup;
   }
 }
@@ -286,7 +302,12 @@ export async function prepareOwnerNegotiation(options: NegotiationOptions): Prom
       try {
         const answer = await scope.poll("answer");
         await scope.wait(scope.pc.setRemoteDescription(answer));
-        return await scope.endpoint();
+        const endpoint = await scope.endpoint();
+        // Only the owner retires an established mailbox here: the answer
+        // has already been read, and no additional signal is needed. This
+        // removes SDP and frees capacity while peers continue locally.
+        void scope.retireMailbox();
+        return endpoint;
       } catch { await scope.close(); fail(); }
     })();
     // The caller may first have to display/send the join ticket. Avoid

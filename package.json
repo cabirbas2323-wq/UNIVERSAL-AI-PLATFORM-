@@ -21,5 +21,15 @@
     "express": "^5.3.0",
     "tsx": "^4.23.16",
     "typescript": "^7.0.2"
+  },
+  "exports": {
+    "./sdk": {
+      "types": "./dist/sdk/index.d.ts",
+      "import": "./dist/sdk/index.js"
+    },
+    "./environment-sdk": {
+      "types": "./dist/environment/sdk.d.ts",
+      "import": "./dist/environment/sdk.js"
+    }
   }
 }

@@ -170,3 +170,34 @@ sunucusunun açık dev-auth modu için alternatif kimlik
 dışı ve fazla büyük yanıtlar `StructuralContextClientError` ile ayrılır.
 HTTP hatasında yalnız güvenli hata kodu ve sayısal HTTP durumu taşınır.
 Yanıt boyutunun varsayılan sınırı 2 MiB, ayarlanabilir üst sınırı 4 MiB'dir.
+
+### Adaptör keşfi (SDK, salt okunur)
+
+Aynı istemcinin `discoverAdapters()` çağrısı mevcut sahip-yetkili
+`GET /api/adapters` rotasının sınırlanmış, tipli görünümünü verir.
+Örneğin:
+
+```ts
+const adapters = await client.discoverAdapters({ signal: controller.signal });
+for (const { descriptor, reportedHealth, availability } of adapters) {
+  console.log(descriptor.adapterId, descriptor.capabilities, reportedHealth, availability);
+}
+```
+
+Yalnız yerel registry'de kayıtlı ve SDK tarafından açıkça izin verilen
+Chromium ile Touchpoint adaptörleri listelenir. Bunların sabit görünen
+adları, doğrulanmış sürümü, izin listesiyle kesişen yapısal yetenekleri
+ve koordinat uzayları gösterilir. Bilinmeyen adaptörler gösterilmez;
+ham descriptor metadata, sağlık mesajı, hedef kimliği, URL, kimlik bilgisi
+ve eylem yeteneği döndürülmez. Yeni adaptörlerin SDK keşfine eklenmesi
+açık kod ve izin listesi incelemesi gerektirir.
+
+`registered: true` yalnız kayıt anlamına gelir.
+`reportedHealth.status` (`unknown`, `healthy`, `unhealthy`) ve
+`checkedAt`, registry'ye bildirilmiş son durumdur; canlı bir bağlantı
+veya erişim garantisi değildir. `availability: "not_probed"` her zaman
+korunur. Keşif tarayıcı, masaüstü, ağ veya ekran taramaz; gözlem
+başlatmaz, erişim izni vermez, hedef seçmez ve sağlık kaydı yazmaz.
+Gerçek hedef gözlemi yalnız ayrı ve açık kapsamlı `observe()` çağrısıyla
+gerçekleşebilir. Buradaki filtreleme SDK sonucuna uygulanır; mevcut
+sahip-yetkili ham registry HTTP rotası değişmemiştir.

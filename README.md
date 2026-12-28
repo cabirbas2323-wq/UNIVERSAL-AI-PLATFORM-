@@ -6,7 +6,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early local prototype / not production-ready (27 Dec checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. Headless Godot 2D and opt-in 3D fixtures supply real world-coordinate structural/event samples, not screen projection. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK and experimental 1–8 guest owner UI are not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows remain unverified.
+> **Status: early local prototype / not production-ready (28 Dec development checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. Headless Godot 2D and opt-in 3D fixtures supply real world-coordinate structural/event samples, not screen projection. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK and experimental 1–8 guest owner UI are not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows for the newest development branch remain unverified. New local SDK, host-owned application/game observations, selected context deltas, explicit action verification, and safe room workflows are covered by mock and local fixture tests.
 
 ## Current source layout
 
@@ -19,6 +19,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 ├── src/
 │   ├── adapters/
 │   ├── environment/
+│   ├── sdk/
 │   ├── platform/
 │   │   ├── models.ts
 │   │   ├── security.ts
@@ -38,7 +39,10 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including restore after server restart.
-- Seven versioned room templates; Software Development atomically creates Development, Test and Review, and Bug Fix rooms. Template capability hints never auto-grant access or start agents.
+- Seven versioned room templates; choose all or selected subrooms explicitly, with bounded, process-local idempotency keys. Recommendations include capabilities, room names and suggested roles without granting permission.
+- Permission-scoped room overview, filtered local task handoffs, and atomic CREATED agent configuration moves within one workspace (new identity; not a live process migration).
+- Host-owned application and game state SDK, selected 2D/3D geometry, selected context deltas and bounded evidence-based guidance; no new AI model, auto screenshot or planner.
+- Local TypeScript SDKs for explicit room, MCP, ACP and structural context workflows. See [developer SDK entrypoints](docs/SDK_ENTRYPOINTS_TR.md).
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
 - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
@@ -68,7 +72,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Provider-side tool implementations are not guaranteed to request ACP permission for every action. ACP approval handling is fail-closed when a request is made, but it does not replace provider sandbox settings or OS isolation.
 - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
 - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
-- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, general game adapter, production action executor, or production dashboard. A local dashboard, privacy-bounded structural context prototype and opt-in Godot 2D/3D fixtures are available.
+- There is no secret manager, full plugin manifest lifecycle, complete cross-environment Context Engine, universal live game or desktop action executor, or production dashboard. The host-owned game/application adapters require explicit trusted readers; real external application and game integration still needs its own verification.
 
 ## Requirements
 
@@ -84,7 +88,7 @@ npm test
 npm run build
 ~~~
 
-The included GitHub Actions configuration targets Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux. These local checkpoint changes have not been pushed or run in GitHub Actions.
+The included GitHub Actions configuration targets Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux. This development branch includes independently verified Linux builds and tests; GitHub Actions may not have run for the latest branch commit. Check the exact commit before relying on CI or Windows support.
 
 ## Offline smoke test (Linux or WSL)
 

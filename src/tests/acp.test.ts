@@ -657,3 +657,69 @@ test("ACP transient downgrade and re-promotion do not resurrect a permission or 
     assert.deepEqual(manager.listSessionEvents(id,"bob"),[]);
   } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
 });
+
+test("ACP refuses ambiguous, oversized and empty provider option IDs without showing approval cards", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"invalid choices"});
+    for (const suffix of ["duplicate","long-id","many-options","empty-id"]) {
+      const result=await manager.prompt(session.sessionId,"alice","permission-shape-"+suffix);
+      assert.deepEqual(JSON.parse(result.response),{outcome:{outcome:"cancelled"}});
+      assert.deepEqual(manager.listPendingPermissions(session.sessionId,"alice"),[]);
+    }
+    const prompt=manager.prompt(session.sessionId,"alice","permission-shape-large-locations");
+    await waitUntil(()=>manager.listPendingPermissions(session.sessionId,"alice").length===1);
+    const [permission]=manager.listPendingPermissions(session.sessionId,"alice");
+    assert.deepEqual(permission.toolCall.locations,[]);
+    assert.equal(permission.toolCall.locationsTruncated,true);
+    (permission.toolCall.rawInput as {command:string}).command="mutated by caller";
+    assert.deepEqual(manager.listPendingPermissions(session.sessionId,"alice")[0].toolCall.rawInput,{command:"synthetic fixture"});
+    manager.resolvePermissionRequest(session.sessionId,"alice",permission.permissionId,"allow-once");
+    assert.equal(JSON.parse((await prompt).response).outcome.optionId,"allow-once");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP cancels excess pending permission requests and releases capacity", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"request burst"});
+    const id=session.sessionId;
+    const prompt=manager.prompt(id,"alice","permission-burst");
+    await waitUntil(()=>manager.listPendingPermissions(id,"alice").length===16);
+    const pending=manager.listPendingPermissions(id,"alice");
+    assert.equal(pending.length,16);
+    for (const p of pending) manager.resolvePermissionRequest(id,"alice",p.permissionId,"allow-once");
+    const results=JSON.parse((await prompt).response) as string[];
+    assert.equal(results.filter(x=>x==="selected").length,16);
+    assert.equal(results.filter(x=>x==="cancelled").length,4);
+    assert.deepEqual(manager.listPendingPermissions(id,"alice"),[]);
+    assert.equal((await manager.prompt(id,"alice","reused")).response,"fake reply: reused");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP terminates duplicate outstanding provider RPC IDs without affecting siblings", async () => {
+  const {directory,store,room,manager}=createManager();
+  try {
+    const args={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"fixture"};
+    const first=await manager.startSession(args);
+    const other=await manager.startSession(args);
+    await assert.rejects(manager.prompt(first.session.sessionId,"alice","permission-rpc-duplicate"),/invalid or oversized JSON-RPC/);
+    assert.equal(store.getAgentSession(first.session.sessionId,"alice").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.listPendingPermissions(first.session.sessionId,"alice"),[]);
+    assert.equal((await manager.prompt(other.session.sessionId,"alice","still live")).response,"fake reply: still live");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP large event data is replaced by a bounded marker and small nested updates are copied", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"event size"});
+    const id=session.sessionId;
+    assert.equal((await manager.prompt(id,"alice","large-session-event")).response,"fake reply: large-session-event");
+    const events=manager.listSessionEvents(id,"alice");
+    assert.deepEqual(events[0].update,{sessionUpdate:"tool_call",truncated:true});
+    (events[1].update.content as {text:string}).text="changed caller copy";
+    assert.equal((manager.listSessionEvents(id,"alice")[1].update.content as {text:string}).text,"fake reply: large-session-event");
+    assert.ok(Buffer.byteLength(JSON.stringify(events),"utf8")<2000);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});

@@ -122,4 +122,22 @@ await rooms.stopAcpSession(session.sessionId);
 
 İptal çağrısının kabul edilmesi, iptalin doğrulandığı anlamına gelmez. Son istem yanıtındaki `stopReason` değerini kontrol edin. İstem kimliği aktif çalışmayı eşleştirmek içindir. Tamamlanmış bir istemin tekrarını önleyen idempotency anahtarı değildir. Aynı oturum meşgulse veya iptal edilen istem artık etkin değilse sunucu 409 döndürür. İstem zaman aşımı, sağlayıcı işlemini otomatik iptal etmez.
 
-`listAcpEvents(sessionId, sinceSequence)` son yerel olayların sırasını, zamanını ve türünü verir. Ham olay yükü döndürülmez. İmleç, saklanan en eski olaydan daha eskiyse arada olaylar atlanabilir. `listAcpPermissions(sessionId)` bekleyen seçenekleri yalnızca okur. Ham araç girdisi ve dosya yolları sonuca geçirilmez. Bu SDK'da izin kararı yöntemi bulunmaz. Olaylar ve aktif istem yanıtları oturum ID'sini tekrarlamadığından, bu okumaların kapsamını istek yolu ve sunucunun oturum sahipliği denetimi belirler.
+`listAcpEvents(sessionId, sinceSequence)` son yerel olayların sırasını, zamanını ve türünü verir. Ham olay yükü döndürülmez. İmleç, saklanan en eski olaydan daha eskiyse arada olaylar atlanabilir. `listAcpPermissions(sessionId)` bekleyen seçenekleri yalnızca okur. Ham araç girdisi ve dosya yolları sonuca geçirilmez. Karar vermek için kullanıcının seçimini ayrı bir çağrıyla gönderin. Olaylar ve aktif istem yanıtları oturum ID'sini tekrarlamadığından, bu okumaların kapsamını istek yolu ve sunucunun oturum sahipliği denetimi belirler.
+
+## ACP izin kararı ve oda denetimi
+
+`listAcpPermissions(sessionId)` bekleyen istek ve tek seferlik seçenek kimliklerini gösterir. Kullanıcı görünür bir seçeneğe açıkça karar verdikten sonra aynı oturum ve izin isteği kimlikleriyle çağırın.
+
+```ts
+// Seçenek kimliğini kullanıcının az önce seçtiği bekleyen istekten alın.
+const receipt = await rooms.decideAcpPermission(sessionId, permissionId, {
+  decision: "allow-once",
+  optionId: userSelectedOptionId,
+});
+// Kullanıcı reddederse "reject-once" ve seçilen ret seçeneğinin kimliği gönderilir.
+// İsteği seçeneksiz kapatmak için { decision: "cancel" } kullanılır.
+```
+
+SDK seçeneğin tekil ve istenen türde olduğunu, isteğin o oturumda beklediğini ve aktif isteme erişimin sürdüğünü kontrol eder. Geçerli seçenek bulunamazsa yerel 409 dönebilir. İstek doğrulamadan sonra sona ererse sunucu 404 döndürebilir. Oda yetkisi kaybolduğunda 403 döner. `recorded` yalnızca kararın kaydedildiğini bildirir. Araç veya istem sonucu ayrı yanıtla gelir. Kalıcı izin seçeneği yoktur.
+
+Oda sahibi `readRoomAudit(roomId, limit)` ile son 1–100 olayı okuyabilir. `observedActions`, bu penceredeki işlem kimlikleri için gözlenen son durumu gösterir. Bağımsız ve eksiksiz işlem listesi API'si bulunmadığından pencere dışında kalan işlemler bu özette görünmeyebilir. Aktör kimlikleri, ham ayrıntılar, kaynak ve kanıt yolları ile tekrar anahtarları sonuca dahil edilmez.

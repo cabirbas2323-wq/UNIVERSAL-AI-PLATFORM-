@@ -73,6 +73,20 @@ try {
   const invite=await owner.evaluate(async()=>{globalThis.room=await sdk.createBrowserOwnerPeerRoom(options);return room.invite});
   await guest.evaluate(async inv=>{globalThis.room=await sdk.joinBrowserGuestPeerRoom(inv,options)},invite);
   await Promise.all([owner.waitForFunction(()=>room.state==="ready",null,{timeout:18000}),guest.waitForFunction(()=>room.state==="ready",null,{timeout:18000})]);
+  // Verify the mailbox is retired while the live local data channel is still
+  // open, before sending any application payload. Poll only the local fixture.
+  let retired=false;
+  const retirementDeadline=Date.now()+3000;
+  while(!retired&&Date.now()<retirementDeadline){
+    if(closeCalls.length>0){
+      try{await provider.poll(ownerCapability);}catch{retired=true;break;}
+    }
+    await new Promise(r=>setTimeout(r,30));
+  }
+  assert.equal(retired,true,"established owner must retire its local signaling mailbox");
+  assert.equal(await owner.evaluate(()=>room.state),"ready");
+  assert.equal(await guest.evaluate(()=>room.state),"ready");
+  console.log("PASS local mailbox retired before application payload, both peers ready");
   const payloadA="UAP local browser private message A",payloadB="UAP local browser private message B";
   await owner.evaluate(async text=>room.send(text),payloadA);
   await guest.evaluate(async text=>room.send(text),payloadB);

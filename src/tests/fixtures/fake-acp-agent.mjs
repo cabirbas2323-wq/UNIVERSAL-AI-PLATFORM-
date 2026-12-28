@@ -86,6 +86,40 @@ async function handle(message) {
       return;
     }
     if (prompt === "permission-completion-audit") reply = JSON.stringify(completionPermissionOutcomes);
+    if (prompt.startsWith("permission-shape-")) {
+      const valid = { optionId: "allow-once", name: "Allow once", kind: "allow_once" };
+      const options = prompt.endsWith("duplicate")
+        ? [valid, { ...valid, kind: "allow_always" }]
+        : prompt.endsWith("long-id")
+          ? [{ ...valid, optionId: "x".repeat(129) }]
+          : prompt.endsWith("many-options")
+            ? Array.from({length:33}, (_, index) => ({ ...valid, optionId: "id-"+index }))
+            : prompt.endsWith("empty-id") ? [{...valid,optionId:" "}] : [valid];
+      const id = "shape-"+prompt;
+      const decision = await new Promise(resolve => {
+        pendingPermissions.set(id, resolve);
+        send({jsonrpc:"2.0",id,method:"session/request_permission",params:{sessionId,options,
+          toolCall:{title:"fixture",rawInput:{command:"synthetic fixture"},locations:prompt.endsWith("large-locations") ? [{path:"x".repeat(30000)}] : []}}});
+      });
+      reply = JSON.stringify(decision);
+    }
+    if (prompt === "permission-burst" || prompt === "permission-rpc-duplicate") {
+      const count = prompt === "permission-burst" ? 20 : 2;
+      const requests = [];
+      const pending = Array.from({length:count},(_,index) => new Promise(resolve => {
+        const id = prompt === "permission-burst" ? "burst-"+index : "repeated-rpc-id";
+        pendingPermissions.set(id,resolve);
+        requests.push({jsonrpc:"2.0",id,method:"session/request_permission",params:{
+          sessionId,options:[{optionId:"allow-once",name:"Allow once",kind:"allow_once"}],toolCall:{title:"fixture"}
+        }});
+      }));
+      process.stdout.write(requests.map(item=>JSON.stringify(item)+"\n").join(""));
+      const outcomes=await Promise.all(pending);
+      reply=JSON.stringify(outcomes.map(result=>result?.outcome?.outcome));
+    }
+    if (prompt === "large-session-event") {
+      send({jsonrpc:"2.0",method:"session/update",params:{sessionId,update:{sessionUpdate:"tool_call",rawInput:{data:"x".repeat(40_000)}}}});
+    }
     if (prompt.includes("ask-permission")) {
       const permissionId = `permission-${Date.now()}`;
       const decision = await new Promise((resolve) => {

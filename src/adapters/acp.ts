@@ -84,6 +84,11 @@ interface JsonRpcPendingRequest {
   timer: NodeJS.Timeout;
 }
 
+const MAX_PENDING_PERMISSIONS_PER_SESSION = 16;
+const MAX_PERMISSION_OPTIONS = 32;
+const MAX_EVENT_BYTES = 16_384;
+const MAX_LOCATION_BYTES = 8_192;
+
 interface PermissionOption {
   optionId: string;
   name: string;
@@ -176,6 +181,28 @@ function boundedJsonValue(value: unknown, maxLength = 8_000): unknown {
   }
 }
 
+function boundedEventUpdate(update: Record<string, unknown>): Record<string, unknown> {
+  try {
+    const json = JSON.stringify(update);
+    if (Buffer.byteLength(json, "utf8") <= MAX_EVENT_BYTES) return JSON.parse(json);
+  } catch {
+    // Deeply nested provider data may not serialize safely.
+  }
+  // Preserve a small event marker, not arbitrary nested provider data.
+  return { sessionUpdate: safeString(update.sessionUpdate, 128), truncated: true };
+}
+
+function boundedLocations(value: unknown): { locations: unknown[]; locationsTruncated?: true } {
+  if (!Array.isArray(value)) return { locations: [] };
+  try {
+    const json = JSON.stringify(value.slice(0, 20));
+    if (Buffer.byteLength(json, "utf8") <= MAX_LOCATION_BYTES) {
+      return { locations: JSON.parse(json), ...(value.length > 20 ? { locationsTruncated: true as const } : {}) };
+    }
+  } catch {}
+  return { locations: [], locationsTruncated: true };
+}
+
 function isPathInside(root: string, candidate: string): boolean {
   const pathFromRoot = relative(root, candidate);
   return pathFromRoot === "" ||
@@ -246,6 +273,7 @@ function spawnProvider(
 
 class AcpStdioClient {
   private readonly pending = new Map<RpcId, JsonRpcPendingRequest>();
+  private readonly providerRequests = new Set<RpcId>();
   private readonly exitPromise: Promise<void>;
   private readonly closePromise: Promise<void>;
   private nextRequestId = 1;
@@ -510,7 +538,7 @@ class AcpStdioClient {
   }
 
   private respond(id: RpcId, result: unknown): void {
-    if (this.closed || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
+    if (this.closed || this.stopping || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
     try {
       this.child.stdin.write(
         `${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`
@@ -521,7 +549,7 @@ class AcpStdioClient {
   }
 
   private respondWithError(id: RpcId, code: number, message: string): void {
-    if (this.closed || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
+    if (this.closed || this.stopping || this.child.stdin.destroyed || this.child.stdin.writableEnded) return;
     try {
       this.child.stdin.write(
         `${JSON.stringify({
@@ -563,7 +591,18 @@ class AcpStdioClient {
     if (message.kind === "request") {
       if (message.method === "session/request_permission" && isRecord(message.params)) {
         const id = message.id;
-        void this.handlers.onPermissionRequest(message.params).then(result => this.respond(id, result)).catch(() => this.respond(id,{outcome:{outcome:"cancelled"}}));
+        // A second in-flight request with the same ID makes a single
+        // approval ambiguous. Fail the offending provider closed.
+        if (this.providerRequests.has(id)) { terminate(); return; }
+        if (this.providerRequests.size >= MAX_PENDING_PERMISSIONS_PER_SESSION) {
+          this.respond(id, {outcome:{outcome:"cancelled"}});
+          return;
+        }
+        this.providerRequests.add(id);
+        void this.handlers.onPermissionRequest(message.params)
+          .then(result => this.respond(id, result))
+          .catch(() => this.respond(id,{outcome:{outcome:"cancelled"}}))
+          .finally(() => this.providerRequests.delete(id));
       } else this.respondWithError(message.id,-32601,"Unsupported client capability.");
     }
   }
@@ -1052,7 +1091,7 @@ export class ACPPlatformSessionManager {
       .filter((event) => event.sequence > sinceSequence)
       .map((event) => ({
         ...event,
-        update: { ...event.update },
+        update: JSON.parse(JSON.stringify(event.update)),
       }));
   }
 
@@ -1066,7 +1105,7 @@ export class ACPPlatformSessionManager {
       .map((item) => ({
         permissionId: item.permissionId,
         sessionId: item.sessionId,
-        toolCall: { ...item.toolCall },
+        toolCall: JSON.parse(JSON.stringify(item.toolCall)),
         options: item.options.map((option) => ({ ...option })),
         createdAt: item.createdAt,
       }));
@@ -1188,11 +1227,14 @@ export class ACPPlatformSessionManager {
         managed.responseText + safeString(update.content.text, 100_000)
       ).slice(0, 100_000);
     }
+    // The per-line protocol bound alone would retain as much as 200MB
+    // per session. Never retain megabyte updates in the event history.
+    const eventUpdate = boundedEventUpdate(update);
     managed.eventSequence += 1;
     managed.events.push({
       sequence: managed.eventSequence,
       occurredAt: new Date().toISOString(),
-      update: { ...update },
+      update: eventUpdate,
     });
     if (managed.events.length > 200) managed.events.shift();
   }
@@ -1211,20 +1253,26 @@ export class ACPPlatformSessionManager {
       return { outcome: { outcome: "cancelled" } };
     }
 
+    // IDs are opaque protocol tokens, not display labels. Never truncate
+    // them, and reject duplicate IDs even when one choice is persistent.
     const rawOptions = Array.isArray(params.options) ? params.options : [];
-    const options = rawOptions
-      .filter(
-        (item): item is Record<string, unknown> =>
-          isRecord(item) &&
-          typeof item.optionId === "string" &&
-          typeof item.name === "string" &&
-          (item.kind === "allow_once" || item.kind === "reject_once")
-      )
-      .map((item) => ({
-        optionId: safeString(item.optionId, 128),
-        name: safeString(item.name, 200),
-        kind: safeString(item.kind, 32),
-      }));
+    if (rawOptions.length === 0 || rawOptions.length > MAX_PERMISSION_OPTIONS ||
+      Array.from(this.pendingPermissions.values()).filter(p => p.sessionId === sessionId).length >= MAX_PENDING_PERMISSIONS_PER_SESSION) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    const ids = new Set<string>();
+    const options: PermissionOption[] = [];
+    for (const item of rawOptions) {
+      if (!isRecord(item) || typeof item.optionId !== "string" || item.optionId.length > 128 ||
+        !item.optionId.trim() || typeof item.name !== "string" || item.name.length > 200 ||
+        typeof item.kind !== "string" || ids.has(item.optionId)) {
+        return { outcome: { outcome: "cancelled" } };
+      }
+      ids.add(item.optionId);
+      if (item.kind === "allow_once" || item.kind === "reject_once") {
+        options.push({ optionId: item.optionId, name: item.name, kind: item.kind });
+      }
+    }
     if (options.length === 0) return { outcome: { outcome: "cancelled" } };
 
     const rawToolCall = isRecord(params.toolCall) ? params.toolCall : {};
@@ -1239,9 +1287,7 @@ export class ACPPlatformSessionManager {
         kind: safeString(rawToolCall.kind, 64),
         status: safeString(rawToolCall.status, 64),
         rawInput: boundedJsonValue(rawToolCall.rawInput ?? null),
-        locations: Array.isArray(rawToolCall.locations)
-          ? rawToolCall.locations.slice(0, 20)
-          : [],
+        ...boundedLocations(rawToolCall.locations),
       },
       options,
       createdAt: new Date().toISOString(),

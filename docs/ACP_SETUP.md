@@ -146,7 +146,7 @@ $decisionRequest = @{
 Invoke-RestMethod @decisionRequest
 ~~~
 
-Use `reject-once` to reject the request. Requests expire to cancelled by default, including outstanding requests when the current prompt returns. A request belongs only to its currently active prompt; a room role or session-authority change also invalidates it even if the role is restored before the response arrives. The platform cannot retract content already disclosed or guarantee that an external provider operation has been undone. Persistent "always allow" choices are not accepted by the platform.
+Use `reject-once` to reject the request. Requests expire to cancelled by default, including outstanding requests when the current prompt returns. A request belongs only to its currently active prompt; a room role or session-authority change also invalidates it even if the role is restored before the response arrives. The platform cannot retract content already disclosed or guarantee that an external provider operation has been undone. Persistent "always allow" choices are not accepted by the platform. To keep requests bounded and unambiguous, at most 16 permission requests may be outstanding per session; excess requests are cancelled. At most 32 options are accepted, each with a unique nonempty exact ID (up to 128 characters). Ambiguous duplicate outstanding JSON-RPC request IDs terminate the offending local process. Oversized location payloads are omitted with a truncation marker; the platform does not silently shorten approval IDs.
 
 ## 7. Stop the session
 
@@ -161,6 +161,7 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$ses
 - The child process receives common runtime variables and an allowlist of credentials for its selected provider.
 - This is not an OS sandbox. The provider process runs with the platform server's operating-system account privileges and may be able to access files beyond its working directory.
 - Provider CLIs may have their own sandbox and permission settings. Configure and test those separately.
+- Event history retains at most 200 updates per live session; updates exceeding 16 KiB are replaced by a small `truncated: true` marker. A bounded text response is retained separately. This is not a complete provider audit log.
 - CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini account smoke tests must be performed on the machine where those CLIs are installed.
 
 Generic PATCH /api/sessions/:sessionId/status cannot change the state of an ACP session managed by this running runtime, except requesting stopped (which delegates to real process shutdown). Both the session owner and room owner may stop a session; private prompts, events and permission approvals remain restricted to the session owner. A stopped request waits for local process closure. A manual session record is not a live provider process.

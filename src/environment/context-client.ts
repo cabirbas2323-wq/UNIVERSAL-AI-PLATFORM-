@@ -2,6 +2,7 @@ import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { IncomingMessage } from "node:http";
 import type { StructuralContextUpdate } from "./context.js";
+import { projectEnvironmentAdapterDiscovery, type DiscoveredEnvironmentAdapter } from "./adapter-discovery.js";
 import { contextId, contextResponse, resetResponse, type ContextResetResult } from "./context-client-validation.js";
 
 export type { ContextResetResult } from "./context-client-validation.js";
@@ -110,20 +111,23 @@ export function createStructuralContextClient(options: ContextClientOptions) {
   const send = secure ? httpsRequest : httpRequest;
   const hostname = origin.hostname === "[::1]" ? "::1" : "127.0.0.1";
 
-  async function post(route: "observe" | "reset", payload: ContextScope, call: ContextCallOptions): Promise<unknown> {
+  async function request(route: "observe" | "reset" | "discovery", payload: ContextScope | undefined, call: ContextCallOptions): Promise<unknown> {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = call.signal ? AbortSignal.any([call.signal, deadline]) : deadline;
     let response: IncomingMessage | undefined;
     try {
       signal.throwIfAborted();
-      const body = JSON.stringify(payload);
+      const body = route === "discovery" ? undefined : JSON.stringify(payload);
       response = await new Promise<IncomingMessage>((resolve, reject) => {
         const req = send({
-          hostname, port: origin.port || undefined, path: "/api/environment/context/" + route, method: "POST",
+          hostname, port: origin.port || undefined,
+          path: route === "discovery" ? "/api/adapters" : "/api/environment/context/" + route,
+          method: route === "discovery" ? "GET" : "POST",
           ...(secure && origin.hostname === "localhost" ? { servername: "localhost" } : {}),
           agent: false, signal,
-          headers: { ...headers, Host: origin.host, "Content-Type": "application/json",
-            "Accept": "application/json", "Content-Length": String(Buffer.byteLength(body)) },
+          headers: { ...headers, Host: origin.host, "Accept": "application/json",
+            ...(body === undefined ? {} : { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) }),
+            ...(route === "discovery" ? { "Cache-Control": "no-store" } : {}) },
         }, resolve);
         req.once("error", reject);
         req.end(body);
@@ -143,17 +147,25 @@ export function createStructuralContextClient(options: ContextClientOptions) {
   }
 
   return {
+    /** List registered built-in adapters; does not probe or observe any target. */
+    async discoverAdapters(call: ContextCallOptions = {}): Promise<readonly DiscoveredEnvironmentAdapter[]> {
+      const result = projectEnvironmentAdapterDiscovery(await request("discovery", undefined, call));
+      if (!result || (secret && JSON.stringify(result).includes(secret))) {
+        throw new StructuralContextClientError("invalid_response");
+      }
+      return result;
+    },
     async observe(input: ContextObserveRequest, call: ContextCallOptions = {}): Promise<StructuralContextUpdate> {
       const payload = { ...readScope(input), diagnoseElementIds: selection(input.diagnoseElementIds),
         geometryElementIds: selection(input.geometryElementIds), deltaElementIds: selection(input.deltaElementIds) };
-      const result = contextResponse(await post("observe", payload, call), payload);
+      const result = contextResponse(await request("observe", payload, call), payload);
       if (!result || (secret && JSON.stringify(result).includes(secret))) {
         throw new StructuralContextClientError("invalid_response");
       }
       return result;
     },
     async reset(input: ContextScope, call: ContextCallOptions = {}): Promise<ContextResetResult> {
-      const result = resetResponse(await post("reset", readScope(input), call));
+      const result = resetResponse(await request("reset", readScope(input), call));
       if (!result) throw new StructuralContextClientError("invalid_response");
       return result;
     },

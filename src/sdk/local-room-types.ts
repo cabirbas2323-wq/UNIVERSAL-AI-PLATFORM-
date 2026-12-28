@@ -1,0 +1,217 @@
+import type { AgentSession, Room, RoomRole, SessionStatus } from "../platform/models.js";
+import type { McpCapabilityDeclaration, McpRoomCapabilityCandidate } from "../platform/mcp-room-classification.js";
+import type { RoomRecommendations } from "../platform/room-recommendations.js";
+import type { HANDOFF_STATES } from "./local-room-validation.js";
+
+export interface LocalAcpProvider {
+  providerId: string;
+}
+
+export interface LocalAcpSession {
+  sessionId: string;
+  roomId: string;
+  provider: string;
+  label: string;
+  status: SessionStatus;
+}
+
+export interface LocalAcpPromptInput {
+  text: string;
+  clientRequestId: string;
+  timeoutMs?: number;
+}
+
+export interface LocalAcpPromptResult {
+  session: LocalAcpSession;
+  response: string;
+  stopReason: string;
+  promptRunId: string;
+  cancelRequested: boolean;
+}
+
+export interface LocalAcpActivePrompt {
+  promptRunId: string;
+  cancelRequested: boolean;
+  clientRequestId: string | null;
+}
+
+export interface LocalAcpCancellation {
+  promptRunId: string;
+  cancelRequested: true;
+  verifiedCancelled: false;
+}
+
+export interface LocalAcpEvent {
+  sequence: number;
+  occurredAt: string;
+  kind: string;
+}
+
+export interface LocalAcpPermission {
+  permissionId: string;
+  sessionId: string;
+  createdAt: string;
+  tool: { title: string; name: string; kind: string };
+  options: { optionId: string; name: string; kind: "allow_once" | "reject_once" }[];
+}
+
+export type LocalAcpPermissionDecision =
+  | { decision: "allow-once" | "reject-once"; optionId: string }
+  | { decision: "cancel"; optionId?: never };
+
+export interface LocalAcpPermissionReceipt {
+  permissionId: string;
+  decision: LocalAcpPermissionDecision["decision"];
+  recorded: true;
+}
+
+export type LocalActionState = "running" | "succeeded" | "failed" | "unverified" | "cancelled" | "denied";
+export type LocalAuditCategory = "permission.granted" | "permission.revoked" | "action.started" |
+  "action.authorized" | `action.${Exclude<LocalActionState, "running">}` | "other";
+
+export interface LocalAuditActionObservation {
+  actionId: string;
+  status: LocalActionState;
+  observedAt: string;
+}
+
+export interface LocalRoomAudit {
+  roomId: string;
+  source: "room-audit-window";
+  events: { eventId: string; category: LocalAuditCategory; occurredAt: string; actionId?: string }[];
+  observedActions: LocalAuditActionObservation[];
+}
+
+export interface LocalMcpServer {
+  serverId: string;
+  roomId: string;
+  name: string;
+  state: "connecting" | "connected" | "failed" | "stopped";
+  protocolVersion?: string;
+  toolCount: number;
+  createdAt: string;
+}
+
+export interface LocalMcpCatalog {
+  catalogRevision: number;
+  executionRequiresGrant: true;
+  toolNames: string[];
+}
+
+export type LocalMcpJson = null | boolean | number | string | readonly LocalMcpJson[] | LocalMcpObject;
+export interface LocalMcpObject {
+  readonly [key: string]: LocalMcpJson;
+}
+
+export interface LocalMcpCall {
+  sessionId: string;
+  expectedCatalogRevision: number;
+  idempotencyKey: string;
+  arguments?: LocalMcpObject;
+}
+
+export type LocalMcpOutcome =
+  | { outcome: "unverified"; verified: false; actionId: string; content: LocalMcpObject[]; structuredContent?: LocalMcpObject }
+  | { outcome: "failed"; verified: false; actionId: string };
+
+export interface McpRecommendationInput {
+  declarations?: readonly McpCapabilityDeclaration[];
+  resources?: readonly string[];
+  expectedCatalogRevision?: number;
+}
+
+export interface McpRoomRecommendations extends Omit<RoomRecommendations, "source" | "unmatchedDeclaredCapabilities"> {
+  source: "mcp-tools-list-metadata";
+  rulesetVersion: 1;
+  catalogRevision: number;
+  candidates: readonly Omit<McpRoomCapabilityCandidate, "serverId" | "toolName">[];
+  permissionReview: readonly {
+    toolId: string;
+    capabilities: readonly string[];
+    effectHint: "possible_write_or_execution" | "read_like_unverified" | "unknown";
+    requiresSeparateAuthorization: true;
+    verified: false;
+  }[];
+  unclassifiedToolCount: number;
+  unknownDeclaredCapabilities: readonly string[];
+}
+
+export type LocalRoomAuth =
+  | { mode: "bearer"; token: string }
+  | { mode: "development"; actorId: string };
+
+export interface LocalRoomClientOptions {
+  baseUrl: string;
+  auth: LocalRoomAuth;
+  timeoutMs?: number;
+}
+
+export interface InstantiateRoomsInput {
+  roomKeys?: readonly string[];
+  idempotencyKey?: string;
+}
+
+export interface RoomInstantiation {
+  templateId: string;
+  requiredResources: string[];
+  rooms: Room[];
+  capabilityHints: { roomKey: string; recommendedAgentRole: string; capabilities: string[] }[];
+  resourcesBound: false;
+  agentSessionsCreated: false;
+  permissionsGranted: false;
+}
+
+export interface RoomOverviewPage {
+  workspaceId: string;
+  source: "local-platform-registry";
+  rooms: {
+    roomId: string;
+    name: string;
+    selfRole: RoomRole;
+    templateId: string | null;
+    templateInCatalog: boolean | null;
+    sessionCount: number;
+    sessions: Pick<AgentSession, "sessionId" | "provider" | "status">[];
+    sessionsTruncated: boolean;
+  }[];
+  nextOffset: number | null;
+}
+
+export interface SessionMove {
+  sourceSession: AgentSession & { status: SessionStatus.STOPPED; messagingEnabled: false };
+  session: AgentSession & { status: SessionStatus.CREATED; messagingEnabled: false };
+}
+
+export type HandoffState = (typeof HANDOFF_STATES)[number];
+export interface HandoffQuery {
+  state?: HandoffState;
+  direction?: "sent" | "received";
+  limit?: number;
+  offset?: number;
+}
+
+export interface HandoffTask {
+  taskId: string;
+  roomId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  body: string;
+  result?: string;
+  state: HandoffState;
+  expiresAt: number;
+}
+
+export interface HandoffPage {
+  tasks: HandoffTask[];
+  nextOffset: number | null;
+}
+
+export interface HandoffOffer {
+  recipientSessionId: string;
+  body: string;
+  idempotencyKey?: string;
+}
+
+export type HandoffDecision =
+  | { decision: "accept" | "decline" | "withdraw"; result?: never }
+  | { decision: "complete"; result: string };
