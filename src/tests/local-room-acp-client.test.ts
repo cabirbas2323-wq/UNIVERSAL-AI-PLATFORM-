@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { LocalRoomClient, LocalRoomClientError } from "../sdk/local-room-client.js";
-import { RoomRole, WorkspaceRole } from "../platform/models.js";
+import { RoomRole, ValidationError, WorkspaceRole } from "../platform/models.js";
+import type { ProviderCommand } from "../adapters/acp.js";
 import { ActionStatus, PrincipalType } from "../platform/security.js";
 
 async function listen(server: Server): Promise<string> {
@@ -31,31 +33,27 @@ async function waitFor<T>(read: () => Promise<T | undefined | null>): Promise<T>
   throw new Error("ACP fixture did not reach the expected local state.");
 }
 
-test("ACP SDK exercises the actual loopback workflow with a mock stdio provider", async () => {
+test("ACP SDK exercises the actual loopback workflow with a mock stdio provider", async (t) => {
   const fixtureRoot = mkdtempSync(join(tmpdir(), "uap-acp-sdk-"));
-  const providerPath = join(fixtureRoot, process.platform === "win32" ? "gemini.cmd" : "gemini");
-  const fixture = new URL("./fixtures/fake-acp-agent.mjs", import.meta.url);
-  const priorPath = process.env.PATH;
-  const priorPathExt = process.env.PATHEXT;
+  const fixture = fileURLToPath(new URL("./fixtures/fake-acp-agent.mjs", import.meta.url));
   const priorWorkspaceRoot = process.env.UAP_WORKSPACE_ROOT;
-  const fixturesOnlyPath = [fixtureRoot, dirname(process.execPath)].join(delimiter);
+  const priorNodeEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = "test";
   process.env.UAP_WORKSPACE_ROOT = join(fixtureRoot, "workspaces");
   mkdirSync(process.env.UAP_WORKSPACE_ROOT);
-  // Exercise the real per-OS provider launch path, with no runtime/test
-  // provider override. npm-style Windows .cmd shims are found by cmd.exe;
-  // the extensionless POSIX executable and shebang cannot run there.
-  copyFileSync(fixture, join(fixtureRoot, "fake-acp-agent.mjs"));
-  if (process.platform === "win32") {
-    writeFileSync(providerPath, '@echo off\r\n"node.exe" "%~dp0fake-acp-agent.mjs"\r\n');
-    process.env.PATHEXT = ".EXE;.CMD";
-  } else {
-    writeFileSync(providerPath, '#!/usr/bin/env node\nimport("./fake-acp-agent.mjs");\n');
-    chmodSync(providerPath, 0o700);
-  }
-  process.env.PATH = fixturesOnlyPath;
   try {
     const { app, store, acpManager, policy } = await import("../server.js");
+    // The same directly trusted executable profile used by ACP manager tests:
+    // real local child process + JSON-RPC stdio + real HTTP routing, without
+    // relying on the installed provider or OS-specific PATH/shebang/.cmd files.
+    // Only this node:test context can replace the private resolver in memory;
+    // no production code, application configuration, environment override or
+    // request field exposes this fixture selection.
+    const resolver = acpManager as unknown as { profileForProvider(provider: string): ProviderCommand };
+    const fixtureProfile = t.mock.method(resolver, "profileForProvider", (provider: string): ProviderCommand => {
+      if (provider.trim().toLowerCase() !== "gemini") throw new ValidationError("No mock profile for requested provider.");
+      return { providerId: "gemini", executable: process.execPath, args: [fixture], installHint: "fixture" };
+    });
     const server = createServer(app);
     const baseUrl = await listen(server);
     try {
@@ -78,6 +76,18 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
       assert.deepEqual(store.listRoomSessions(room.roomId, editor), []);
       await assert.rejects(client.startAcpSession(hidden.roomId, "gemini", "Denied room"), { code: "http", status: 403 });
       assert.deepEqual(store.listRoomSessions(hidden.roomId, owner), []);
+      // Raw HTTP cannot inject its own process profile. Even explicitly
+      // supplied executable/arguments are ignored by the deployed endpoint;
+      // only the trusted in-process resolver supplies the fixture command.
+      const injected = await fetch(baseUrl+"/api/acp/sessions",{
+        method:"POST",headers:{"Content-Type":"application/json","X-Actor-User-Id":editor},
+        body:JSON.stringify({roomId:room.roomId,provider:"gemini",label:"Injection check",executable:"must-not-launch",args:["must-not-run"],providerCommands:{gemini:{executable:"must-not-launch"}}}),
+      });
+      assert.equal(injected.status,201,`Trusted mock ACP start failed (${process.platform}; HTTP ${injected.status})`);
+      const injectedSession=(await injected.json()).session;
+      assert.equal((await client.promptAcpSession(injectedSession.sessionId,{text:"trusted fixture",clientRequestId:randomUUID()})).response,"fake reply: trusted fixture");
+      await client.stopAcpSession(injectedSession.sessionId);
+      assert.ok(fixtureProfile.mock.callCount()>=1);
       const started = await client.startAcpSession(room.roomId, "gemini", "Fake ACP").catch((error: unknown) => {
         // Report only the safe HTTP code/status/phase, never provider errors,
         // runtime paths, account data or response bodies.
@@ -227,8 +237,7 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
       try { await acpManager.stopAll(); } finally { await close(server); }
     }
   } finally {
-    if (priorPath === undefined) delete process.env.PATH; else process.env.PATH = priorPath;
-    if (priorPathExt === undefined) delete process.env.PATHEXT; else process.env.PATHEXT = priorPathExt;
+    if (priorNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = priorNodeEnv;
     if (priorWorkspaceRoot === undefined) delete process.env.UAP_WORKSPACE_ROOT; else process.env.UAP_WORKSPACE_ROOT = priorWorkspaceRoot;
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
