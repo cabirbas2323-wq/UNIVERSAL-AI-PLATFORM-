@@ -170,6 +170,12 @@ sunucusunun açık dev-auth modu için alternatif kimlik
 dışı ve fazla büyük yanıtlar `StructuralContextClientError` ile ayrılır.
 HTTP hatasında yalnız güvenli hata kodu ve sayısal HTTP durumu taşınır.
 Yanıt boyutunun varsayılan sınırı 2 MiB, ayarlanabilir üst sınırı 4 MiB'dir.
+İstemci ayrıca aynı örnekte çelişen veya tekrarlanan değişiklikleri,
+belge/dünya sınırından taşan eleman değişikliklerini ve 256 olay sınırını
+aşan özeti reddeder. Delta kimlikleri, zaman aralığı, ilk örnek sırası ve
+olay geçmişi boşluğu birbirini doğrulamalıdır. Bunlar yanıt tutarlılığı
+kontrolleridir; kaynağın gerçek bir dış olayı gözlemlediğinin bağımsız
+kanıtı veya eksiksiz geçmiş garantisi değildir.
 
 ### Adaptör keşfi (SDK, salt okunur)
 

@@ -21,14 +21,23 @@ const server=createServer(async(req,res)=>{
   res.writeHead(200,{"content-type":"text/javascript; charset=utf-8","cache-control":"no-store"}).end(await readFile(resolve(root,match[1])));
  }catch{res.writeHead(500).end();}
 });
-const provider=new InMemorySignalingProvider(),published=[],ownerCapabilities=[];
-async function signal(method,...args){
+let provider=new InMemorySignalingProvider(),guestProvider=provider,workerFixture;
+const published=[],ownerCapabilities=[],guestCapabilities=[],retiredOwners=new Set();
+async function signal(asGuest,method,...args){
+ const selected=asGuest?guestProvider:provider;
  switch(method){
-  case "create":{const result=await provider.create();ownerCapabilities.push(result.owner);return result;}
-  case "join":return provider.join(args[0]);
-  case "publish":published.push(args[1]);return provider.publish(args[0],args[1]);
-  case "poll":return provider.poll(args[0]);
-  case "close":return provider.close(args[0]);
+  case "create":{
+   if(asGuest)throw Error("Guest cannot provision");
+   const result=await selected.create();ownerCapabilities.push(result.owner);return result;
+  }
+  case "join":{const result=await selected.join(args[0]);guestCapabilities.push(result);return result;}
+  case "publish":published.push(args[1]);return selected.publish(args[0],args[1]);
+  case "poll":return selected.poll(args[0]);
+  case "close":{
+   await selected.close(args[0]);
+   if(!asGuest)retiredOwners.add(args[0].connectionId);
+   return;
+  }
   default:throw Error("Unknown signaling method");
  }
 }
@@ -36,20 +45,24 @@ let browser;const contexts=[];
 try{
  await new Promise((res,rej)=>{server.once("error",rej);server.listen(0,"127.0.0.1",res);});
  const port=server.address().port;
+ if(process.env.UAP_LOCAL_WORKER==="1"){
+  workerFixture=await(await import("./cloudflare-local-runtime-smoke.mjs")).createLocalWorkerFixture("http://127.0.0.1:"+port);
+  provider=workerFixture.host;guestProvider=workerFixture.guest;
+ }
  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:executablePath||undefined,
   args:["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"]});
  const pages=[];
  for(let i=0;i<4;i++){
   const context=await browser.newContext({permissions:["microphone"]});contexts.push(context);
   const page=await context.newPage();pages.push(page);
-  await page.exposeFunction("localSignal",signal);
+  await page.exposeFunction("localSignal",(method,...args)=>signal(i!==0,method,...args));
   await page.goto("http://127.0.0.1:"+port+"/");
   await page.evaluate(async()=>{
    globalThis.sdk=await import("/lib/peer-browser-room.js");
    globalThis.messages=[];
    const call=method=>(...args)=>globalThis.localSignal(method,...args);
    globalThis.signaling={create:call("create"),join:call("join"),publish:call("publish"),poll:call("poll"),close:call("close")};
-   globalThis.roomOptions={rtcConfig:{iceServers:[]},timeoutMs:15000,pollIntervalMs:100,disconnectGraceMs:2000};
+   globalThis.roomOptions={rtcConfig:{iceServers:[]},timeoutMs:15000,disconnectGraceMs:2000};
   });
  }
  const [owner,...guests]=pages;
@@ -67,8 +80,32 @@ try{
  assert.equal(new Set(invites.map(i=>i.invite.invitation)).size,3);
  await owner.waitForFunction(()=>group.list().length===3&&group.list().every(m=>m.state==="ready"),null,{timeout:18000});
  await Promise.all(guests.map(p=>p.waitForFunction(()=>room.state==="ready",null,{timeout:18000})));
+ // Owner retirement is asynchronous. Wait for confirmed local close rather
+ // than interpreting any generic poll error as successful mailbox retirement.
+ const retirementDeadline=Date.now()+5000;
+ while(retiredOwners.size!==3&&Date.now()<retirementDeadline)await new Promise(r=>setTimeout(r,30));
+ assert.equal(retiredOwners.size,3,"all established owner mailboxes must retire before application traffic");
+ assert.equal(ownerCapabilities.length,3);assert.equal(guestCapabilities.length,3);
+ for(const cap of ownerCapabilities)await assert.rejects(()=>provider.poll(cap));
+ for(const cap of guestCapabilities)await assert.rejects(()=>guestProvider.poll(cap));
+ for(const {invite} of invites)await assert.rejects(()=>guestProvider.join({connectionId:invite.connectionId,ticket:invite.ticket}));
+ if(workerFixture){
+  // In real local Workerd, check the exact denial code, not just client error.
+  for(const cap of [...ownerCapabilities,...guestCapabilities]){
+   const response=await workerFixture.worker.dispatchFetch(workerFixture.origin+"/v1/signaling/poll",{method:"POST",
+    headers:{"Content-Type":"application/json",Authorization:"Bearer "+cap.token},body:JSON.stringify({connectionId:cap.connectionId})});
+   assert.equal(response.status,403);
+  }
+ }
+ assert.equal(await owner.evaluate(()=>group.list().every(m=>m.state==="ready")),true);
+ assert.ok((await Promise.all(guests.map(p=>p.evaluate(()=>room.state)))).every(s=>s==="ready"));
+ console.log("PASS 3 signaling mailboxes retired and old capabilities rejected before local application traffic");
+ assert.deepEqual(await owner.evaluate(()=>group.send(["c"],"guest-c-only")),[{memberId:"c",status:"transport_accepted"}]);
+ await guests[2].waitForFunction(()=>messages.length===1,null,{timeout:10000});
+ assert.deepEqual(await guests[0].evaluate(()=>messages),[]);
+ assert.deepEqual(await guests[1].evaluate(()=>messages),[]);
  assert.deepEqual(await owner.evaluate(()=>group.send(["a","b","c"],"group-broadcast")),ids.map(memberId=>({memberId,status:"transport_accepted"})));
- await Promise.all(guests.map(p=>p.waitForFunction(()=>messages.length===1,null,{timeout:10000})));
+ await Promise.all(guests.map((p,i)=>p.waitForFunction(n=>messages.length===n,i===2?2:1,{timeout:10000})));
  await guests[1].evaluate(()=>room.send("guest-b-private"));
  await owner.waitForFunction(()=>messages.length===1,null,{timeout:10000});
  assert.deepEqual(await owner.evaluate(()=>messages),[{memberId:"b",text:"guest-b-private"}]);
@@ -76,18 +113,31 @@ try{
  assert.deepEqual(await owner.evaluate(()=>group.list().map(m=>m.memberId)),["a","c"]);
  const next=await owner.evaluate(()=>group.send(["a","b","c"],"after-revoke"));
  assert.deepEqual(next,[{memberId:"a",status:"transport_accepted"},{memberId:"b",status:"not_ready"},{memberId:"c",status:"transport_accepted"}]);
- await Promise.all([guests[0],guests[2]].map(p=>p.waitForFunction(()=>messages.length===2,null,{timeout:10000})));
+ await Promise.all([guests[0].waitForFunction(()=>messages.length===2,null,{timeout:10000}),guests[2].waitForFunction(()=>messages.length===3,null,{timeout:10000})]);
  assert.deepEqual(await guests[1].evaluate(()=>messages),[{text:"group-broadcast",sender:"owner"}]);
- for(const p of [guests[0],guests[2]])assert.deepEqual(await p.evaluate(()=>messages),[{text:"group-broadcast",sender:"owner"},{text:"after-revoke",sender:"owner"}]);
+ const expected=[{text:"group-broadcast",sender:"owner"},{text:"after-revoke",sender:"owner"}];
+ assert.deepEqual(await guests[0].evaluate(()=>messages),expected);
+ assert.deepEqual(await guests[2].evaluate(()=>messages),[{text:"guest-c-only",sender:"owner"},...expected]);
  assert.equal(published.length,6);
  for(const d of published){const hosts=[...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm)].map(m=>m[1]);assert.ok(hosts.length&&hosts.every(h=>h==="127.0.0.1"||h==="::1"));}
  const wire=JSON.stringify(published);
- for(const value of ["group-broadcast","after-revoke","guest-b-private",...invites.map(i=>i.invite.invitation)])assert.ok(!wire.includes(value));
+ const privateValues=["group-broadcast","after-revoke","guest-b-private","guest-c-only",...invites.map(i=>i.invite.invitation)];
+ for(const value of privateValues)assert.ok(!wire.includes(value));
+ if(workerFixture){
+  for(const body of workerFixture.bodies){
+   const data=JSON.parse(body);assert.ok(Object.keys(data).every(k=>["connectionId","description"].includes(k)));
+   if(data.description)assert.deepEqual(Object.keys(data.description).sort(),["sdp","type"]);
+  }
+  const bodyWire=workerFixture.bodies.join("");
+  for(const value of [...privateValues,workerFixture.operator,...ownerCapabilities.map(c=>c.token),...guestCapabilities.map(c=>c.token),...invites.map(i=>i.invite.ticket)]){
+   assert.ok(!bodyWire.includes(value));
+  }
+ }
  await owner.evaluate(()=>group.close());
  await Promise.all([guests[0],guests[2]].map(p=>p.waitForFunction(()=>room.state==="closed",null,{timeout:10000})));
  for(const cap of ownerCapabilities)await assert.rejects(()=>provider.poll(cap));
  assert.equal(ownerCapabilities.length,3);
- console.log("PASS real local Chromium 4 contexts, 3 independent encrypted pairs, explicit owner fanout, private guest message, one-peer revoke and owner-all-close; signaling SDP only, loopback ICE");
+ console.log("PASS real local Chromium 4 contexts, 3 independent encrypted pairs, default adaptive polling, explicit owner fanout, selected guest payload isolation, private guest message, one-peer revoke and owner-all-close; signaling SDP only, loopback ICE"+(workerFixture?" via actual local workerd/SQLite DO":" via in-memory signaling"));
 }finally{
- await Promise.allSettled(contexts.map(c=>c.close()));await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+ await Promise.allSettled(contexts.map(c=>c.close()));await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await workerFixture?.dispose();
 }

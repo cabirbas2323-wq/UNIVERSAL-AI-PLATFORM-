@@ -16,6 +16,7 @@ const oneOf = (...values: readonly unknown[]): Check => value => values.includes
 const list = (limit: number, check: Check): Check =>
   value => Array.isArray(value) && value.length <= limit && value.every(check);
 const bool: Check = value => typeof value === "boolean";
+function unique<T>(values: readonly T[]): boolean { return new Set(values).size === values.length; }
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
 const nonnegative: Check = value => finite(value) && value >= 0;
 const positive: Check = value => finite(value) && value > 0;
@@ -66,7 +67,8 @@ const diagnosis: Check = value => shape(value, {
 const change: Check = value => shape(value, {
   subject: oneOf("frame", "element"), id: contextId, kind: oneOf("first_observed", "no_longer_observed", "changed"),
   fields: list(10, oneOf(...frameFields, ...elementFields)),
-}) && (value.fields as unknown[]).every(oneOf(...(value.subject === "frame" ? frameFields : elementFields)));
+}) && (value.fields as unknown[]).every(oneOf(...(value.subject === "frame" ? frameFields : elementFields))) &&
+  unique(value.fields as unknown[]) && ((value.kind === "changed") === ((value.fields as unknown[]).length > 0));
 const delta: Check = value => value === null || shape(value, {
   schemaVersion: oneOf(1), adapterId: contextId, environmentId: contextId, previous: reference, current: reference,
   coverage: oneOf("bounded_or_unknown", "adapter_reports_not_truncated"), pageOriginChanged: bool,
@@ -96,8 +98,26 @@ export function contextResponse(value: unknown, scope: RequestScope): Structural
   const result = value.context as StructuralContextUpdate;
   const sameRef = (sample: ObservationReference) => sample.observationId === result.observation.observationId &&
     sample.capturedAt === result.observation.capturedAt;
-  if (result.delta && (result.delta.adapterId !== scope.adapterId ||
-      result.delta.environmentId !== scope.environmentId || !sameRef(result.delta.current))) return undefined;
+  // A response is one bounded sample, not a server assertion of an unlimited
+  // history. Reject contradictory/replayed deltas and impossible event totals
+  // before presenting them as evidence to the user's AI.
+  const events = result.eventSummary;
+  if (!unique(events.counts.map(item => item.kind)) ||
+      events.counts.reduce((sum, item) => sum + item.count, 0) > 256 ||
+      (result.delta === null) !== (result.sampleSequence === 1)) return undefined;
+  const currentDelta = result.delta;
+  if (currentDelta) {
+    const elapsed = Date.parse(currentDelta.current.capturedAt) - Date.parse(currentDelta.previous.capturedAt);
+    const boundary = currentDelta.pageOriginChanged || currentDelta.documentBoundaryChanged || currentDelta.worldBoundaryChanged;
+    if (currentDelta.adapterId !== scope.adapterId ||
+        currentDelta.environmentId !== scope.environmentId || !sameRef(currentDelta.current) ||
+        currentDelta.previous.observationId === currentDelta.current.observationId || elapsed < 0 ||
+        (events.gap === "lookback_exceeded") !== (elapsed > 120_000) ||
+        !unique(currentDelta.windowStateChanged) ||
+        !unique(currentDelta.changes.map(item => JSON.stringify([item.subject, item.id]))) ||
+        (boundary && currentDelta.changes.some(item => item.subject === "element")) ||
+        (currentDelta.outputTruncated && currentDelta.changes.length !== 1_000)) return undefined;
+  } else if (events.gap) return undefined;
   if (result.delta && scope.deltaElementIds !== undefined) {
     const ids = new Set(scope.deltaElementIds);
     if (result.delta.changes.some(item => item.subject === "element" && !ids.has(item.id))) return undefined;

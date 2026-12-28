@@ -35,6 +35,18 @@ UAP_RTC_LOOPBACK=1 node scripts/peer-owner-group-live-smoke.mjs
 ```
 Sadece izole loopback test ortamında, güvenilir Chromium (sandbox açık) ve sentetik medya aygıtıyla (gerçek medya yok): 4 ayrı tarayıcı bağlamı, 3 bağımsız RTCDataChannel/WebCrypto çifti, owner fanout, guest-private mesaj, tek eş yetki kaldırma, sahibin tamamını kapatması, yalnız SDP sinyalleşmesi. WAN, NAT, TURN, ayrı fiziksel cihazlar, Cloudflare canlı deployment, grup mesh/üyelik kriptosu ve dashboard yönetimi henüz doğrulanmadı. Normal proje bağımlılığına Chromium eklenmedi.
 
+Aynı smoke testi ayrıca gerçek yerel Miniflare/workerd ve SQLite Durable Object sinyal katmanına bağlanabilir:
+
+```sh
+PLAYWRIGHT_MODULE=/mutlak/playwright/index.mjs \
+CHROMIUM_EXECUTABLE_PATH=/mutlak/chromium \
+MINIFLARE_MODULE=/mutlak/miniflare/dist/src/index.js \
+UAP_RTC_LOOPBACK=1 UAP_LOCAL_WORKER=1 node scripts/peer-owner-group-live-smoke.mjs
+```
+
+28 Aralık yerel testinde hem bellek içi sağlayıcı hem workerd modu geçti. Her mod 4 ayrı Chromium bağlamında 3 benzersiz şifreli RTC çifti oluşturur; varsayılan adaptif polling kullanılır. Yerel sinyal kapatma yanıtı ile üç mailbox'ın **uygulama mesajından önce** temizlendiği doğrulanır; eski sahip/misafir yetkileri ve davet biletleri reddedilir (workerd modunda eski poll yetkilerine gerçek 403). Buna rağmen tüm yerel bağlantılar hazır kalır. Yalnız C'ye gönderilen mesaj A/B'ye gitmez; açık fanout çalışır, B'nin özel mesajını yalnız sahip alır. B kaldırılınca artık mesaj alamaz; sahip kapanınca A/C de kapanır. Workerd HTTP gövdelerinde yalnız signaling alanları vardır; uygulama mesajları, davet sırrı, bilet veya yetki token'ları gövdeye aktarılmaz. Testler gerçek loopback Chromium RTC ve gerçek **yerel** workerd içindir, kullanıcı hesabı veya canlı Cloudflare DNS/TLS/WAN değildir. Bu senaryo genişletilmiş doğrulama listesine de eklenmiştir.
+
+
 
 ## Sahip için çoklu misafir arayüzü (27 Aralık akşam turu)
 

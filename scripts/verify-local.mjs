@@ -45,6 +45,7 @@ if(extended){
   script("Local RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   script("Local workerd + real RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1"});
   script("Local owner + 3 guest RTC pairs","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
+  script("Local workerd + owner + 3 guest RTC pairs","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1"});
   script("Local owner group UI + 2 guest + workerd","peer-group-ui-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   script("Synthetic visual fallback","visual-fallback-browser-smoke.mjs");
   script("CDP structural + visual fallback","chromium-cdp-visual-smoke.mjs");

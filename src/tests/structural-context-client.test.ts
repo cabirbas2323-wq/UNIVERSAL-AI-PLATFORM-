@@ -129,3 +129,52 @@ test("client applies abort and timeout even while waiting for response bytes", a
     await host.close();
   }
 });
+
+test("client rejects contradictory delta history and impossible bounded event summaries", async () => {
+  const current = { observationId: "new", capturedAt: "2026-12-28T00:02:00.000Z" };
+  const previous = { observationId: "old", capturedAt: "2026-12-28T00:00:00.000Z" };
+  const delta = {
+    schemaVersion: 1, ...scope, previous, current,
+    coverage: "bounded_or_unknown",
+    pageOriginChanged: false, documentBoundaryChanged: false, worldBoundaryChanged: false,
+    changes: [{ subject: "element", id: "chosen", kind: "changed", fields: ["bounds"] }],
+    outputTruncated: false, windowStateChanged: ["windowActive"],
+  };
+  const events = { coverage: "sample_only", truncated: false, counts: [{ kind: "entity_moved", count: 32 }] };
+  const valid = { schemaVersion: 1, observation: current, delta, diagnoses: [], sampleSequence: 2, eventSummary: events };
+  const cases = [
+    { ...valid, sampleSequence: 1 },
+    { ...valid, delta: null },
+    { ...valid, delta: { ...delta, previous: current } },
+    { ...valid, delta: { ...delta, previous: { ...previous, capturedAt: "2026-12-28T00:03:00.000Z" } } },
+    { ...valid, delta: { ...delta, documentBoundaryChanged: true } },
+    { ...valid, delta: { ...delta, windowStateChanged: ["windowActive", "windowActive"] } },
+    { ...valid, delta: { ...delta, changes: [...delta.changes, ...delta.changes] } },
+    { ...valid, delta: { ...delta, changes: [{ ...delta.changes[0], fields: [] }] } },
+    { ...valid, delta: { ...delta, changes: [{ ...delta.changes[0], fields: ["bounds", "bounds"] }] } },
+    { ...valid, delta: { ...delta, changes: [{ ...delta.changes[0], kind: "first_observed" }] } },
+    { ...valid, delta: { ...delta, outputTruncated: true } },
+    { ...valid, eventSummary: { ...events, counts: [...events.counts, ...events.counts] } },
+    { ...valid, eventSummary: { ...events, counts: [{ kind: "page_loaded", count: 225 }, ...events.counts] } },
+    { ...valid, eventSummary: { ...events, gap: "lookback_exceeded" } },
+    { ...valid, delta: { ...delta, previous: { ...previous, capturedAt: "2026-12-27T23:59:59.999Z" } } },
+    { ...valid, delta: null, sampleSequence: 1, eventSummary: { ...events, gap: "lookback_exceeded" } },
+  ];
+  let response: unknown = valid;
+  const host = await serve((_req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify({ context: response }));
+  });
+  try {
+    const client = createStructuralContextClient({ origin: host.origin, auth });
+    for (const bad of cases) {
+      response = bad;
+      await assert.rejects(client.observe(scope), { code: "invalid_response" });
+    }
+    response = valid;
+    assert.deepEqual(await client.observe(scope), valid);
+    response = { ...valid, delta: { ...delta, previous: { ...previous, capturedAt: "2026-12-27T23:59:59.999Z" } },
+      eventSummary: { ...events, gap: "lookback_exceeded" } };
+    assert.equal((await client.observe(scope)).eventSummary.gap, "lookback_exceeded");
+  } finally { await host.close(); }
+});

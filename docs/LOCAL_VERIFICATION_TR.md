@@ -28,8 +28,7 @@ MINIFLARE_MODULE=/absolute/path/to/miniflare/dist/src/index.js \
 node scripts/verify-local.mjs --extended
 ```
 
-Genişletilmiş koşu gerçek loopback WebRTC/WebCrypto, sahip+3 misafir,
-yerel workerd sinyalleşme, 320px çoklu misafir UI ve 2 gerçek yerel RTC pair, gerçek Chromium CDP yapısal/görsel fallback,
+Genişletilmiş koşu gerçek loopback WebRTC/WebCrypto, sahip+3 misafir (bellek içi ve gerçek yerel workerd sinyalleşme), 320px çoklu misafir UI ve 2 gerçek yerel RTC pair, gerçek Chromium CDP yapısal/görsel fallback,
 Türkçe arayüz ve Godot 2D ve opt-in 3D motor örneklerini kapsar. Kendi gerçek kaynaklarınızı
 seçmez; gerçek sunucu, TLS, WAN/NAT/TURN, Windows, üretim kimliği ve gerçek
 sağlayıcı hesapları için sonuç değildir. Ayrı bağımlılıkların lisansları
