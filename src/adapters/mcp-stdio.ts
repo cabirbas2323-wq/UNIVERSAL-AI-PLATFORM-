@@ -107,7 +107,9 @@ export interface McpServerPublicSummary {
   readonly name: string;
   readonly state: "connecting" | "connected" | "failed" | "stopped";
   readonly protocolVersion?: string;
+  /** Last successfully observed tool count; see catalogStale. */
   readonly toolCount: number;
+  readonly catalogStale?: true;
   readonly createdAt: string;
 }
 
@@ -595,11 +597,11 @@ export class McpPlatformManager {
       child,
       () => {
         managed.catalogRevision++;
-        // While initializing, the initial refresh owns catalog loading.
-        // During operation coalesce all notifications into one bounded refresh.
-        if (managed.state === "connected") void this.refreshTools(managed).catch(() => {
-          if (managed.state === "connected" && managed.client.isClosed) managed.state = "failed";
-        });
+        // A notification invalidates the cached revision immediately. It must
+        // not cause unsolicited tools/list traffic: untrusted servers could
+        // otherwise trigger repeated discovery while the room/agents are idle.
+        // Initial registration still loads the catalog; later authorized
+        // discovery or dispatch shares one bounded refresh on demand.
       },
       () => {
         if (managed.state !== "stopped") managed.state = "failed";
@@ -873,6 +875,7 @@ export class McpPlatformManager {
       state: item.state,
       ...(item.protocolVersion ? { protocolVersion: item.protocolVersion } : {}),
       toolCount: item.tools.length,
+      ...(item.loadedRevision !== item.catalogRevision ? { catalogStale: true as const } : {}),
       createdAt: item.createdAt,
     };
   }

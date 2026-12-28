@@ -295,8 +295,9 @@ export class LocalRoomClient {
       (reply): reply is { servers: LocalMcpServer[] } => isMcpServerList(reply) &&
         reply.servers.every((server) => server.roomId === roomId.trim()) &&
         new Set(reply.servers.map((server) => server.serverId)).size === reply.servers.length);
-    return value.servers.map(({ serverId, roomId, name, state, protocolVersion, toolCount, createdAt }) => ({
-      serverId, roomId, name, state, ...(protocolVersion === undefined ? {} : { protocolVersion }), toolCount, createdAt,
+    return value.servers.map(({ serverId, roomId, name, state, protocolVersion, toolCount, catalogStale, createdAt }) => ({
+      serverId, roomId, name, state, ...(protocolVersion === undefined ? {} : { protocolVersion }), toolCount,
+      ...(catalogStale === true ? { catalogStale } : {}), createdAt,
     }));
   }
 

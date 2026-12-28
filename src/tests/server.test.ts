@@ -467,7 +467,6 @@ test("revoking MCP permission during catalog refresh prevents dispatch; regrant=
     await post(toolBase + "add-tool/call", {
       sessionId: session.sessionId, arguments: { delayCatalog: true },
     }, 200);
-    await waitUntil(() => existsSync(join(workingDirectory, "catalog-refresh.started")));
     const pending = fetch(toolBase + "echo/call", {
       method: "POST", headers, signal: AbortSignal.timeout(6000),
       body: JSON.stringify({
@@ -475,6 +474,7 @@ test("revoking MCP permission during catalog refresh prevents dispatch; regrant=
         idempotencyKey: key,
       }),
     }).then(response => ({ response }), error => ({ error }));
+    await waitUntil(() => existsSync(join(workingDirectory, "catalog-refresh.started")));
     await waitUntil(() => policy.exportSnapshot().actions.some(action =>
       action.idempotencyKey === key && action.status === "running"
     ));

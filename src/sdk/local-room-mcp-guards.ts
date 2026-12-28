@@ -9,12 +9,13 @@ const MAX_MCP_RESULT_BYTES = 128_000;
 export function isMcpServerList(value: unknown): value is { servers: LocalMcpServer[] } {
   return only(value, "servers") && Array.isArray(value.servers) && value.servers.length <= 12 &&
     value.servers.every((server: unknown) =>
-      only(server, "serverId", "roomId", "name", "state", "protocolVersion", "toolCount", "createdAt",
+      only(server, "serverId", "roomId", "name", "state", "protocolVersion", "toolCount", "catalogStale", "createdAt",
         "command", "args", "workingDirectory", "envKeys", "serverInfo") &&
       strings(server, "serverId", "roomId", "name", "createdAt") &&
       typeof server.serverId === "string" && MCP_SERVER.test(server.serverId) &&
       choices(server.state, SERVER_STATES) && integer(server.toolCount, 0, 200) &&
-      (server.protocolVersion === undefined || typeof server.protocolVersion === "string")
+      (server.protocolVersion === undefined || typeof server.protocolVersion === "string") &&
+      (server.catalogStale === undefined || server.catalogStale === true)
     );
 }
 

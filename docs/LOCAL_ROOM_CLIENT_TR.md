@@ -141,3 +141,17 @@ const receipt = await rooms.decideAcpPermission(sessionId, permissionId, {
 SDK seçeneğin tekil ve istenen türde olduğunu, isteğin o oturumda beklediğini ve aktif isteme erişimin sürdüğünü kontrol eder. Geçerli seçenek bulunamazsa yerel 409 dönebilir. İstek doğrulamadan sonra sona ererse sunucu 404 döndürebilir. Oda yetkisi kaybolduğunda 403 döner. `recorded` yalnızca kararın kaydedildiğini bildirir. Araç veya istem sonucu ayrı yanıtla gelir. Kalıcı izin seçeneği yoktur.
 
 Oda sahibi `readRoomAudit(roomId, limit)` ile son 1–100 olayı okuyabilir. `observedActions`, bu penceredeki işlem kimlikleri için gözlenen son durumu gösterir. Bağımsız ve eksiksiz işlem listesi API'si bulunmadığından pencere dışında kalan işlemler bu özette görünmeyebilir. Aktör kimlikleri, ham ayrıntılar, kaynak ve kanıt yolları ile tekrar anahtarları sonuca dahil edilmez.
+
+
+### MCP katalog güncelliği
+
+Kayıtlı MCP sunucusu ilk bağlandığında araç kataloğu okunur. Sonraki
+tools/list_changed bildirimi katalog revizyonunu hemen geçersiz kılar fakat
+boşta otomatik tools/list isteği üretmez. listMcpServers çıktısında
+catalogStale: true varsa toolCount son doğrulanan sayıdır, güncel araç
+listesi değildir. readMcpCatalog veya araç çağrısının yetkili ön kontrolü
+gerekli olduğunda yeniler; eşzamanlı okumalar tek bounded keşfi paylaşır.
+Yeni revizyon, eski revizyona bağlı çağrıları dispatch öncesi reddeder.
+Bu davranış araç erişimi veya izin vermez; uygulanan işlemin sonucunu
+doğrulamaz. Bir sunucu sürekli katalog bildirimi yaparsa, aktif keşif de
+sınırlı deneme sonrası güvenli şekilde başarısız olur.

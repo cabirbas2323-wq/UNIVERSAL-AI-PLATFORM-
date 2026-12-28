@@ -88,7 +88,9 @@ export interface LocalMcpServer {
   name: string;
   state: "connecting" | "connected" | "failed" | "stopped";
   protocolVersion?: string;
+  /** Last observed count; true catalogStale requires a fresh catalog read. */
   toolCount: number;
+  catalogStale?: true;
   createdAt: string;
 }
 

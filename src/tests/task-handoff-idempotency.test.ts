@@ -69,7 +69,7 @@ test("retry keys reject invalid input, and revoked key tombstones have a fixed b
   for (const bad of [null, "", "   ", 42, "x".repeat(129)]) {
     assert.throws(() => q.offer(a.sessionId,b.sessionId,"alice","Review",bad),status(400));
   }
-  for (let i=0;i<256;i++) {
+  for (let i=0;i<64;i++) {
     q.offer(a.sessionId,b.sessionId,"alice","Review","key-"+i);
     q.revoke(b.sessionId);
   }
@@ -123,4 +123,95 @@ test("role loss or snapshot restore invalidates handoffs; normal busy states and
   assert.deepEqual(q.list(b.sessionId,"bob"),[]);
   assert.throws(()=>q.decide(b.sessionId,"bob",fresh.task.taskId,"accept"),status(404));
   assert.throws(()=>q.offer(a.sessionId,b.sessionId,"alice","New review","next-key"),status(409));
+});
+
+
+function readySession(store: InMemoryPlatformStore, roomId: string, owner: string) {
+  const session = store.createAgentSession(roomId, owner, "local", "Capacity fixture");
+  store.updateAgentSessionStatus(session.sessionId, owner, SessionStatus.CONNECTING);
+  store.updateAgentSessionStatus(session.sessionId, owner, SessionStatus.READY);
+  store.setAgentMessaging(session.sessionId, owner, true);
+  return session;
+}
+
+function independentPair(store: InMemoryPlatformStore, owner: string) {
+  const workspace = store.createWorkspace("Capacity workspace", owner);
+  const room = store.createRoom(workspace.workspaceId, owner, "Capacity room");
+  return { a: readySession(store, room.roomId, owner), b: readySession(store, room.roomId, owner) };
+}
+
+test("one originating owner cannot evade task quota with other sessions or rooms; authorized results still replay at capacity", () => {
+  const {store,a,b,q,advance} = fixture();
+  const sender2 = readySession(store, a.roomId, "alice");
+  const outside = independentPair(store, "alice");
+  const unrelated = independentPair(store, "unrelated-owner");
+  const first = q.offer(a.sessionId,b.sessionId,"alice","Review","finished-key");
+  q.decide(b.sessionId,"bob",first.task.taskId,"accept");
+  const completed = q.decide(b.sessionId,"bob",first.task.taskId,"complete","Original proof");
+  for (let i=1;i<64;i++) q.offer(sender2.sessionId,b.sessionId," alice ","Review");
+  const blocked = (error: unknown) => error instanceof PlatformError && error.statusCode === 429 &&
+    error.message === "Local task handoff queue is full.";
+  assert.throws(()=>q.offer(a.sessionId,b.sessionId,"alice","Review"),blocked);
+  assert.throws(()=>q.offer(outside.a.sessionId,outside.b.sessionId,"alice","Other room"),blocked);
+  assert.deepEqual(q.offer(a.sessionId,b.sessionId,"alice","Review","finished-key"), {task:completed,created:false});
+  assert.throws(()=>q.offer(a.sessionId,b.sessionId,"alice","Changed","finished-key"),status(409));
+  assert.equal(q.list(b.sessionId,"bob").length,64);
+  // A sender's quota cannot consume the recipient's *originating* allowance.
+  assert.equal(q.offer(b.sessionId,a.sessionId,"bob","Reverse direction").created,true);
+  assert.equal(q.offer(unrelated.a.sessionId,unrelated.b.sessionId,"unrelated-owner","Unrelated room").created,true);
+  assert.doesNotMatch(JSON.stringify(q.list(a.sessionId,"alice")), /senderOwnerUserId|authorityRevision|finished-key/);
+  advance(30*60_000);
+  assert.equal(q.offer(outside.a.sessionId,outside.b.sessionId,"alice","Expired capacity").created,true);
+});
+
+test("room quota limits multiple senders without evicting existing task proof; revoked markers remain room-scoped", () => {
+  const {store,a,b,q,advance} = fixture();
+  const workspace = store.getRoom(a.roomId,"alice").workspaceId;
+  store.addWorkspaceMember(workspace,"alice","charlie",WorkspaceRole.EDITOR);
+  store.addRoomMember(a.roomId,"alice","charlie",RoomRole.EDITOR);
+  const common = readySession(store,a.roomId,"charlie");
+  for (let i=0;i<64;i++) {
+    q.offer(a.sessionId,common.sessionId,"alice","Review A","alice-"+i);
+    q.offer(b.sessionId,common.sessionId,"bob","Review B","bob-"+i);
+  }
+  const first = q.offer(a.sessionId,common.sessionId,"alice","Review A","alice-0");
+  assert.equal(first.created,false);
+  assert.equal(q.list(common.sessionId,"charlie").length,128);
+  assert.throws(()=>q.offer(common.sessionId,a.sessionId,"charlie","Room full"), (error) =>
+    error instanceof PlatformError && error.statusCode === 429 && error.message === "Local task handoff queue is full.");
+  assert.throws(()=>q.offer(common.sessionId,a.sessionId,"charlie","Room full","charlie-key"), (error) =>
+    error instanceof PlatformError && error.statusCode === 429 && error.message === "Local task retry key capacity is full.");
+  const outside = independentPair(store,"charlie");
+  assert.equal(q.offer(outside.a.sessionId,outside.b.sessionId,"charlie","Other room","charlie-key").created,true);
+  store.setAgentMessaging(common.sessionId,"charlie",false);
+  q.revoke(common.sessionId);
+  store.setAgentMessaging(common.sessionId,"charlie",true);
+  assert.deepEqual(q.list(common.sessionId,"charlie"),[]);
+  assert.throws(()=>q.offer(a.sessionId,common.sessionId,"alice","Review A","alice-0"),status(409));
+  assert.throws(()=>q.offer(common.sessionId,a.sessionId,"charlie","Marker quota still full","new"),status(429));
+  // A revoked key consumes no task capacity; a deliberate unkeyed offer is a new intent.
+  assert.equal(q.offer(common.sessionId,a.sessionId,"charlie","Unkeyed new intent").created,true);
+  advance(30*60_000);
+  assert.equal(q.offer(common.sessionId,a.sessionId,"charlie","Expired markers","new").created,true);
+});
+
+test("global bounds remain enforced across independent owners and rooms; no eviction on capacity failure", () => {
+  const store = new InMemoryPlatformStore();
+  let now = 200;
+  const q = new TaskHandoffQueue(store, () => {}, () => now);
+  const pairs = Array.from({length:5},(_,i)=>independentPair(store,"capacity-owner-"+i));
+  const first = q.offer(pairs[0].a.sessionId,pairs[0].b.sessionId,"capacity-owner-0","Review","key-0");
+  for (let i=0;i<4;i++) {
+    const {a,b} = pairs[i];
+    for (let j=i===0?1:0;j<64;j++) q.offer(a.sessionId,b.sessionId,a.ownerUserId,"Review","key-"+j);
+  }
+  const {a,b} = pairs[4];
+  assert.throws(()=>q.offer(a.sessionId,b.sessionId,a.ownerUserId,"New","different"),status(429));
+  assert.throws(()=>q.offer(a.sessionId,b.sessionId,a.ownerUserId,"New"),status(429));
+  assert.deepEqual(q.offer(pairs[0].a.sessionId,pairs[0].b.sessionId,"capacity-owner-0","Review","key-0"),{...first,created:false});
+  q.revoke(pairs[0].b.sessionId);
+  assert.throws(()=>q.offer(a.sessionId,b.sessionId,a.ownerUserId,"New","different"),status(429));
+  assert.equal(q.offer(a.sessionId,b.sessionId,a.ownerUserId,"New").created,true);
+  now += 30*60_000;
+  assert.equal(q.offer(a.sessionId,b.sessionId,a.ownerUserId,"New","different").created,true);
 });

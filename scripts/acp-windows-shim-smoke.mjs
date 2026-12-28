@@ -4,6 +4,7 @@
  * no external network, no runtime overrides, and no raw process diagnostics.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,10 +25,17 @@ const nodeMarker = join(bin, "node-invoked.marker");
 let manager;
 let stage = "fixture-setup";
 let failed = false;
+let expectedRoomDirectory;
 const result = {
   platform: "win32",
   probeExtensionless: false,
   probeExplicitCmd: false,
+  probeFullEnv: null,
+  probeProviderEnv: null,
+  probeProviderEnvExplicitCmd: null,
+  roomDirectoryCreated: false,
+  errorCategory: null,
+  providerExitCode: null,
   shimInvoked: false,
   nodeInvoked: false,
   acpReady: false,
@@ -84,12 +92,68 @@ try {
   result.probeExtensionless = probe("uap-probe");
   result.probeExplicitCmd = probe("uap-probe.cmd");
 
+  stage = "gemini-preflight";
+  // Mirror exactly the manager's trusted common allowlist (all provider
+  // credentials are absent from this deliberately synthetic environment).
+  // Probe the actual shim with pipes and a single initialize frame, not only
+  // a separate echo script. Keep all stdout/stderr private and bounded.
+  const commonKeys = [
+    "PATH", "Path", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+    "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR", "SYSTEMROOT", "WINDIR",
+    "ComSpec", "LANG", "LC_ALL", "TERM", "NO_COLOR", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS",
+  ];
+  const projectedEnv = {};
+  for (const name of commonKeys) {
+    if (process.env[name] !== undefined) projectedEnv[name] = process.env[name];
+  }
+  const probeDirectory = join(workspaceRoot, "room-probe");
+  mkdirSync(probeDirectory);
+  const classifySpawn = (error) => {
+    const code = error?.code;
+    return ["ENOENT","EINVAL","EACCES","EPERM","ETIMEDOUT","EPIPE","ENOBUFS","UNKNOWN"].includes(code) ? code : error ? "other" : null;
+  };
+  const clearMarkers = () => {
+    rmSync(shimMarker,{force:true});
+    rmSync(nodeMarker,{force:true});
+  };
+  const rawProviderProbe = (command, env) => {
+    clearMarkers();
+    const ran = spawnSync(cmd, ["/d","/s","/c",`""${command}" "--acp""`], {
+      cwd: probeDirectory, env,
+      input: JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",
+        params:{protocolVersion:1,clientCapabilities:{}}})+"\n",
+      encoding:"utf8",windowsHide:true,windowsVerbatimArguments:true,shell:false,
+      timeout:5_000,maxBuffer:8_192,
+    });
+    let initializeVerified=false;
+    try {
+      initializeVerified = ran.stdout?.split(/\r?\n/).some(line=>{
+        if (!line.trim()) return false;
+        const item=JSON.parse(line);
+        return item.id===1 && item.result?.protocolVersion===1;
+      }) ?? false;
+    } catch {}
+    const facts = {
+      status: Number.isSafeInteger(ran.status) ? ran.status : null,
+      error: classifySpawn(ran.error),
+      shimInvoked: existsSync(shimMarker),
+      nodeInvoked: existsSync(nodeMarker),
+      initializeVerified,
+    };
+    clearMarkers();
+    return facts;
+  };
+  result.probeFullEnv=rawProviderProbe("gemini", process.env);
+  result.probeProviderEnv=rawProviderProbe("gemini", projectedEnv);
+  result.probeProviderEnvExplicitCmd=rawProviderProbe("gemini.cmd", projectedEnv);
+
   stage = "acp-start";
   const { ACPPlatformSessionManager } = await import("../dist/adapters/acp.js");
   const { InMemoryPlatformStore } = await import("../dist/platform/store.js");
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("Synthetic Windows ACP", "owner");
   const room = store.createRoom(workspace.workspaceId, "owner", "Fixture");
+  expectedRoomDirectory = join(workspaceRoot,"room-"+createHash("sha256").update(room.roomId).digest("hex").slice(0,24));
   manager = new ACPPlatformSessionManager(store, { workspaceRoot, startupTimeoutMs: 5_000, promptTimeoutMs: 5_000 });
   // No providerCommands override: exactly the built-in Gemini profile, which
   // must resolve to our isolated synthetic gemini.cmd and never a real CLI.
@@ -114,7 +178,24 @@ try {
   failed = true;
   result.failedStage = stage;
   if (typeof error?.statusCode === "number" && Number.isSafeInteger(error.statusCode)) result.statusCode = error.statusCode;
+  // Map only known diagnostic classes to literals. Never print raw error
+  // messages, paths or child output, even in this synthetic test.
+  const message = error instanceof Error ? error.message : "";
+  const exit = /ACP process exited \(code=(-?\d+), signal=(?:null|SIG[A-Z]+)\)/.exec(message);
+  if (exit && Number.isSafeInteger(Number(exit[1]))) {
+    result.errorCategory="provider-exit";
+    result.providerExitCode=Number(exit[1]);
+  } else if (/\b(?:ENOENT|EINVAL|EACCES|EPERM)\b/.test(message)) {
+    result.errorCategory="spawn-or-filesystem";
+    const match=/\b(ENOENT|EINVAL|EACCES|EPERM)\b/.exec(message);
+    result.errorCategory=match?.[1] ?? "spawn-or-filesystem";
+  } else if (/working directory|workspace root/i.test(message)) result.errorCategory="working-directory";
+  else if (/timed out/i.test(message)) result.errorCategory="timeout";
+  else if (/authorization changed|stopped during startup/i.test(message)) result.errorCategory="authority";
+  else if (/protocol|JSON-RPC|invalid session\/new/i.test(message)) result.errorCategory="protocol";
+  else result.errorCategory="other";
 } finally {
+  result.roomDirectoryCreated = !!expectedRoomDirectory && existsSync(expectedRoomDirectory);
   result.shimInvoked ||= existsSync(shimMarker);
   result.nodeInvoked ||= existsSync(nodeMarker);
   try {

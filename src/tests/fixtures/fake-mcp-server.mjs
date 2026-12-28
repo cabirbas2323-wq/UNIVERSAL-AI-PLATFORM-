@@ -69,6 +69,7 @@ input.on("line", (line) => {
   if (message.method === "notifications/initialized") return;
 
   if (message.method === "tools/list" && message.id !== undefined) {
+    if (process.argv.includes("--count-catalog-reads")) appendFileSync("catalog-reads.log", "read\n");
     if (changeDuringCatalog || churnCatalog) {
       const snapshot = tools;
       changeDuringCatalog = false;
@@ -140,7 +141,8 @@ input.on("line", (line) => {
           inputSchema: { type: "object", properties: {} }
         }];
       }
-      send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+      const notifications = args.notifyBurst === true ? 25 : 1;
+      for (let i = 0; i < notifications; i++) send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
       result(message.id, {
         content: [{ type: "text", text: "tool added" }]
       });

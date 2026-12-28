@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -234,12 +234,12 @@ test("MCP removal during an in-flight catalog read prevents returning obsolete m
   try {
     const server=await manager.registerServer(room.roomId,"alice",{name:"fixture",command:process.execPath,args:[fixturePath]});
     await manager.callTool(room.roomId,server.serverId,"add-tool",{delayCatalog:true},"alice",()=>undefined);
+    const read=manager.listTools(room.roomId,server.serverId,"alice");
+    const rejected=assert.rejects(read);
     const start=join(server.workingDirectory,"catalog-refresh.started");
     const deadline=Date.now()+2000;
     while(!existsSync(start) && Date.now()<deadline) await new Promise(r=>setTimeout(r,10));
     assert.ok(existsSync(start));
-    const read=manager.listTools(room.roomId,server.serverId,"alice");
-    const rejected=assert.rejects(read);
     await manager.removeServer(room.roomId,server.serverId,"alice");
     await rejected;
     assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
@@ -279,5 +279,35 @@ test("failed MCP startup keeps its reservation until its actual process closes",
     assert.equal(retiring.length,1);assert.equal(retiring[0].state,"failed");
     await rejected;
     assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+
+test("MCP idle change notifications mark the catalog stale without unsolicited discovery", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const server=await manager.registerServer(room.roomId,"alice",{name:"lazy fixture",command:process.execPath,args:[fixturePath,"--count-catalog-reads"]});
+    const count=()=>readFileSync(join(server.workingDirectory,"catalog-reads.log"),"utf8").trim().split("\n").length;
+    assert.equal(count(),1);
+    const initial=await manager.readCatalog(room.roomId,server.serverId,"alice");
+    assert.equal(count(),1);
+    await manager.callTool(room.roomId,server.serverId,"add-tool",{notifyBurst:true},"alice",()=>undefined);
+    const stale=manager.listServers(room.roomId,"alice")[0];
+    assert.equal(stale.catalogStale,true);
+    assert.equal(stale.toolCount,3,"last observed, not fresh count");
+    await new Promise(resolve=>setTimeout(resolve,100));
+    assert.equal(count(),1,"idle burst never triggers unsolicited tools/list");
+    const [fresh,second]=await Promise.all([
+      manager.readCatalog(room.roomId,server.serverId,"alice"),
+      manager.readCatalog(room.roomId,server.serverId,"alice"),
+    ]);
+    assert.deepEqual(fresh,second);
+    assert.equal(count(),2,"concurrent authorized reads coalesce");
+    assert.equal(fresh.tools.length,4);
+    assert.ok(fresh.catalogRevision>initial.catalogRevision);
+    assert.equal(manager.listServers(room.roomId,"alice")[0].catalogStale,undefined);
+    let dispatched=false;
+    await assert.rejects(manager.callTool(room.roomId,server.serverId,"echo",{},"alice",()=>{dispatched=true;return undefined;},initial.catalogRevision),{statusCode:409});
+    assert.equal(dispatched,false);
   } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });

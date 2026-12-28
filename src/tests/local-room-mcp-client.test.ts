@@ -94,7 +94,11 @@ test("MCP SDK reads safe summaries and calls only a revision-pinned tool with ex
     assert.deepEqual(Object.keys(failed).sort(), ["actionId", "outcome", "verified"]);
     assert.equal(failed.outcome, "failed");
     await editor.callMcpTool(room.roomId, registered.serverId, "add-tool", { ...call, idempotencyKey: "change-fixture-catalog" });
+    const staleSummary = (await editor.listMcpServers(room.roomId))[0];
+    assert.equal(staleSummary.catalogStale, true);
+    assert.equal(staleSummary.toolCount, 3);
     const refreshed = await editor.readMcpCatalog(room.roomId, registered.serverId);
+    assert.equal((await editor.listMcpServers(room.roomId))[0].catalogStale, undefined);
     assert.ok(refreshed.catalogRevision > catalog.catalogRevision);
     assert.ok(refreshed.toolNames.includes("new-tool"));
     await assert.rejects(editor.callMcpTool(room.roomId, registered.serverId, "echo", {
