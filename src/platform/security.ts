@@ -132,7 +132,7 @@ export class ActionPolicy {
   constructor(private readonly store: InMemoryPlatformStore) {
     // SQLite commits the equivalent targeted revocation before this
     // notification; in-memory policy cannot later overwrite it with old grants.
-    store.observeRoomMemberRemoval(({roomId,memberUserId,affectedSessionIds,revokedAt}) => {
+    store.observeRoomMemberRemoval(({roomId,memberUserId,affectedSessionIds,revokedAt,auditEvent}) => {
       const sessions=new Set(affectedSessionIds);
       for (const grant of this.grants.values()) {
         if (grant.roomId===roomId && grant.revokedAt===null &&
@@ -141,6 +141,10 @@ export class ActionPolicy {
           grant.revokedAt=revokedAt;
         }
       }
+      // The SQLite event shares the membership transaction; memory sees
+      // the identical immutable receipt only after the commit. Absent-member
+      // cleanup retries carry no audit event.
+      if(auditEvent)this.auditEvents.push({...auditEvent,details:{...auditEvent.details}});
     });
   }
 

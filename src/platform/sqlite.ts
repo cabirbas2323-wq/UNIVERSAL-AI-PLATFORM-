@@ -714,6 +714,11 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
         .run(removal.revokedAt,removal.roomId,removal.memberUserId);
       this.database.prepare("UPDATE permission_grants SET revoked_at=? WHERE room_id=? AND revoked_at IS NULL AND ((principal_type='user' AND principal_id=?) OR (principal_type='session' AND principal_id IN (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?)))")
         .run(removal.revokedAt,removal.roomId,removal.memberUserId,removal.roomId,removal.memberUserId);
+      if(removal.auditEvent){
+        const event=removal.auditEvent;
+        this.database.prepare("INSERT INTO audit_events(event_id,room_id,actor_user_id,event_type,details_json,created_at) VALUES (?,?,?,?,?,?)")
+          .run(event.eventId,event.roomId,event.actorUserId,event.eventType,JSON.stringify(event.details),event.createdAt);
+      }
     });
     return this.applyRoomMemberRemoval(removal);
   }

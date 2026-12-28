@@ -42,6 +42,15 @@ export interface RoomMemberRemoval {
   removed: boolean;
   affectedSessionIds: string[];
   revokedAt: string;
+  /** Actual membership deletion only, not a runtime cleanup claim. */
+  auditEvent: {
+    eventId: string;
+    roomId: string;
+    actorUserId: string;
+    eventType: "room.member_removed";
+    details: { member_user_id: string };
+    createdAt: string;
+  } | null;
 }
 
 export interface TemplateInstantiationRetry {
@@ -512,12 +521,15 @@ export class InMemoryPlatformStore {
     if (member === this.rooms.get(cleanRoom)!.ownerUserId || member === actor) {
       throw new ValidationError("The room owner cannot be removed.");
     }
+    const removed=this.roomMembers.get(cleanRoom)!.has(member);
+    const revokedAt=nowIso();
     return {
-      roomId: cleanRoom, memberUserId: member,
-      removed: this.roomMembers.get(cleanRoom)!.has(member),
+      roomId: cleanRoom, memberUserId: member, removed,
       affectedSessionIds: Array.from(this.sessions.values()).filter(s =>
         s.roomId === cleanRoom && s.ownerUserId === member).map(s => s.sessionId),
-      revokedAt: nowIso(),
+      revokedAt,
+      auditEvent:removed?{eventId:newId("audit"),roomId:cleanRoom,actorUserId:actor,
+        eventType:"room.member_removed",details:{member_user_id:member},createdAt:revokedAt}:null,
     };
   }
 

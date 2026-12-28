@@ -123,7 +123,7 @@ const AUDIT_ACTION_STATES = {
   "action.started": "running", "action.denied": "denied", "action.succeeded": "succeeded",
   "action.failed": "failed", "action.unverified": "unverified", "action.cancelled": "cancelled",
 } as const;
-const AUDIT_OTHER_CATEGORIES = ["permission.granted", "permission.revoked", "action.authorized"] as const;
+const AUDIT_OTHER_CATEGORIES = ["permission.granted", "permission.revoked", "action.authorized", "room.member_removed"] as const;
 
 export interface WireAuditEvent {
   eventId: string;

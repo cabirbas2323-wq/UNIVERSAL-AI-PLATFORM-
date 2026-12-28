@@ -66,6 +66,15 @@ test("room removal revokes only selected actor/room grants, consent and old auth
   assert.equal(store.listAgentMessages(target,"bob").length,1);
   assert.throws(()=>store.listAgentMessages(target,"alice"),AccessDeniedError);
   assert.equal(store.removeRoomMember(room.roomId,"alice","bob").removed,false);
+  const events=policy.listAuditEvents(room.roomId,"alice").filter(e=>e.eventType==="room.member_removed");
+  assert.equal(events.length,1);
+  assert.deepEqual(events[0],removal.auditEvent);
+  assert.deepEqual(events[0].details,{member_user_id:"bob"});
+  assert.equal(events[0].actorUserId,"alice");
+  assert.equal(events[0].createdAt,removal.revokedAt);
+  assert.throws(()=>policy.listAuditEvents(room.roomId,"bob"),AccessDeniedError);
+  assert.throws(()=>policy.listAuditEvents(room.roomId,"carol"),AccessDeniedError);
+  assert.equal(policy.listAuditEvents(other.roomId,"alice").filter(e=>e.eventType==="room.member_removed").length,0);
   store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
   assert.equal(policy.authorizeAction(userAction).allowed,false);
   assert.equal(policy.authorizeAction(targetAction).allowed,false);
@@ -121,7 +130,24 @@ test("SQLite room removal transaction rolls back membership, consent and grants 
     assert.equal(store.getAgentSession(oldConfig,"bob").status,SessionStatus.CREATED);
     assert.equal(policy.capturePermissionFence(selected),before);
     assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM room_members WHERE room_id=? AND user_id=?").get(room.roomId,"bob")!.count,1);
-    assert.equal(store.removeRoomMember(room.roomId,"alice","bob").removed,true);
+    assert.equal(policy.listAuditEvents(room.roomId,"alice").filter(e=>e.eventType==="room.member_removed").length,0);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE event_type='room.member_removed'").get()!.count,0);
+    // Even failure in the last audit INSERT rolls back earlier membership,
+    // config and grant writes, and never publishes the observer event.
+    store.database.exec("CREATE TRIGGER fixture_audit_fail BEFORE INSERT ON audit_events WHEN NEW.event_type='room.member_removed' BEGIN SELECT RAISE(ABORT,'fixture audit rollback'); END");
+    assert.throws(()=>store.removeRoomMember(room.roomId,"alice","bob"),/fixture audit rollback/);
+    store.database.exec("DROP TRIGGER fixture_audit_fail");
+    assert.equal(store.isRoomMember(room.roomId,"bob"),true);
+    assert.equal(store.getAgentSession(oldConfig,"bob").status,SessionStatus.CREATED);
+    assert.equal(store.getAgentSession(target,"bob").messagingEnabled,true);
+    assert.equal(policy.capturePermissionFence(selected),before);
+    assert.equal(policy.listAuditEvents(room.roomId,"alice").filter(e=>e.eventType==="room.member_removed").length,0);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM audit_events WHERE event_type='room.member_removed'").get()!.count,0);
+    const removed=store.removeRoomMember(room.roomId,"alice","bob");
+    assert.equal(removed.removed,true);
+    assert.ok(removed.auditEvent);
+    assert.equal(store.removeRoomMember(room.roomId,"alice","bob").auditEvent,null);
+    assert.deepEqual(policy.listAuditEvents(room.roomId,"alice").filter(e=>e.eventType==="room.member_removed"),[removed.auditEvent]);
     assert.equal(store.getAgentSession(oldConfig,"bob").status,SessionStatus.STOPPED);
     assert.equal(store.getAgentSession(target,"bob").status,SessionStatus.READY);
     assert.equal(store.getAgentSession(untouchedConfig,"bob").status,SessionStatus.CREATED);
@@ -129,7 +155,14 @@ test("SQLite room removal transaction rolls back membership, consent and grants 
     assert.equal(policy.listActionPermissionGrants(room.roomId,"alice").filter(g=>g.revokedAt!==null).length,2);
     // Another policy mutation must not overwrite durable revokedAt with stale memory.
     policy.authorizeAction(otherAction);
+    const row=store.database.prepare("SELECT * FROM audit_events WHERE event_type='room.member_removed'").all();
+    assert.equal(row.length,1);
+    assert.deepEqual(JSON.parse(String(row[0].details_json)),{member_user_id:"bob"});
+    assert.equal(row[0].event_id,removed.auditEvent.eventId);
     store.close();store=new SQLitePlatformStore(path);policy=new SQLiteActionPolicy(store,store.database);
+    assert.deepEqual(policy.listAuditEvents(room.roomId,"alice").filter(e=>e.eventType==="room.member_removed"),[removed.auditEvent]);
+    assert.throws(()=>policy.listAuditEvents(room.roomId,"bob"),AccessDeniedError);
+    assert.equal(policy.listAuditEvents(other.roomId,"alice").filter(e=>e.eventType==="room.member_removed").length,0);
     assert.equal(store.isRoomMember(room.roomId,"bob"),false);
     assert.equal(store.isRoomMember(other.roomId,"bob"),true);
     assert.equal(store.getAgentSession(target,"bob").messagingEnabled,false);
@@ -217,6 +250,18 @@ test("loopback DELETE scopes removal and cleanup, blocks re-add while unresolved
     });
     const first=await alice.removeRoomMember(room.roomId,"bob");
     assert.deepEqual(first,{roomId:room.roomId,actorId:"bob",observedRole:null,status:"cleanup_unverified"});
+    // Membership committed despite unresolved process cleanup. Audit must say
+    // only member removed, not "all processes stopped"/task results.
+    const auditResponse=await fetch(baseUrl+`/api/rooms/${room.roomId}/audit`,{headers:{"X-Actor-User-Id":"alice"}});
+    assert.equal(auditResponse.status,200);
+    const auditBody=await auditResponse.json();
+    const removalEvents=auditBody.events.filter((event:{eventType:string})=>event.eventType==="room.member_removed");
+    assert.equal(removalEvents.length,1);
+    assert.deepEqual(removalEvents[0].details,{member_user_id:"bob"});
+    assert.equal(removalEvents[0].actorUserId,"alice");
+    assert.ok((await alice.readRoomAudit(room.roomId)).events.some(e=>e.category==="room.member_removed"));
+    await assert.rejects(bob.readRoomAudit(room.roomId),{code:"http",status:403});
+    assert.equal((await alice.readRoomAudit(other.roomId)).events.filter(e=>e.category==="room.member_removed").length,0);
     assert.equal(store.isRoomMember(room.roomId,"bob"),false);
     assert.equal(store.getAgentSession(selected.sessionId,"bob").messagingEnabled,false);
     assert.equal(acpManager.canResume(store.getAgentSession(oldResume.sessionId,"bob"),"bob"),false);
@@ -230,6 +275,7 @@ test("loopback DELETE scopes removal and cleanup, blocks re-add while unresolved
     assert.deepEqual(new Set(calls),new Set([selected.sessionId,oldResume.sessionId]));
     calls.length=0;
     assert.equal((await alice.removeRoomMember(room.roomId,"bob")).status,"verified");
+    assert.equal(policy.listAuditEvents(room.roomId,"alice").filter(e=>e.eventType==="room.member_removed").length,1);
     assert.ok(calls.every(id=>id===selected.sessionId||id===oldResume.sessionId));
     stopMock.mock.restore();
     assert.equal(store.getAgentSession(selected.sessionId,"bob").status,SessionStatus.STOPPED);

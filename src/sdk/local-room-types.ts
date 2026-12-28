@@ -66,7 +66,7 @@ export interface LocalAcpPermissionReceipt {
 }
 
 export type LocalActionState = "running" | "succeeded" | "failed" | "unverified" | "cancelled" | "denied";
-export type LocalAuditCategory = "permission.granted" | "permission.revoked" | "action.started" |
+export type LocalAuditCategory = "permission.granted" | "permission.revoked" | "room.member_removed" | "action.started" |
   "action.authorized" | `action.${Exclude<LocalActionState, "running">}` | "other";
 
 export interface LocalAuditActionObservation {
