@@ -6,11 +6,17 @@ on:
       - main
       - "plan/**"
       - "feat/**"
+      - "dot/dec28-1800"
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Cancel superseded integration-branch checks, not other branches or PRs.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.ref == 'refs/heads/dot/dec28-1800' && 'integration' || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dot/dec28-1800' }}
 
 jobs:
   validate:
@@ -63,6 +69,9 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Verify public SDK entry points
+        run: node scripts/sdk-entrypoints-smoke.mjs
 
       - name: Offline game SDK and Bedrock fixtures
         run: |
