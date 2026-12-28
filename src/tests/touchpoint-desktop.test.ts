@@ -1,3 +1,4 @@
+import { StructuralContextSession } from "../environment/context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TouchpointDesktopAdapter } from "../adapters/touchpoint-desktop.js";
@@ -187,4 +188,24 @@ test("desktop contradictory visibility remains unknown and local clipping is rep
   assert.equal(observation.elements[0].visible,undefined);
   assert.equal(observation.elements.length,120);
   assert.equal(observation.metadata.elementsTruncated,true);
+});
+
+test("Touchpoint distinguishes unavailable element enumeration from an explicit empty list", async () => {
+  const request = { environmentId: windowFixture.id, requestedBy: "owner" };
+  const { adapter } = adapterWith({ ok: true, windows: [windowFixture] });
+  const sample = await adapter.observe(request);
+  const context = new StructuralContextSession({ adapterId: sample.adapterId, environmentId: sample.environmentId });
+  assert.equal(sample.metadata.elementsTruncated, true);
+  assert.deepEqual(context.accept(sample, ["unknown"]).diagnoses[0].findings.map(finding => finding.code),
+    ["not_observed", "observation_bounded_or_unknown"]);
+  const { adapter: empty } = adapterWith({ ok: true, windows: [windowFixture], elements: [] });
+  assert.equal((await empty.observe(request)).metadata.elementsTruncated, false);
+});
+
+test("Touchpoint rejects unscoped elements when the sidecar returns multiple windows", async () => {
+  const { adapter } = adapterWith({
+    ok: true, windows: [windowFixture, { ...windowFixture, id: "other-window" }], elements: [elementFixture],
+  });
+  await assert.rejects(adapter.observe({ environmentId: windowFixture.id, requestedBy: "owner" }),
+    { statusCode: 502 });
 });

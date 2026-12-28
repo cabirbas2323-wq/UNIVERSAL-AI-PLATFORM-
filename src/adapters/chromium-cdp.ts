@@ -93,6 +93,7 @@ interface AccessibilityProperty {
 
 interface AccessibilityNode {
   readonly nodeId?: string;
+  readonly childIds?: unknown;
   readonly backendDOMNodeId?: number;
   readonly ignored?: boolean;
   readonly role?: { readonly value?: unknown };
@@ -263,8 +264,8 @@ function boundedPng(data:unknown):{bytes:Uint8Array;width:number;height:number}{
 }
 function propertyMap(node: AccessibilityNode): Map<string, unknown> {
   const result = new Map<string, unknown>();
-  for (const property of node.properties ?? []) {
-    if (typeof property.name === "string") {
+  for (const property of Array.isArray(node.properties) ? node.properties : []) {
+    if (property && typeof property.name === "string") {
       result.set(property.name, property.value?.value);
     }
   }
@@ -288,7 +289,7 @@ function normalizeRole(value: unknown): string | null {
 }
 
 function readBounds(value: unknown, pageX: number, pageY: number): Rect | null {
-  if (!Array.isArray(value) || value.length < 8) return null;
+  if (!Array.isArray(value) || value.length !== 8) return null;
   const numbers = value.slice(0, 8);
   if (!numbers.every((item) => typeof item === "number" && Number.isFinite(item))) {
     return null;
@@ -591,20 +592,49 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       let visualViewportIdentity:string|null=null;
       try{visualViewportIdentity=viewportIdentity(visualViewport(layout));}catch{/* structural observation remains valid without visual readiness */}
 
-      const rawNodes = Array.isArray(accessibility.nodes) ? accessibility.nodes : [];
-      const axNodes = rawNodes.slice(0, MAX_AX_NODES) as AccessibilityNode[];
+      if (!Array.isArray(accessibility.nodes)) {
+        throw new PlatformError("Chrome returned invalid accessibility tree metadata.", 502);
+      }
+      const rawNodes = accessibility.nodes;
+      const axNodes = rawNodes.slice(0, MAX_AX_NODES).filter(isRecord) as AccessibilityNode[];
+      const axIds = new Set(axNodes.map(node => node.nodeId));
+      const treeIncomplete = axNodes.length !== rawNodes.length || axNodes.some(node =>
+        node.childIds !== undefined &&
+        (!Array.isArray(node.childIds) || node.childIds.some(id => typeof id !== "string" || !axIds.has(id))));
       const interactive = axNodes
-        .filter((node) => node.ignored !== true)
-        .map((node) => ({ node, role: normalizeRole(node.role?.value) }))
-        .filter((item): item is { node: AccessibilityNode; role: string } => item.role !== null);
-      const selectedNodes = interactive.slice(0, MAX_INTERACTIVE_ELEMENTS);
+        .filter(node => node.ignored !== true)
+        .flatMap(node => {
+          const role = normalizeRole(node.role?.value);
+          if (!role) return [];
+          const backend = node.backendDOMNodeId;
+          const backendId = typeof backend === "number" && Number.isSafeInteger(backend) && backend > 0
+            ? backend : undefined;
+          const key = backendId !== undefined ? ["backend", String(backendId)] :
+            typeof node.nodeId === "string" && node.nodeId.trim() && node.nodeId.length <= 512
+              ? ["ax", node.nodeId] : null;
+          // Scope references to the document because backend IDs may be reused after navigation.
+          const elementId = key && "cdp:" + createHash("sha256").update(JSON.stringify([
+            selected.id, documentBefore.identity, ...key,
+          ])).digest("hex");
+          return [{ node, role, backendId, elementId }];
+        });
+      const seen = new Set<string>();
+      const duplicates = new Set<string>();
+      for (const { elementId } of interactive) {
+        if (elementId === null) continue;
+        if (seen.has(elementId)) duplicates.add(elementId);
+        seen.add(elementId);
+      }
+      const identified = interactive.filter(
+        (item): item is typeof item & { elementId: string } => item.elementId !== null && !duplicates.has(item.elementId)
+      );
+      const selectedNodes = identified.slice(0, MAX_INTERACTIVE_ELEMENTS);
 
       const elements = await Promise.all(
-        selectedNodes.map(async ({ node, role }): Promise<ElementSnapshot | null> => {
+        selectedNodes.map(async ({ node, role, backendId, elementId }): Promise<ElementSnapshot> => {
           const properties = propertyMap(node);
-          const backendId = node.backendDOMNodeId;
           let bounds: Rect | null = null;
-          if (typeof backendId === "number" && Number.isInteger(backendId)) {
+          if (backendId !== undefined) {
             try {
               const box = await connection.send("DOM.getBoxModel", {
                 backendNodeId: backendId,
@@ -617,15 +647,6 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
             }
           }
 
-          // Scope even the public element reference to the current document.
-          // Backend node IDs may be reused after navigation; never present a stale ID
-          // as a new document's element. The actual document fingerprint stays private.
-          const nodeKey = typeof backendId === "number" && Number.isInteger(backendId)
-            ? ["backend", String(backendId)]
-            : ["ax", typeof node.nodeId === "string" ? node.nodeId : randomUUID()];
-          const elementId = "cdp:" + createHash("sha256").update(JSON.stringify([
-            selected.id, documentBefore.identity, ...nodeKey,
-          ])).digest("hex");
           const snapshot: ElementSnapshot = {
             elementId,
             role,
@@ -674,7 +695,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         adapterId: this.descriptor.adapterId,
         capturedAt,
         frames: [frame],
-        elements: elements.filter((element): element is ElementSnapshot => element !== null),
+        elements,
         events: eventSample.events,
         evidence: [
           {
@@ -703,8 +724,8 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
           screenshotsCollected: false,
           totalAccessibilityNodes: rawNodes.length,
           totalInteractiveNodes: interactive.length,
-          elementsTruncated: interactive.length > MAX_INTERACTIVE_ELEMENTS,
-          accessibilityTreeTruncated: rawNodes.length > MAX_AX_NODES,
+          elementsTruncated: selectedNodes.length !== interactive.length,
+          accessibilityTreeTruncated: treeIncomplete,
         },
       };
     } finally {

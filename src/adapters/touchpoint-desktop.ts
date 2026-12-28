@@ -271,6 +271,10 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       throw new NotFoundError("The requested native desktop window was not found.");
     }
 
+    if (payload.windows.length !== 1) {
+      throw new PlatformError("Touchpoint returned ambiguous window scope.", 502);
+    }
+
     const frameId = "window:" + window.id;
     const frame = new CoordinateFrame({
       frameId,
@@ -336,7 +340,7 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
         platform: "native_desktop",
         windowVisible: window.is_visible,
         windowActive: window.is_active,
-        elementsTruncated: payload.truncated === true || (payload.elements?.length ?? 0) > MAX_ELEMENTS,
+        elementsTruncated: payload.truncated === true || payload.elements === undefined || payload.elements.length > MAX_ELEMENTS,
         elementCount: elements.length,
         valuesCollected: false,
         descriptionsCollected: false,

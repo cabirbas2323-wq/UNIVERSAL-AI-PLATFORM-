@@ -445,6 +445,40 @@ app.get("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
   })) });
 });
 
+app.get("/api/workspaces/:workspaceId/room-overview", (req: Request, res: Response) => {
+  const workspaceId = param(req, "workspaceId").trim();
+  const actor = actorFrom(req);
+  const rooms = store.listRooms(workspaceId, actor);
+  const rawOffset = req.query.offset;
+  if (rawOffset !== undefined && (typeof rawOffset !== "string" ||
+      !/^(?:0|[1-9][0-9]{0,15})$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset)))) {
+    throw new ValidationError("Room overview offset must be a nonnegative safe integer.");
+  }
+  const offset = Number(rawOffset ?? 0);
+  const page = rooms.slice(offset, offset + 20);
+  const roles = new Set(Object.values(RoomRole));
+  const catalog = new Set(listRoomTemplates().map((template) => `${template.templateId}@${template.version}`));
+  res.json({
+    workspaceId,
+    source: "local-platform-registry",
+    rooms: page.map(({ roomId, name, templateId }) => {
+      const selfRole = store.requireRoomRole(roomId, actor, roles);
+      const sessions = store.listRoomSessions(roomId, actor);
+      return {
+        roomId,
+        name,
+        selfRole,
+        templateId,
+        templateInCatalog: templateId === null ? null : catalog.has(templateId),
+        sessionCount: sessions.length,
+        sessions: sessions.slice(0, 10).map(({ sessionId, provider, status }) => ({ sessionId, provider, status })),
+        sessionsTruncated: sessions.length > 10,
+      };
+    }),
+    nextOffset: offset + page.length < rooms.length ? offset + page.length : null,
+  });
+});
+
 app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { name, templateId, roomId } = req.body ?? {};

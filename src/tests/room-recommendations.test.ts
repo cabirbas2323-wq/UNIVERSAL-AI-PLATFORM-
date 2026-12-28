@@ -224,3 +224,72 @@ test("keyed room instantiation replays one atomic batch after rechecking actor a
   assert.equal((await post(url, owner, {})).status, 201);
   assert.equal(store.listRooms(workspace.workspaceId, owner).length, 9);
 });
+
+test("room overview HTTP exposes bounded local metadata only for rooms visible to the caller", async () => {
+  const { RoomRole, SessionStatus } = await import("../platform/models.js");
+  const owner = "overview-owner";
+  const viewer = "overview-viewer";
+  const workspace = store.createWorkspace("Overview", owner);
+  store.addWorkspaceMember(workspace.workspaceId, owner, viewer, WorkspaceRole.VIEWER);
+  store.addWorkspaceMember(workspace.workspaceId, owner, "overview-workspace-only", WorkspaceRole.EDITOR);
+  const active = store.createRoom(workspace.workspaceId, owner, "Active", { templateId: "video-editing@1" });
+  const empty = store.createRoom(workspace.workspaceId, owner, "Empty");
+  const custom = store.createRoom(workspace.workspaceId, owner, "Custom", { templateId: "local-custom@9" });
+  const hidden = store.createRoom(workspace.workspaceId, owner, "Hidden");
+  for (const room of [active, empty, custom]) {
+    store.addRoomMember(room.roomId, owner, viewer, RoomRole.VIEWER);
+  }
+  const session = store.createAgentSession(active.roomId, owner, "local", "Private session label");
+  store.updateAgentSessionStatus(session.sessionId, owner, SessionStatus.CONNECTING);
+  store.updateAgentSessionStatus(session.sessionId, owner, SessionStatus.READY);
+  store.createAgentSession(hidden.roomId, owner, "local", "Hidden session");
+  const overview = (actor?: string, query = "") =>
+    fetch(`${base}/api/workspaces/${workspace.workspaceId}/room-overview${query}`, {
+      headers: actor ? { "x-actor-user-id": actor } : {},
+    });
+  assert.equal((await overview()).status, 401);
+  assert.equal((await overview("overview-outsider")).status, 403);
+  assert.deepEqual((await (await overview("overview-workspace-only")).json()).rooms, []);
+  assert.equal((await overview(viewer, "?offset=0&offset=1")).status, 400);
+
+  const response = await overview(viewer);
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(result.source, "local-platform-registry");
+  assert.equal(result.nextOffset, null);
+  assert.equal(result.rooms.length, 3);
+  const byId = new Map(result.rooms.map((room: { roomId: string }) => [room.roomId, room]));
+  assert.deepEqual(byId.get(active.roomId), {
+    roomId: active.roomId, name: "Active", selfRole: RoomRole.VIEWER,
+    templateId: "video-editing@1", templateInCatalog: true, sessionCount: 1,
+    sessions: [{ sessionId: session.sessionId, provider: "local", status: SessionStatus.READY }],
+    sessionsTruncated: false,
+  });
+  assert.deepEqual(byId.get(empty.roomId), {
+    roomId: empty.roomId, name: "Empty", selfRole: RoomRole.VIEWER,
+    templateId: null, templateInCatalog: null, sessionCount: 0, sessions: [], sessionsTruncated: false,
+  });
+  assert.equal(result.rooms.find((room: { roomId: string }) => room.roomId === custom.roomId).templateInCatalog, false);
+  assert.equal(byId.has(hidden.roomId), false);
+
+  for (let index = 0; index < 18; index++) {
+    const room = store.createRoom(workspace.workspaceId, owner, `Room ${index}`);
+    store.addRoomMember(room.roomId, owner, viewer, RoomRole.VIEWER);
+  }
+  for (let index = 0; index < 10; index++) {
+    store.createAgentSession(active.roomId, owner, "local", `Session ${index}`);
+  }
+  const page = await (await overview(viewer)).json();
+  const tail = await (await overview(viewer, "?offset=20")).json();
+  assert.equal(page.rooms.length, 20);
+  assert.equal(page.nextOffset, 20);
+  assert.equal(tail.rooms.length, 1);
+  assert.equal(tail.nextOffset, null);
+  const allRooms = [...page.rooms, ...tail.rooms];
+  assert.equal(new Set(allRooms.map((room) => room.roomId)).size, 21);
+  assert.ok(allRooms.every((room) => room.roomId !== hidden.roomId));
+  const bounded = allRooms.find((room) => room.roomId === active.roomId);
+  assert.equal(bounded.sessionCount, 11);
+  assert.equal(bounded.sessions.length, 10);
+  assert.equal(bounded.sessionsTruncated, true);
+});
