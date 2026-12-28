@@ -82,6 +82,8 @@ function parseWindow(value: unknown): TouchpointWindow | null {
   if (!isRecord(value) || typeof value.id !== "string" || !value.id ||
       !isFinitePair(value.position) || !isFinitePair(value.size) ||
       value.size[0] <= 0 || value.size[1] <= 0 ||
+      !Number.isFinite(value.position[0] + value.size[0]) ||
+      !Number.isFinite(value.position[1] + value.size[1]) ||
       typeof value.is_active !== "boolean" || typeof value.is_visible !== "boolean") {
     return null;
   }

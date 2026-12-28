@@ -619,3 +619,41 @@ test("a failed BUSY status write does not wedge the managed prompt slot", async 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("ACP cancels outstanding and same-chunk late permission requests at prompt completion", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"permission expiry"});
+    const id=session.sessionId;
+    const result=await manager.prompt(id,"alice","permission-across-completion");
+    assert.equal(result.stopReason,"end_turn");
+    assert.equal(manager.listPendingPermissions(id,"alice").length,0);
+    const audit=await manager.prompt(id,"alice","permission-completion-audit");
+    assert.deepEqual(JSON.parse(audit.response),["cancelled","cancelled"]);
+    const newPrompt=manager.prompt(id,"alice","ask-permission");
+    await waitUntil(()=>manager.listPendingPermissions(id,"alice").length===1);
+    const pending=manager.listPendingPermissions(id,"alice")[0]!;
+    manager.resolvePermissionRequest(id,"alice",pending.permissionId,"allow-once");
+    assert.equal((await newPrompt).response,"permission granted");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP transient downgrade and re-promotion do not resurrect a permission or disclose the prompt result", async () => {
+  const {directory,store,room,manager}=createManager();
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"bob",provider:"gemini",label:"review"});
+    const id=session.sessionId;
+    const prompt=manager.prompt(id,"bob","ask-permission"); void prompt.catch(()=>{});
+    await waitUntil(()=>manager.listPendingPermissions(id,"bob").length===1);
+    const permission=manager.listPendingPermissions(id,"bob")[0]!;
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    assert.deepEqual(manager.listPendingPermissions(id,"bob"),[]);
+    assert.throws(()=>manager.resolvePermissionRequest(id,"bob",permission.permissionId,"allow-once"),AccessDeniedError);
+    await assert.rejects(prompt,/authorization changed/);
+    assert.equal(store.getAgentSession(id,"bob").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.listSessionEvents(id,"bob"),[]);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});

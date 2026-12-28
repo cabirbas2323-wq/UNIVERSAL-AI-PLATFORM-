@@ -4,6 +4,7 @@ import { createInterface } from "node:readline";
 const pendingPermissions = new Map();
 let heldPrompt = null;
 let sessionId = "";
+const completionPermissionOutcomes = [];
 
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
@@ -70,6 +71,21 @@ async function handle(message) {
       await new Promise(resolve => setTimeout(resolve, 400));
     }
     let reply = `fake reply: ${prompt}`;
+    if (prompt === "permission-across-completion") {
+      // A provider can return a prompt result while a permission request is
+      // outstanding, then send another request in the same stdout write.
+      const request = (id) => {
+        pendingPermissions.set(id, result => completionPermissionOutcomes.push(result?.outcome?.outcome));
+        return { jsonrpc: "2.0", id, method: "session/request_permission", params: {
+          sessionId, toolCall: { toolCallId: id, title: "fixture" },
+          options: [{ optionId: "allow-once", name: "Allow once", kind: "allow_once" }],
+        }};
+      };
+      process.stdout.write([request("before-result"), { jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } }, request("after-result")]
+        .map(item => JSON.stringify(item) + "\n").join(""));
+      return;
+    }
+    if (prompt === "permission-completion-audit") reply = JSON.stringify(completionPermissionOutcomes);
     if (prompt.includes("ask-permission")) {
       const permissionId = `permission-${Date.now()}`;
       const decision = await new Promise((resolve) => {

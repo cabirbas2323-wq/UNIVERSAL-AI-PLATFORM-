@@ -78,6 +78,7 @@ export function listProviderCommands(): ProviderCommand[] {
 }
 
 interface JsonRpcPendingRequest {
+  method: string;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer: NodeJS.Timeout;
@@ -103,6 +104,7 @@ interface PermissionRequest {
 }
 
 interface PendingPermission extends PermissionRequest {
+  readonly promptRunId: string;
   readonly ownerUserId: string;
   readonly resolve: (result: { outcome: PermissionOutcome }) => void;
   readonly timer: NodeJS.Timeout;
@@ -123,6 +125,8 @@ interface ManagedSession {
   acpSessionId: string;
   canLoadSession: boolean;
   busy: boolean;
+  promptAccepting: boolean;
+  promptAuthority: string | null;
   promptRunId: string | null;
   clientRequestId: string | null;
   cancelRequested: boolean;
@@ -144,6 +148,7 @@ export interface ACPPlatformSessionManagerOptions {
 interface AcpStdioClientHandlers {
   onUpdate(acpSessionId: string, update: Record<string, unknown>): void;
   onPermissionRequest(params: Record<string, unknown>): Promise<{ outcome: PermissionOutcome }>;
+  onPromptSettled(): void;
   onExit(): void;
   onClose(): void;
 }
@@ -460,6 +465,7 @@ class AcpStdioClient {
         rejectResult(new Error(`ACP request '${method}' timed out.`));
       }, timeoutMs);
       this.pending.set(id, {
+        method,
         resolve: resolveResult,
         reject: rejectResult,
         timer,
@@ -542,6 +548,9 @@ class AcpStdioClient {
       const pending = this.pending.get(message.id);
       if (!pending) return;
       clearTimeout(pending.timer); this.pending.delete(message.id);
+      // Close the permission window before handling any subsequent lines in
+      // this stdout chunk. The async prompt continuation has not run yet.
+      if (pending.method === "session/prompt") this.handlers.onPromptSettled();
       if (message.kind === "error") pending.reject(new Error(`ACP protocol error ${message.code}.`));
       else pending.resolve(message.result);
       return;
@@ -703,6 +712,8 @@ export class ACPPlatformSessionManager {
         acpSessionId: "",
         canLoadSession: false,
         busy: false,
+        promptAccepting: false,
+        promptAuthority: null,
         promptRunId: null,
         clientRequestId: null,
         cancelRequested: false,
@@ -714,6 +725,10 @@ export class ACPPlatformSessionManager {
         onUpdate: (acpSessionId, update) => this.recordUpdate(session.sessionId, acpSessionId, update),
         onPermissionRequest: (request) =>
           this.handlePermissionRequest(session.sessionId, request),
+        onPromptSettled: () => {
+          managed.promptAccepting = false;
+          this.cancelPermissionsForSession(session.sessionId);
+        },
         onExit: () => this.handleProcessExit(session.sessionId, params.actorUserId),
         onClose: () => {
           this.reserved.delete(session.sessionId);
@@ -778,6 +793,11 @@ export class ACPPlatformSessionManager {
   }
   private canOperate(sessionId: string): boolean {
     try { this.requireCurrentOperator(sessionId); return true; } catch { return false; }
+  }
+  private hasPromptAuthority(sessionId: string, managed: ManagedSession): boolean {
+    const current = this.store.getSessionInternal(sessionId);
+    return !!current && current.status === SessionStatus.BUSY &&
+      this.store.captureActionAuthorityRevision(current.roomId, current.ownerUserId, sessionId) === managed.promptAuthority;
   }
   private assertStartupAllowed(sessionId: string): void {
     if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
@@ -853,6 +873,8 @@ export class ACPPlatformSessionManager {
     const promptRunId = randomUUID();
     this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
     managed.busy = true;
+    managed.promptAccepting = true;
+    managed.promptAuthority = this.store.captureActionAuthorityRevision(current.roomId, current.ownerUserId, sessionId);
     managed.promptRunId = promptRunId;
     managed.clientRequestId = clientRequestId ?? null;
     managed.cancelRequested = false;
@@ -865,6 +887,9 @@ export class ACPPlatformSessionManager {
       );
       this.assertNotStopping(sessionId);
       this.requireCurrentOperator(sessionId);
+      if (!this.hasPromptAuthority(sessionId, managed)) {
+        throw new AccessDeniedError("ACP prompt authorization changed before completion.");
+      }
       if (this.managed.get(sessionId) !== managed ||
         this.store.getSessionInternal(sessionId)?.status !== SessionStatus.BUSY) {
         throw new ConflictError("ACP session ended before the prompt completed.");
@@ -900,6 +925,9 @@ export class ACPPlatformSessionManager {
         502
       );
     } finally {
+      managed.promptAccepting = false;
+      managed.promptAuthority = null;
+      this.cancelPermissionsForSession(sessionId);
       managed.busy = false;
       managed.promptRunId = null;
       managed.clientRequestId = null;
@@ -1018,7 +1046,8 @@ export class ACPPlatformSessionManager {
       throw new ValidationError("since_sequence must be a non-negative integer");
     }
     const managed = this.managed.get(sessionId);
-    if (!managed) return [];
+    if (!managed || !this.canOperate(sessionId) ||
+      (managed.busy && !this.hasPromptAuthority(sessionId, managed))) return [];
     return managed.events
       .filter((event) => event.sequence > sinceSequence)
       .map((event) => ({
@@ -1029,6 +1058,9 @@ export class ACPPlatformSessionManager {
 
   listPendingPermissions(sessionId: string, requestedBy: string): PermissionRequest[] {
     this.store.getAgentSession(sessionId, requestedBy);
+    const managed = this.managed.get(sessionId);
+    if (!managed || !managed.promptAccepting || managed.cancelRequested ||
+      !this.canOperate(sessionId) || !this.hasPromptAuthority(sessionId, managed)) return [];
     return Array.from(this.pendingPermissions.values())
       .filter((item) => item.sessionId === sessionId && item.ownerUserId === requestedBy)
       .map((item) => ({
@@ -1058,9 +1090,11 @@ export class ACPPlatformSessionManager {
       this.finishPermission(pending, { outcome: "cancelled" });
       return { resolved: true };
     }
-    if (!this.canOperate(sessionId)) {
+    const managed = this.managed.get(sessionId);
+    if (!managed || !managed.promptAccepting || managed.promptRunId !== pending.promptRunId ||
+      managed.cancelRequested || !this.hasPromptAuthority(sessionId, managed) || !this.canOperate(sessionId)) {
       this.finishPermission(pending, { outcome: "cancelled" });
-      throw new AccessDeniedError("Room role no longer allows ACP permission decisions.");
+      throw new AccessDeniedError("Current prompt authorization no longer allows ACP permission decisions.");
     }
     this.assertNotStopping(sessionId);
     const option = pending.options.find((item) => item.optionId === optionId);
@@ -1143,7 +1177,8 @@ export class ACPPlatformSessionManager {
     // A provider-provided update is not evidence that it belongs to this session.
     // Discard mismatched or pre-initialization events rather than attributing them.
     if (!managed || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
-      !managed.acpSessionId || managed.acpSessionId !== acpSessionId) return;
+      !managed.acpSessionId || managed.acpSessionId !== acpSessionId ||
+      (managed.busy && (!managed.promptAccepting || !this.hasPromptAuthority(sessionId, managed)))) return;
     if (
       update.sessionUpdate === "agent_message_chunk" &&
       isRecord(update.content) &&
@@ -1168,7 +1203,8 @@ export class ACPPlatformSessionManager {
   ): Promise<{ outcome: PermissionOutcome }> {
     const managed = this.managed.get(sessionId);
     if (
-      !managed || !managed.busy || managed.cancelRequested || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
+      !managed || !managed.busy || !managed.promptAccepting || !managed.promptRunId ||
+      !this.hasPromptAuthority(sessionId, managed) || managed.cancelRequested || this.stopping.has(sessionId) || !this.canOperate(sessionId) ||
       !managed.acpSessionId || typeof params.sessionId !== "string" ||
       params.sessionId !== managed.acpSessionId
     ) {
@@ -1219,6 +1255,7 @@ export class ACPPlatformSessionManager {
       this.pendingPermissions.set(permissionId, {
         ...permission,
         ownerUserId: managed.ownerUserId,
+        promptRunId: managed.promptRunId!,
         resolve: resolvePermission,
         timer,
       });

@@ -146,7 +146,7 @@ $decisionRequest = @{
 Invoke-RestMethod @decisionRequest
 ~~~
 
-Use `reject-once` to reject the request. Requests expire to cancelled by default. Persistent "always allow" choices are not accepted by the platform.
+Use `reject-once` to reject the request. Requests expire to cancelled by default, including outstanding requests when the current prompt returns. A request belongs only to its currently active prompt; a room role or session-authority change also invalidates it even if the role is restored before the response arrives. The platform cannot retract content already disclosed or guarantee that an external provider operation has been undone. Persistent "always allow" choices are not accepted by the platform.
 
 ## 7. Stop the session
 

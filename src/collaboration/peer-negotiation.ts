@@ -81,6 +81,7 @@ class NegotiationScope {
   #closed = false;
   #cleanup?: Promise<void>;
   #resolved = false;
+  readonly #observeTransportState: () => void;
   readonly #channelPromise: Promise<RTCDataChannel>;
   #resolveChannel!: (value: RTCDataChannel) => void;
   constructor(options: NegotiationOptions) {
@@ -97,7 +98,13 @@ class NegotiationScope {
       if (this.#closed) return;
       const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
       if (peer === "failed" || peer === "closed" || ice === "failed" || ice === "closed") { void this.close(); return; }
-      if (peer === "disconnected" || ice === "disconnected") {
+      const connected = peer === "connected" &&
+        (ice === undefined || ice === "connected" || ice === "completed");
+      // A negotiated transport may transition directly to checking/connecting
+      // during network changes, without a preceding disconnected event.
+      // Once open, treat every non-connected state as an outage, including
+      // mixed peer/ICE states. Do not queue application messages during it.
+      if (peer === "disconnected" || ice === "disconnected" || (this.#resolved && !connected)) {
         if (this.#transportAvailable) {
           this.#transportAvailable = false;
           try { options.onTransportAvailability?.(false); } catch {}
@@ -105,17 +112,21 @@ class NegotiationScope {
         if (this.#closed) return;
         // Do not extend this deadline on repeat disconnected/checking events.
         if (!this.#disconnectTimer) this.#disconnectTimer = setTimeout(() => { void this.close(); }, validated.disconnectGraceMs);
-      } else if (!this.#transportAvailable && peer === "connected" &&
-        (ice === undefined || ice === "connected" || ice === "completed")) {
+      } else if (!this.#transportAvailable && connected) {
         clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
         this.#transportAvailable = true;
         try { options.onTransportAvailability?.(true); } catch {}
       }
     };
+    this.#observeTransportState = state;
     this.pc.addEventListener("connectionstatechange", state);
     this.pc.addEventListener("iceconnectionstatechange", state);
     this.#detach.add(() => this.pc.removeEventListener("connectionstatechange", state));
     this.#detach.add(() => this.pc.removeEventListener("iceconnectionstatechange", state));
+    // The injected factory can synchronously abort before the external
+    // listener was registered. Do not leave a new socket or signaling slot
+    // alive in that case; all listeners are installed before cleanup.
+    if (options.signal?.aborted) void this.close();
   }
   check(): void { if (this.#closed) fail(); }
   setCapability(capability: SignalingCapability): void {
@@ -219,6 +230,10 @@ class NegotiationScope {
     if (this.#resolved) fail();
     this.#resolved = true;
     clearTimeout(this.#deadline);
+    // Re-read state when negotiation completes, even if a state transition
+    // happened before the data channel opened or no event reaches us.
+    this.#observeTransportState();
+    this.check();
     return { connection: this.pc, channel, close: () => this.close() };
   }
   close(): Promise<void> {
@@ -258,6 +273,7 @@ class NegotiationScope {
 export async function prepareOwnerNegotiation(options: NegotiationOptions): Promise<OwnerNegotiation> {
   const scope = new NegotiationScope(options);
   try {
+    scope.check();
     const created = await scope.wait(options.signaling.create().then(c => {
       scope.setCapability(c.owner); return c;
     }));
@@ -290,6 +306,7 @@ export async function prepareOwnerNegotiation(options: NegotiationOptions): Prom
 export async function joinGuestNegotiation(join: SignalingJoin, options: NegotiationOptions): Promise<NegotiatedEndpoint> {
   const scope = new NegotiationScope(options);
   try {
+    scope.check();
     const capability = await scope.wait(options.signaling.join(join).then(cap => {
       scope.setCapability(cap); return cap;
     }));

@@ -226,6 +226,22 @@ function documentBoundary(result: Record<string, unknown>): { identity: string; 
   return { identity: createHash("sha256").update(JSON.stringify([frame.id, frame.loaderId])).digest("hex"), origin: url.origin };
 }
 
+function structuralViewport(layout: Record<string, unknown>) {
+  const kind = isRecord(layout.cssVisualViewport) ? "cssVisualViewport" : "cssLayoutViewport";
+  const viewport = layout[kind];
+  if (!isRecord(viewport)) throw new PlatformError("Chrome returned no CSS viewport.", 502);
+  const { clientWidth: width, clientHeight: height, pageX, pageY } = viewport;
+  const scale = kind === "cssVisualViewport" ? viewport.scale : undefined;
+  if (typeof width !== "number" || !Number.isFinite(width) || width <= 0 ||
+      typeof height !== "number" || !Number.isFinite(height) || height <= 0 ||
+      typeof pageX !== "number" || !Number.isFinite(pageX) ||
+      typeof pageY !== "number" || !Number.isFinite(pageY) ||
+      (scale !== undefined && (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0))) {
+    throw new PlatformError("Chrome returned invalid CSS viewport geometry.", 502);
+  }
+  return { kind, width, height, pageX, pageY, scale };
+}
+
 function visualViewport(layout:Record<string,unknown>): {width:number;height:number;x:number;y:number;scale:number} {
   const v=layout.cssVisualViewport;
   if(!isRecord(v))throw new ValidationError("Chrome visual viewport unavailable");
@@ -283,13 +299,10 @@ function readBounds(value: unknown, pageX: number, pageY: number): Rect | null {
   const right = Math.max(...xs) - pageX;
   const top = Math.min(...ys) - pageY;
   const bottom = Math.max(...ys) - pageY;
-  if (![left, right, top, bottom].every(Number.isFinite)) return null;
-  return {
-    x: left,
-    y: top,
-    width: Math.max(0, right - left),
-    height: Math.max(0, bottom - top),
-  };
+  const width = right - left;
+  const height = bottom - top;
+  if (![left, top, width, height].every(Number.isFinite)) return null;
+  return { x: left, y: top, width, height };
 }
 
 function safeStateAttributes(properties: Map<string, unknown>): Record<string, string> {
@@ -573,20 +586,10 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         connection.send("Accessibility.getFullAXTree", { depth: 20 }),
       ]);
 
-      const viewport = isRecord(layout.cssVisualViewport)
-        ? layout.cssVisualViewport
-        : isRecord(layout.cssLayoutViewport)
-          ? layout.cssLayoutViewport
-          : {};
+      const viewport = structuralViewport(layout);
+      const { width, height, pageX, pageY } = viewport;
       let visualViewportIdentity:string|null=null;
       try{visualViewportIdentity=viewportIdentity(visualViewport(layout));}catch{/* structural observation remains valid without visual readiness */}
-      const width = Number(viewport.clientWidth);
-      const height = Number(viewport.clientHeight);
-      const pageX = typeof viewport.pageX === "number" ? viewport.pageX : 0;
-      const pageY = typeof viewport.pageY === "number" ? viewport.pageY : 0;
-      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-        throw new PlatformError("Chrome returned invalid viewport dimensions.", 502);
-      }
 
       const rawNodes = Array.isArray(accessibility.nodes) ? accessibility.nodes : [];
       const axNodes = rawNodes.slice(0, MAX_AX_NODES) as AccessibilityNode[];
@@ -641,9 +644,13 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         })
       );
 
+      const viewportAfter = structuralViewport(await connection.send("Page.getLayoutMetrics"));
       const documentAfter = documentBoundary(await connection.send("Page.getFrameTree"));
       if (documentAfter.identity !== documentBefore.identity || documentAfter.origin !== documentBefore.origin) {
         throw new PlatformError("Chrome document changed during observation; retry.", 409);
+      }
+      if (JSON.stringify(viewportAfter) !== JSON.stringify(viewport)) {
+        throw new PlatformError("Chrome viewport changed during observation; retry.", 409);
       }
       const eventSample = connection.getEventSample();
       const capturedAt = new Date().toISOString();

@@ -72,6 +72,8 @@ class FakeCdpSocket extends EventTarget {
   public loaders = ["loader-a", "loader-a"];
   public screenshotData: string | undefined;
   public viewportPageY=5;
+  public layoutReads = 0;
+  public onBoxRead?: () => void;
   public onScreenshot?:()=>void;
   public readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 
@@ -95,6 +97,7 @@ class FakeCdpSocket extends EventTarget {
     if (message.method === "Page.getFrameTree") {
       result = { frameTree: { frame: { id: "root-frame", loaderId: this.loaders[this.frameReads++], url: "https://example.test/account?token=must-not-leak" } } };
     } else if (message.method === "Page.getLayoutMetrics") {
+      this.layoutReads++;
       result = {
         cssVisualViewport: {
           clientWidth: 800,
@@ -109,6 +112,7 @@ class FakeCdpSocket extends EventTarget {
     } else if (message.method === "Accessibility.getFullAXTree") {
       result = { nodes: axNodes };
     } else if (message.method === "DOM.getBoxModel") {
+      this.onBoxRead?.();
       result = {
         model: {
           border: [10, 20, 110, 20, 110, 60, 10, 60],
@@ -117,7 +121,7 @@ class FakeCdpSocket extends EventTarget {
     }
 
     queueMicrotask(() => {
-      if (message.method === "Page.getLayoutMetrics") for (const notification of this.notifications) {
+      if (message.method === "Page.getLayoutMetrics" && this.layoutReads === 1) for (const notification of this.notifications) {
         const ev = new Event("message");
         Object.defineProperty(ev,"data",{value:JSON.stringify(notification)});
         this.dispatchEvent(ev);
@@ -410,4 +414,11 @@ test("CDP fallback refuses stale scroll or missing viewport fingerprint without 
   const g=visualSetup();const sample=await g.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
   await assert.rejects(()=>g.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural:{...sample,metadata:{...sample.metadata,visualViewportIdentity:null}}}),/known structural document and viewport/);
   assert.equal(g.opened(),1);
+});
+
+test("rejects mixed viewport geometry when scrolling during an accessibility sample", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.onBoxRead = () => { socket.viewportPageY = 35; };
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }),
+    /viewport changed during observation/);
 });

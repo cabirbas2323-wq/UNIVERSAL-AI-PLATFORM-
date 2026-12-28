@@ -346,3 +346,61 @@ test("non-trickle browser negotiation closes its mailbox when ICE produced no ca
   assert.equal(provider.closed.length, 1);
   assert.equal(owner.closed, true);
 });
+
+test("an established room blocks a direct ICE checking transition without a preceding disconnect", async () => {
+  const { createOwnerPeerRoom, joinGuestPeerRoom } = await import("../collaboration/peer-room.js");
+  const provider = new RecordingProvider(), fake = fakePair();
+  const received: string[] = [], availability: boolean[] = [];
+  const common = { signaling: provider, pollIntervalMs: 100, timeoutMs: 2000, disconnectGraceMs: 100,
+    onMessage: (message: { text: string }) => received.push(message.text) };
+  const owner = await createOwnerPeerRoom({ ...common, rtcFactory: () => fake.owner.asRtc(),
+    onTransportAvailability: value => availability.push(value) });
+  const guest = await joinGuestPeerRoom(owner.invite, { ...common, rtcFactory: () => fake.guest.asRtc() });
+  try {
+    await Promise.all([owner.ready, guest.ready]);
+    fake.owner.iceConnectionState = "checking";
+    fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
+    assert.throws(() => owner.send("must not buffer"));
+    assert.deepEqual(availability, [false]);
+    // Peer/ICE must both recover; a mixed state is still an outage.
+    fake.owner.connectionState = "connecting";
+    fake.owner.iceConnectionState = "completed";
+    fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
+    assert.throws(() => owner.send("mixed state"));
+    fake.owner.connectionState = "connected";
+    fake.owner.dispatchEvent(new Event("connectionstatechange"));
+    owner.send("recovered");
+    await delay(0);
+    assert.deepEqual(received, ["recovered"]);
+    assert.deepEqual(availability, [false, true]);
+    // A new outage that never emits disconnected still has a grace deadline.
+    fake.owner.connectionState = "connecting";
+    fake.owner.dispatchEvent(new Event("connectionstatechange"));
+    await delay(150);
+    assert.equal(owner.state, "closed");
+    assert.equal(guest.state, "closed");
+  } finally { await owner.close(); await guest.close(); }
+});
+
+test("abort inside RTC factory closes the peer before allocating or consuming signaling capabilities", async () => {
+  const provider = new RecordingProvider(), first = fakePair(), ownerAbort = new AbortController();
+  await assert.rejects(prepareOwnerNegotiation({
+    signaling: provider, signal: ownerAbort.signal, onChannel: () => assert.fail("unexpected channel"),
+    rtcFactory: () => { ownerAbort.abort(); return first.owner.asRtc(); },
+  }));
+  assert.equal(first.owner.closed, true);
+  assert.equal(provider.created, undefined);
+  const fresh = fakePair();
+  const owner = await prepareOwnerNegotiation({ signaling: provider, rtcFactory: () => fresh.owner.asRtc(), onChannel: () => {} });
+  const second = fakePair(), guestAbort = new AbortController();
+  try {
+    await assert.rejects(joinGuestNegotiation(owner.join, {
+      signaling: provider, signal: guestAbort.signal, onChannel: () => assert.fail("unexpected channel"),
+      rtcFactory: () => { guestAbort.abort(); return second.guest.asRtc(); },
+    }));
+    assert.equal(second.guest.closed, true);
+    // Ticket was not consumed by the cancelled request.
+    const cap = await provider.join(owner.join);
+    assert.equal(cap.connectionId, owner.join.connectionId);
+  } finally { await owner.close(); await assert.rejects(owner.ready); }
+});

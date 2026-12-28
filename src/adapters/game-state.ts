@@ -114,9 +114,6 @@ export class GameStateAdapter implements ReadOnlyEnvironmentAdapter {
         }
         return {elementId,role:e.role as string,frameId,bounds:{x,y,width:w,height:h}};
       });
-      // No labels, usernames, raw engine properties, screen projection or input capabilities.
-      const fingerprint=digest(JSON.stringify([payload.paused,frames,payload.truncated,[...elements].sort((a,b)=>a.elementId.localeCompare(b.elementId))]));
-      if(this.#last?.instance===instance && tick===this.#last.tick && fingerprint!==this.#last.fingerprint) throw new ValidationError("Game state changed without a new tick");
       if(!Array.isArray(payload.events)||payload.events.length>MAX_EVENTS) throw new ValidationError("Game event limit exceeded or invalid");
       const seenEvents=new Set<string>();
       const events:EnvironmentEvent[]=payload.events.map(raw=>{
@@ -128,6 +125,13 @@ export class GameStateAdapter implements ReadOnlyEnvironmentAdapter {
         // Only event kind and opaque digest cross the contract; payload deliberately empty.
         return {eventId:"game:"+digest(this.#environmentId,instance,eid),eventType:kind,occurredAt:new Date(occurred).toISOString(),schemaVersion:1,sequence:eventTick,payload:{}};
       });
+      // The same tick must identify the same geometry and event evidence.
+      const fingerprint=digest(JSON.stringify([
+        payload.paused,frames,payload.truncated,
+        [...elements].sort((a,b)=>a.elementId.localeCompare(b.elementId)),
+        [...events].sort((a,b)=>a.eventId.localeCompare(b.eventId)),
+      ]));
+      if(this.#last?.instance===instance && tick===this.#last.tick && fingerprint!==this.#last.fingerprint) throw new ValidationError("Game state changed without a new tick");
       if(this.#last && this.#last.instance!==instance){
         if(this.#retired.size>=64) throw new ValidationError("Game instance history limit reached; create a new authorized adapter");
         this.#retired.add(this.#last.instance);

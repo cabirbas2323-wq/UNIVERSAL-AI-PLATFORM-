@@ -169,6 +169,7 @@ test("does not infer false visibility or enabled state when Touchpoint has no st
 test("desktop observation rejects invalid extents and ambiguous duplicate identities", async () => {
   for (const response of [
     {ok:true,windows:[windowFixture,windowFixture],elements:[]},
+    {ok:true,windows:[{...windowFixture,position:[Number.MAX_VALUE,0],size:[Number.MAX_VALUE,100]}],elements:[]},
     {ok:true,windows:[windowFixture],elements:[elementFixture,elementFixture]},
     {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[0,0,-1,100]}]},
     {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[Number.MAX_VALUE,0,Number.MAX_VALUE,100]}]}
