@@ -91,3 +91,35 @@ const outcome = await rooms.callMcpTool("room_from_overview", serverId, "approve
 Çağrı, kayıtlı ve bağlı bir sunucu ile o odadaki çağırana ait yetkili bir oturum gerektirir. İstemci sunucu kaydı, süreç başlatma veya izin verme isteği göndermez. Argüman sınırı sunucuyla uyumlu olarak 64.000 bayttır. Araç sonucu için üst sınır 128.000 bayttır ve ham çıktı loglanmaz.
 
 HTTP 200, işlemin doğrulandığı anlamına gelmez. İstemci, erişim denetiminden geçen çıktıyı `outcome: "unverified"` ve `verified: false` ile sunar. Aracın kendi hata sonucu `outcome: "failed"` döner. 403 durumunda izinleri inceleyin. 409 durumunda katalog revizyonu değişmiş veya tekrar anahtarı kullanılmış olabilir. Yeniden çağrı göndermeden önce katalog ve işlemin durumunu inceleyin. SDK otomatik yeniden deneme yapmaz. Katalog API'si oda ve sunucu kimliğini yanıtta tekrarlamaz; kapsam mevcut yetkilendirilmiş istek yoluyla belirlenir.
+
+## Kullanıcının yerel ACP oturumu
+
+`listAcpProviders()` yerel sunucunun tanıdığı profil kimliklerini gösterir. Bir profilin listelenmesi, CLI'nin kurulu veya hesabın oturum açmış olduğunu doğrulamaz. Kullanıcı oda, sağlayıcı ve etiketi açıkça seçtikten sonra `startAcpSession(roomId, provider, label)` çağrılır. Sunucuya kurulum, çalışma dizini ve kimlik bilgisi devri talebi gönderilmez. SDK, süreç kimliğini, başlatma komutunu, çalışma yolunu ve sağlayıcı oturum kimliğini sonuç dışında bırakır.
+
+```ts
+import { randomUUID } from "node:crypto";
+
+const profiles = await rooms.listAcpProviders();
+// Kullanıcı bu oda ve profili seçtikten sonra.
+const session = await rooms.startAcpSession("authorized_room", "gemini", "Yerel inceleme");
+
+// Kullanıcı istemi açıkça gönderdiğinde.
+const requestId = randomUUID();
+const pending = rooms.promptAcpSession(session.sessionId, {
+  text: "Onaylanan yerel girdiyi incele.",
+  clientRequestId: requestId,
+  timeoutMs: 120_000,
+});
+
+// Ayrı, açık bir kullanıcı iptal eyleminde.
+const active = await rooms.activeAcpPrompt(session.sessionId, requestId);
+if (active) await rooms.cancelAcpPrompt(session.sessionId, active.promptRunId);
+const result = await pending;
+
+// Ayrı, açık bir kullanıcı sonlandırma eyleminde.
+await rooms.stopAcpSession(session.sessionId);
+```
+
+İptal çağrısının kabul edilmesi, iptalin doğrulandığı anlamına gelmez. Son istem yanıtındaki `stopReason` değerini kontrol edin. İstem kimliği aktif çalışmayı eşleştirmek içindir. Tamamlanmış bir istemin tekrarını önleyen idempotency anahtarı değildir. Aynı oturum meşgulse veya iptal edilen istem artık etkin değilse sunucu 409 döndürür. İstem zaman aşımı, sağlayıcı işlemini otomatik iptal etmez.
+
+`listAcpEvents(sessionId, sinceSequence)` son yerel olayların sırasını, zamanını ve türünü verir. Ham olay yükü döndürülmez. İmleç, saklanan en eski olaydan daha eskiyse arada olaylar atlanabilir. `listAcpPermissions(sessionId)` bekleyen seçenekleri yalnızca okur. Ham araç girdisi ve dosya yolları sonuca geçirilmez. Bu SDK'da izin kararı yöntemi bulunmaz. Olaylar ve aktif istem yanıtları oturum ID'sini tekrarlamadığından, bu okumaların kapsamını istek yolu ve sunucunun oturum sahipliği denetimi belirler.

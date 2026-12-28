@@ -7,6 +7,58 @@ import type { RoomRecommendationInput, RoomRecommendations } from "../platform/r
 
 export type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
 
+export interface LocalAcpProvider {
+  providerId: string;
+}
+
+export interface LocalAcpSession {
+  sessionId: string;
+  roomId: string;
+  provider: string;
+  label: string;
+  status: SessionStatus;
+}
+
+export interface LocalAcpPromptInput {
+  text: string;
+  clientRequestId: string;
+  timeoutMs?: number;
+}
+
+export interface LocalAcpPromptResult {
+  session: LocalAcpSession;
+  response: string;
+  stopReason: string;
+  promptRunId: string;
+  cancelRequested: boolean;
+}
+
+export interface LocalAcpActivePrompt {
+  promptRunId: string;
+  cancelRequested: boolean;
+  clientRequestId: string | null;
+}
+
+export interface LocalAcpCancellation {
+  promptRunId: string;
+  cancelRequested: true;
+  verifiedCancelled: false;
+}
+
+export interface LocalAcpEvent {
+  sequence: number;
+  occurredAt: string;
+  kind: string;
+}
+
+export interface LocalAcpPermission {
+  permissionId: string;
+  sessionId: string;
+  createdAt: string;
+  tool: { title: string; name: string; kind: string };
+  options: { optionId: string; name: string; kind: "allow_once" | "reject_once" }[];
+}
+
 export interface LocalMcpServer {
   serverId: string;
   roomId: string;
@@ -319,6 +371,75 @@ function isMcpRecommendation(value: unknown): value is McpRoomRecommendations {
     );
 }
 
+const ACP_PROVIDER = /^[a-z][a-z0-9_-]{0,63}$/;
+const ACP_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ACP_EVENT_KINDS = [
+  "agent_message_chunk", "agent_thought_chunk", "user_message_chunk", "tool_call", "tool_call_update",
+  "plan", "current_mode_update", "available_commands_update", "config_option_update",
+];
+
+function acpUuid(value: unknown): value is string {
+  return typeof value === "string" && ACP_UUID.test(value);
+}
+
+function acpSummary({ sessionId, roomId, provider, label, status }: AgentSession): LocalAcpSession {
+  return { sessionId, roomId, provider, label, status };
+}
+
+function isAcpProviders(value: unknown): value is { providers: LocalAcpProvider[] } {
+  return only(value, "providers") && Array.isArray(value.providers) && value.providers.length <= 64 &&
+    value.providers.every((provider: unknown) => only(provider, "providerId", "executable", "args", "installHint") &&
+      typeof provider.providerId === "string" && ACP_PROVIDER.test(provider.providerId)) &&
+    new Set(value.providers.map((provider: LocalAcpProvider) => provider.providerId)).size === value.providers.length;
+}
+
+function isAcpActivePrompt(value: unknown): value is { activePrompt: LocalAcpActivePrompt | null } {
+  return only(value, "activePrompt") && (value.activePrompt === null ||
+    (only(value.activePrompt, "promptRunId", "cancelRequested", "clientRequestId") &&
+      acpUuid(value.activePrompt.promptRunId) && typeof value.activePrompt.cancelRequested === "boolean" &&
+      (value.activePrompt.clientRequestId === null || acpUuid(value.activePrompt.clientRequestId))));
+}
+
+function isAcpCancellation(value: unknown): value is LocalAcpCancellation {
+  return only(value, "promptRunId", "cancelRequested", "verifiedCancelled") &&
+    acpUuid(value.promptRunId) && value.cancelRequested === true && value.verifiedCancelled === false;
+}
+
+type WireAcpPrompt = Omit<LocalAcpPromptResult, "session"> & { session: AgentSession };
+
+function isAcpPrompt(value: unknown): value is WireAcpPrompt {
+  return only(value, "session", "response", "stopReason", "promptRunId", "cancelRequested", "acpSessionId", "simulated") &&
+    value.simulated === false && isSession(value.session) && value.session.status === "ready" &&
+    typeof value.response === "string" && value.response.length <= 100_000 &&
+    boundedText(value.stopReason, 256) && acpUuid(value.promptRunId) && typeof value.cancelRequested === "boolean";
+}
+
+type WireAcpEvent = Omit<LocalAcpEvent, "kind"> & { update: Record<string, unknown> };
+
+function isAcpEvents(value: unknown): value is { events: WireAcpEvent[] } {
+  return only(value, "events") && Array.isArray(value.events) && value.events.length <= 200 &&
+    value.events.every((event: unknown) => only(event, "sequence", "occurredAt", "update") &&
+      integer(event.sequence, 1) && boundedText(event.occurredAt, 64) && record(event.update));
+}
+
+type WireAcpPermission = Omit<LocalAcpPermission, "tool"> & { toolCall: LocalAcpPermission["tool"] };
+
+function isAcpPermissions(value: unknown): value is { requests: WireAcpPermission[] } {
+  return only(value, "requests") && Array.isArray(value.requests) && value.requests.length <= 200 &&
+    value.requests.every((permission: unknown) =>
+      only(permission, "permissionId", "sessionId", "createdAt", "toolCall", "options") && acpUuid(permission.permissionId) &&
+      strings(permission, "sessionId", "createdAt") &&
+      only(permission.toolCall, "toolCallId", "title", "name", "kind", "status", "rawInput", "locations") &&
+      typeof permission.toolCall.title === "string" && permission.toolCall.title.length <= 500 &&
+      typeof permission.toolCall.name === "string" && permission.toolCall.name.length <= 128 &&
+      typeof permission.toolCall.kind === "string" && permission.toolCall.kind.length <= 64 &&
+      Array.isArray(permission.options) && permission.options.length > 0 && permission.options.length <= 128 &&
+      permission.options.every((option: unknown) => only(option, "optionId", "name", "kind") &&
+        typeof option.optionId === "string" && option.optionId.length <= 128 &&
+        typeof option.name === "string" && option.name.length <= 200 && choices(option.kind, ["allow_once", "reject_once"]))
+    );
+}
+
 const SERVER_STATES = ["connecting", "connected", "failed", "stopped"];
 const MAX_MCP_ARGUMENT_BYTES = 64_000;
 const MAX_MCP_RESULT_BYTES = 128_000;
@@ -565,6 +686,90 @@ export class LocalRoomClient {
       ));
   }
 
+  async listAcpProviders(): Promise<LocalAcpProvider[]> {
+    const { providers } = await this.#call("/api/acp/providers", isAcpProviders);
+    return providers.map(({ providerId }) => ({ providerId }));
+  }
+
+  async startAcpSession(roomId: string, provider: string, label: string): Promise<LocalAcpSession> {
+    localId(roomId);
+    const canonicalRoom = roomId.trim();
+    if (typeof provider !== "string" || !ACP_PROVIDER.test(provider.trim().toLowerCase()) || !boundedText(label, 120)) {
+      throw new LocalRoomClientError("input");
+    }
+    const selected = provider.trim().toLowerCase();
+    const title = label.trim();
+    const value = await this.#call("/api/acp/sessions",
+      (reply): reply is { session: AgentSession } =>
+        only(reply, "session", "acpSessionId", "provider", "workingDirectory", "processId", "simulated") &&
+        reply.simulated === false && reply.provider === selected && isSession(reply.session) &&
+        reply.session.roomId === canonicalRoom && reply.session.provider === selected && reply.session.label === title &&
+        reply.session.status === "ready" && this.#matchesDevelopmentActor(reply.session.ownerUserId),
+      { roomId: canonicalRoom, provider: selected, label: title });
+    return acpSummary(value.session);
+  }
+
+  async promptAcpSession(sessionId: string, input: LocalAcpPromptInput): Promise<LocalAcpPromptResult> {
+    if (!input || !boundedText(input.text, 100_000) || !acpUuid(input.clientRequestId) ||
+        (input.timeoutMs !== undefined && !integer(input.timeoutMs, 1, 600_000))) {
+      throw new LocalRoomClientError("input");
+    }
+    const value = await this.#call(`/api/acp/sessions/${localId(sessionId)}/prompt`,
+      (reply): reply is WireAcpPrompt => isAcpPrompt(reply) && reply.session.sessionId === sessionId.trim() &&
+        this.#matchesDevelopmentActor(reply.session.ownerUserId),
+      { text: input.text.trim(), clientRequestId: input.clientRequestId }, "POST", input.timeoutMs);
+    const { session, response, stopReason, promptRunId, cancelRequested } = value;
+    return { session: acpSummary(session), response, stopReason, promptRunId, cancelRequested };
+  }
+
+  async activeAcpPrompt(sessionId: string, expectedClientRequestId?: string): Promise<LocalAcpActivePrompt | null> {
+    if (expectedClientRequestId !== undefined && !acpUuid(expectedClientRequestId)) throw new LocalRoomClientError("input");
+    const { activePrompt } = await this.#call(`/api/acp/sessions/${localId(sessionId)}/active-prompt`, isAcpActivePrompt);
+    if (activePrompt && expectedClientRequestId !== undefined && activePrompt.clientRequestId !== expectedClientRequestId) {
+      throw new LocalRoomClientError("response");
+    }
+    return activePrompt;
+  }
+
+  async cancelAcpPrompt(sessionId: string, promptRunId: string): Promise<LocalAcpCancellation> {
+    if (!acpUuid(promptRunId)) throw new LocalRoomClientError("input");
+    return this.#call(`/api/acp/sessions/${localId(sessionId)}/cancel-prompt`,
+      (reply): reply is LocalAcpCancellation => isAcpCancellation(reply) && reply.promptRunId === promptRunId,
+      { promptRunId });
+  }
+
+  async stopAcpSession(sessionId: string): Promise<LocalAcpSession> {
+    const { session } = await this.#call(`/api/acp/sessions/${localId(sessionId)}/stop`,
+      (reply): reply is { session: AgentSession } => only(reply, "session") && isSession(reply.session) &&
+        reply.session.sessionId === sessionId.trim() && reply.session.status === "stopped" && !reply.session.messagingEnabled,
+      {});
+    return acpSummary(session);
+  }
+
+  async listAcpEvents(sessionId: string, sinceSequence = 0): Promise<LocalAcpEvent[]> {
+    if (!integer(sinceSequence)) throw new LocalRoomClientError("input");
+    const { events } = await this.#call(`/api/acp/sessions/${localId(sessionId)}/events?sinceSequence=${sinceSequence}`,
+      (reply): reply is { events: WireAcpEvent[] } => isAcpEvents(reply) &&
+        reply.events.every((event, index) => event.sequence > (reply.events[index - 1]?.sequence ?? sinceSequence))
+    );
+    return events.map(({ sequence, occurredAt, update }) => ({
+      sequence, occurredAt,
+      kind: typeof update.sessionUpdate === "string" && ACP_EVENT_KINDS.includes(update.sessionUpdate)
+        ? update.sessionUpdate : "other",
+    }));
+  }
+
+  async listAcpPermissions(sessionId: string): Promise<LocalAcpPermission[]> {
+    const { requests } = await this.#call(`/api/acp/sessions/${localId(sessionId)}/permissions`,
+      (reply): reply is { requests: WireAcpPermission[] } => isAcpPermissions(reply) &&
+        reply.requests.every((entry) => entry.sessionId === sessionId.trim()) &&
+        new Set(reply.requests.map((entry) => entry.permissionId)).size === reply.requests.length
+    );
+    return requests.map(({ permissionId, sessionId, createdAt, toolCall: { title, name, kind }, options }) => ({
+      permissionId, sessionId, createdAt, tool: { title, name, kind }, options,
+    }));
+  }
+
   async listMcpServers(roomId: string): Promise<LocalMcpServer[]> {
     localId(roomId);
     const value = await this.#call(mcpServerPath(roomId.trim()),
@@ -659,13 +864,13 @@ export class LocalRoomClient {
     return this.#headers["x-actor-user-id"] === undefined || this.#headers["x-actor-user-id"] === ownerUserId;
   }
 
-  async #call<T>(path: string, guard: (value: unknown) => value is T, input?: object, method = input === undefined ? "GET" : "POST"): Promise<T> {
+  async #call<T>(path: string, guard: (value: unknown) => value is T, input?: object, method = input === undefined ? "GET" : "POST", timeoutMs = this.#timeoutMs): Promise<T> {
     const body = input === undefined ? undefined : JSON.stringify(input);
     if (body !== undefined && Buffer.byteLength(body) > 256 * 1024) throw new LocalRoomClientError("input");
     const headers = body === undefined ? this.#headers : {
       ...this.#headers, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)),
     };
-    const signal = AbortSignal.timeout(this.#timeoutMs);
+    const signal = AbortSignal.timeout(timeoutMs);
     try {
       const value = await new Promise<unknown>((resolve, reject) => {
         const outgoing = request(new URL(path, this.#origin), {
