@@ -33,6 +33,15 @@ import {
 } from "./local-room-setup-guards.js";
 import type { ListedWorkspace, ListedRoom } from "./local-room-setup-guards.js";
 
+import {
+  isMcpPermissionChoice, mcpPermissionId, type McpPermissionChoice, type McpPermissionList, type McpPermissionReceipt,
+  type McpPermissionRevocation, type McpPermissionScope,
+} from "../platform/mcp-permission-contract.js";
+import { isPermissionList, isPermissionReceipt, isPermissionRevocation, permissionPath } from "./local-room-mcp-permission-guards.js";
+export type {
+  McpPermissionChoice, McpPermissionList, McpPermissionReceipt, McpPermissionRevocation, McpPermissionScope, McpPermissionSummary,
+} from "../platform/mcp-permission-contract.js";
+
 /**
  * Direct Node.js HTTP client for an explicitly configured numeric loopback listener.
  *
@@ -390,6 +399,31 @@ export class LocalRoomClient {
     const { tools, catalogRevision, executionRequiresGrant } = await this.#call(
       `${mcpServerPath(roomId.trim(), serverId)}/tools`, isMcpCatalog);
     return { catalogRevision, executionRequiresGrant, toolNames: tools.map((tool) => tool.name) };
+  }
+
+  async listMcpPermissions(scope: McpPermissionScope): Promise<McpPermissionList> {
+    const selected = { ...scope };
+    return this.#call(permissionPath(selected),
+      (value): value is McpPermissionList => isPermissionList(value, selected));
+  }
+
+  async decideMcpPermission(scope: McpPermissionScope, choice: McpPermissionChoice): Promise<McpPermissionReceipt> {
+    const selected = { ...scope };
+    const path = permissionPath(selected);
+    if (!isMcpPermissionChoice(choice)) throw new LocalRoomClientError("input");
+    const { effect, expiresAt, expectedCatalogRevision } = choice;
+    return this.#call(path,
+      (value): value is McpPermissionReceipt => isPermissionReceipt(value, selected) &&
+        value.grant.effect === effect && value.grant.expiresAt === expiresAt && value.catalogRevision === expectedCatalogRevision,
+      { effect, expiresAt, expectedCatalogRevision });
+  }
+
+  async revokeMcpPermission(scope: McpPermissionScope, grantId: string): Promise<McpPermissionRevocation> {
+    const selected = { ...scope };
+    const path = permissionPath(selected);
+    if (!mcpPermissionId(grantId)) throw new LocalRoomClientError("input");
+    return this.#call(`${path}/${grantId}`,
+      (value): value is McpPermissionRevocation => isPermissionRevocation(value, selected, grantId), undefined, "DELETE");
   }
 
   async callMcpTool(roomId: string, serverId: string, toolName: string, input: LocalMcpCall): Promise<LocalMcpOutcome> {

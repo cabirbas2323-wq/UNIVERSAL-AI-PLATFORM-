@@ -35,6 +35,7 @@ import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 import { recommendRoomTemplates } from "./platform/room-recommendations.js";
 import { TaskHandoffQueue } from "./platform/task-handoff.js";
+import { registerMcpPermissionApi } from "./platform/mcp-permission-api.js";
 import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
 
 // Validate runtime settings before creating persistent stores, seeds, or managers.
@@ -1169,7 +1170,8 @@ const structuralContextApi = registerStructuralContextRoutes(app, {
   },
 });
 
-// Recommendations read only an already registered room's catalog; never invoke a tool.
+registerMcpPermissionApi(app, { actorFrom, store, policy, manager: mcpManager });
+
 registerMcpRoomRecommendationApi(app, {
   actorFrom,
   requireRoomRole: (roomId, actor, allowed) => store.requireRoomRole(roomId, actor, allowed),

@@ -686,6 +686,18 @@ export class McpPlatformManager {
     return { tools: structuredClone(tools), catalogRevision: managed.loadedRevision };
   }
 
+  /** Synchronous fence for an exact permission write following a catalog refresh. */
+  assertCatalogToolRevision(roomId: string, serverId: string, toolName: string, actor: string, revision: number): void {
+    const managed = this.requireServer(roomId, serverId, actor);
+    if (managed.loadedRevision !== revision || managed.catalogRevision !== revision) {
+      throw new ConflictError("MCP catalog revision changed. Review the current tools.");
+    }
+    this.assertCurrentCatalog(managed);
+    if (!managed.tools.some((tool) => tool.name === toolName)) {
+      throw new NotFoundError("MCP tool was not found on this server.");
+    }
+  }
+
   async callTool(
     roomId: string,
     serverId: string,

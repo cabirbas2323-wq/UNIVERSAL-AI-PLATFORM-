@@ -193,3 +193,35 @@ durum ve kendi kaydı olup olmadığı (ownedBySelf) bilgisini verir. Etiket
 yalnız çağıranın kendi oturumunda döndürülür. Başka sahibin etiketi,
 hesap kimliği, prompt geçmişi ve kimlik bilgileri SDK projeksiyonunda
 gösterilmez. SDK yeni /api/rooms/:roomId/session-summaries rotasını kullanır; güvenli projeksiyon HTTP yanıtından önce yapılır. Mevcut eski /sessions listesi yerel dashboard uyumluluğu için değişmedi.
+
+## Bir MCP aracına süreli, kesin oturum izni
+
+Oda sahibi kayıtlı sunucunun kataloğunu ve revizyonunu inceler. Seçilen izin yalnızca belirtilen oda, oturum, MCP sunucusu ve araç için `call` işlemini kapsar.
+
+```ts
+const scope = { roomId, serverId, toolName: "approved_tool", sessionId };
+const catalog = await rooms.readMcpCatalog(roomId, serverId);
+const current = await rooms.listMcpPermissions(scope);
+
+// Kullanıcı etkiyi ve süreyi açıkça seçtiğinde.
+const receipt = await rooms.decideMcpPermission(scope, {
+  effect: "allow", // Kullanıcı reddetmeyi seçerse "deny".
+  expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+  expectedCatalogRevision: catalog.catalogRevision,
+});
+
+// Kullanıcı bu kesin kaydı kaldırmayı seçtiğinde.
+await rooms.revokeMcpPermission(scope, receipt.grant.grantId);
+```
+
+İzin seçimi en fazla 24 saat için geçerlidir. Sunucu katalog revizyonunu ve oda yetkisini kayıt yazılmadan hemen önce kontrol eder. Revizyon eskiyse veya aynı etki için farklı süreli bir kayıt hâlâ etkinse 409 döner. Liste son 100 kesin kapsam kaydını gösterir. Sunucu kaldırılmış olsa bile geçmiş izinler listelenebilir ve kaldırılabilir. Oda sahibi dışındaki kullanıcılar bu izin yönetimi yöntemlerini kullanamaz.
+
+İzin kararı ayrı bir işlemdir. Aracı başlatmak için oturum sahibinin açık `callMcpTool` çağrısı ve yürütme anında geçerli izin gerekir. İzin kaydı, aracın veya çıktının doğrulandığı anlamına gelmez. İzin yazılırken revizyon denetlenir. Yazılan kayıt süre dolana veya kaldırılana kadar kesin araç adına bağlıdır. Sonraki revizyon değişikliğinde kataloğu ve mevcut izni yeniden inceleyin.
+
+
+Exact MCP izin yazımı, katalog beklerken oda sahibi veya hedef oturumun
+rol/aktiflik sürekliliği değişirse (geçici düşürme ve tekrar verme dahil)
+reddedilir. FAILED/STOPPED oturumlar için yeni izin kararı yazılmaz; eski
+exact kayıtları inceleme ve kaldırma mevcut yetkiyle yapılabilir. Yeni
+karar, katalog değişirse otomatik iptal edilmez; yeni çağrı öncesi katalog
+ve izni yeniden inceleyin.
