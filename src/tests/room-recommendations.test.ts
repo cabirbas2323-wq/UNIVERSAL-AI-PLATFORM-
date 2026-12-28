@@ -176,3 +176,51 @@ test("explicit version pin can instantiate selected catalog item; unknown versio
   }
   assert.deepEqual([result.permissionsGranted,result.agentSessionsCreated,result.resourcesBound], [false,false,false]);
 });
+
+test("keyed room instantiation replays one atomic batch after rechecking actor and workspace access", async () => {
+  const owner = "template-key-owner";
+  const editor = "template-key-editor";
+  const workspace = store.createWorkspace("Template key workspace", owner);
+  const secondWorkspace = store.createWorkspace("Second key workspace", owner);
+  store.addWorkspaceMember(workspace.workspaceId, owner, editor, WorkspaceRole.EDITOR);
+  const instantiate = (workspaceId: string, template = "video-editing@1") =>
+    `${base}/api/workspaces/${workspaceId}/room-templates/${template}/instantiate`;
+  const url = instantiate(workspace.workspaceId);
+  const key = { idempotencyKey: "video-delivery-1" };
+
+  assert.equal((await post(url, editor, { idempotencyKey: "bad key" })).status, 400);
+  assert.equal((await post(url, editor, { ...key, extra: true })).status, 400);
+  const responses = await Promise.all([post(url, editor, key), post(url, editor, key)]);
+  assert.deepEqual(responses.map((response) => response.status).sort(), [200, 201]);
+  const [first, second] = await Promise.all(responses.map((response) => response.json()));
+  assert.deepEqual(second, first);
+  assert.equal(first.rooms.length, 3);
+  assert.equal(store.listRooms(workspace.workspaceId, editor).length, 3);
+  assert.deepEqual([first.resourcesBound, first.agentSessionsCreated, first.permissionsGranted], [false, false, false]);
+
+  const alias = await post(instantiate(workspace.workspaceId, "video-editing"), editor, key);
+  assert.equal(alias.status, 200);
+  assert.deepEqual(await alias.json(), first);
+  const encodedSpace = await post(instantiate(encodeURIComponent(" "+workspace.workspaceId+" ")), editor, key);
+  assert.equal(encodedSpace.status,200);
+  assert.deepEqual(await encodedSpace.json(),first);
+  assert.equal((await post(instantiate(workspace.workspaceId, "design@1"), editor, key)).status, 409);
+
+  const otherActor = await post(url, owner, key);
+  assert.equal(otherActor.status, 201);
+  const otherBatch = await otherActor.json();
+  const privateIds = new Set(first.rooms.map((room: { roomId: string }) => room.roomId));
+  assert.ok(otherBatch.rooms.every((room: { roomId: string }) => !privateIds.has(room.roomId)));
+  assert.equal((await post(instantiate(secondWorkspace.workspaceId), owner, key)).status, 201);
+  assert.equal((await post(url, "template-key-outsider", key)).status, 403);
+
+  store.addWorkspaceMember(workspace.workspaceId, owner, editor, WorkspaceRole.VIEWER);
+  const denied = await post(url, editor, key);
+  assert.equal(denied.status, 403);
+  assert.ok(!Object.hasOwn(await denied.json(), "rooms"));
+  assert.equal(store.listRooms(workspace.workspaceId, editor).length, 3);
+
+  assert.equal((await post(url, owner, {})).status, 201);
+  assert.equal((await post(url, owner, {})).status, 201);
+  assert.equal(store.listRooms(workspace.workspaceId, owner).length, 9);
+});

@@ -31,19 +31,24 @@ export function createLocalGameStream(options: LocalGameOptions) {
   let frame: StreamFrame | undefined;
   let entities = new Map<string, GameEntity>();
   let pending = false;
+  let eventWindowInterrupted = false;
+  let currentFrameHasEventGap = false;
   let highTick = -1;
   let highTime = -Infinity;
 
   function clearConnection() {
+    if (frame) eventWindowInterrupted = true;
     connected = undefined;
     frame = undefined;
-    entities.clear();
+    entities = new Map();
     pending = false;
   }
 
   function requirePublisher(token: object) {
     if (connected !== token || disposed) throw new PlatformError("Game publisher is disconnected", 409);
-    if (options.canPublish(scope) !== true) {
+    const allowed = options.canPublish(scope) === true;
+    if (connected !== token || disposed) throw new PlatformError("Game publisher is disconnected", 409);
+    if (!allowed) {
       clearConnection();
       throw new PlatformError("Game publisher authorization changed", 403);
     }
@@ -93,6 +98,8 @@ export function createLocalGameStream(options: LocalGameOptions) {
         if (pending) throw new PlatformError("Concurrent game publication is not supported", 409);
         frame = next;
         entities = candidate;
+        currentFrameHasEventGap = eventWindowInterrupted;
+        eventWindowInterrupted = false;
         highTick = next.tick;
         highTime = stamp;
         pending = true;
@@ -112,18 +119,25 @@ export function createLocalGameStream(options: LocalGameOptions) {
       return !disposed && !!connected && options.canPublish(scope) === true && options.canObserve(actor, scope) === true;
     },
     async readState() {
+      const token = connected;
       const latest = frame;
-      if (!latest || !connected) throw new PlatformError("No game snapshot available", 409);
-      if (now() - gameTimestamp(latest.capturedAt) > MAX_AGE_MS) {
-        // Release backpressure even when the consumer woke too late for the sample.
-        pending = false;
-        throw new ValidationError("Game snapshot expired");
-      }
+      const currentEntities = entities;
+      if (!latest || !token) throw new PlatformError("No game snapshot available", 409);
       try {
-        requireEntities(entities);
+        if (now() - gameTimestamp(latest.capturedAt) > MAX_AGE_MS) {
+          throw new ValidationError("Game snapshot expired");
+        }
+        requireEntities(currentEntities);
       } catch (error) {
-        pending = false;
+        // Only release the mailbox for the sample this read attempted.
+        if (connected === token && frame === latest && pending) {
+          eventWindowInterrupted = true;
+          pending = false;
+        }
         throw error;
+      }
+      if (connected !== token || frame !== latest) {
+        throw new PlatformError("Game stream authorization or connection changed", 403);
       }
       pending = false;
       return {
@@ -133,7 +147,7 @@ export function createLocalGameStream(options: LocalGameOptions) {
           ? { schemaVersion: 2, basis: scope.frame.basis }
           : { schemaVersion: 1, width: scope.frame.width, height: scope.frame.height }),
         tick: latest.tick, capturedAt: latest.capturedAt, paused: latest.paused, truncated: latest.truncated,
-        entities: [...entities.values()],
+        entities: [...currentEntities.values()],
         events: latest.events.map((event, index) => ({ ...event, id: `stream-${latest.tick}-${index}` })),
       };
     },
@@ -144,15 +158,25 @@ export function createLocalGameStream(options: LocalGameOptions) {
     async observe(request) {
       const token = connected;
       const observedEntities = entities;
+      const eventGap = currentFrameHasEventGap;
       const observation = await core.observe(request);
       if (!token || token !== connected || options.canPublish(scope) !== true ||
           options.canObserve(request.requestedBy, scope) !== true) {
         throw new PlatformError("Game stream authorization or connection changed", 403);
       }
       requireEntities(observedEntities);
+      // The host sharing callback can synchronously replace the connection.
+      if (token !== connected || disposed) {
+        throw new PlatformError("Game stream authorization or connection changed", 403);
+      }
       return {
         ...observation,
-        metadata: { ...observation.metadata, sourceGameFrame: scope.frame.id, sourceGameUnit: scope.frame.unit },
+        metadata: {
+          ...observation.metadata,
+          ...(eventGap ? { eventsTruncated: true } : {}),
+          sourceGameFrame: scope.frame.id,
+          sourceGameUnit: scope.frame.unit,
+        },
       };
     },
   };

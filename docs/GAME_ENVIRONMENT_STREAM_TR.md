@@ -111,3 +111,11 @@ UAP adaptör kaynakları tabanın MIT lisansıyla teslim edilir. Godot (MIT), Lu
 - [Luanti koordinat sistemi](https://api.luanti.org/coordinate-system/) ve [Luau lisansı](https://github.com/luau-lang/luau/blob/master/LICENSE.txt).
 - [Paper API deposu](https://repo.papermc.io/repository/maven-public/) ve [Paper projesi](https://github.com/PaperMC/Paper).
 - [Unity Collider.bounds](https://docs.unity3d.com/ScriptReference/Collider-bounds.html), [Roblox CFrame](https://create.roblox.com/docs/reference/engine/datatypes/CFrame) ve [Bedrock Entity API](https://learn.microsoft.com/en-us/minecraft/creator/scriptapi/minecraft/server/Entity?view=minecraft-bedrock-stable).
+
+
+Yeniden bağlantıdan sonraki ilk taze örnek, geçerli yapısal durumu taşır.
+Bağlantı sınırında olay kapsamı eksik olabileceğinden bu örnekte
+`eventsTruncated` işaretlenir. Benzer biçimde, gözlemci bekleyen bir kareyi
+zaman aşımı veya nesne izni nedeniyle alamadıysa sıradaki kabul edilen
+karenin olay kapsamı eksik işaretlenir. Context Engine bunu
+`eventSummary.truncated` olarak yansıtır. Geometri kapsamı ayrı kalır.

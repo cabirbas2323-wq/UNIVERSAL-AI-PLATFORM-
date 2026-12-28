@@ -16,6 +16,7 @@ import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
 import { registerStructuralContextRoutes } from "./environment/context-api.js";
 import { STRUCTURAL_ACTION_RESOURCE_TYPE } from "./environment/verified-action-runner.js";
 import {
+  ConflictError,
   NotFoundError,
   PlatformError,
   RoomRole,
@@ -315,11 +316,17 @@ app.post(
   }
 );
 
+const templateInstantiationRetries = new Map<string, {
+  templateVersionId: string;
+  roomIds: string[];
+  expiresAt: number;
+}>();
+
 app.post(
   "/api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
   (req: Request, res: Response) => {
     const actor = actorFrom(req);
-    const workspaceId = param(req, "workspaceId");
+    const workspaceId = param(req, "workspaceId").trim();
     const selection = /^([a-z][a-z0-9-]*)(?:@([1-9][0-9]*))?$/.exec(param(req, "templateId"));
     const template = selection
       ? getRoomTemplate(selection[1], selection[2] === undefined ? undefined : Number(selection[2]))
@@ -335,7 +342,38 @@ app.post(
     );
 
     const templateVersionId = `${template.templateId}@${template.version}`;
-    const rooms = store.createRooms(
+    const idempotencyKey: unknown = req.body?.idempotencyKey;
+    let retryScope: string | undefined;
+    if (idempotencyKey !== undefined) {
+      if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(idempotencyKey)) {
+        throw new ValidationError("Invalid room template idempotencyKey.");
+      }
+      if (Object.keys(req.body).some((key) => key !== "idempotencyKey")) {
+        throw new ValidationError("Keyed room template requests accept only idempotencyKey.");
+      }
+      retryScope = JSON.stringify([actor, workspaceId, idempotencyKey]);
+      const now = Date.now();
+      for (const [scope, entry] of templateInstantiationRetries) {
+        if (entry.expiresAt <= now) templateInstantiationRetries.delete(scope);
+      }
+    }
+    const prior = retryScope === undefined ? undefined : templateInstantiationRetries.get(retryScope);
+    if (prior && prior.templateVersionId !== templateVersionId) {
+      throw new ConflictError("This idempotencyKey was already used for a different room template version.");
+    }
+    if (retryScope !== undefined && !prior && templateInstantiationRetries.size >= 1024) {
+      throw new PlatformError("Room template retry capacity is full.", 429);
+    }
+
+    // Both stores create this batch atomically. Record its IDs after commit,
+    // before sending the response, with no asynchronous gap between steps.
+    const rooms = prior ? prior.roomIds.map((roomId) => {
+      const room = store.getRoom(roomId, actor);
+      if (room.workspaceId !== workspaceId || room.ownerUserId !== actor || room.templateId !== templateVersionId) {
+        throw new ConflictError("The original room template batch is unavailable.");
+      }
+      return room;
+    }) : store.createRooms(
       template.rooms.map((room) => ({
         workspaceId,
         actorUserId: actor,
@@ -343,8 +381,15 @@ app.post(
         options: { templateId: templateVersionId },
       }))
     );
+    if (retryScope !== undefined && !prior) {
+      templateInstantiationRetries.set(retryScope, {
+        templateVersionId,
+        roomIds: rooms.map((room) => room.roomId),
+        expiresAt: Date.now() + 30 * 60_000,
+      });
+    }
 
-    res.status(201).json({
+    res.status(prior ? 200 : 201).json({
       templateId: templateVersionId,
       requiredResources: [...template.requiredResources],
       rooms,

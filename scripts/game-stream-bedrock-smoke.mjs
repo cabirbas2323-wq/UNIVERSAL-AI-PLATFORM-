@@ -51,5 +51,14 @@ test("simulated Bedrock SDK through the stream, including fresh reconnect and di
   const revoked = await stream.adapter.observe(actor);
   assert.equal(revoked.elements.length, 0);
   assert.equal(revoked.events.length, 0);
+  assert.equal(revoked.metadata.elementsTruncated, true);
+  assert.equal(context.accept(revoked).eventSummary.truncated, true);
+  canShare = true;
+  assert.ok(publish(4, []));
+  const restored = await stream.adapter.observe(actor);
+  assert.equal(restored.elements.length, 1);
+  assert.equal(restored.elements[0].worldGeometry3D.bounds.z, 4.5);
+  assert.equal(restored.events.length, 0);
+
   stream.close();
 });
