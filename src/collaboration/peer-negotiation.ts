@@ -96,14 +96,16 @@ class NegotiationScope {
   #resolveChannel!: (value: RTCDataChannel) => void;
   constructor(options: NegotiationOptions) {
     const validated = validOptions(options);
-    this.options = options; this.pollMs = validated.pollIntervalMs; this.maxPollMs = validated.maxPollIntervalMs;
-    if (options.signal?.aborted) fail();
+    const { rtcConfig: _rtcConfig, rtcFactory: _rtcFactory, ...lifecycleOptions } = options;
+    const { signal } = lifecycleOptions;
+    this.options = lifecycleOptions; this.pollMs = validated.pollIntervalMs; this.maxPollMs = validated.maxPollIntervalMs;
+    if (signal?.aborted) fail();
     this.pc = (options.rtcFactory ?? (c => new RTCPeerConnection(c)))(config(options));
     this.#channelPromise = new Promise(resolve => { this.#resolveChannel = resolve; });
     this.#deadline = setTimeout(() => { void this.close(); }, validated.timeoutMs);
     const external = () => { void this.close(); };
-    options.signal?.addEventListener("abort", external, { once: true });
-    this.#detach.add(() => options.signal?.removeEventListener("abort", external));
+    signal?.addEventListener("abort", external, { once: true });
+    this.#detach.add(() => signal?.removeEventListener("abort", external));
     const state = () => {
       if (this.#closed) return;
       const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
@@ -117,7 +119,7 @@ class NegotiationScope {
       if (peer === "disconnected" || ice === "disconnected" || (this.#resolved && !connected)) {
         if (this.#transportAvailable) {
           this.#transportAvailable = false;
-          try { options.onTransportAvailability?.(false); } catch {}
+          try { lifecycleOptions.onTransportAvailability?.(false); } catch {}
         }
         if (this.#closed) return;
         // Do not extend this deadline on repeat disconnected/checking events.
@@ -125,7 +127,7 @@ class NegotiationScope {
       } else if (!this.#transportAvailable && connected) {
         clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
         this.#transportAvailable = true;
-        try { options.onTransportAvailability?.(true); } catch {}
+        try { lifecycleOptions.onTransportAvailability?.(true); } catch {}
       }
     };
     this.#observeTransportState = state;
@@ -136,7 +138,7 @@ class NegotiationScope {
     // The injected factory can synchronously abort before the external
     // listener was registered. Do not leave a new socket or signaling slot
     // alive in that case; all listeners are installed before cleanup.
-    if (options.signal?.aborted) void this.close();
+    if (signal?.aborted) void this.close();
   }
   check(): void { if (this.#closed) fail(); }
   setCapability(capability: SignalingCapability): void {

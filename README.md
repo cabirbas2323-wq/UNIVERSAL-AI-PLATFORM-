@@ -42,7 +42,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Seven versioned room templates; choose all or selected subrooms explicitly, with bounded 30-minute idempotency keys (durable across SQLite restart; process-local in disposable memory mode). Recommendations include capabilities, room names and suggested roles without granting permission.
 - Permission-scoped room overview, filtered local task handoffs, and atomic CREATED agent configuration moves within one workspace (new identity; not a live process migration), explicit authorized startup of that unstarted configuration, and bounded per-owner/room handoff capacity.
 - Host-owned application and game state SDK, selected 2D/3D geometry, selected context deltas and bounded evidence-based guidance; no new AI model, auto screenshot or planner.
-- Local TypeScript SDKs for explicit room, MCP, ACP and structural context workflows. See [developer SDK entrypoints](docs/SDK_ENTRYPOINTS_TR.md).
+- Local TypeScript SDKs for explicit room, MCP, ACP and structural context workflows, plus the browser-native peer SDK (host-only default; explicitly configured direct-preferred or relay-only TLS TURN). See [developer SDK entrypoints](docs/SDK_ENTRYPOINTS_TR.md) and [browser peer SDK](docs/PEER_BROWSER_SDK_TR.md).
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
 - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.

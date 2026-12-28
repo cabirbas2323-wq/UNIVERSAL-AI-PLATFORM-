@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { relayOnlyRtcConfig } from "../collaboration/peer-ice-config.js";
+import { directPreferredRtcConfig, peerRtcConfig, relayOnlyRtcConfig } from "../collaboration/peer-ice-config.js";
 
 test("opt-in TURN uses a detached TLS relay-only configuration and rejects invalid credentials", () => {
   const now = 1000;
@@ -18,5 +18,27 @@ test("opt-in TURN uses a detached TLS relay-only configuration and rejects inval
     { expiresAt: now },
     { expiresAt: now + 60 * 60_000 + 1 },
     { credential: "contains a space" },
+    { credential: "fixture-password\n" },
+    { username: "fixture\n" },
+    { url: relay.url + "\n" },
   ]) assert.throws(() => relayOnlyRtcConfig([{ ...relay, ...bad }], now), /Invalid or expired/);
+});
+
+test("direct-preferred advertises only explicit temporary TLS TURN and allows browser-selected direct candidates", () => {
+  const now = 1000;
+  const relay = { url: "turns:relay.example.invalid:5349?transport=tcp", username: "ephemeral",
+    credential: "fixture-secret", expiresAt: now + 10_000 };
+  assert.deepEqual(peerRtcConfig(), { iceServers: [], iceCandidatePoolSize: 0 });
+  assert.deepEqual(peerRtcConfig({ mode: "host-only" }), peerRtcConfig());
+  const direct = peerRtcConfig({ mode: "direct-preferred", relays: [relay] }, now);
+  assert.equal(direct.iceTransportPolicy, "all");
+  assert.equal(direct.iceCandidatePoolSize, 0);
+  assert.deepEqual(direct.iceServers, relayOnlyRtcConfig([relay], now).iceServers);
+  assert.throws(() => directPreferredRtcConfig([], now), /Invalid or expired/);
+  assert.throws(() => directPreferredRtcConfig([relay], relay.expiresAt), error => {
+    assert.ok(error instanceof Error);
+    assert.doesNotMatch(error.message, /fixture-secret|relay\.example|ephemeral/);
+    return true;
+  });
+  assert.throws(() => directPreferredRtcConfig([{ ...relay, url: "stun:example.invalid" }], now), /Invalid or expired/);
 });

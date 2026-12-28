@@ -27,6 +27,10 @@
       "types": "./dist/sdk/index.d.ts",
       "import": "./dist/sdk/index.js"
     },
+    "./peer-sdk": {
+      "types": "./dist/collaboration/peer-sdk.d.ts",
+      "import": "./dist/collaboration/peer-sdk.js"
+    },
     "./environment-sdk": {
       "types": "./dist/environment/sdk.d.ts",
       "import": "./dist/environment/sdk.js"

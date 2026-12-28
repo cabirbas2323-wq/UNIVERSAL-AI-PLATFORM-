@@ -25,3 +25,16 @@ import { HostApplicationAdapter, StructuralContextSession, AdapterRegistry } fro
 - [Eylem sonucu doğrulaması](STRUCTURAL_ACTION_VERIFICATION_TR.md): host-only, ayrı izin, taze önce/sonra gözlem; komut göndermek başarı değildir.
 
 Bu paketler mevcut yerel API ve host developer sözleşmelerini kullanır. Gerçek provider hesabı başlatmaz, görsel algılama modeli içermez, fiziksel cihazlar arası P2P veya canlı Cloudflare/TURN bağlantısı oluşturmaz. SDK kullanmadan önce local runtime ve seçili adaptör izinleri kurulmalıdır. Üretim kimlik doğrulaması ve OS izolasyonu tamamlanmamıştır.
+
+
+## Browser-native peer SDK
+
+universal-ai-platform/peer-sdk, açıkça sağlanan signaling sağlayıcısıyla
+host-only, direct-preferred veya relay-only TLS TURN bağlantılarını kurmak için
+tarayıcı ortamına uygun ayrı giriş noktasıdır. Paket import'u bağlantı açmaz,
+otomatik STUN/TURN sunucusu kullanmaz; TURN credential yalnız host tarafından
+açıkça sağlanır. Seçilen aday türleri ve yerel relay protokolü, adres veya
+credential içermeyen anlık kanıt olarak döner. Aday seçimini tarayıcı yapar.
+Ayrıntı ve gerçek yerel deney için PEER_BROWSER_SDK_TR.md'ye bakın. Doğrudan
+seçim ve karma TLS relay kanıtı fiziksel WAN/NAT veya kesinti sonrası otomatik
+yeniden bağlanma garantisi değildir.

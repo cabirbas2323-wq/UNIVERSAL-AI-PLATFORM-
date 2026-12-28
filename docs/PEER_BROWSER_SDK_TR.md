@@ -75,3 +75,101 @@ UAP_RTC_LOOPBACK=1 node scripts/peer-browser-live-smoke.mjs
 ```
 
 Başarılı senaryo: iki yönlü şifreli sentetik mesajlar, yalnız offer/answer sinyalleşmesi, davet ve test metninin sinyalleşme payload'ında bulunmaması, oda sahibi kapanınca misafirin bağlantısının kapanması. İki cihaz, NAT, uzak STUN/TURN, Cloudflare dağıtımı ve üretim güvenlik denetimi hâlâ gerçek ortamda doğrulanmalıdır.
+
+## Tipli tarayıcı taşıma girişi
+
+Derleme sonrası TypeScript'te `universal-ai-platform/peer-sdk` ve stok
+yerel sunucuda aynı kökenli `/peer-sdk/peer-sdk.js` girişleri kullanılabilir.
+Bu girişin çalışma zamanı bağımlılıkları tarayıcı modülleridir. Yerel
+Authorization, açık sinyalleşme sağlayıcısı ve davet paylaşımı host'a
+aittir. Ortam, uygulama veya AI hesabı otomatik keşfedilmez.
+
+| ICE modu | Tarayıcı ayarı | Sonuç |
+| --- | --- | --- |
+| `host-only` | Boş ICE sunucusu listesi | Varsayılan. Uzak STUN/TURN seçilmez. Doğrudan bağlantı her ağda mümkün olmayabilir. |
+| `direct-preferred` | `iceTransportPolicy: "all"` | Doğrudan ve host'un verdiği TLS TURN adayları kullanılabilir. Aday önceliğini ve seçimi tarayıcının ICE uygulaması yönetir. |
+| `relay-only` | `iceTransportPolicy: "relay"` | Yalnız TLS TURN üzerinden relay adayları kullanılır. |
+
+TURN modlarında host, 1–4 adet geçerli `turns:…?transport=tcp` adresini,
+kullanıcı adını, credential'ı ve epoch-milisaniye son kullanma zamanını
+açıkça verir. SDK biçimi ve en çok bir saatlik kalan geçerliliği bağlantı
+kurulmadan önce denetler. TLS sertifikasını tarayıcı doğrular. Son
+kullanma veya TURN allocation süresi host'un verdiği TURN hizmeti
+tarafından uygulanmalıdır. Uzak STUN ya da TURN sağlayıcısı varsayılan
+olarak yoktur. Aday havuzu her modda kapalıdır.
+
+```ts
+import { createBrowserOwnerPeerRoom, type SignalingProvider,
+  type TemporaryTurnRelay } from "universal-ai-platform/peer-sdk";
+
+export async function openOwner(signaling: SignalingProvider, relay: TemporaryTurnRelay) {
+  return createBrowserOwnerPeerRoom({
+    signaling,
+    ice: { mode: "direct-preferred", relays: [relay] },
+    onMessage: ({ text, sender }) => displayPrivateMessage(text, sender),
+  });
+}
+```
+
+`displayPrivateMessage` host'un işlevidir. Host, `room.invite` değerini
+yalnız seçilmiş alıcıya özel bir kanaldan aktarır. Alıcı, kendi host'unun
+verdiği ICE ayarıyla `joinBrowserGuestPeerRoom(invite, options)` çağırır.
+`await room.ready` ardından `await room.getSelectedIcePath()` çağrısı
+tarayıcının gerçekten seçtiği aday çiftinin tiplerini verir. Seçim
+bildirilmediyse sonuç `null` olur. IP, port, SDP, TURN URL'si ve
+credential bu tanıda yer almaz. Tarayıcı direct adayını seçse bile TURN
+allocation oluşabilir ve operatör maliyeti doğabilir.
+
+Sinyalleşme yalnız kısa ömürlü WebRTC teklif/yanıtı ve yetkilendirme için
+kullanılan sinyalleşme yeteneklerini işler. SDP bağlantı için gereken ICE
+bilgilerini içerebilir. Mesajlar, AI sonuçları, AI hesap anahtarları, TURN
+credential'ı ve özel uçtan uca oda daveti sinyalleşme içeriğine eklenmez.
+Sinyalleşme posta kutusu emekli edildikten sonra sürekli veri akışı
+şifreli peer kanalındadır. TURN seçilirse röle şifreli paketleri taşır.
+SDK varsayılan olarak ICE restart veya kesinti sonrası yeni relay
+denemesi başlatmaz.
+
+### İzole Chromium ve TLS TURN deneyleri
+
+`npm run build` sonrasında, sadece loopback erişimli test ortamında
+aşağıdaki betiği kullanın. Sandbox etkin Chromium, Playwright, coturn,
+OpenSSL ve certutil kurulu olmalıdır. Workerd deneyi için mevcut worker
+fixture'ının yerel bağımlılıklarını da hazırlayın.
+
+```sh
+UAP_RTC_LOOPBACK=1 \
+PLAYWRIGHT_MODULE=/absolute/playwright/index.mjs \
+CHROMIUM_EXECUTABLE_PATH=/absolute/chromium \
+UAP_TURN_SERVER=/absolute/turnserver \
+UAP_PEER_ICE_EXPERIMENT=direct \
+node scripts/peer-browser-live-smoke.mjs
+```
+
+- `direct` modunda iki taraf direct-preferred kullanır. Sahibin SDP teklifinde
+  hem host hem relay adayı bulunduğu ve buna rağmen seçili çiftin host–host
+  olduğu gerçek istatistikten doğrulanır. Misafirin SDP yanıtında host adayı
+  gerekir; doğrudan yol hızlı kurulduğunda Chromium yanıtı yalnız host adayıyla
+  tamamlayabildiğinden iki tarafın da relay adayı yayımlaması garanti edilmez.
+- `mixed` modunda owner direct-preferred, guest relay-only kullanır.
+  Guest doğrudan aday sunamaz. Test, seçili yolda guest'in TLS relay
+  adayını kullandığını istatistikten doğrular.
+- `relay-only` modunda her iki taraf TLS relay seçer.
+- `UAP_LOCAL_WORKER=1` ile aynı deney, mevcut yerel Workerd fixture'ının
+  HTTP sinyalleşmesini kullanır. Aksi halde yerel bellek içi fixture kullanılır.
+
+Test hostları ve TURN hizmeti loopback'tedir. Karma politika deneyi fiziksel
+WAN/NAT testi veya bağlantı kesilmesinden sonra otomatik fallback kanıtı
+sağlamaz.
+
+
+28 Aralık doğrulamasında Node 24, sandbox açık Chromium 158, yerel coturn
+4.6.1 ve gerçek yerel workerd/SQLite DO ile üç mod geçti: direct modunda
+sahip host+relay teklif etti, misafir host yanıtladı ve iki yön host–host
+seçildi; mixed modunda sahibin host adayına karşı misafirin seçili yerel
+TLS relay adayı doğrulandı (host–relay); relay-only modunda iki tarafın
+seçili yerel relay protokolü TLS idi. Testler geçici NSS sertifika güveni
+kullandı, TLS bypass yoktu. Mailbox yerel kapatma yanıtı sonrası eski iki
+yetkiye 403 döndü; şifreli mesajlaşma devam etti, mesajlar/TURN parolası
+ve davet/yetki token'ları sinyalleşme gövdesine gitmedi. Son olarak owner
+close misafiri kapattı. Bu, gerçek yerel seçili yol doğrulamasıdır; fiziksel
+WAN veya ağ değişimi sonrası otomatik ICE restart/fallback kanıtı değildir.

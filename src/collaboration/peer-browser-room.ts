@@ -40,7 +40,7 @@ function validate(value: unknown, now: number): PrivateRoomInvite {
 }
 class BrowserRoomLifecycle {
   readonly role: PeerRole;
-  readonly #options: BrowserRoomOptions;
+  readonly #options: Pick<BrowserRoomOptions, "crypto" | "now" | "handshakeTimeoutMs" | "onMessage" | "onState">;
   readonly #ready: Promise<void>;
   #resolved!: () => void;
   #rejected!: () => void;
@@ -49,7 +49,9 @@ class BrowserRoomLifecycle {
   #closed = false;
   #transportAvailable = true;
   constructor(role: PeerRole, options: BrowserRoomOptions) {
-    this.role = role; this.#options = options;
+    this.role = role;
+    const { crypto, now, handshakeTimeoutMs, onMessage, onState } = options;
+    this.#options = { crypto, now, handshakeTimeoutMs, onMessage, onState };
     this.#ready = new Promise((resolve, reject) => {
       this.#resolved = resolve;
       this.#rejected = () => reject(new Error("Peer room unavailable, expired or unauthorized."));
@@ -101,11 +103,12 @@ class BrowserRoomLifecycle {
 }
 export async function createBrowserOwnerPeerRoom(options: BrowserRoomOptions): Promise<BrowserOwnerPeerRoom> {
   const room = new BrowserRoomLifecycle("owner", options);
+  const { now, crypto, onTransportAvailability } = options;
   let invitation = "";
   const owner = await prepareOwnerNegotiation({ ...options,
-    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+    onTransportAvailability: available => { room.setTransportAvailable(available); try { onTransportAvailability?.(available); } catch {} },
     onChannel: (channel, context) => {
-      invitation = createBrowserPeerInvitation(context.connectionId, (options.now ?? Date.now)(), options.crypto ?? globalThis.crypto);
+      invitation = createBrowserPeerInvitation(context.connectionId, (now ?? Date.now)(), crypto ?? globalThis.crypto);
       room.attach(channel, invitation);
     },
     onClosed: () => { void room.transportClosed(); },
@@ -120,9 +123,10 @@ export async function createBrowserOwnerPeerRoom(options: BrowserRoomOptions): P
 export async function joinBrowserGuestPeerRoom(input: unknown, options: BrowserRoomOptions): Promise<BrowserPeerRoom> {
   const { connectionId, ticket, invitation } = validate(input, (options.now ?? Date.now)());
   const room = new BrowserRoomLifecycle("guest", options);
+  const { onTransportAvailability } = options;
   const endpoint = await joinGuestNegotiation({ connectionId, ticket }, {
     ...options,
-    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+    onTransportAvailability: available => { room.setTransportAvailable(available); try { onTransportAvailability?.(available); } catch {} },
     onChannel: (channel, context) => {
       if (context.connectionId !== connectionId) fail();
       room.attach(channel, invitation);

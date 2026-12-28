@@ -6,22 +6,51 @@ export interface TemporaryTurnRelay {
   readonly expiresAt: number;
 }
 
-/** Turn on TLS TURN and suppress non-relay ICE candidates for this connection. */
-export function relayOnlyRtcConfig(relays: readonly TemporaryTurnRelay[], now = Date.now()): RTCConfiguration {
-  const invalid = () => new Error("Invalid or expired temporary TURN relay configuration.");
-  if (!Array.isArray(relays) || relays.length < 1 || relays.length > 4 || !Number.isFinite(now)) throw invalid();
-  const iceServers = relays.map(relay => {
+export type PeerIcePolicy =
+  | { readonly mode: "host-only" }
+  | { readonly mode: "direct-preferred" | "relay-only"; readonly relays: readonly TemporaryTurnRelay[] };
+
+function invalid(): never { throw new Error("Invalid or expired temporary TURN relay configuration."); }
+
+function printableCredential(value: unknown, max: number): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= max && !/[^\x21-\x7e]/.test(value);
+}
+
+function turnRtcConfig(
+  relays: readonly TemporaryTurnRelay[], policy: RTCIceTransportPolicy, now: number,
+): RTCConfiguration {
+  if (!Array.isArray(relays) || relays.length < 1 || relays.length > 4 || !Number.isFinite(now)) invalid();
+  const iceServers = Array.from(relays, relay => {
     const url = typeof relay?.url === "string"
       ? /^turns:([a-z0-9.-]{1,253}|\[[a-f0-9:]{2,45}\])(?::([1-9]\d{0,4}))?\?transport=tcp$/i.exec(relay.url)
       : null;
-    if (!url || (url[2] && Number(url[2]) > 65535) ||
-        typeof relay.username !== "string" || !/^[\x21-\x7e]{1,256}$/.test(relay.username) ||
-        typeof relay.credential !== "string" || !/^[\x21-\x7e]{1,512}$/.test(relay.credential) ||
+    if (!url || url[0] !== relay.url || (url[2] && Number(url[2]) > 65535) ||
+        !printableCredential(relay.username, 256) || !printableCredential(relay.credential, 512) ||
         !Number.isSafeInteger(relay.expiresAt) || relay.expiresAt <= now || relay.expiresAt > now + 60 * 60_000) {
-      throw invalid();
+      invalid();
     }
-    try { new URL("https://" + url[1]); } catch { throw invalid(); }
+    try { new URL("https://" + url[1]); } catch { invalid(); }
     return { urls: relay.url, username: relay.username, credential: relay.credential };
   });
-  return { iceServers, iceTransportPolicy: "relay", iceCandidatePoolSize: 0 };
+  return { iceServers, iceTransportPolicy: policy, iceCandidatePoolSize: 0 };
+}
+
+/** Turn on TLS TURN and suppress non-relay ICE candidates for this connection. */
+export function relayOnlyRtcConfig(relays: readonly TemporaryTurnRelay[], now = Date.now()): RTCConfiguration {
+  return turnRtcConfig(relays, "relay", now);
+}
+
+/** Allow direct and relay candidates. The browser makes the actual ICE selection. */
+export function directPreferredRtcConfig(relays: readonly TemporaryTurnRelay[], now = Date.now()): RTCConfiguration {
+  return turnRtcConfig(relays, "all", now);
+}
+
+/** Build a fresh browser configuration without default network ICE services. */
+export function peerRtcConfig(policy: PeerIcePolicy = { mode: "host-only" }, now = Date.now()): RTCConfiguration {
+  switch (policy?.mode) {
+    case "host-only": return { iceServers: [], iceCandidatePoolSize: 0 };
+    case "direct-preferred": return directPreferredRtcConfig(policy.relays, now);
+    case "relay-only": return relayOnlyRtcConfig(policy.relays, now);
+    default: return invalid();
+  }
 }

@@ -6,6 +6,9 @@ import { InMemorySignalingProvider, type SignalingCapability, type SignalDescrip
 import { createOwnerPeerRoom, joinGuestPeerRoom } from "../collaboration/peer-room.js";
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "../collaboration/peer-browser-room.js";
 
+import { createBrowserOwnerPeerRoom as createSdkOwner, joinBrowserGuestPeerRoom as joinSdkGuest,
+  readSelectedPeerIcePath } from "../collaboration/peer-sdk.js";
+
 const crypto = webcrypto as unknown as Crypto;
 function sdp(type: "offer" | "answer"): SignalDescription {
   return { type, sdp: [
@@ -146,4 +149,86 @@ test("browser room blocks known disconnection and closes on unhealed loss",async
  await assert.rejects(owner.send("not queued"));assert.deepEqual(p.messages,[]);
  await until(()=>owner.state==="closed"&&guest.state==="closed");assert.equal(p.owner.connectionState,"closed");
  }finally{await owner.close();await guest.close();}
+});
+
+test("typed peer SDK uses fresh TURN policy while keeping credentials and text off signaling", async () => {
+  const { owner: localOwner, guest: localGuest, signaling, messages } = setup();
+  const configs: RTCConfiguration[] = [];
+  const peers = [localOwner, localGuest];
+  const old = Object.getOwnPropertyDescriptor(globalThis, "RTCPeerConnection");
+  Object.defineProperty(globalThis, "RTCPeerConnection", { configurable: true, value: function(config: RTCConfiguration) {
+    configs.push(config);
+    return peers.shift()!.rtc();
+  }});
+  try {
+    const data = { signaling, crypto, timeoutMs: 2_000, pollIntervalMs: 100,
+      onMessage: (message: { text: string }) => messages.push(message.text) };
+    const relay = { url: "turns:example.invalid:5349?transport=tcp", username: "test-name",
+      credential: "test-secret", expiresAt: Date.now() + 20_000 };
+    await assert.rejects(createSdkOwner({ ...data, ice: { mode: "direct-preferred",
+      relays: [{ ...relay, expiresAt: Date.now() - 1 }] } }), /Invalid or expired/);
+    assert.equal(configs.length, 0);
+    assert.equal(signaling.wire.length, 0);
+    const owner = await createSdkOwner({ ...data, ice: { mode: "direct-preferred", relays: [relay] } });
+    let guest: Awaited<ReturnType<typeof joinSdkGuest>> | undefined;
+    try {
+      guest = await joinSdkGuest(owner.invite, { ...data, ice: { mode: "relay-only", relays: [relay] } });
+      await Promise.all([owner.ready, guest.ready]);
+      assert.deepEqual(configs.map(config => config.iceTransportPolicy), ["all", "relay"]);
+      assert.equal(configs.every(config => config.iceCandidatePoolSize === 0), true);
+      const stats = new Map<string, unknown>([
+        ["transport", { type: "transport", selectedCandidatePairId: "pair" }],
+        ["pair", { type: "candidate-pair", state: "succeeded", localCandidateId: "local", remoteCandidateId: "remote" }],
+        ["local", { type: "local-candidate", candidateType: "host", address: "private-address" }],
+        ["remote", { type: "remote-candidate", candidateType: "host" }],
+      ]) as unknown as RTCStatsReport;
+      const observed = Object.assign(localOwner, { iceConnectionState: "connected" as RTCIceConnectionState, getStats: async () => stats });
+      assert.deepEqual(await owner.getSelectedIcePath(), {kind:"direct",local:"host",remote:"host",localRelayProtocol:null});
+      observed.iceConnectionState = "checking";
+      assert.equal(await owner.getSelectedIcePath(), null);
+      observed.iceConnectionState = "connected";
+      let releaseStats!: (value: RTCStatsReport) => void;
+      observed.getStats = () => new Promise(resolve => { releaseStats = resolve; });
+      const stale = owner.getSelectedIcePath();
+      observed.iceConnectionState = "checking";
+      observed.dispatchEvent(new Event("iceconnectionstatechange"));
+      observed.iceConnectionState = "connected";
+      observed.dispatchEvent(new Event("iceconnectionstatechange"));
+      releaseStats(stats);
+      assert.equal(await stale, null, "transient ICE outage cannot reuse a late transport sample");
+      observed.getStats = async () => stats;
+      assert.equal((await owner.getSelectedIcePath())?.kind, "direct");
+      await owner.send("local private content");
+      await until(() => messages.length === 1);
+      assert.deepEqual(messages, ["local private content"]);
+      const wire = JSON.stringify(signaling.wire);
+      assert.doesNotMatch(wire, /local private content|test-name|test-secret|turns:/);
+      assert.equal(wire.includes(owner.invite.invitation), false);
+      await owner.close();
+      await until(() => guest?.state === "closed");
+    } finally {
+      await owner.close();
+      await guest?.close();
+    }
+  } finally {
+    if (old) Object.defineProperty(globalThis, "RTCPeerConnection", old);
+    else Reflect.deleteProperty(globalThis, "RTCPeerConnection");
+  }
+});
+
+test("selected ICE path reports actual candidate types without copying addresses, URLs, or unselected pairs", async () => {
+  const stats = new Map<string, unknown>([
+    ["transport", { type: "transport", selectedCandidatePairId: "selected" }],
+    ["selected", { type: "candidate-pair", state: "succeeded", localCandidateId: "local", remoteCandidateId: "remote" }],
+    ["unselected", { type: "candidate-pair", state: "succeeded", localCandidateId: "relay", remoteCandidateId: "remote" }],
+    ["relay", { type: "local-candidate", candidateType: "relay", relayProtocol: "tls", url: "turns:private.invalid" }],
+    ["local", { type: "local-candidate", candidateType: "host", address: "private-address" }],
+    ["remote", { type: "remote-candidate", candidateType: "host" }],
+  ]);
+  const peer = { getStats: async () => stats as unknown as RTCStatsReport };
+  assert.deepEqual(await readSelectedPeerIcePath(peer), { kind: "direct", local: "host", remote: "host", localRelayProtocol: null });
+  stats.set("transport", { type: "transport", selectedCandidatePairId: "unselected" });
+  assert.deepEqual(await readSelectedPeerIcePath(peer), { kind: "relay", local: "relay", remote: "host", localRelayProtocol: "tls" });
+  stats.delete("transport");
+  assert.equal(await readSelectedPeerIcePath(peer), null);
 });

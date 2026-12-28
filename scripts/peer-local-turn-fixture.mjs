@@ -78,6 +78,7 @@ export async function createLocalTurnFixture(){
   assert.equal(verified,true,"Local TURN TLS certificate/IP validation failed");
   console.log("PASS local TURN TLS certificate validated against ephemeral certificate and loopback IP; no trust bypass");
   const url="turns:127.0.0.1:"+tlsPort+"?transport=tcp";
-  return {home,rtcConfig:relayOnlyRtcConfig([{url,username,credential,expiresAt:Date.now()+5*60_000}]),privateValues:[username,credential,url],dispose};
+  const relay={url,username,credential,expiresAt:Date.now()+5*60_000};
+  return {home,relay,rtcConfig:relayOnlyRtcConfig([relay]),privateValues:[username,credential,url],dispose};
  } catch(error){await dispose();throw error;}
 }

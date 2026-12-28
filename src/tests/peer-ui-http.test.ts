@@ -12,7 +12,7 @@ const modules = [
 ];
 const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
 const groupModules = ["peer-owner-group.js","peer-group-controller.js"];
-const allModules = [...modules,...groupModules];
+const allModules = [...modules, ...groupModules, "peer-sdk.js", "peer-ice-config.js"];
 // The ordinary CI runs tests before build; compile the dependency closure using
 // the same project command if no dist exists, without downloading anything.
 if (!allModules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
