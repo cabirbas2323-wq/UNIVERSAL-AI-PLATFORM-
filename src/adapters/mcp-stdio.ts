@@ -328,11 +328,16 @@ class McpStdioClient {
 
   private async stopInternal(): Promise<void> {
     this.stopping = true;
-    if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
-      this.child.stdin.end();
-    }
+    const endInput = () => {
+      if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) this.child.stdin.end();
+    };
+    const windowsLiveTree = process.platform === "win32" && typeof this.child.pid === "number" && !this.closed &&
+      this.child.exitCode === null && this.child.signalCode === null;
+    if (!windowsLiveTree) endInput();
 
-    if (process.platform === "win32" && typeof this.child.pid === "number" && !this.processClosed) {
+    if (windowsLiveTree) {
+      // Do not send EOF first: a cooperative root could exit before taskkill
+      // enumerates its still-running background helpers.
       const killed = await new Promise<boolean>((resolveResult) => {
         execFile(
           "taskkill.exe",
@@ -341,6 +346,7 @@ class McpStdioClient {
           (error) => resolveResult(!error)
         );
       });
+      endInput();
       if (!killed && !this.processClosed) {
         try { this.child.kill("SIGKILL"); } catch { /* process may have exited */ }
       }

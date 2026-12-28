@@ -417,15 +417,21 @@ class AcpStdioClient {
     // Send cancellation before setting stopping, which disables notifications.
     if (sessionId && !this.closed) this.cancel(sessionId);
     this.stopping = true;
-    if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
-      this.child.stdin.end();
+    const endInput = () => {
+      if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) this.child.stdin.end();
+    };
+    const windowsLiveTree = process.platform === "win32" && typeof this.child.pid === "number" && !this.closed &&
+      this.child.exitCode === null && this.child.signalCode === null;
+    if (!windowsLiveTree) {
+      endInput();
+      // POSIX and already-exited root: keep the bounded graceful close.
+      if (await this.waitForProcessClose(200)) return;
     }
 
-    // Give the child a short bounded chance to consume the flushed cancel/EOF.
-    if (await this.waitForProcessClose(200)) return;
-
-    if (process.platform === "win32" && typeof this.child.pid === "number" && !this.closed) {
-      // Kill the full process tree because npm .cmd shims can leave their Node child alive.
+    if (windowsLiveTree) {
+      // Request tree termination while the root is still live. Closing stdin
+      // first lets a cooperative wrapper exit, losing taskkill's tree anchor.
+      // This is best effort, not an OS-level containment guarantee.
       const taskkillSucceeded = await new Promise<boolean>((resolveResult) => {
         execFile(
           "taskkill.exe",
@@ -434,6 +440,7 @@ class AcpStdioClient {
           (error) => resolveResult(!error)
         );
       });
+      endInput();
       if (!taskkillSucceeded && !this.closed) {
         try {
           this.child.kill("SIGKILL");

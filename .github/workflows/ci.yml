@@ -74,6 +74,10 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/acp-windows-shim-smoke.mjs
 
+      - name: Native Windows ACP and MCP live-tree cleanup
+        if: runner.os == 'Windows'
+        run: node scripts/acp-mcp-windows-tree-smoke.mjs
+
       - name: Verify public SDK entry points
         run: node scripts/sdk-entrypoints-smoke.mjs
 

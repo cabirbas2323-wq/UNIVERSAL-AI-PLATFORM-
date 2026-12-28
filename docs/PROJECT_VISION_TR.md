@@ -325,3 +325,16 @@ hedefi ve Cloudflare'ın yalnız tanıştırma/sinyalleşme yapması değişmemi
 
 Bu paket yerel geliştirme kopyasıdır, GitHub ana dalında yayınlanmadı. Test
 artışı, ürünün tamamlanma yüzdesi değildir.
+
+
+## 28 Aralık 2026 — öğleden sonra doğrulama notu
+
+Bu bölüm önceki tarihli durum notlarının üstüne eklenir; proje hedefleri değişmedi.
+
+- İnsan/AI: yerel üyelik kontrolleri, ayrı ACP mock süreçleri (50 eşzamanlı), explicit CREATED ayarı başlatma, istemli mesajlaşma, görev aktarımında sahip/oda kapasitesi, iki taraflı consent ve izin geçmişi kontrollü. Gerçek hesap veya fiziksel kullanıcı iş birliği değil.
+- Odalar/eklentiler: yedi sürümlü şablon, seçili oda anahtarları, SQLite v1→v2 atomik migration ile yeniden başlatma sonrası bounded idempotency; MCP araç keşfi, izin önerisi ve bildirimde stale/istek üzerine güncelleme. Sistem otomatik izin kazanmaz.
+- Ortam: yapısal Chromium CDP/geometri, kendi host API'sinden uygulama ve oyun verisi, gerçek headless Godot 2D/3D fixture, seçili delta ve güvenli guidance. Eksik/çelişkili kanıt kesin sonuç veya rastgele güven yüzdesi olarak sunulmaz. Kullanıcının AI'sı görsel yorumlama/planlama yapar; platform kendi görsel modelini veya otomatik planner'ı geliştirmez.
+- Cihaz bağlantısı: gerçek yerel Chromium + workerd/SQLite DO'da sahip ve üç misafir arasında 3 bağımsız şifreli RTC/WebCrypto çifti; yerel TLS TURN relay-only modunda altı seçili ICE ucu gerçekten TLS relay. Sinyal servisine uygulama mesajı/sonuç veya TURN parolası aktarılmadığı test edildi; fiziksel WAN/NAT, otomatik bağlantı fallback'i ve canlı Cloudflare deploy henüz kanıtlanmadı. Kullanıcının kendi cihazı ve hesabı ilkesi aynen sürüyor.
+- Doğrulama: 28 Aralık ilgili GitHub kontrolünde dört Linux/Windows Node22/24 işi başarılı; Windows synthetic .cmd ACP başlangıç/prompt/kapanış/temizlik ayrıca doğrulandı. Windows'ta önceden var olan POSIX sinyal testi koşulmadı; gerçek sağlayıcı hesapları, kullanıcı Windows/macOS masaüstü ve gerçek dış oyun motorları ayrı kabul aşamasıdır.
+
+Bunlar erken yerel prototip kanıtlarıdır. Üretim kimliği/OS izolasyonu, canlı dış servisler, bütün ortamlar, gerçek 50 AI hesabı ve nihai ürün deneyimi tamamlanmış sayılmaz. Güncel doğrulamayı ilgili kaynak commit'i ve CI kaydından kontrol edin.

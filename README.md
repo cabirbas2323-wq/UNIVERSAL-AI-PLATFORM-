@@ -6,7 +6,7 @@
 
 The platform is not another foundation model and does not contain a mandatory central planning agent. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early local prototype / not production-ready (28 Dec development checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. Headless Godot 2D and opt-in 3D fixtures supply real world-coordinate structural/event samples, not screen projection. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer; there is no Cloudflare deployment, verified cross-device WAN or TURN connection. Owner-local multi-pair SDK and experimental 1–8 guest owner UI are not full group mesh. No OS process sandbox, production authentication, or general action executor; native desktop and Windows for the newest development branch remain unverified. New local SDK, host-owned application/game observations, selected context deltas, explicit action verification, and safe room workflows are covered by mock and local fixture tests.
+> **Status: early local prototype / not production-ready (28 Dec development checkpoint).** SQLite, seven versioned room templates, local ACP/MCP subprocesses, local Bearer identity and role-aware dashboard are implemented. ACP lifecycle/load tests use bundled mock subprocesses, not authenticated real model accounts. Local Chromium structural observation and opt-in bounded visual fallback were tested on synthetic pages. Headless Godot 2D and opt-in 3D fixtures supply real world-coordinate structural/event samples, not screen projection. Local workerd/SQLite Durable Object signaling plus real Chromium WebRTC/WebCrypto passed on one computer, including three independent encrypted pairs with actual local TLS TURN relay transport. There is no live Cloudflare deployment, verified cross-device WAN/NAT, remote TURN provider or automatic fallback verification. Owner-local multi-pair SDK and experimental 1–8 guest owner UI are not full group mesh. GitHub Linux and Windows Node 22/24 matrix passed, including native Windows synthetic npm-style ACP initialization/prompt/stop; real installed AI providers/accounts, user-device native desktop integration, OS process sandbox, production authentication and general action execution remain unverified or unimplemented. New local SDK, host-owned application/game observations, selected context deltas, explicit action verification, and safe room workflows are covered by mock and local fixture tests.
 
 ## Current source layout
 
@@ -40,7 +40,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including restore after server restart.
 - Seven versioned room templates; choose all or selected subrooms explicitly, with bounded 30-minute idempotency keys (durable across SQLite restart; process-local in disposable memory mode). Recommendations include capabilities, room names and suggested roles without granting permission.
-- Permission-scoped room overview, filtered local task handoffs, and atomic CREATED agent configuration moves within one workspace (new identity; not a live process migration).
+- Permission-scoped room overview, filtered local task handoffs, and atomic CREATED agent configuration moves within one workspace (new identity; not a live process migration), explicit authorized startup of that unstarted configuration, and bounded per-owner/room handoff capacity.
 - Host-owned application and game state SDK, selected 2D/3D geometry, selected context deltas and bounded evidence-based guidance; no new AI model, auto screenshot or planner.
 - Local TypeScript SDKs for explicit room, MCP, ACP and structural context workflows. See [developer SDK entrypoints](docs/SDK_ENTRYPOINTS_TR.md).
 - Real ACP v1 stdio child processes for Gemini CLI (`gemini --acp`), Codex ACP (`codex-acp`), and Claude Agent ACP (`claude-agent-acp`).
@@ -49,10 +49,10 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Owner-only active prompt cancellation via the local API and dashboard: the request is not treated as confirmed until the provider's original prompt response reports cancellation. Browser submissions correlate a fresh request nonce with the server run ID.
 - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
-- Versioned schema migration foundation (v1), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
+- Versioned SQLite schema migration (exact v1 to v2), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
-- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and revision-aware legacy tools/list_changed handling (discard stale catalogs; bounded retry; reject duplicate identifiers).
+- Room-scoped local MCP stdio server registration, initialization, bounded tools/list and tools/call, and revision-aware legacy tools/list_changed handling (mark cached catalogs stale immediately; on-demand bounded refresh; reject duplicate identifiers).
 - MCP server registration/removal restricted to room owners; child processes launched without a shell, with a workspace-root-constrained working directory and explicitly selected inherited environment-variable names.
 - MCP tool calls require an exact per-session/per-tool room grant, create audit/action records, and remain unverified until a separate evidence-backed verification mechanism exists.
 - Optional read-only native desktop observation via the MIT-licensed Touchpoint 0.3.0 Python sidecar (Windows UIA, macOS Accessibility, Linux AT-SPI2); disabled by default, labels opt-in, no values/actions/screenshots.
@@ -88,7 +88,7 @@ npm test
 npm run build
 ~~~
 
-The included GitHub Actions configuration targets Node.js 22 on Linux and Windows, and Node.js 22 and 24 on Linux. This development branch includes independently verified Linux builds and tests; GitHub Actions may not have run for the latest branch commit. Check the exact commit before relying on CI or Windows support.
+The included GitHub Actions matrix targets Node.js 22 and 24 on Linux and Windows. A 28 December checkpoint passed the four jobs, including the separate native Windows synthetic npm shim smoke. The Windows suite retains one existing POSIX-signal-specific skip and the Linux-only local MVP smoke is not a Windows acceptance test. Check the exact commit and run before relying on CI, process-tree cleanup, real provider accounts or desktop support.
 
 ## Offline smoke test (Linux or WSL)
 
