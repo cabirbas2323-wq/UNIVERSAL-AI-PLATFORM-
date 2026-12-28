@@ -330,7 +330,7 @@ class AcpStdioClient {
     });
   }
 
-  async initializeSession(cwd: string, timeoutMs: number, resumeId?: string): Promise<{
+  async initializeSession(cwd: string, timeoutMs: number, resumeId?: string, beforeSessionOperation?: () => void): Promise<{
     sessionId: string;
     canLoadSession: boolean;
   }> {
@@ -352,6 +352,9 @@ class AcpStdioClient {
       throw new Error("ACP agent did not negotiate protocol version 1.");
     }
 
+    // The handshake may await a provider for seconds. Revalidate before
+    // sending the new/load operation, not just before spawning and returning.
+    beforeSessionOperation?.();
     const capabilities = initialized.agentCapabilities;
     const canLoadSession = isRecord(capabilities) && capabilities.loadSession === true;
     if (resumeId !== undefined) {
@@ -672,6 +675,16 @@ export class ACPPlatformSessionManager {
     }
   }
 
+  private profileForProvider(provider: string): ProviderCommand {
+    if (typeof provider !== "string" || !provider.trim()) {
+      throw new ValidationError("provider must be a non-empty provider identifier");
+    }
+    const providerId = provider.trim().toLowerCase();
+    const overrides = this.options.providerCommands;
+    return overrides && Object.hasOwn(overrides, providerId)
+      ? overrides[providerId] : getProviderCommand(providerId);
+  }
+
   async startSession(params: {
     roomId: string;
     actorUserId: string;
@@ -688,21 +701,16 @@ export class ACPPlatformSessionManager {
     simulated: false;
   }> {
     if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
-    if (typeof params.provider !== "string" || !params.provider.trim()) {
-      throw new ValidationError("provider must be a non-empty provider identifier");
-    }
-    const providerId = params.provider.trim().toLowerCase();
-    const overrides = this.options.providerCommands;
-    const profile = overrides && Object.hasOwn(overrides, providerId)
-      ? overrides[providerId] : getProviderCommand(providerId);
+    const profile = this.profileForProvider(params.provider);
     const roomId = requiredText("room_id", params.roomId, 128);
-    this.store.requireRoomRole(roomId, params.actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+    this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
     this.assertCapacity(roomId);
     let grant: ResumeGrant | undefined;
     if (params.resumeFromSessionId !== undefined) {
       const sourceId = requiredText("resume_from_session_id", params.resumeFromSessionId, 128);
-      const source = this.store.getAgentSession(sourceId, params.actorUserId);
-      if (source.ownerUserId !== params.actorUserId || source.roomId !== roomId ||
+      const source = this.store.getAgentSession(sourceId, actorUserId);
+      if (source.ownerUserId !== actorUserId || source.roomId !== roomId ||
           source.provider !== profile.providerId) {
         throw new AccessDeniedError("ACP resume is restricted to its original session owner, provider and room.");
       }
@@ -717,16 +725,44 @@ export class ACPPlatformSessionManager {
     }
     const session = this.store.createAgentSession(
       roomId,
-      params.actorUserId,
+      actorUserId,
       profile.providerId,
       params.label
     );
 
-    this.store.updateAgentSessionStatus(
-      session.sessionId,
-      params.actorUserId,
-      SessionStatus.CONNECTING
-    );
+    return this.launchSession(session, profile, params.workingDirectory, grant);
+  }
+
+  /** Only a fresh, unstarted configuration may receive a new provider
+   * session. Existing terminal IDs and arbitrary provider/path overrides
+   * cannot be used to restart a previously authorized runtime. */
+  async startExistingSession(sessionId: string, actorUserId: string): Promise<AgentSession> {
+    if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
+    const actor = requiredText("actor_user_id", actorUserId, 128);
+    const session = this.store.getAgentSession(sessionId, actor);
+    this.store.requireRoomRole(session.roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    if (session.status !== SessionStatus.CREATED || session.messagingEnabled ||
+      this.tracked.has(session.sessionId) || this.starting.has(session.sessionId) ||
+      this.reserved.has(session.sessionId) || this.stopping.has(session.sessionId)) {
+      throw new ConflictError("Only an unstarted ACP configuration can be started.");
+    }
+    const profile = this.profileForProvider(session.provider);
+    if (profile.providerId !== session.provider) throw new ValidationError("ACP provider configuration does not match.");
+    this.assertCapacity(session.roomId);
+    return (await this.launchSession(session, profile)).session;
+  }
+
+  private async launchSession(
+    session: AgentSession, profile: ProviderCommand, requestedDirectory?: string, grant?: ResumeGrant,
+  ): Promise<{
+    session: AgentSession; acpSessionId: string; provider: string;
+    workingDirectory: string; processId: number | null; simulated: false;
+  }> {
+    const {roomId, ownerUserId: actorUserId} = session;
+    // This compare-and-transition is synchronous, including SQLite stores.
+    // A concurrent start or move sees CONNECTING, never the old CREATED row.
+    this.store.updateAgentSessionStatus(session.sessionId, actorUserId, SessionStatus.CONNECTING);
+    const startupAuthority = this.store.captureActionAuthorityRevision(roomId, actorUserId, session.sessionId);
 
     this.tracked.add(session.sessionId);
     this.starting.add(session.sessionId);
@@ -736,14 +772,14 @@ export class ACPPlatformSessionManager {
     try {
       const workingDirectory = await this.resolveWorkingDirectory(
         roomId,
-        params.workingDirectory,
+        requestedDirectory,
         grant?.workingDirectory
       );
-      this.assertStartupAllowed(session.sessionId);
+      this.assertStartupAllowed(session, startupAuthority);
       const child = spawnProvider(profile, workingDirectory);
 
       const managed: ManagedSession = {
-        ownerUserId: params.actorUserId,
+        ownerUserId: actorUserId,
         provider: profile,
         client: null as unknown as AcpStdioClient,
         workingDirectory,
@@ -768,7 +804,7 @@ export class ACPPlatformSessionManager {
           managed.promptAccepting = false;
           this.cancelPermissionsForSession(session.sessionId);
         },
-        onExit: () => this.handleProcessExit(session.sessionId, params.actorUserId),
+        onExit: () => this.handleProcessExit(session.sessionId, actorUserId),
         onClose: () => {
           this.reserved.delete(session.sessionId);
           this.managed.delete(session.sessionId);
@@ -780,14 +816,15 @@ export class ACPPlatformSessionManager {
       const upstream = await client.initializeSession(
         workingDirectory,
         this.options.startupTimeoutMs ?? 30_000,
-        grant?.acpSessionId
+        grant?.acpSessionId,
+        () => this.assertStartupAllowed(session, startupAuthority)
       );
       managed.acpSessionId = upstream.sessionId;
       managed.canLoadSession = upstream.canLoadSession;
-      this.assertStartupAllowed(session.sessionId);
+      this.assertStartupAllowed(session, startupAuthority);
       const ready = this.store.updateAgentSessionStatus(
         session.sessionId,
-        params.actorUserId,
+        actorUserId,
         SessionStatus.READY
       );
 
@@ -801,15 +838,23 @@ export class ACPPlatformSessionManager {
       };
     } catch (error) {
       this.cancelPermissionsForSession(session.sessionId);
-      if (client) await client.stop();
+      let stateWriteFailed = false;
+      try {
+        const current = this.store.getSessionInternal(session.sessionId);
+        if (current?.status === SessionStatus.CONNECTING) {
+          this.store.updateAgentSessionStatus(session.sessionId, actorUserId, SessionStatus.FAILED);
+        }
+      } catch { stateWriteFailed = true; }
+      // A persistence failure cannot skip child cleanup. Retain the
+      // reservation/barrier on uncertain cleanup; an explicit stop can retry.
+      try { if (client) await client.stop(); }
+      catch {
+        this.stopping.add(session.sessionId);
+        throw new PlatformError("ACP startup failed and process cleanup is not yet confirmed.", 503);
+      }
       this.managed.delete(session.sessionId);
-      const current = this.store.getSessionInternal(session.sessionId);
-      if (current?.status === SessionStatus.CONNECTING) {
-        this.store.updateAgentSessionStatus(
-          session.sessionId,
-          params.actorUserId,
-          SessionStatus.FAILED
-        );
+      if (stateWriteFailed) {
+        throw new PlatformError("ACP startup failed; status could not be persisted.", 503);
       }
       const details = errorMessage(error);
       // Provider stderr may contain secrets or private project details. Never
@@ -838,11 +883,16 @@ export class ACPPlatformSessionManager {
     return !!current && current.status === SessionStatus.BUSY &&
       this.store.captureActionAuthorityRevision(current.roomId, current.ownerUserId, sessionId) === managed.promptAuthority;
   }
-  private assertStartupAllowed(sessionId: string): void {
+  private assertStartupAllowed(session: AgentSession, authority: string): void {
     if (this.shuttingDown) throw new PlatformError("ACP manager is shutting down.", 503);
-    if (this.stopping.has(sessionId) ||
-      this.requireCurrentOperator(sessionId).status !== SessionStatus.CONNECTING) {
+    const {sessionId, roomId, ownerUserId, provider} = session;
+    const current = this.requireCurrentOperator(sessionId);
+    if (this.stopping.has(sessionId) || current.status !== SessionStatus.CONNECTING) {
       throw new ConflictError("ACP session was stopped during startup.");
+    }
+    if (current.roomId !== roomId || current.ownerUserId !== ownerUserId || current.provider !== provider ||
+      this.store.captureActionAuthorityRevision(roomId, ownerUserId, sessionId) !== authority) {
+      throw new AccessDeniedError("ACP startup authorization changed.");
     }
   }
 
@@ -1203,11 +1253,12 @@ export class ACPPlatformSessionManager {
         current.status === SessionStatus.READY ||
         current.status === SessionStatus.BUSY)
     ) {
-      this.store.updateAgentSessionStatus(
-        sessionId,
-        ownerUserId,
-        SessionStatus.FAILED
-      );
+      try { this.store.updateAgentSessionStatus(sessionId, ownerUserId, SessionStatus.FAILED); }
+      catch {
+        // Child-process listeners must never throw into the host. Block
+        // use until an explicit stop can reconcile the persisted state.
+        this.stopping.add(sessionId);
+      }
     }
   }
 

@@ -105,6 +105,17 @@ async function verifyRuntime(args: string[]) {
     await api("/api/acp/sessions", 403, {
       method: "POST", headers: auth(guest), body: JSON.stringify({ roomId, provider: "should-not-spawn" }),
     });
+    const guestCreated=await api(`/api/rooms/${roomId}/sessions`,201,{
+      method:"POST",headers:auth(guest),body:JSON.stringify({provider:"gemini",label:"Guest config"}),
+    });
+    // Having an owned configuration and room role cannot authorize use of
+    // the host OS account, or let the platform owner impersonate its owner.
+    await api(`/api/acp/sessions/${guestCreated.session.sessionId}/start`,403,{
+      method:"POST",headers:auth(guest),body:"{}",
+    });
+    await api(`/api/acp/sessions/${guestCreated.session.sessionId}/start`,403,{
+      method:"POST",headers:auth(owner),body:"{}",
+    });
     await api("/api/acp/sessions", 400, {
       method: "POST", headers: auth(owner), body: JSON.stringify({ provider: "should-not-spawn" }),
     });

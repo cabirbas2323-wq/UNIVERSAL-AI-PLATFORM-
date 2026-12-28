@@ -39,7 +39,7 @@ The platform is not another foundation model and does not contain a mandatory ce
 - Agent-to-agent messages only when both sessions explicitly opt in and belong to the same room.
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for the records above, including restore after server restart.
-- Seven versioned room templates; choose all or selected subrooms explicitly, with bounded, process-local idempotency keys. Recommendations include capabilities, room names and suggested roles without granting permission.
+- Seven versioned room templates; choose all or selected subrooms explicitly, with bounded 30-minute idempotency keys (durable across SQLite restart; process-local in disposable memory mode). Recommendations include capabilities, room names and suggested roles without granting permission.
 - Permission-scoped room overview, filtered local task handoffs, and atomic CREATED agent configuration moves within one workspace (new identity; not a live process migration).
 - Host-owned application and game state SDK, selected 2D/3D geometry, selected context deltas and bounded evidence-based guidance; no new AI model, auto screenshot or planner.
 - Local TypeScript SDKs for explicit room, MCP, ACP and structural context workflows. See [developer SDK entrypoints](docs/SDK_ENTRYPOINTS_TR.md).

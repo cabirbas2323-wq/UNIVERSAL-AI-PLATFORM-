@@ -94,7 +94,7 @@ HTTP 200, işlemin doğrulandığı anlamına gelmez. İstemci, erişim denetimi
 
 ## Kullanıcının yerel ACP oturumu
 
-`listAcpProviders()` yerel sunucunun tanıdığı profil kimliklerini gösterir. Bir profilin listelenmesi, CLI'nin kurulu veya hesabın oturum açmış olduğunu doğrulamaz. Kullanıcı oda, sağlayıcı ve etiketi açıkça seçtikten sonra `startAcpSession(roomId, provider, label)` çağrılır. Sunucuya kurulum, çalışma dizini ve kimlik bilgisi devri talebi gönderilmez. SDK, süreç kimliğini, başlatma komutunu, çalışma yolunu ve sağlayıcı oturum kimliğini sonuç dışında bırakır.
+`listAcpProviders()` yerel sunucunun tanıdığı profil kimliklerini gösterir. Bir profilin listelenmesi, CLI'nin kurulu veya hesabın oturum açmış olduğunu doğrulamaz. Kullanıcı oda, sağlayıcı ve etiketi açıkça seçtikten sonra `startAcpSession(roomId, provider, label)` çağrılır. Sunucuya kurulum, çalışma dizini ve kimlik bilgisi devri talebi gönderilmez. SDK, süreç kimliğini, başlatma komutunu, çalışma yolunu ve sağlayıcı oturum kimliğini sonuç dışında bırakır. Daha önce oluşturulmuş veya başka odaya taşınmış CREATED yapılandırmayı açıkça başlatmak için `startExistingAcpSession(sessionId)` kullanılır. Yalnız o anki oturum sahibi/oda operatörü ve yerel süreç yetkisiyle yeni sağlayıcı oturumu açılır; eski STOPPED/FAILED kimliği, eski bağlamı veya izinleri yeniden canlandırılmaz.
 
 ```ts
 import { randomUUID } from "node:crypto";

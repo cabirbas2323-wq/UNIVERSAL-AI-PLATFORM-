@@ -122,7 +122,9 @@ try {
   const { workspace } = await alice("POST", "/workspaces", { name: "Offline smoke" }, 201);
   const ws = "/workspaces/" + workspace.workspaceId;
   await alice("POST", ws + "/members", { memberUserId: "smoke_bob", role: "editor" }, 204);
-  const template = await alice("POST", ws + "/room-templates/software-development/instantiate", {}, 201);
+  const templatePath = ws + "/room-templates/software-development/instantiate";
+  const templateKey = { idempotencyKey: "offline-smoke-template" };
+  const template = await alice("POST", templatePath, templateKey, 201);
   assert.equal(template.rooms.length, 3);
   assert.equal(template.permissionsGranted, false);
   const roomId = template.rooms[0].roomId;
@@ -232,6 +234,9 @@ try {
   bob = client(base, "smoke_bob");
   const persistedRooms = await alice("GET", ws + "/rooms");
   assert.equal(persistedRooms.rooms.length, 3);
+  const replayedTemplate = await alice("POST", templatePath, templateKey, 200);
+  assert.deepEqual(replayedTemplate, template);
+  assert.equal((await alice("GET", ws + "/rooms")).rooms.length, 3);
   const sessions = await alice("GET", room + "/sessions");
   for (const id of [a, b]) {
     const session = sessions.sessions.find(item => item.sessionId === id);
@@ -246,7 +251,7 @@ try {
   assert.equal(mcp.servers.length, 0);
   await alice("POST", "/acp/sessions/" + a + "/prompt", { text: "must not resume" }, 404);
   await stop();
-  stage("clean shutdown/restart, persisted rooms/messages/audit, no phantom live agents or MCP");
+  stage("clean shutdown/restart, persisted template retry/rooms/messages/audit, no phantom live agents or MCP");
   console.log("Offline MVP smoke passed (mock providers only; no real accounts, remote services, or production auth).");
 } catch (error) {
   console.error("Offline MVP smoke FAILED:", error);

@@ -154,6 +154,10 @@ Use `reject-once` to reject the request. Requests expire to cancelled by default
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$sessionId/stop" -Headers $headers
 ~~~
 
+## Start an existing unstarted configuration
+
+A room session created as configuration (including the new destination ID returned by an unstarted-session move) can be explicitly launched using `POST /api/acp/sessions/:sessionId/start` with an empty JSON object. Only its current owner with a room owner/editor role may start it, and bearer mode independently requires the host's local process operator. The provider and room are taken from the configuration, with the destination room's default working directory. Command, provider, path, resume and identity overrides are not accepted. This launches a new provider session: it does not copy a moved source's messages, event history, permissions or provider session ID. The source's terminal ID is never restarted. Concurrent starts and moves reject while CONNECTING; role or authority changes during startup block a not-yet-dispatched new/load after the handshake and prevent READY, even if access is restored. A failed startup requires a new configuration (or the existing separate resume flow where eligible), not reopening a FAILED/STOPPED ID. The success response contains only the configuration session, not provider process or path details.
+
 ## Runtime boundaries
 
 - Each agent session has its own operating-system child process and ACP session.

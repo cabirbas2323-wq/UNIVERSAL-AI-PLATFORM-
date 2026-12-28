@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -33,16 +33,26 @@ async function waitFor<T>(read: () => Promise<T | undefined | null>): Promise<T>
 
 test("ACP SDK exercises the actual loopback workflow with a mock stdio provider", async () => {
   const fixtureRoot = mkdtempSync(join(tmpdir(), "uap-acp-sdk-"));
-  const providerPath = join(fixtureRoot, "gemini");
+  const providerPath = join(fixtureRoot, process.platform === "win32" ? "gemini.cmd" : "gemini");
   const fixture = new URL("./fixtures/fake-acp-agent.mjs", import.meta.url);
   const priorPath = process.env.PATH;
+  const priorPathExt = process.env.PATHEXT;
   const priorWorkspaceRoot = process.env.UAP_WORKSPACE_ROOT;
   const fixturesOnlyPath = [fixtureRoot, dirname(process.execPath)].join(delimiter);
   process.env.NODE_ENV = "test";
   process.env.UAP_WORKSPACE_ROOT = join(fixtureRoot, "workspaces");
   mkdirSync(process.env.UAP_WORKSPACE_ROOT);
-  writeFileSync(providerPath, `#!/usr/bin/env node\nimport(${JSON.stringify(fixture.href)});\n`);
-  chmodSync(providerPath, 0o700);
+  // Exercise the real per-OS provider launch path, with no runtime/test
+  // provider override. npm-style Windows .cmd shims are found by cmd.exe;
+  // the extensionless POSIX executable and shebang cannot run there.
+  copyFileSync(fixture, join(fixtureRoot, "fake-acp-agent.mjs"));
+  if (process.platform === "win32") {
+    writeFileSync(providerPath, '@echo off\r\n"node.exe" "%~dp0fake-acp-agent.mjs"\r\n');
+    process.env.PATHEXT = ".EXE;.CMD";
+  } else {
+    writeFileSync(providerPath, '#!/usr/bin/env node\nimport("./fake-acp-agent.mjs");\n');
+    chmodSync(providerPath, 0o700);
+  }
   process.env.PATH = fixturesOnlyPath;
   try {
     const { app, store, acpManager, policy } = await import("../server.js");
@@ -68,7 +78,14 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
       assert.deepEqual(store.listRoomSessions(room.roomId, editor), []);
       await assert.rejects(client.startAcpSession(hidden.roomId, "gemini", "Denied room"), { code: "http", status: 403 });
       assert.deepEqual(store.listRoomSessions(hidden.roomId, owner), []);
-      const started = await client.startAcpSession(room.roomId, "gemini", "Fake ACP");
+      const started = await client.startAcpSession(room.roomId, "gemini", "Fake ACP").catch((error: unknown) => {
+        // Report only the safe HTTP code/status/phase, never provider errors,
+        // runtime paths, account data or response bodies.
+        if (error instanceof LocalRoomClientError) {
+          throw new Error(`Mock ACP start failed (${process.platform}; code=${error.code}; status=${error.status ?? "none"})`);
+        }
+        throw error;
+      });
       const id = started.sessionId;
       assert.deepEqual(started, { sessionId: id, roomId: room.roomId, provider: "gemini", label: "Fake ACP", status: "ready" });
       assert.equal(await client.activeAcpPrompt(id), null);
@@ -163,6 +180,34 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
       assert.equal(next.session.sessionId, id);
       assert.equal((await client.stopAcpSession(id)).status, "stopped");
       assert.equal(await client.activeAcpPrompt(id), null);
+      // The moved configuration is a distinct, unstarted session; source
+      // permissions stay attached to the terminal source identity.
+      const destination = store.createRoom(workspace.workspaceId, owner, "Destination room");
+      store.addRoomMember(destination.roomId, owner, editor, RoomRole.EDITOR);
+      const created = store.createAgentSession(room.roomId, editor, "gemini", "Move and start");
+      const sourceGrant={roomId:room.roomId,principalType:PrincipalType.SESSION,principalId:created.sessionId,
+        resourceType:"fixture",resourceId:"source-only",operation:"read"};
+      policy.grantActionPermission({...sourceGrant,actorUserId:owner});
+      const moved = await client.moveCreatedSession(created.sessionId,destination.roomId);
+      const movedId=moved.session.sessionId;
+      assert.equal(moved.sourceSession.status,"stopped");
+      await assert.rejects(client.startExistingAcpSession(created.sessionId),{code:"http",status:409});
+      await assert.rejects(ownerClient.startExistingAcpSession(movedId),{code:"http",status:403});
+      const forbiddenOverride = await fetch(baseUrl+`/api/acp/sessions/${movedId}/start`,{
+        method:"POST",headers:{"Content-Type":"application/json","X-Actor-User-Id":editor},
+        body:JSON.stringify({workingDirectory:"../outside",provider:"other",resumeFromSessionId:created.sessionId}),
+      });
+      assert.equal(forbiddenOverride.status,400);
+      assert.equal(store.getAgentSession(movedId,editor).status,"created");
+      const concurrent = await Promise.allSettled([client.startExistingAcpSession(movedId),client.startExistingAcpSession(movedId)]);
+      assert.equal(concurrent.filter(result=>result.status==="fulfilled").length,1);
+      assert.equal(concurrent.filter(result=>result.status==="rejected" && result.reason.status===409).length,1);
+      const live = concurrent.find(result=>result.status==="fulfilled");
+      assert.deepEqual(live?.status==="fulfilled" ? live.value : null,{sessionId:movedId,roomId:destination.roomId,provider:"gemini",label:"Move and start",status:"ready"});
+      assert.equal(policy.authorizeAction({...sourceGrant,roomId:destination.roomId,principalId:movedId,actorUserId:editor}).allowed,false);
+      assert.deepEqual(await client.listAcpEvents(movedId),[]);
+      assert.equal((await client.promptAcpSession(movedId,{text:"new provider session",clientRequestId:randomUUID()})).response,"fake reply: new provider session");
+      assert.equal((await client.stopAcpSession(movedId)).status,"stopped");
       // Root prompt continuity hardening invalidates an earlier permission
       // even if the owner is re-promoted before deciding. Test separately.
       const revoked = await client.startAcpSession(room.roomId, "gemini", "Revoked ACP");
@@ -183,6 +228,7 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
     }
   } finally {
     if (priorPath === undefined) delete process.env.PATH; else process.env.PATH = priorPath;
+    if (priorPathExt === undefined) delete process.env.PATHEXT; else process.env.PATHEXT = priorPathExt;
     if (priorWorkspaceRoot === undefined) delete process.env.UAP_WORKSPACE_ROOT; else process.env.UAP_WORKSPACE_ROOT = priorWorkspaceRoot;
     rmSync(fixtureRoot, { recursive: true, force: true });
   }
@@ -214,6 +260,16 @@ test("ACP SDK rejects mis-scoped responses and projects away provider and runtim
     await assert.rejects(client.startAcpSession("room_sdk", "gemini", "SDK"), { code: "response" });
     response = { ...launch, unexpected: "secret fixture" };
     await assert.rejects(client.startAcpSession("room_sdk", "gemini", "SDK"), { code: "response" });
+    response = {session};
+    assert.deepEqual(await client.startExistingAcpSession("session_sdk"),{
+      sessionId:"session_sdk",roomId:"room_sdk",provider:"gemini",label:"SDK",status:"ready",
+    });
+    response = {session:{...session,sessionId:"wrong-id"}};
+    await assert.rejects(client.startExistingAcpSession("session_sdk"),{code:"response"});
+    response = {session:{...session,messagingEnabled:true}};
+    await assert.rejects(client.startExistingAcpSession("session_sdk"),{code:"response"});
+    response = launch;
+    await assert.rejects(client.startExistingAcpSession("session_sdk"),{code:"response"});
 
     const prompt = { session, acpSessionId: "private-provider-id", response: token, stopReason: "end_turn",
       promptRunId: randomUUID(), cancelRequested: false, simulated: false };

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,12 +8,13 @@ import test from "node:test";
 import { ACPPlatformSessionManager, type ProviderCommand } from "../adapters/acp.js";
 import { AccessDeniedError, RoomRole, SessionStatus, ValidationError, WorkspaceRole } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
+import { SQLitePlatformStore } from "../platform/sqlite.js";
 
 const fakeAgentPath = fileURLToPath(
   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
 );
 
-function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false) {
+function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false, extraArgs: string[] = []) {
   const directory = mkdtempSync(join(tmpdir(), "uap-acp-"));
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("ACP test workspace", "alice");
@@ -20,7 +22,7 @@ function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: numb
   const command: ProviderCommand = {
     providerId: "gemini",
     executable: process.execPath,
-    args: canLoad ? [fakeAgentPath, "--load-session"] : [fakeAgentPath],
+    args: [fakeAgentPath, ...(canLoad ? ["--load-session"] : []), ...extraArgs],
     installHint: "The fake ACP process is included in this test suite.",
   };
   const manager = new ACPPlatformSessionManager(store, {
@@ -721,5 +723,128 @@ test("ACP large event data is replaced by a bounded marker and small nested upda
     (events[1].update.content as {text:string}).text="changed caller copy";
     assert.equal((manager.listSessionEvents(id,"alice")[1].update.content as {text:string}).text,"fake reply: large-session-event");
     assert.ok(Buffer.byteLength(JSON.stringify(events),"utf8")<2000);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP starts exactly one fresh moved configuration and never revives its retired source", async () => {
+  const {directory,store,room,manager}=createManager({maxSessions:1});
+  try {
+    const destination=store.createRoom(room.workspaceId,"alice","Destination");
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    store.addRoomMember(destination.roomId,"alice","bob",RoomRole.EDITOR);
+    const created=store.createAgentSession(room.roomId,"bob","gemini","Fresh config");
+    const moved=store.moveCreatedAgentSession(created.sessionId,"bob",destination.roomId);
+    assert.notEqual(moved.session.sessionId,created.sessionId);
+    await assert.rejects(manager.startExistingSession(created.sessionId,"bob"),{statusCode:409});
+    await assert.rejects(manager.startExistingSession(moved.session.sessionId,"alice"),{statusCode:403});
+    store.addRoomMember(destination.roomId,"alice","bob",RoomRole.VIEWER);
+    await assert.rejects(manager.startExistingSession(moved.session.sessionId,"bob"),{statusCode:403});
+    store.addRoomMember(destination.roomId,"alice","bob",RoomRole.EDITOR);
+    const first=manager.startExistingSession(moved.session.sessionId," bob ");
+    assert.equal(store.getAgentSession(moved.session.sessionId,"bob").status,SessionStatus.CONNECTING);
+    await assert.rejects(manager.startExistingSession(moved.session.sessionId,"bob"),{statusCode:409});
+    assert.throws(()=>store.moveCreatedAgentSession(moved.session.sessionId,"bob",room.roomId),{statusCode:409});
+    const ready=await first;
+    assert.equal(ready.sessionId,moved.session.sessionId);
+    assert.equal(ready.roomId,destination.roomId);
+    assert.equal(ready.messagingEnabled,false);
+    assert.equal(ready.status,SessionStatus.READY);
+    assert.deepEqual(manager.listSessionEvents(ready.sessionId,"bob"),[]);
+    assert.deepEqual(manager.listPendingPermissions(ready.sessionId,"bob"),[]);
+    assert.equal((await manager.prompt(ready.sessionId,"bob","fresh")).response,"fake reply: fresh");
+    assert.equal(store.listRoomSessions(destination.roomId,"bob").length,1);
+    assert.equal(store.getAgentSession(created.sessionId,"bob").status,SessionStatus.STOPPED);
+    await manager.stopSession(ready.sessionId,"bob");
+    await assert.rejects(manager.startExistingSession(ready.sessionId,"bob"),{statusCode:409});
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP existing startup rechecks continuous room authorization after provider spawn", async () => {
+  const {directory,store,room,manager}=createManager({maxSessions:1},false,["--slow-session-new"]);
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const config=store.createAgentSession(room.roomId,"bob","gemini","Authorization race");
+    const pending=manager.startExistingSession(config.sessionId,"bob"); void pending.catch(()=>{});
+    await waitUntil(()=>manager.managedSessionIds("bob").length===1);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    await assert.rejects(pending,/startup authorization changed/);
+    assert.equal(store.getAgentSession(config.sessionId,"bob").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("bob"),[]);
+    await assert.rejects(manager.startExistingSession(config.sessionId,"bob"),{statusCode:409});
+    const fresh=store.createAgentSession(room.roomId,"bob","gemini","Fresh after failure");
+    assert.equal((await manager.startExistingSession(fresh.sessionId,"bob")).status,SessionStatus.READY);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP existing startup failure is visible and frees capacity without exposing provider error payload", async () => {
+  const {directory,store,room,manager}=createManager({maxSessions:1},false,["--fail-session-new"]);
+  try {
+    for(let i=0;i<2;i++){
+      const config=store.createAgentSession(room.roomId,"alice","gemini","Failed startup "+i);
+      await assert.rejects(manager.startExistingSession(config.sessionId,"alice"),error=>{
+        assert.equal((error as {statusCode:number}).statusCode,503);
+        assert.doesNotMatch(String(error),/private fixture diagnostics/);
+        return true;
+      });
+      assert.equal(store.getAgentSession(config.sessionId,"alice").status,SessionStatus.FAILED);
+      assert.deepEqual(manager.managedSessionIds("alice"),[]);
+    }
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP starts a persisted moved configuration after local store restart with fresh runtime state", async () => {
+  const directory=mkdtempSync(join(tmpdir(),"uap-acp-start-sqlite-"));
+  const path=join(directory,"state.sqlite");
+  let store=new SQLitePlatformStore(path);
+  let manager:ACPPlatformSessionManager|undefined;
+  try {
+    const workspace=store.createWorkspace("Persistent ACP configuration","alice");
+    const source=store.createRoom(workspace.workspaceId,"alice","Source");
+    const destination=store.createRoom(workspace.workspaceId,"alice","Destination");
+    const config=store.createAgentSession(source.roomId,"alice","gemini","Move after restart");
+    const moved=store.moveCreatedAgentSession(config.sessionId,"alice",destination.roomId);
+    store.close();
+    store=new SQLitePlatformStore(path);
+    manager=new ACPPlatformSessionManager(store,{
+      workspaceRoot:join(directory,"workspaces"),startupTimeoutMs:5_000,promptTimeoutMs:5_000,
+      providerCommands:{gemini:{providerId:"gemini",executable:process.execPath,args:[fakeAgentPath],installHint:"fixture"}},
+    });
+    const freshId=moved.session.sessionId;
+    assert.equal(store.getAgentSession(freshId,"alice").status,SessionStatus.CREATED);
+    await assert.rejects(manager.startExistingSession(config.sessionId,"alice"),{statusCode:409});
+    assert.deepEqual(manager.managedSessionIds("alice"),[]);
+    assert.equal((await manager.startExistingSession(freshId,"alice")).status,SessionStatus.READY);
+    assert.deepEqual(manager.listSessionEvents(freshId,"alice"),[]);
+    assert.equal((await manager.prompt(freshId,"alice","persisted")).response,"fake reply: persisted");
+    await manager.stopSession(freshId,"alice");
+    await manager.stopAll();
+    manager=undefined;
+    store.close();
+    store=new SQLitePlatformStore(path);
+    assert.equal(store.getAgentSession(freshId,"alice").status,SessionStatus.STOPPED);
+    assert.equal(store.getAgentSession(config.sessionId,"alice").status,SessionStatus.STOPPED);
+  } finally {
+    try { if(manager) await manager.stopAll(); } finally { store.close(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+  }
+});
+
+test("ACP startup auth loss during handshake blocks a subsequent session/new dispatch", async () => {
+  const {directory,store,room,manager}=createManager({},false,["--slow-initialize","--mark-session-new"]);
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const config=store.createAgentSession(room.roomId,"bob","gemini","Handshake race");
+    const pending=manager.startExistingSession(config.sessionId,"bob"); void pending.catch(()=>{});
+    await waitUntil(()=>manager.managedSessionIds("bob").length===1);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    await assert.rejects(pending,/startup authorization changed/);
+    const marker=join(directory,"workspaces","room-"+createHash("sha256").update(room.roomId).digest("hex").slice(0,24),"session-new-marker");
+    assert.equal(existsSync(marker),false);
+    assert.equal(store.getAgentSession(config.sessionId,"bob").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("bob"),[]);
   } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
 });

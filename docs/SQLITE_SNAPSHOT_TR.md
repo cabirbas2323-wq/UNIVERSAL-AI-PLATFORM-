@@ -19,6 +19,12 @@ mevcut canlı veritabanını değiştirme veya silme yapılmaz. Hedefin SQLite
 yan dosyaları (`-wal/-shm/-journal`) kalmışsa da reddedilir. Restore,
 yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
 
+SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1 veritabanını atomik
+olarak v2'ye geçirir. Önce bağımsız yedek almanız önerilir. Snapshot/restore
+işlemleri veritabanını yükseltmez; v1 yedeği v1, v2 yedeği v2 olarak korunur.
+V2, oda şablonunun tekrar anahtarlarını ve oluşturulan oda kimliklerini 30
+dakikalık, 1024 kayıt sınırı içinde aynı işlemde saklar.
+
 ## Doğrulama ve tutarlılık
 
 - Kaynak veri yalnız SQLite read-only bağlantısı ile açılır;
@@ -27,11 +33,11 @@ yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
   değişiklikleri alabilir; henüz commit edilmemiş veri, OS süreçleri veya
   MCP/ACP hesap oturumları yedeğe girmez. Read-only WAL açılışında SQLite
   yardımcı SHM/WAL dosyalarına ihtiyaç duyabilir; ana kaynak DB düzenlenmez.
-- Kaynak ve staging snapshot için canonical UAP şema v1 (karşılaştırma
+- Kaynak ve staging snapshot için canonical UAP şema v1 veya v2 (karşılaştırma
   migration kodundan in-memory elde edilir), migration kaydı, SQLite
   integrity check ve foreign key check doğrulanır. Eksik, farklı, ekstra
   tablo/view/trigger/index içeren veya başka sürüm dosyaları reddedilir;
-  schema v1 üstüne özel eklemeler varsa uyumlu görünse dahi kabul edilmez.
+  uyumlu şema üstüne özel eklemeler varsa uyumlu görünse dahi kabul edilmez.
 - Staging hedef klasör içindeki benzersiz özel geçici klasörde hazırlanır,
   POSIX dosya erişimi 0600; file fsync sonrasında doğrulanmış dosya aynı
   dosya sisteminde atomic hard-link ile yayımlanır. Böylece mevcut hedef

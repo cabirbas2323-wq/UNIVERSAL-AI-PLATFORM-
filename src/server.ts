@@ -16,7 +16,6 @@ import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
 import { registerStructuralContextRoutes } from "./environment/context-api.js";
 import { STRUCTURAL_ACTION_RESOURCE_TYPE } from "./environment/verified-action-runner.js";
 import {
-  ConflictError,
   NotFoundError,
   PlatformError,
   RoomRole,
@@ -270,6 +269,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/mcp/servers/:serverId/room-template-recommendations",
       "POST /api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
       "POST /api/acp/sessions",
+      "POST /api/acp/sessions/:sessionId/start",
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
       "GET /api/acp/sessions/:sessionId/active-prompt",
@@ -318,12 +318,6 @@ app.post(
   }
 );
 
-const templateInstantiationRetries = new Map<string, {
-  selectionFingerprint: string;
-  roomIds: string[];
-  expiresAt: number;
-}>();
-
 app.post(
   "/api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
   (req: Request, res: Response) => {
@@ -356,9 +350,7 @@ app.post(
         throw new ValidationError("roomKeys must contain unique, known room keys from the selected template.");
       }
     }
-    const selectionFingerprint = JSON.stringify([templateVersionId, selectedRooms.map((room) => room.key)]);
     const idempotencyKey: unknown = req.body?.idempotencyKey;
-    let retryScope: string | undefined;
     if (idempotencyKey !== undefined) {
       if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(idempotencyKey)) {
         throw new ValidationError("Invalid room template idempotencyKey.");
@@ -366,45 +358,13 @@ app.post(
       if (Object.keys(req.body).some((key) => key !== "idempotencyKey" && key !== "roomKeys")) {
         throw new ValidationError("Keyed room template requests accept only idempotencyKey and roomKeys.");
       }
-      retryScope = JSON.stringify([actor, workspaceId, idempotencyKey]);
-      const now = Date.now();
-      for (const [scope, entry] of templateInstantiationRetries) {
-        if (entry.expiresAt <= now) templateInstantiationRetries.delete(scope);
-      }
     }
-    const prior = retryScope === undefined ? undefined : templateInstantiationRetries.get(retryScope);
-    if (prior && prior.selectionFingerprint !== selectionFingerprint) {
-      throw new ConflictError("This idempotencyKey was already used for a different room template version or room selection.");
-    }
-    if (retryScope !== undefined && !prior && templateInstantiationRetries.size >= 1024) {
-      throw new PlatformError("Room template retry capacity is full.", 429);
-    }
+    const { rooms, replayed } = store.instantiateTemplate({
+      workspaceId, actorUserId: actor, templateVersionId, selectedRooms,
+      idempotencyKey: idempotencyKey as string | undefined,
+    });
 
-    // Both stores create this batch atomically. Record its IDs after commit,
-    // before sending the response, with no asynchronous gap between steps.
-    const rooms = prior ? prior.roomIds.map((roomId) => {
-      const room = store.getRoom(roomId, actor);
-      if (room.workspaceId !== workspaceId || room.ownerUserId !== actor || room.templateId !== templateVersionId) {
-        throw new ConflictError("The original room template batch is unavailable.");
-      }
-      return room;
-    }) : store.createRooms(
-      selectedRooms.map((room) => ({
-        workspaceId,
-        actorUserId: actor,
-        name: room.name,
-        options: { templateId: templateVersionId },
-      }))
-    );
-    if (retryScope !== undefined && !prior) {
-      templateInstantiationRetries.set(retryScope, {
-        selectionFingerprint,
-        roomIds: rooms.map((room) => room.roomId),
-        expiresAt: Date.now() + 30 * 60_000,
-      });
-    }
-
-    res.status(prior ? 200 : 201).json({
+    res.status(replayed ? 200 : 201).json({
       templateId: templateVersionId,
       requiredResources: [...template.requiredResources],
       rooms,
@@ -1027,6 +987,26 @@ app.post("/api/acp/sessions", async (req: Request, res: Response) => {
     resumeFromSessionId,
   });
   res.status(201).json(outcome);
+});
+
+app.post("/api/acp/sessions/:sessionId/start", async (req: Request, res: Response) => {
+  const actor = localProcessOperatorFrom(req);
+  const body = req.body;
+  if (body !== undefined && (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).length !== 0)) {
+    throw new ValidationError("Starting an existing ACP configuration does not accept overrides.");
+  }
+  try {
+    const session = await acpManager.startExistingSession(param(req, "sessionId"), actor);
+    res.status(201).json({ session });
+  } catch (error) {
+    // This surface only exposes configuration state, never private command,
+    // working directory, upstream ID or spawn diagnostics.
+    if (error instanceof PlatformError && error.statusCode === 503) {
+      throw new PlatformError("Existing ACP configuration could not start. Review its status and restricted local diagnostics.", 503);
+    }
+    throw error;
+  }
 });
 
 app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Response) => {

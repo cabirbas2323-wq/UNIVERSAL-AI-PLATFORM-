@@ -23,7 +23,7 @@ The ACP transport and process lifecycle are implemented and tested against a fak
 
 ## Persistence implementation
 
-SQLitePlatformStore and SQLiteActionPolicy persist domain state in normalized SQLite tables using transactional snapshot upserts. The current tables include workspaces, memberships, rooms, sessions, messages, permission grants, action records, and audit events. Versioned migration infrastructure starts at schema version 1. This bridge preserves existing domain validation but is not yet a high-write repository architecture.
+SQLitePlatformStore and SQLiteActionPolicy persist domain state in normalized SQLite tables using transactional snapshot upserts. The current tables include workspaces, memberships, rooms, sessions, messages, permission grants, action records, audit events, and bounded template instantiation receipts. Schema version 2 adds durable template receipts; canonical v1 databases migrate transactionally, while snapshot tools can validate and preserve both versions. This bridge preserves existing domain validation but is not yet a high-write repository architecture.
 
 ## ACP dependency and licensing notes
 

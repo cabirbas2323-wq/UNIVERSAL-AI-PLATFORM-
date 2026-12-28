@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createInterface } from "node:readline";
+import { writeFileSync } from "node:fs";
 
 const pendingPermissions = new Map();
 let heldPrompt = null;
@@ -12,6 +13,7 @@ function send(message) {
 
 async function handle(message) {
   if (message.id !== undefined && message.method === "initialize") {
+    if (process.argv.includes("--slow-initialize")) await new Promise(resolve=>setTimeout(resolve,200));
     send({
       jsonrpc: "2.0",
       id: message.id,
@@ -25,6 +27,12 @@ async function handle(message) {
   }
 
   if (message.id !== undefined && message.method === "session/new") {
+    if (process.argv.includes("--mark-session-new")) writeFileSync("session-new-marker","fixture");
+    if (process.argv.includes("--slow-session-new")) await new Promise(resolve=>setTimeout(resolve,200));
+    if (process.argv.includes("--fail-session-new")) {
+      send({jsonrpc:"2.0",id:message.id,error:{code:-32001,message:"private fixture diagnostics"}});
+      return;
+    }
     sessionId = `fake-session-${process.pid}`;
     send({
       jsonrpc: "2.0",

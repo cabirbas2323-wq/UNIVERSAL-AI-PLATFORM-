@@ -11,6 +11,7 @@ import {
   ConflictError,
   InvalidTransitionError,
   NotFoundError,
+  PlatformError,
   Room,
   RoomRole,
   SessionStatus,
@@ -31,6 +32,33 @@ export interface CreatedAgentSessionMove {
   session: AgentSession;
 }
 
+export interface TemplateInstantiationRetry {
+  workspaceId: string;
+  actorUserId: string;
+  idempotencyKey: string;
+  selectionFingerprint: string;
+  roomIds: string[];
+  workspaceRole: WorkspaceRole;
+  invalidated: boolean;
+  expiresAt: number;
+}
+
+export interface TemplateInstantiationInput {
+  workspaceId: string;
+  actorUserId: string;
+  templateVersionId: string;
+  selectedRooms: readonly { key: string; name: string }[];
+  idempotencyKey?: string;
+}
+
+export const TEMPLATE_RETRY_TTL_MS = 30 * 60_000;
+export const TEMPLATE_RETRY_CAPACITY = 1024;
+const TEMPLATE_KEY = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+
+function templateRetryScope(workspaceId: string, actorUserId: string, idempotencyKey: string): string {
+  return JSON.stringify([actorUserId, workspaceId, idempotencyKey]);
+}
+
 export interface PlatformStoreSnapshot {
   workspaces: Workspace[];
   workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
@@ -38,6 +66,7 @@ export interface PlatformStoreSnapshot {
   roomMembers: Array<{ roomId: string; userId: string; role: RoomRole }>;
   sessions: AgentSession[];
   messages: AgentMessage[];
+  templateInstantiationRetries: TemplateInstantiationRetry[];
 }
 
 const PROVIDER_RE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -94,6 +123,7 @@ export class InMemoryPlatformStore {
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
+  private readonly templateInstantiationRetries = new Map<string, TemplateInstantiationRetry>();
   // Internal process-local authority epochs; no private grant/session metadata
   // exported. Snapshot restore (including failed persistence rollback) must
   // invalidate in-flight fences rather than resurrect an old authorization.
@@ -142,6 +172,7 @@ export class InMemoryPlatformStore {
       ),
       sessions: Array.from(this.sessions.values()).map((item) => ({ ...item })),
       messages: this.messages.map((item) => ({ ...item })),
+      templateInstantiationRetries: Array.from(this.templateInstantiationRetries.values(), (entry) => ({ ...entry, roomIds: [...entry.roomIds] })),
     };
   }
 
@@ -156,6 +187,7 @@ export class InMemoryPlatformStore {
     this.roomMembers.clear();
     this.sessions.clear();
     this.messages.splice(0, this.messages.length);
+    this.templateInstantiationRetries.clear();
 
     for (const item of snapshot.workspaces) {
       this.workspaces.set(item.workspaceId, { ...item });
@@ -177,6 +209,10 @@ export class InMemoryPlatformStore {
       this.sessions.set(item.sessionId, { ...item });
     }
     this.messages.push(...snapshot.messages.map((item) => ({ ...item })));
+    for (const entry of snapshot.templateInstantiationRetries) {
+      this.templateInstantiationRetries.set(templateRetryScope(entry.workspaceId, entry.actorUserId, entry.idempotencyKey),
+        { ...entry, roomIds: [...entry.roomIds] });
+    }
   }
 
   createWorkspace(
@@ -240,13 +276,27 @@ export class InMemoryPlatformStore {
     if (cleanMember === ws.ownerUserId) {
       throw new ValidationError("workspace owner role cannot be changed");
     }
-    this.workspaceMembers.get(cleanWs)!.set(cleanMember, role);
+    const members = this.workspaceMembers.get(cleanWs)!;
+    if (members.get(cleanMember) !== role) {
+      // A revoked/regranted workspace role must not revive an earlier receipt.
+      for (const retry of this.templateInstantiationRetries.values()) {
+        if (retry.workspaceId === cleanWs && retry.actorUserId === cleanMember) retry.invalidated = true;
+      }
+    }
+    members.set(cleanMember, role);
   }
 
   createRoom(
     workspaceId: string,
     actorUserId: string,
     name: string,
+    options?: { templateId?: string | null; roomId?: string }
+  ): Room {
+    return this.createRoomRecord(workspaceId, actorUserId, name, options);
+  }
+
+  private createRoomRecord(
+    workspaceId: string, actorUserId: string, name: string,
     options?: { templateId?: string | null; roomId?: string }
   ): Room {
     const cleanWs = requiredText("workspace_id", workspaceId, 128);
@@ -289,6 +339,71 @@ export class InMemoryPlatformStore {
         this.createRoom(input.workspaceId, input.actorUserId, input.name, input.options)
       );
     } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
+  }
+
+  /**
+   * One synchronous domain operation. Durable stores must commit the returned
+   * rooms and retry receipt in the same transaction (including role invalidation).
+   * No grants, resources, processes or agent sessions are created.
+   */
+  instantiateTemplate(input: TemplateInstantiationInput): { rooms: Room[]; replayed: boolean } {
+    const workspaceId = requiredText("workspace_id", input.workspaceId, 128);
+    const actorUserId = requiredText("actor_user_id", input.actorUserId, 128);
+    const templateVersionId = requiredText("template_id", input.templateVersionId, 128);
+    const { idempotencyKey, selectedRooms } = input;
+    const workspaceRole = this.requireWorkspaceRole(workspaceId, actorUserId, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+    if (!/^[a-z][a-z0-9-]*@[1-9][0-9]*$/.test(templateVersionId) ||
+        !Array.isArray(selectedRooms) || selectedRooms.length < 1 || selectedRooms.length > 20 ||
+        selectedRooms.some(room => !room || typeof room.key !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(room.key)) ||
+        new Set(selectedRooms.map(room => room.key)).size !== selectedRooms.length ||
+        (idempotencyKey !== undefined && (typeof idempotencyKey !== "string" || !TEMPLATE_KEY.test(idempotencyKey)))) {
+      throw new ValidationError("Invalid room template instantiation.");
+    }
+    const selectionFingerprint = JSON.stringify([templateVersionId, selectedRooms.map(room => room.key)]);
+    const scope = idempotencyKey === undefined ? undefined : templateRetryScope(workspaceId, actorUserId, idempotencyKey);
+    const now = Date.now();
+    const entry = scope === undefined ? undefined : this.templateInstantiationRetries.get(scope);
+    const prior = entry && entry.expiresAt > now ? entry : undefined;
+    if (prior) {
+      if (prior.selectionFingerprint !== selectionFingerprint) {
+        throw new ConflictError("This idempotencyKey was already used for a different room template version or room selection.");
+      }
+      if (prior.invalidated || prior.workspaceRole !== workspaceRole || prior.expiresAt > now + TEMPLATE_RETRY_TTL_MS ||
+          prior.roomIds.length !== selectedRooms.length || new Set(prior.roomIds).size !== prior.roomIds.length) {
+        throw new ConflictError("The original room template batch is unavailable.");
+      }
+      const rooms = prior.roomIds.map((roomId, index) => {
+        this.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
+        const room = this.getRoom(roomId, actorUserId);
+        if (room.workspaceId !== workspaceId || room.ownerUserId !== actorUserId || room.templateId !== templateVersionId ||
+            room.name !== selectedRooms[index].name) {
+          throw new ConflictError("The original room template batch is unavailable.");
+        }
+        return room;
+      });
+      return { rooms, replayed: true };
+    }
+    if (scope !== undefined && [...this.templateInstantiationRetries.values()].filter(retry => retry.expiresAt > now).length >= TEMPLATE_RETRY_CAPACITY) {
+      throw new PlatformError("Room template retry capacity is full.", 429);
+    }
+    const before = this.exportSnapshot();
+    try {
+      const rooms = selectedRooms.map((room) => this.createRoomRecord(workspaceId, actorUserId, room.name, { templateId: templateVersionId }));
+      if (scope !== undefined && idempotencyKey !== undefined) {
+        for (const [key, retry] of this.templateInstantiationRetries) {
+          if (retry.expiresAt <= now) this.templateInstantiationRetries.delete(key);
+        }
+        this.templateInstantiationRetries.set(scope, {
+          workspaceId, actorUserId, idempotencyKey, selectionFingerprint,
+          roomIds: rooms.map(room => room.roomId), workspaceRole, invalidated: false, expiresAt: now + TEMPLATE_RETRY_TTL_MS,
+        });
+      }
+      return { rooms, replayed: false };
+    } catch (error) {
+      // As with createRooms, a partial failed in-memory batch must never survive.
       this.restoreSnapshot(before);
       throw error;
     }

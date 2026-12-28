@@ -17,8 +17,8 @@ import type {
   Room,
   Workspace,
 } from "./models.js";
-import { InMemoryPlatformStore, newId, nowIso } from "./store.js";
-import type { PlatformStoreSnapshot, RoomCreationInput } from "./store.js";
+import { InMemoryPlatformStore, newId, nowIso, TEMPLATE_RETRY_CAPACITY, TEMPLATE_RETRY_TTL_MS } from "./store.js";
+import type { PlatformStoreSnapshot, RoomCreationInput, TemplateInstantiationInput, TemplateInstantiationRetry } from "./store.js";
 import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
 import type {
   ActionPermissionGrant,
@@ -65,20 +65,31 @@ function schemaSignature(database: DatabaseSync): string {
   ).all());
 }
 
-let canonicalSignature: string | undefined;
+const canonicalSignatures = new Map<number, string>();
+export const PLATFORM_SCHEMA_VERSION = 2 as const;
+export type PlatformSchemaVersion = 1 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
-export function matchesPlatformSchema(database: DatabaseSync): boolean {
+export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
+  let canonicalSignature = canonicalSignatures.get(version);
   if (canonicalSignature === undefined) {
     const reference = new DatabaseSync(":memory:", { allowExtension: false });
     try {
       createSchema(reference);
+      if (version === 2) migrateSchemaV1ToV2(reference);
       canonicalSignature = schemaSignature(reference);
+      canonicalSignatures.set(version, canonicalSignature);
     } finally {
       reference.close();
     }
   }
   return schemaSignature(database) === canonicalSignature;
+}
+
+export function platformSchemaVersion(database: DatabaseSync): PlatformSchemaVersion | undefined {
+  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 3");
+  if (versions.length === 1 && versions[0].version === 1) return 1;
+  if (versions.length === 2 && versions[0].version === 1 && versions[1].version === 2) return 2;
 }
 
 function initializeSchema(database: DatabaseSync): void {
@@ -87,18 +98,19 @@ function initializeSchema(database: DatabaseSync): void {
   const objects = queryRows<{ name: string; type: string }>(database,
     "SELECT name, type FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'");
   const existing = new Set(objects.filter(row => row.type === "table").map(row => row.name));
+  let version: PlatformSchemaVersion | undefined;
   if (objects.length > 0) {
     if (!existing.has("schema_migrations")) {
       throw new Error("Unsupported unversioned SQLite database. Preserve it and use a new database path.");
     }
-    const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version");
-    if (versions.length !== 1 || versions[0]?.version !== 1) {
+    version = platformSchemaVersion(database);
+    if (version === undefined) {
       throw new Error("Unsupported SQLite schema version. Preserve it and use a compatible migration.");
     }
-    if (SCHEMA_TABLES.some(table => !existing.has(table))) {
-      throw new Error("Incomplete SQLite schema version 1. Preserve it for recovery.");
+    if (SCHEMA_TABLES.some(table => !existing.has(table)) || (version === 2 && !existing.has("template_instantiation_retries"))) {
+      throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
-    if (!matchesPlatformSchema(database)) {
+    if (!matchesPlatformSchema(database, version)) {
       throw new Error("Unexpected SQLite schema objects. Preserve the database for recovery.");
     }
   }
@@ -109,8 +121,12 @@ function initializeSchema(database: DatabaseSync): void {
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
   `);
-  if (objects.length > 0) return;
-  withTransaction(database, () => createSchema(database));
+  if (version === 2) return;
+  withTransaction(database, () => {
+    if (version === undefined) createSchema(database);
+    migrateSchemaV1ToV2(database);
+    if (!matchesPlatformSchema(database, 2)) throw new Error("Unexpected migrated SQLite schema.");
+  });
 }
 
 function createSchema(database: DatabaseSync): void {
@@ -226,6 +242,69 @@ function createSchema(database: DatabaseSync): void {
   `);
 }
 
+/** Add only the bounded receipt table; v1 data and constraints remain unchanged. */
+function migrateSchemaV1ToV2(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE template_instantiation_retries (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+      actor_user_id TEXT NOT NULL CHECK (length(actor_user_id) BETWEEN 1 AND 128),
+      idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 128),
+      selection_fingerprint TEXT NOT NULL CHECK (length(selection_fingerprint) BETWEEN 1 AND 2048 AND json_valid(selection_fingerprint)),
+      room_ids_json TEXT NOT NULL CHECK (length(room_ids_json) BETWEEN 1 AND 4096 AND json_valid(room_ids_json)),
+      workspace_role TEXT NOT NULL CHECK (workspace_role IN ('owner', 'editor')),
+      invalidated INTEGER NOT NULL CHECK (invalidated IN (0, 1)),
+      expires_at INTEGER NOT NULL CHECK (expires_at > 0),
+      PRIMARY KEY (workspace_id, actor_user_id, idempotency_key)
+    );
+
+    INSERT INTO schema_migrations(version, applied_at)
+    VALUES (2, datetime('now'));
+  `);
+}
+
+/** Read a bounded, validated receipt set; never recreate rooms on malformed data. */
+function readTemplateRetries(database: DatabaseSync): TemplateInstantiationRetry[] {
+  const rows = queryRows<{
+    workspace_id: string; actor_user_id: string; idempotency_key: string; selection_fingerprint: string;
+    room_ids_json: string; workspace_role: WorkspaceRole; invalidated: number; expires_at: number;
+  }>(database, `SELECT * FROM template_instantiation_retries LIMIT ${TEMPLATE_RETRY_CAPACITY + 1}`);
+  if (rows.length > TEMPLATE_RETRY_CAPACITY) throw new Error("Invalid room template retry capacity.");
+  const now = Date.now();
+  return rows.map(row => {
+    let roomIds: unknown, fingerprint: unknown;
+    try {
+      roomIds = JSON.parse(row.room_ids_json);
+      fingerprint = JSON.parse(row.selection_fingerprint);
+    } catch {
+      throw new Error("Invalid room template retry record.");
+    }
+    if (typeof row.workspace_id !== "string" || !row.workspace_id || row.workspace_id.length > 128 ||
+        row.workspace_id.trim() !== row.workspace_id ||
+        typeof row.actor_user_id !== "string" || !row.actor_user_id || row.actor_user_id.length > 128 ||
+        row.actor_user_id.trim() !== row.actor_user_id ||
+        !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(row.idempotency_key) ||
+        (row.workspace_role !== WorkspaceRole.OWNER && row.workspace_role !== WorkspaceRole.EDITOR) ||
+        (row.invalidated !== 0 && row.invalidated !== 1) || !Number.isSafeInteger(row.expires_at) ||
+        row.expires_at <= 0 ||
+        !Array.isArray(roomIds) || roomIds.length < 1 || roomIds.length > 20 ||
+        roomIds.some(id => typeof id !== "string" || !/^room_[a-f0-9]{32}$/.test(id)) ||
+        new Set(roomIds).size !== roomIds.length ||
+        !Array.isArray(fingerprint) || fingerprint.length !== 2 ||
+        typeof fingerprint[0] !== "string" || fingerprint[0].length > 128 || !/^[a-z][a-z0-9-]*@[1-9][0-9]*$/.test(fingerprint[0]) ||
+        !Array.isArray(fingerprint[1]) || fingerprint[1].length !== roomIds.length ||
+        fingerprint[1].some(key => typeof key !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(key)) ||
+        new Set(fingerprint[1]).size !== fingerprint[1].length ||
+        JSON.stringify(fingerprint) !== row.selection_fingerprint) {
+      throw new Error("Invalid room template retry record.");
+    }
+    return {
+      workspaceId: row.workspace_id, actorUserId: row.actor_user_id, idempotencyKey: row.idempotency_key,
+      selectionFingerprint: row.selection_fingerprint, roomIds, workspaceRole: row.workspace_role,
+      invalidated: row.invalidated === 1 || row.expires_at > now + TEMPLATE_RETRY_TTL_MS, expiresAt: row.expires_at,
+    };
+  }).filter(row => row.expiresAt > now);
+}
+
 function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
   const workspaces = queryRows<{
     workspace_id: string; name: string; owner_user_id: string; created_at: string;
@@ -298,7 +377,7 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
       createdAt: row.created_at,
     }));
 
-  return { workspaces, workspaceMembers, rooms, roomMembers, sessions, messages };
+  return { workspaces, workspaceMembers, rooms, roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
 function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot): void {
@@ -351,6 +430,16 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
         item.messageId, item.roomId, item.senderSessionId, item.recipientSessionId,
         item.body, item.createdAt
       );
+    }
+    // One bounded table; replace exactly the in-memory receipt set, including
+    // expired removals and invalidations, in the same commit as the room batch.
+    database.exec("DELETE FROM template_instantiation_retries");
+    const retry = database.prepare(
+      "INSERT INTO template_instantiation_retries(workspace_id,actor_user_id,idempotency_key,selection_fingerprint,room_ids_json,workspace_role,invalidated,expires_at) VALUES (?,?,?,?,?,?,?,?)"
+    );
+    for (const item of snapshot.templateInstantiationRetries) {
+      retry.run(item.workspaceId, item.actorUserId, item.idempotencyKey, item.selectionFingerprint, JSON.stringify(item.roomIds),
+        item.workspaceRole, item.invalidated ? 1 : 0, item.expiresAt);
     }
   });
 }
@@ -589,6 +678,19 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
         super.createRoom(input.workspaceId, input.actorUserId, input.name, input.options)
       )
     );
+  }
+
+  override instantiateTemplate(input: TemplateInstantiationInput): { rooms: Room[]; replayed: boolean } {
+    const before = this.exportSnapshot();
+    const result = super.instantiateTemplate(input);
+    if (result.replayed) return result;
+    try {
+      persistPlatformSnapshot(this.database, this.exportSnapshot());
+      return result;
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
   }
 
   override addRoomMember(

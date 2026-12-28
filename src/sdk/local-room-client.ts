@@ -171,6 +171,17 @@ export class LocalRoomClient {
     return acpSummary(value.session);
   }
 
+  async startExistingAcpSession(sessionId: string): Promise<LocalAcpSession> {
+    const value = await this.#call(`/api/acp/sessions/${localId(sessionId)}/start`,
+      (reply): reply is { session: AgentSession } =>
+        only(reply, "session") && isSession(reply.session) &&
+        reply.session.sessionId === sessionId.trim() && reply.session.status === "ready" &&
+        ACP_PROVIDER.test(reply.session.provider) && reply.session.messagingEnabled === false &&
+        this.#matchesDevelopmentActor(reply.session.ownerUserId),
+      {});
+    return acpSummary(value.session);
+  }
+
   async promptAcpSession(sessionId: string, input: LocalAcpPromptInput): Promise<LocalAcpPromptResult> {
     if (!input || !boundedText(input.text, 100_000) || !acpUuid(input.clientRequestId) ||
         (input.timeoutMs !== undefined && !integer(input.timeoutMs, 1, 600_000))) {
