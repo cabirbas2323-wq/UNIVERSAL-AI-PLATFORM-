@@ -6,8 +6,10 @@ import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
 const mode = argv.length === 1 && ["--probe", "--run"].includes(argv[0]) ? argv[0] : null;
+let lastDiagnostic;
 function status(kind, reason) {
-  console.log(JSON.stringify({ status: kind, reason, nativeVerified: kind === "passed" }));
+  console.log(JSON.stringify({ status: kind, reason, nativeVerified: kind === "passed",
+    ...(lastDiagnostic ? { diagnostic: lastDiagnostic } : {}) }));
   process.exitCode = kind === "failed" ? 1 : kind === "blocked" ? 2 : 0;
 }
 function require(condition) {
@@ -21,6 +23,30 @@ function exactKeys(value, fields) {
 }
 function finitePair(value) {
   return Array.isArray(value) && value.length === 2 && value.every(Number.isFinite);
+}
+
+function validatedDiagnostic(value) {
+  const keys = ["processLaunched", "processExitCode", "stageFilePresent", "stage", "assemblyLoaded",
+    "handleCreated", "managedVisible", "nativeVisible", "readyFilePresent", "readyFileValid",
+    "startupError", "stderrCategory", "workerStage", "childCleaned"];
+  require(exactKeys(value, keys));
+  require(["processLaunched", "stageFilePresent", "readyFilePresent", "readyFileValid", "childCleaned"]
+    .every(key => typeof value[key] === "boolean"));
+  require(["assemblyLoaded", "handleCreated", "managedVisible", "nativeVisible"]
+    .every(key => value[key] === null || typeof value[key] === "boolean"));
+  require(value.processExitCode === null || (Number.isInteger(value.processExitCode) &&
+    value.processExitCode >= -2147483648 && value.processExitCode <= 4294967295));
+  require(["unreported", "script_started", "assemblies_loaded", "form_created", "controls_created",
+    "handle_created", "window_shown", "handshake_written", "message_loop_entered",
+    "message_loop_exited"].includes(value.stage));
+  require(["unreported", "none", "status_write_failed", "assembly_load_failed", "form_creation_failed",
+    "control_creation_failed", "handle_creation_failed", "window_show_failed", "managed_window_not_visible",
+    "timer_creation_failed", "handshake_write_failed", "message_loop_failed"].includes(value.startupError));
+  require(["none", "execution_policy", "script_parse_or_arguments", "access_denied", "unclassified"]
+    .includes(value.stderrCategory));
+  require(["not_started", "launching", "desktop_gate", "handle_check", "backend_init", "uia_root",
+    "selected_traversal", "projection_check", "completed", "timeout", "invalid_response"].includes(value.workerStage));
+  return Object.fromEntries(keys.map(key => [key, value[key]]));
 }
 
 async function main() {
@@ -58,6 +84,8 @@ async function main() {
   const result = JSON.parse(launched.stdout);
   require(record(result) && /^[a-z_]{1,64}$/.test(result.reason) &&
     ["ready", "passed", "blocked", "failed"].includes(result.status));
+  if (mode === "--run") lastDiagnostic = validatedDiagnostic(result.diagnostic);
+  else require(!Object.hasOwn(result, "diagnostic"));
   if (result.status !== "passed") {
     require(!Object.hasOwn(result, "projection") && result.nativeVerified === false);
     if (result.status === "ready") require(mode === "--probe" && launched.status === 0);
@@ -66,6 +94,8 @@ async function main() {
     return;
   }
   require(mode === "--run" && launched.status === 0 && result.reason === "native_fixture_observed" && result.nativeVerified === true);
+  require(lastDiagnostic.processLaunched && lastDiagnostic.readyFileValid && lastDiagnostic.nativeVisible === true &&
+    lastDiagnostic.workerStage === "completed" && lastDiagnostic.childCleaned);
   const payload = result.projection;
   require(exactKeys(payload, ["ok", "windows", "elements", "truncated"]) && payload.ok === true &&
     typeof payload.truncated === "boolean" && Array.isArray(payload.windows) && payload.windows.length === 1 &&

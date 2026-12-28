@@ -97,3 +97,32 @@ if sys.platform != "win32":
     else:
         raise AssertionError("non-Windows cannot prove native UIA")
 print("PASS fixture-only validator offline contract; no native desktop proof")
+
+# Startup facts are allowlisted; arbitrary text, local paths and malformed
+# stage files do not become diagnostic fields.
+import tempfile
+with tempfile.TemporaryDirectory() as temporary:
+    path = Path(temporary) / "stage.json"
+    facts = native["startup_facts"]()
+    native["update_stage_facts"](facts, path)
+    assert not facts["stageFilePresent"] and facts["stage"] == "unreported"
+    path.write_text(json.dumps({
+        "stage": "handle_created", "assembliesLoaded": True,
+        "handleCreated": True, "managedVisible": False,
+        "errorCategory": "none",
+    }), encoding="ascii")
+    native["update_stage_facts"](facts, path)
+    assert facts["stageFilePresent"] and facts["stage"] == "handle_created"
+    assert facts["assemblyLoaded"] is facts["handleCreated"] is True
+    path.write_text(json.dumps({"stage": "private path", "errorCategory": "secret"}), encoding="ascii")
+    native["update_stage_facts"](facts, path)
+    assert facts["stage"] == "handle_created" and "private" not in json.dumps(facts)
+    path.write_text("x" * 5000, encoding="ascii")
+    assert native["read_small_json"](path) is None
+    path.write_text("PSSecurityException: private path", encoding="ascii")
+    assert native["stderr_category"](path) == "execution_policy"
+    path.write_text("ParserError at private path", encoding="ascii")
+    assert native["stderr_category"](path) == "script_parse_or_arguments"
+    path.write_text("unknown private error", encoding="ascii")
+    assert native["stderr_category"](path) == "unclassified"
+print("PASS bounded fixture startup diagnostics offline; no raw text or native proof")

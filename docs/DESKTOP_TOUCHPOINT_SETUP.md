@@ -201,3 +201,27 @@ References:
 - [GitHub Actions hosted runner environment](https://docs.github.com/en/actions/how-tos/manage-runners/github-hosted-runners/use-github-hosted-runners)
 - [Microsoft interactive services restrictions](https://learn.microsoft.com/en-us/windows/desktop/Services/interactive-services)
 - [Touchpoint 0.3.0 package](https://pypi.org/project/touchpoint-py/0.3.0/)
+
+### Bounded startup diagnosis
+
+A previous hosted Windows diagnostic could initialize the pinned UIA backend
+but did not produce a fixture-window handshake. This is distinct from an
+accessibility-reading failure and still provides no native fixture proof.
+The fixture now synchronously creates its own native handle, shows only its
+own window, and writes the handshake before entering the WinForms message
+loop, rather than depending on a `Shown` delegate callback. No desktop
+switching, elevation, execution-policy bypass, or unrelated app access is
+used.
+
+The explicit run can also include a fixed `diagnostic` object: process
+launched, pre-cleanup exit code (null if running), stage/ready-file presence,
+last valid startup stage, assembly/handle/managed visibility flags, verified
+own-HWND native visibility, valid handshake, known synthetic startup error
+category, stderr category, last reported worker stage, and child cleanup
+status. Missing values are null or `unreported`, never invented. Error text,
+local paths, PIDs, HWNDs, the random challenge and recorded accessibility
+data are not logged. The controller classifies at most a 4096-byte prefix of
+its own PowerShell child's temporary stderr into a fixed enum, discards the
+temporary file, and does not transmit the raw text. If PowerShell's policy
+blocks the script, the diagnostic reports that as a blocker without changing
+the policy. No startup or probe status proves native observation.

@@ -27,6 +27,75 @@ import time
 VERSION = "0.3.0"
 ROOT = Path(__file__).resolve().parent
 MAX_RESPONSE = 1_500_000
+STARTUP_STAGES = {
+    "script_started", "assemblies_loaded", "form_created", "controls_created",
+    "handle_created", "window_shown", "handshake_written", "message_loop_entered",
+    "message_loop_exited",
+}
+STARTUP_ERRORS = {
+    "none", "status_write_failed", "assembly_load_failed", "form_creation_failed",
+    "control_creation_failed", "handle_creation_failed", "window_show_failed",
+    "managed_window_not_visible", "timer_creation_failed", "handshake_write_failed",
+    "message_loop_failed",
+}
+WORKER_STAGES = {
+    "not_started", "launching", "desktop_gate", "handle_check", "backend_init",
+    "uia_root", "selected_traversal", "projection_check", "completed",
+    "timeout", "invalid_response",
+}
+
+
+def startup_facts():
+    return {
+        "processLaunched": False, "processExitCode": None, "stageFilePresent": False,
+        "stage": "unreported", "assemblyLoaded": None, "handleCreated": None,
+        "managedVisible": None, "nativeVisible": None, "readyFilePresent": False,
+        "readyFileValid": False, "startupError": "unreported", "stderrCategory": "none",
+        "workerStage": "not_started", "childCleaned": False,
+    }
+
+
+def read_small_json(path):
+    try:
+        with path.open("rb") as source:
+            data = source.read(4097)
+        return json.loads(data.decode("ascii")) if len(data) <= 4096 else None
+    except (OSError, ValueError):
+        return None
+
+
+def update_stage_facts(facts, stage_file):
+    facts["stageFilePresent"] = stage_file.exists()
+    value = read_small_json(stage_file)
+    if (not isinstance(value, dict) or set(value) != {"stage", "assembliesLoaded", "handleCreated",
+            "managedVisible", "errorCategory"} or not isinstance(value["stage"], str) or
+            value["stage"] not in STARTUP_STAGES or not isinstance(value["errorCategory"], str) or
+            value["errorCategory"] not in STARTUP_ERRORS or
+            any(type(value[k]) is not bool for k in ("assembliesLoaded", "handleCreated", "managedVisible"))):
+        return
+    facts.update(stage=value["stage"], assemblyLoaded=value["assembliesLoaded"],
+                 handleCreated=value["handleCreated"], managedVisible=value["managedVisible"],
+                 startupError=value["errorCategory"])
+
+
+def stderr_category(path):
+    # Only classify a bounded prefix of this fixture's own stderr. Never
+    # publish/store it in the result, and discard the temporary file.
+    try:
+        with path.open("rb") as source:
+            snippet = source.read(4096)
+    except OSError:
+        return "none"
+    if not snippet.strip():
+        return "none"
+    lower = snippet.decode("utf-8", errors="ignore").lower().replace("\x00", "")
+    if any(word in lower for word in ("pssecurityexception", "running scripts is disabled", "execution policy")):
+        return "execution_policy"
+    if any(word in lower for word in ("parsererror", "parseexception", "parameterbindingexception", "namedparameter", "missingargument")):
+        return "script_parse_or_arguments"
+    if any(word in lower for word in ("access is denied", "unauthorizedaccessexception")):
+        return "access_denied"
+    return "unclassified"
 
 
 class Blocked(Exception):
@@ -119,6 +188,8 @@ def check_handle(pid, hwnd, nonce):
     user32.GetWindowThreadProcessId.restype = wintypes.DWORD
     user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
     user32.GetWindowTextW.restype = ctypes.c_int
+    user32.IsWindowVisible.argtypes = [wintypes.HWND]
+    user32.IsWindowVisible.restype = wintypes.BOOL
     owner = wintypes.DWORD()
     if not user32.IsWindow(hwnd) or not user32.GetWindowThreadProcessId(hwnd, ctypes.byref(owner)) or owner.value != pid:
         raise Failed("fixture_identity_mismatch")
@@ -127,6 +198,7 @@ def check_handle(pid, hwnd, nonce):
     user32.GetWindowTextW(hwnd, text, len(text))
     if text.value != f"UAP-FIXTURE-TITLE-{nonce}":
         raise Failed("fixture_challenge_mismatch")
+    return bool(user32.IsWindowVisible(hwnd))
 
 
 def finite_number(value):
@@ -167,12 +239,17 @@ def assert_projection(observation, selected_id, nonce):
     require(nonce not in json.dumps(observation), "private_fixture_data_exposed")
 
 
-def fixture_worker(pid, hwnd, nonce):
+def fixture_worker(pid, hwnd, nonce, progress):
+    progress["workerStage"] = "desktop_gate"
     check_desktop()
-    check_handle(pid, hwnd, nonce)
+    progress["workerStage"] = "handle_check"
+    if not check_handle(pid, hwnd, nonce):
+        raise Blocked("fixture_window_not_visible")
+    progress["workerStage"] = "backend_init"
     tp, backend = native_backend()
     from touchpoint_observer import observe_selected
 
+    progress["workerStage"] = "uia_root"
     # Actual UIA ElementFromHandle. Use pinned upstream's own Window builder.
     try:
         root = backend._uia.ElementFromHandle(hwnd)
@@ -204,6 +281,7 @@ def fixture_worker(pid, hwnd, nonce):
     def no_discovery(*_args, **_kwargs):
         raise Failed("broad_discovery_forbidden")
 
+    progress["workerStage"] = "selected_traversal"
     backend._resolve_element = resolve_only
     backend.get_windows = no_discovery
     tp.windows = no_discovery
@@ -213,12 +291,15 @@ def fixture_worker(pid, hwnd, nonce):
         backend._resolve_element = original_resolve
         backend.get_windows = original_windows
         tp.windows = original_public_windows
-    check_handle(pid, hwnd, nonce)
+    progress["workerStage"] = "projection_check"
+    if not check_handle(pid, hwnd, nonce):
+        raise Blocked("fixture_window_not_visible")
     assert_projection(result, selected.id, nonce)
+    progress["workerStage"] = "completed"
     return packet("passed", "native_fixture_observed", projection=result)
 
 
-def controlled_fixture():
+def controlled_fixture(facts):
     check_desktop()
     nonce = secrets.token_hex(16)
     # Resolve only Windows PowerShell from the current OS installation.
@@ -230,54 +311,76 @@ def controlled_fixture():
         raise Blocked("powershell_unavailable")
     with tempfile.TemporaryDirectory(prefix="uap-touchpoint-fixture-") as directory:
         handshake = Path(directory) / "fixture.json"
-        try:
-            app = subprocess.Popen([
-                str(powershell), "-NoProfile", "-NonInteractive", "-STA", "-File",
-                str(ROOT / "touchpoint-windows-fixture.ps1"), "-Handshake", str(handshake), "-Nonce", nonce,
-            ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError:
-            raise Blocked("fixture_launch_unavailable") from None
+        stage_file = Path(directory) / "fixture-stage.json"
+        stderr_file = Path(directory) / "fixture-stderr.txt"
+        with stderr_file.open("wb") as stderr_output:
+            try:
+                app = subprocess.Popen([
+                    str(powershell), "-NoProfile", "-NonInteractive", "-STA", "-File",
+                    str(ROOT / "touchpoint-windows-fixture.ps1"), "-Handshake", str(handshake),
+                    "-StatusFile", str(stage_file), "-Nonce", nonce,
+                ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr_output)
+            except OSError:
+                raise Blocked("fixture_launch_unavailable") from None
+            facts["processLaunched"] = True
         try:
             deadline = time.monotonic() + 12
             info = None
-            while time.monotonic() < deadline and app.poll() is None:
-                if handshake.exists():
-                    try:
-                        info = json.loads(handshake.read_text(encoding="ascii"))
+            while time.monotonic() < deadline:
+                update_stage_facts(facts, stage_file)
+                facts["readyFilePresent"] = handshake.exists()
+                if facts["readyFilePresent"]:
+                    info = read_small_json(handshake)
+                    if info is not None:
                         break
-                    except (OSError, ValueError):
-                        pass
+                if app.poll() is not None:
+                    break
                 time.sleep(0.1)
             if info is None:
                 raise Blocked("fixture_window_not_created")
             require(type(info) is dict and set(info) == {"pid", "hwnd"} and type(info["pid"]) is int and
-                    info["pid"] == app.pid and isinstance(info["hwnd"], str) and info["hwnd"].isdigit(), "fixture_handshake_invalid")
+                    info["pid"] == app.pid and isinstance(info["hwnd"], str) and info["hwnd"].isdigit() and
+                    0 < len(info["hwnd"]) <= 20, "fixture_handshake_invalid")
+            facts["readyFileValid"] = True
             if app.poll() is not None:
                 raise Blocked("fixture_window_exited")
+            facts["nativeVisible"] = check_handle(app.pid, int(info["hwnd"]), nonce)
+            if not facts["nativeVisible"]:
+                raise Blocked("fixture_window_not_visible")
             # Separate disposable worker makes a stuck UIA provider finite.
+            facts["workerStage"] = "launching"
             try:
                 worker = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--worker",
                                          str(app.pid), info["hwnd"], nonce],
                                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                         timeout=18, check=False)
             except subprocess.TimeoutExpired:
+                facts["workerStage"] = "timeout"
                 raise Blocked("uia_fixture_timeout") from None
             require(len(worker.stdout) <= MAX_RESPONSE, "worker_response_oversized")
+            facts["workerStage"] = "invalid_response"
             try:
                 result = json.loads(worker.stdout)
             except ValueError:
                 raise Failed("worker_response_invalid") from None
             require(isinstance(result, dict) and result.get("status") in {"passed", "failed", "blocked"} and
-                    isinstance(result.get("reason"), str) and re.fullmatch(r"[a-z_]{1,64}", result["reason"]),
+                    isinstance(result.get("reason"), str) and re.fullmatch(r"[a-z_]{1,64}", result["reason"]) and
+                    isinstance(result.get("workerStage"), str) and result["workerStage"] in WORKER_STAGES,
                     "worker_response_invalid")
+            facts["workerStage"] = result["workerStage"]
             if result["status"] == "passed":
                 require(worker.returncode == 0 and result["reason"] == "native_fixture_observed" and
-                        isinstance(result.get("projection"), dict), "worker_response_invalid")
+                        facts["workerStage"] == "completed" and isinstance(result.get("projection"), dict),
+                        "worker_response_invalid")
                 assert_projection(result["projection"], result["projection"]["windows"][0]["id"], nonce)
                 return packet("passed", "native_fixture_observed", projection=result["projection"])
             require(worker.returncode in {1, 2} and "projection" not in result, "worker_response_invalid")
             return packet(result["status"], result["reason"])
         finally:
+            # Record exit code BEFORE intentional cleanup; null means running.
+            facts["processExitCode"] = app.poll()
+            update_stage_facts(facts, stage_file)
+            facts["readyFilePresent"] = handshake.exists()
             # Kill only the Popen handle we created, never a discovered process.
             if app.poll() is None:
                 app.terminate()
@@ -286,6 +389,8 @@ def controlled_fixture():
                 except subprocess.TimeoutExpired:
                     app.kill()
                     app.wait(timeout=3)
+            facts["childCleaned"] = app.poll() is not None
+            facts["stderrCategory"] = stderr_category(stderr_file)
 
 
 def main():
@@ -296,6 +401,8 @@ def main():
     group.add_argument("--fixture-json", action="store_true", help=argparse.SUPPRESS)
     group.add_argument("--worker", nargs=3, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    facts = startup_facts()
+    worker_progress = {"workerStage": "not_started"}
     try:
         # Upstream logging/tracebacks can contain local metadata. Never relay.
         with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
@@ -304,15 +411,19 @@ def main():
                 native_backend()
                 result = packet("ready", "uia_backend_available_not_fixture_verified")
             elif args.worker:
-                result = fixture_worker(int(args.worker[0]), int(args.worker[1]), args.worker[2])
+                result = fixture_worker(int(args.worker[0]), int(args.worker[1]), args.worker[2], worker_progress)
             else:
-                result = controlled_fixture()
+                result = controlled_fixture(facts)
     except Blocked as error:
         result = packet("blocked", error.code)
     except Failed as error:
         result = packet("failed", error.code)
     except Exception:
         result = packet("failed", "native_fixture_runtime_error")
+    if args.worker:
+        result["workerStage"] = worker_progress["workerStage"]
+    elif not args.probe:
+        result["diagnostic"] = facts
     if not (args.fixture_json or args.worker):
         result.pop("projection", None)
     print(json.dumps(result, separators=(",", ":"), allow_nan=False))
