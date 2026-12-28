@@ -257,3 +257,43 @@ test("owner can request only selected coordinate geometry; invalid/unauthorized 
     assert.deepEqual(f.calls[1],{environmentId:"tab",requestedBy:"owner",includeVisualEvidence:false,includeLabels:false,includePageTitle:false});
   } finally {await f.close();}
 });
+
+test("HTTP selected deltas omit unrelated identities before applying the output limit", async () => {
+  const f = await fixture();
+  const body = { ...scope, deltaElementIds: ["node", "never-observed"], geometryElementIds: ["node"] };
+  try {
+    f.setObserve(async (req, serial) => {
+      const value = sample(req, serial);
+      value.frames.splice(0, value.frames.length,
+        new CoordinateFrame({ ...value.frames[0], width: 800 + serial }),
+        new CoordinateFrame({ ...value.frames[0], frameId: "unrelated-frame", width: 500 + serial }),
+      );
+      for (let i = 0; i < 1_010; i++) {
+        value.elements.push({ ...value.elements[0], elementId: "background-" + i, frameId: "unrelated-frame" });
+      }
+      return value;
+    });
+    for (const deltaElementIds of [null, "node", ["node", "node"], Array.from({ length: 65 }, (_, i) => String(i))]) {
+      assert.equal((await f.send("observe", { ...scope, deltaElementIds }, "owner")).status, 400);
+    }
+    assert.equal(f.calls.length, 0);
+    const initial = await (await f.send("observe", body, "owner")).json();
+    assert.equal(initial.context.delta, null);
+    const selected = await (await f.send("observe", body, "owner")).json();
+    assert.deepEqual(selected.context.delta.changes, [
+      { subject: "frame", id: "viewport", kind: "changed", fields: ["width"] },
+      { subject: "element", id: "node", kind: "changed", fields: ["bounds"] },
+    ]);
+    assert.equal(selected.context.delta.outputTruncated, false);
+    assert.equal(selected.context.geometry[0].local2D.bounds.x, 20);
+    assert.doesNotMatch(JSON.stringify(selected), /background-|unrelated-frame|Private test title/);
+    const empty = await (await f.send("observe", { ...scope, deltaElementIds: [] }, "owner")).json();
+    assert.deepEqual(empty.context.delta.changes, []);
+    const full = await (await f.send("observe", scope, "owner")).json();
+    assert.equal(full.context.delta.previous.observationId, "o-3");
+    assert.equal(full.context.delta.changes.length, 1_000);
+    assert.equal(full.context.delta.outputTruncated, true);
+  } finally {
+    await f.close();
+  }
+});

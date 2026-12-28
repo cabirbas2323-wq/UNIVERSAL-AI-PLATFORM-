@@ -33,6 +33,9 @@ export interface RoomRecommendation {
   readonly missingDeclaredResources: readonly string[];
   readonly rooms: readonly {
     readonly roomKey: string;
+    readonly name: string;
+    readonly purpose: string;
+    readonly recommendedAgentRole: string;
     readonly matches: readonly CapabilityEvidence[];
     readonly missingCapabilityHints: readonly string[];
   }[];
@@ -143,6 +146,9 @@ export function recommendRoomTemplates(input: unknown): RoomRecommendations {
       missingDeclaredResources: template.requiredResources.filter((resource) => !declaredResources.has(resource)),
       rooms: template.rooms.map((room) => ({
         roomKey: room.key,
+        name: room.name,
+        purpose: room.purpose,
+        recommendedAgentRole: room.recommendedAgentRole,
         matches: evidence(room.capabilityHints),
         missingCapabilityHints: missing(room.capabilityHints),
       })),

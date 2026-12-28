@@ -58,6 +58,13 @@ function requireId(id: unknown): asserts id is string {
     throw new ValidationError("Structural observation identity is missing or too long");
   }
 }
+function validateDeltaSelection(ids: readonly string[] | undefined): void {
+  if (ids === undefined) return;
+  if (!Array.isArray(ids) || ids.length > 64 || new Set(ids).size !== ids.length) {
+    throw new ValidationError("At most 64 unique element delta targets per update");
+  }
+  for (const id of ids) requireId(id);
+}
 function boundedMap<T>(items: T[], getId: (item: T) => string): Map<string, T> {
   if (!Array.isArray(items) || items.length > MAX_ITEMS) {
     throw new ValidationError("Structural context item limit exceeded");
@@ -128,7 +135,10 @@ function changesForElement(a: ElementSnapshot, b: ElementSnapshot): ElementField
 export function compareStructuralObservations(
   previous: EnvironmentObservation,
   current: EnvironmentObservation,
+  /** Omit for the full delta, or pass IDs to include only those element changes and their frames. */
+  deltaElementIds?: readonly string[],
 ): StructuralDelta {
+  validateDeltaSelection(deltaElementIds);
   validateObservation(previous);
   validateObservation(current);
   if (previous.environmentId !== current.environmentId ||
@@ -149,8 +159,10 @@ export function compareStructuralObservations(
     a: Map<string, T>,
     b: Map<string, T>,
     fieldDiff: (previous: T, current: T) => readonly (FrameField | ElementField)[],
+    selection?: ReadonlySet<string>,
   ): void {
-    for (const id of [...new Set([...a.keys(), ...b.keys()])].sort()) {
+    for (const id of [...(selection ?? new Set([...a.keys(), ...b.keys()]))].sort()) {
+      if (!a.has(id) && !b.has(id)) continue;
       const before = a.get(id), after = b.get(id);
       if (before === undefined) add({ subject, id, kind: "first_observed", fields: [] });
       else if (after === undefined) add({ subject, id, kind: "no_longer_observed", fields: [] });
@@ -160,10 +172,20 @@ export function compareStructuralObservations(
       }
     }
   }
-  diff("frame", boundedMap(previous.frames, f => f.frameId), boundedMap(current.frames, f => f.frameId),
-    (a, b) => FRAME_FIELDS.filter(field => a[field] !== b[field]));
   const previousElements = boundedMap(previous.elements, e => e.elementId);
   const currentElements = boundedMap(current.elements, e => e.elementId);
+  const elementSelection = deltaElementIds === undefined ? undefined : new Set(deltaElementIds);
+  const frameSelection = elementSelection === undefined ? undefined : new Set<string>();
+  if (elementSelection && frameSelection) {
+    for (const id of elementSelection) {
+      const previousFrame = previousElements.get(id)?.frameId;
+      const currentFrame = currentElements.get(id)?.frameId;
+      if (previousFrame) frameSelection.add(previousFrame);
+      if (currentFrame) frameSelection.add(currentFrame);
+    }
+  }
+  diff("frame", boundedMap(previous.frames, f => f.frameId), boundedMap(current.frames, f => f.frameId),
+    (a, b) => FRAME_FIELDS.filter(field => a[field] !== b[field]), frameSelection);
   const pageOriginChanged = typeof previous.metadata.pageOrigin === "string" &&
     typeof current.metadata.pageOrigin === "string" && previous.metadata.pageOrigin !== current.metadata.pageOrigin;
   const pDocument = previous.metadata.documentIdentity, cDocument = current.metadata.documentIdentity;
@@ -172,7 +194,7 @@ export function compareStructuralObservations(
   const pWorld = previous.metadata.worldIdentity, cWorld = current.metadata.worldIdentity;
   const worldBoundaryChanged = (pWorld !== undefined || cWorld !== undefined) &&
     (typeof pWorld !== "string" || !/^[a-f0-9]{64}$/.test(pWorld) || pWorld !== cWorld);
-  if (!pageOriginChanged && !documentBoundaryChanged && !worldBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
+  if (!pageOriginChanged && !documentBoundaryChanged && !worldBoundaryChanged) diff("element", previousElements, currentElements, changesForElement, elementSelection);
   const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
     typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
     previous.metadata[key] !== current.metadata[key]);
@@ -334,7 +356,13 @@ export class StructuralContextSession {
 
   reset(): void { this.#last = null; this.#recentEvents = []; this.#sequence = 0; }
 
-  accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = [], geometryIds: readonly string[] = []): StructuralContextUpdate {
+  accept(
+    observation: EnvironmentObservation,
+    diagnoseIds: readonly string[] = [],
+    geometryIds: readonly string[] = [],
+    deltaElementIds?: readonly string[],
+  ): StructuralContextUpdate {
+    validateDeltaSelection(deltaElementIds);
     validateObservation(observation);
     if (observation.adapterId !== this.#adapterId || observation.environmentId !== this.#environmentId) {
       throw new ValidationError("Observation is outside this context session's scope");
@@ -387,7 +415,7 @@ export class StructuralContextSession {
       metadata, events: [], evidence: [],
     };
     if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
-    const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
+    const delta = this.#last ? compareStructuralObservations(this.#last, snapshot, deltaElementIds) : null;
     const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
     const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
     const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));

@@ -116,6 +116,32 @@ test("recommendation HTTP endpoint enforces explicit identity and workspace memb
   assert.equal((await post(recommendationUrl, "user_owner", {tools: "bad"})).status, 400);
 });
 
+test("recommendation HTTP provides catalog context for each room with partial capability evidence", async () => {
+  const response = await post(recommendationUrl, "user_owner", {
+    tools: [{ toolId: "asset-inspector", capabilities: ["media.read"] }],
+  });
+  assert.equal(response.status, 200);
+  const result = await response.json() as ReturnType<typeof recommendRoomTemplates>;
+  const recommendation = result.recommendations.find((entry) => entry.templateVersionId === "video-editing@1");
+  assert.ok(recommendation);
+  assert.deepEqual(recommendation.missingDeclaredResources, ["media-files", "editing-brief"]);
+  assert.deepEqual(recommendation.rooms[0], {
+    roomKey: "assets",
+    name: "Media Assets",
+    purpose: "Inspect and organize approved media assets.",
+    recommendedAgentRole: "asset-reviewer",
+    matches: [{ capability: "media.read", declaredToolIds: ["asset-inspector"] }],
+    missingCapabilityHints: ["media.inspect"],
+  });
+  assert.deepEqual(recommendation.rooms.map((room) => [room.roomKey, room.recommendedAgentRole]), [
+    ["assets", "asset-reviewer"],
+    ["editing", "editor"],
+    ["review", "reviewer"],
+  ]);
+  assert.deepEqual(recommendation.rooms[1].matches, []);
+  assert.equal(result.permissionsGranted, false);
+});
+
 test("recommendation HTTP does not bind, create, launch, grant or execute", async () => {
   const owner = "user_owner";
   const priorRooms = store.listRooms("ws_default", owner);

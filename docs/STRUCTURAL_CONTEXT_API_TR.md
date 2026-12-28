@@ -88,3 +88,10 @@ Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
 Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını, `sample_only` veya `unknown` kapsamını ve kesilme bayrağını içerir. Ham bildirim parametreleri, event ID, sayfa adresi ve adaptörün kendi sequence değeri cevapta yoktur. En çok 256 giriş incelenir; 1024 yakın event ID digest'i oturuma özgü tutulur. Önceki örnek zamanından eski/eşit, gelecekteki, geçersiz ve tekrar ID'li olaylar sayılmaz; ilk örnekte 120 saniyelik üst sınır vardır. Aynı observation ID ile tekrar örnek kabul edilmez. Belge sınırında event dedup kapsamı resetlenir.
 
 Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, Page.loadEventFired, DOM.documentUpdated ve Accessibility.nodesUpdated bildirimlerini toplar; payload tutulmaz. Erişim kapalıyken veya örnekler arasında sürekli takip yok. Diğer adaptörler event desteği bildirmediğinde kapsam `unknown` kalır. Sıfır olay değişiklik olmadığı anlamına gelmez, bir olay da beklenen kullanıcı eyleminin başarı kanıtı değildir. Olaylar ve sayaçlar otomatik P2P/oda paylaşımına gönderilmez.
+
+
+### Seçili eleman değişiklikleri
+
+`POST /api/environment/context/observe` gövdesindeki isteğe bağlı `deltaElementIds`, en çok 64 benzersiz eleman kimliği alır. Karşılaştırma, yalnız seçilen elemanları ve bu elemanların önceki veya güncel örnekte bağlı olduğu yerel çerçeveleri `delta.changes` alanına alır. Filtre çıktı sınırından önce uygulanır. Boş dizi, değişiklik listesini boş döndürür. Alan gönderilmediğinde mevcut genel delta davranışı geçerlidir.
+
+Seçim, her istek için yeniden yapılır. Karşılaştırma aynı yetkili oturumun son örneğini kullanır. İlk örnek ve reset sonrası ilk örnekte `delta` null olur. Kapsama, sınır değişiklikleri, pencere durumu ve olay özeti örnek kapsamındadır. Sayısal geometri için ayrıca `geometryElementIds` kullanılabilir. SDK'da aynı seçim `StructuralContextSession.accept` çağrısının dördüncü veya `compareStructuralObservations` çağrısının üçüncü parametresidir.
