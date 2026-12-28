@@ -26,6 +26,11 @@ export interface RoomCreationInput {
   options?: { templateId?: string | null; roomId?: string };
 }
 
+export interface CreatedAgentSessionMove {
+  sourceSession: AgentSession;
+  session: AgentSession;
+}
+
 export interface PlatformStoreSnapshot {
   workspaces: Workspace[];
   workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
@@ -394,6 +399,58 @@ export class InMemoryPlatformStore {
     };
     this.sessions.set(sessionId, session);
     return session;
+  }
+
+  moveCreatedAgentSession(sessionId: string, actorUserId: string, destinationRoomId: string): CreatedAgentSessionMove {
+    return this.applyCreatedAgentSessionMove(this.prepareCreatedAgentSessionMove(sessionId, actorUserId, destinationRoomId));
+  }
+
+  protected prepareCreatedAgentSessionMove(
+    sessionId: string,
+    actorUserId: string,
+    destinationRoomId: string
+  ): CreatedAgentSessionMove {
+    const actor = requiredText("actor_user_id", actorUserId, 128);
+    const source = this.getAgentSession(sessionId, actor);
+    this.requireRoomRole(source.roomId, actor, ROOM_OPERATORS);
+    const destination = requiredText("destination_room_id", destinationRoomId, 128);
+    this.requireRoomRole(destination, actor, ROOM_OPERATORS);
+    if (source.roomId === destination) {
+      throw new ValidationError("The destination must be a different room.");
+    }
+    const workspaceId = this.rooms.get(source.roomId)!.workspaceId;
+    if (workspaceId !== this.rooms.get(destination)!.workspaceId) {
+      throw new ValidationError("The destination must be in the same workspace.");
+    }
+    this.requireWorkspaceRole(workspaceId, actor, new Set(Object.values(WorkspaceRole)));
+    if (source.status !== SessionStatus.CREATED) {
+      throw new ConflictError("Only an unstarted agent session can be moved.");
+    }
+    const newSessionId = newId("session");
+    if (this.sessions.has(newSessionId)) {
+      throw new ConflictError("Could not allocate a new agent session ID.");
+    }
+    const now = nowIso();
+    return {
+      sourceSession: { ...source, status: SessionStatus.STOPPED, messagingEnabled: false, updatedAt: now },
+      session: {
+        sessionId: newSessionId,
+        roomId: destination,
+        ownerUserId: actor,
+        provider: source.provider,
+        label: source.label,
+        status: SessionStatus.CREATED,
+        messagingEnabled: false,
+        createdAt: now,
+        updatedAt: now,
+      },
+    };
+  }
+
+  protected applyCreatedAgentSessionMove(move: CreatedAgentSessionMove): CreatedAgentSessionMove {
+    this.sessions.set(move.sourceSession.sessionId, move.sourceSession);
+    this.sessions.set(move.session.sessionId, move.session);
+    return move;
   }
 
   getAgentSession(sessionId: string, requestedBy: string): AgentSession {

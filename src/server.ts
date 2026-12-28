@@ -543,6 +543,18 @@ app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   res.status(201).json({ session });
 });
 
+app.post("/api/sessions/:sessionId/move", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).length !== 1 || typeof body.destinationRoomId !== "string") {
+    throw new ValidationError("The move requires only destinationRoomId.");
+  }
+  const result = store.moveCreatedAgentSession(param(req, "sessionId"), actor, body.destinationRoomId);
+  handoffs.revoke(result.sourceSession.sessionId);
+  res.status(201).json(result);
+});
+
 app.patch("/api/sessions/:sessionId/status", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { status } = req.body ?? {};

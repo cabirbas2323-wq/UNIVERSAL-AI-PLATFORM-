@@ -612,6 +612,18 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     );
   }
 
+  override moveCreatedAgentSession(sessionId: string, actorUserId: string, destinationRoomId: string) {
+    const move = this.prepareCreatedAgentSessionMove(sessionId, actorUserId, destinationRoomId);
+    const snapshot = this.exportSnapshot();
+    snapshot.sessions = snapshot.sessions.map((session) =>
+      session.sessionId === move.sourceSession.sessionId ? move.sourceSession : session
+    );
+    snapshot.sessions.push(move.session);
+    // Publish in memory only after the transaction commits both session rows.
+    persistPlatformSnapshot(this.database, snapshot);
+    return this.applyCreatedAgentSessionMove(move);
+  }
+
   override updateAgentSessionStatus(
     sessionId: string,
     actorUserId: string,

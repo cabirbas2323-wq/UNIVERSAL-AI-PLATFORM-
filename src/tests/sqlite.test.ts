@@ -353,3 +353,46 @@ test("SQLite role continuity invalidates old process-local permission fence even
    assert.notEqual(policy.capturePermissionFence(scope),promoted);
  }finally{store.close();}
 });
+
+test("SQLite moves an unstarted agent atomically and preserves both statuses on reopen", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uap-sqlite-move-"));
+  const path = join(directory, "platform.sqlite");
+  const store = new SQLitePlatformStore(path);
+  try {
+    const workspace = store.createWorkspace("Move", "alice");
+    const source = store.createRoom(workspace.workspaceId, "alice", "Source");
+    const target = store.createRoom(workspace.workspaceId, "alice", "Target", { roomId: "move_target" });
+    const original = store.createAgentSession(source.roomId, "alice", "local", "Move label");
+
+    // Reject the destination insert after the source update has run in the transaction.
+    store.database.exec(`
+      CREATE TEMP TRIGGER fail_move_insert BEFORE INSERT ON agent_sessions
+      WHEN NEW.room_id = 'move_target' BEGIN SELECT RAISE(ABORT, 'fixture move failure'); END
+    `);
+    assert.throws(() => store.moveCreatedAgentSession(original.sessionId, "alice", target.roomId), /fixture move failure/);
+    assert.deepEqual(store.getAgentSession(original.sessionId, "alice"), original);
+    assert.deepEqual(store.listRoomSessions(target.roomId, "alice"), []);
+    assert.equal(store.database.prepare("SELECT status FROM agent_sessions WHERE session_id = ?").get(original.sessionId)?.status,
+      SessionStatus.CREATED);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM agent_sessions WHERE room_id = ?").get(target.roomId)?.count, 0);
+    store.database.exec("DROP TRIGGER fail_move_insert");
+
+    const moved = store.moveCreatedAgentSession(original.sessionId, "alice", target.roomId);
+    assert.notEqual(moved.session.sessionId, original.sessionId);
+    store.close();
+    const reopened = new SQLitePlatformStore(path);
+    try {
+      assert.deepEqual(reopened.getAgentSession(original.sessionId, "alice"), moved.sourceSession);
+      assert.deepEqual(reopened.listRoomSessions(target.roomId, "alice"), [moved.session]);
+      assert.equal(moved.sourceSession.status, SessionStatus.STOPPED);
+      assert.equal(moved.session.status, SessionStatus.CREATED);
+      assert.equal(moved.session.messagingEnabled, false);
+      assert.throws(() => reopened.moveCreatedAgentSession(original.sessionId, "alice", target.roomId), /unstarted/);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

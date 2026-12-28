@@ -125,3 +125,48 @@ ham değerleri teşhise eklenmez.
 Yerel konum doğrulamasında yerel sınır kutusu yeniden boyutlanırsa sonuç
 `local_bounds_changed` olur. Aynı ölçekte ve aynı çerçevede karşılaştırma
 yapılır ve dünya geometrisi yerel hareket kanıtına dahil edilmez.
+
+
+### TypeScript istemcisi
+
+Node.js istemcisi, `src/environment/context-client.ts` modülünden
+`createStructuralContextClient` ile oluşturulur. Derlenmiş kullanımda
+karşılık gelen `dist/environment/context-client.js` dosyasını içe aktarın.
+Loopback hedefi ve sahibi yetkilendiren kimlik bilgisi çağıran tarafından
+açıkça sağlanır. `localhost` doğrudan IPv4 loopback'e bağlanır. IPv6 için
+`http://[::1]:3000` kullanılır. İstemci yönlendirmeleri takip etmez ve
+gizli anahtarı hata ayrıntısı olarak döndürmez.
+
+```ts
+import { createStructuralContextClient } from "./dist/environment/context-client.js";
+
+const token = process.env.UAP_CONTEXT_OWNER_TOKEN;
+if (!token) throw new Error("Owner token is required.");
+
+const client = createStructuralContextClient({
+  origin: "http://127.0.0.1:3000",
+  auth: { kind: "bearer", token },
+  timeoutMs: 10_000,
+});
+const scope = { adapterId: "chromium-cdp-browser", environmentId: approvedTargetId };
+const controller = new AbortController();
+const update = await client.observe({
+  ...scope,
+  diagnoseElementIds: [selectedElementId],
+  geometryElementIds: [selectedElementId],
+  deltaElementIds: [selectedElementId],
+}, { signal: controller.signal });
+
+const geometry = update.geometry?.[0];
+if (geometry?.local2D) useDeclaredFrame(geometry.local2D);
+if (geometry?.world3D) useWorldAabb(geometry.world3D);
+
+await client.reset(scope);
+```
+
+Örnekteki kimlikler ve geometri işleyicileri çağırana aittir. Geliştirme
+sunucusunun açık dev-auth modu için alternatif kimlik
+`{ kind: "development", actorId: ownerId }` biçimindedir. Bozuk, kapsam
+dışı ve fazla büyük yanıtlar `StructuralContextClientError` ile ayrılır.
+HTTP hatasında yalnız güvenli hata kodu ve sayısal HTTP durumu taşınır.
+Yanıt boyutunun varsayılan sınırı 2 MiB, ayarlanabilir üst sınırı 4 MiB'dir.

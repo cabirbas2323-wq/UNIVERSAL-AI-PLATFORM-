@@ -863,3 +863,68 @@ test("handoff HTTP pages authorized tasks by state and direction", async () => {
   assert.deepEqual(await (await api(recipient, "?direction=received")).json(), { tasks: [], nextOffset: null });
   assert.equal((await api(sender, "", completedOffer)).status, 409);
 });
+
+test("HTTP moves only the owner's unstarted agent configuration into an authorized room", async () => {
+  const { RoomRole } = await import("../platform/models.js");
+  const { PrincipalType } = await import("../platform/security.js");
+  const owner = "move-workspace-owner";
+  const actor = "move-session-owner";
+  const workspace = store.createWorkspace("Move workspace", owner);
+  const source = store.createRoom(workspace.workspaceId, owner, "Source");
+  const target = store.createRoom(workspace.workspaceId, owner, "Target");
+  const otherWorkspace = store.createWorkspace("Other move workspace", actor);
+  const foreign = store.createRoom(otherWorkspace.workspaceId, actor, "Foreign target");
+  store.addWorkspaceMember(workspace.workspaceId, owner, actor, WorkspaceRole.EDITOR);
+  store.addRoomMember(source.roomId, owner, actor, RoomRole.EDITOR);
+  store.addRoomMember(target.roomId, owner, actor, RoomRole.VIEWER);
+  const session = store.createAgentSession(source.roomId, actor, "local", "Move label");
+  const move = (sessionId: string, destinationRoomId: string, user = actor, extra = {}) =>
+    fetch(`${baseUrl}/api/sessions/${sessionId}/move`, {
+      method: "POST",
+      headers: { "x-actor-user-id": user, "content-type": "application/json" },
+      body: JSON.stringify({ destinationRoomId, ...extra }),
+    });
+
+  assert.equal((await move(session.sessionId, target.roomId)).status, 403);
+  store.addRoomMember(target.roomId, owner, actor, RoomRole.EDITOR);
+  assert.equal((await move(session.sessionId, target.roomId, owner)).status, 403);
+  store.addRoomMember(source.roomId, owner, actor, RoomRole.VIEWER);
+  assert.equal((await move(session.sessionId, target.roomId)).status, 403);
+  store.addRoomMember(source.roomId, owner, actor, RoomRole.EDITOR);
+  assert.equal((await move(session.sessionId, foreign.roomId)).status, 400);
+  assert.equal((await move(session.sessionId, source.roomId)).status, 400);
+  assert.equal((await move(session.sessionId, target.roomId, actor, { sessionId: "caller-chosen" })).status, 400);
+
+  const unavailable = store.createAgentSession(source.roomId, actor, "local", "Started");
+  for (const status of [SessionStatus.CONNECTING, SessionStatus.READY, SessionStatus.BUSY, SessionStatus.FAILED, SessionStatus.STOPPED]) {
+    store.updateAgentSessionStatus(unavailable.sessionId, actor, status);
+    assert.equal((await move(unavailable.sessionId, target.roomId)).status, 409);
+  }
+  assert.equal(store.getAgentSession(session.sessionId, actor).status, SessionStatus.CREATED);
+  assert.deepEqual(store.listRoomSessions(target.roomId, actor), []);
+
+  const grant = policy.grantActionPermission({
+    roomId: source.roomId, actorUserId: owner, principalType: PrincipalType.SESSION,
+    principalId: session.sessionId, resourceType: "fixture", resourceId: "sample", operation: "read",
+  });
+  const policyBeforeMove = policy.exportSnapshot();
+  assert.ok(policyBeforeMove.grants.some((entry) => entry.grantId === grant.grantId));
+  const replies = await Promise.all([move(session.sessionId, target.roomId), move(session.sessionId, target.roomId)]);
+  assert.deepEqual(replies.map((response) => response.status).sort(), [201, 409]);
+  const result = await replies.find((response) => response.status === 201)!.json();
+  assert.equal(result.sourceSession.sessionId, session.sessionId);
+  assert.equal(result.sourceSession.roomId, source.roomId);
+  assert.equal(result.sourceSession.status, SessionStatus.STOPPED);
+  assert.equal(result.sourceSession.messagingEnabled, false);
+  assert.notEqual(result.session.sessionId, session.sessionId);
+  assert.deepEqual(result.session, {
+    ...session,
+    sessionId: result.session.sessionId, roomId: target.roomId,
+    createdAt: result.session.createdAt, updatedAt: result.session.updatedAt,
+  });
+  assert.deepEqual(store.listRoomSessions(target.roomId, actor), [result.session]);
+  assert.deepEqual(policy.exportSnapshot(), policyBeforeMove);
+  assert.ok(store.exportSnapshot().messages.every((message) =>
+    message.senderSessionId !== result.session.sessionId && message.recipientSessionId !== result.session.sessionId
+  ));
+});

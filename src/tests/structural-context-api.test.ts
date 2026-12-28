@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createStructuralContextClient } from "../environment/context-client.js";
 import express, { type Request, type Response, type NextFunction } from "express";
 import { registerStructuralContextRoutes, type StructuralContextApiOptions } from "../environment/context-api.js";
 import { CoordinateFrame, CoordinateSpace } from "../environment/coordinates.js";
@@ -74,7 +75,7 @@ async function fixture(options: Partial<StructuralContextApiOptions> = {}) {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
-  return { send, close, owners, calls, control, setObserve(fn: typeof observe) { observe = fn; }, disable() { available = false; } };
+  return { origin: base, send, close, owners, calls, control, setObserve(fn: typeof observe) { observe = fn; }, disable() { available = false; } };
 }
 const scope = { adapterId: "fake-structural", environmentId: "tab" };
 const requestBody = { ...scope, diagnoseElementIds: ["node"] };
@@ -332,6 +333,55 @@ test("HTTP event summary flags observation gaps beyond the event lookback", asyn
       truncated: false, gap: "lookback_exceeded",
     });
     assert.doesNotMatch(JSON.stringify(updates), /private-id|detail/);
+  } finally {
+    await f.close();
+  }
+});
+
+test("typed client observes selected geometry, diagnoses and deltas through the owner route and resets", async () => {
+  const f = await fixture();
+  try {
+    const client = createStructuralContextClient({ origin: f.origin, auth: { kind: "development", actorId: "owner" } });
+    const selection = { ...scope, diagnoseElementIds: ["node"], geometryElementIds: ["node"], deltaElementIds: ["node"] };
+    const initial = await client.observe(selection);
+    assert.equal(initial.delta, null);
+    assert.equal(initial.diagnoses[0].elementId, "node");
+    assert.equal(initial.geometry?.[0].local2D?.bounds.x, 10);
+    assert.equal(initial.geometry?.[0].world3D, null);
+    const changed = await client.observe(selection);
+    assert.equal(changed.geometry?.[0].local2D?.bounds.x, 20);
+    assert.deepEqual(changed.delta?.changes, [{ subject: "element", id: "node", kind: "changed", fields: ["bounds"] }]);
+    assert.doesNotMatch(JSON.stringify(changed), /Private page title|internal.test|raw attributes/);
+    assert.deepEqual(await client.reset(scope), { reset: true, pendingObservation: false });
+    assert.equal((await client.observe(scope)).sampleSequence, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test("typed bearer client keeps selected 3D world coordinates separate", async () => {
+  const token = "Z".repeat(43);
+  const f = await fixture({
+    authorizeOwner(req) {
+      assert.equal(req.header("x-actor-user-id"), undefined);
+      if (req.header("authorization") !== "Bearer " + token) throw new PlatformError("Unauthorized", 401);
+      return "owner";
+    },
+  });
+  try {
+    f.setObserve(async (req, serial) => ({
+      ...sample(req, serial), frames: [],
+      elements: [{ elementId: "node", role: "player", worldGeometry3D: {
+        frameId: "local-world", basis: "right_handed_y_up", unit: "world",
+        bounds: { x: 2, y: 3, z: 4, width: 1, height: 2, depth: 1 },
+      } }],
+    }));
+    const client = createStructuralContextClient({ origin: f.origin, auth: { kind: "bearer", token } });
+    const result = await client.observe({ ...scope, geometryElementIds: ["node"], diagnoseElementIds: ["node"] });
+    assert.equal(result.geometry?.[0].local2D, null);
+    assert.equal(result.geometry?.[0].world3D?.bounds.z, 4);
+    assert.ok(result.diagnoses[0].findings.some(finding => finding.geometryIssue === "world_geometry_only"));
+    assert.equal(JSON.stringify(result).includes(token), false);
   } finally {
     await f.close();
   }
