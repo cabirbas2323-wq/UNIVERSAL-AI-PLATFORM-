@@ -26,17 +26,23 @@ function finitePair(value) {
 }
 
 function validatedDiagnostic(value) {
-  const keys = ["processLaunched", "processExitCode", "stageFilePresent", "stage", "assemblyLoaded",
+  const keys = ["fixtureBackend", "compilerStatus", "compilerStarted", "compilerExitCode", "compilerErrorCodes",
+    "processLaunched", "processExitCode", "stageFilePresent", "stage", "assemblyLoaded",
     "handleCreated", "managedVisible", "nativeVisible", "readyFilePresent", "readyFileValid",
     "startupError", "stderrCategory", "workerStage", "childCleaned"];
   require(exactKeys(value, keys));
-  require(["processLaunched", "stageFilePresent", "readyFilePresent", "readyFileValid", "childCleaned"]
+  require(value.fixtureBackend === "netfx_csc" &&
+    ["not_started", "unavailable", "launch_unavailable", "timeout", "failed", "compiled"].includes(value.compilerStatus));
+  require(Array.isArray(value.compilerErrorCodes) && value.compilerErrorCodes.length <= 8 &&
+    new Set(value.compilerErrorCodes).size === value.compilerErrorCodes.length &&
+    value.compilerErrorCodes.every(code => typeof code === "string" && /^CS[0-9]{4}$/.test(code)));
+  require(["compilerStarted", "processLaunched", "stageFilePresent", "readyFilePresent", "readyFileValid", "childCleaned"]
     .every(key => typeof value[key] === "boolean"));
   require(["assemblyLoaded", "handleCreated", "managedVisible", "nativeVisible"]
     .every(key => value[key] === null || typeof value[key] === "boolean"));
-  require(value.processExitCode === null || (Number.isInteger(value.processExitCode) &&
-    value.processExitCode >= -2147483648 && value.processExitCode <= 4294967295));
-  require(["unreported", "script_started", "assemblies_loaded", "form_created", "controls_created",
+  require(["compilerExitCode", "processExitCode"].every(key => value[key] === null ||
+    (Number.isInteger(value[key]) && value[key] >= -2147483648 && value[key] <= 4294967295)));
+  require(["unreported", "script_started", "program_started", "assemblies_loaded", "form_created", "controls_created",
     "handle_created", "window_shown", "handshake_written", "message_loop_entered",
     "message_loop_exited"].includes(value.stage));
   require(["unreported", "none", "status_write_failed", "assembly_load_failed", "form_creation_failed",
@@ -75,7 +81,7 @@ async function main() {
   const py = fileURLToPath(new URL("./touchpoint-windows-native-smoke.py", import.meta.url));
   const launched = spawnSync(python, [py, mode === "--probe" ? "--probe" : "--fixture-json"], {
     env, windowsHide: true, shell: false, encoding: "utf8",
-    timeout: 58_000, maxBuffer: 1_500_000, stdio: ["ignore", "pipe", "pipe"],
+    timeout: 65_000, maxBuffer: 1_500_000, stdio: ["ignore", "pipe", "pipe"],
   });
   if (launched.error) {
     status("blocked", launched.error.code === "ETIMEDOUT" ? "controller_timeout" : "python_controller_unavailable");
@@ -94,7 +100,9 @@ async function main() {
     return;
   }
   require(mode === "--run" && launched.status === 0 && result.reason === "native_fixture_observed" && result.nativeVerified === true);
-  require(lastDiagnostic.processLaunched && lastDiagnostic.readyFileValid && lastDiagnostic.nativeVisible === true &&
+  require(lastDiagnostic.fixtureBackend === "netfx_csc" && lastDiagnostic.compilerStatus === "compiled" &&
+    lastDiagnostic.compilerStarted && lastDiagnostic.compilerExitCode === 0 &&
+    lastDiagnostic.processLaunched && lastDiagnostic.readyFileValid && lastDiagnostic.nativeVisible === true &&
     lastDiagnostic.workerStage === "completed" && lastDiagnostic.childCleaned);
   const payload = result.projection;
   require(exactKeys(payload, ["ok", "windows", "elements", "truncated"]) && payload.ok === true &&

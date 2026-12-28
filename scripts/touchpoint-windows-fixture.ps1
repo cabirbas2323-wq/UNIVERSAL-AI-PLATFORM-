@@ -1,3 +1,4 @@
+# Historical diagnostic fixture: the controller now uses the fixed C# executable only.
 # This application owns every control. No desktop enumeration, input, capture,
 # focus-stealing call, external process or network operation is used.
 param(

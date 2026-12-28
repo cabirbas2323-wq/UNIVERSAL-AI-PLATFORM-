@@ -126,3 +126,13 @@ with tempfile.TemporaryDirectory() as temporary:
     path.write_text("unknown private error", encoding="ascii")
     assert native["stderr_category"](path) == "unclassified"
 print("PASS bounded fixture startup diagnostics offline; no raw text or native proof")
+
+# Compiler diagnostics never include source paths or error messages.
+with tempfile.TemporaryDirectory() as temporary:
+    compiler_log = Path(temporary) / "compiler.log"
+    compiler_log.write_text("private path error CS0246: hidden type\nCS0006\nCS0246", encoding="ascii")
+    assert native["compiler_error_codes"](compiler_log) == ["CS0006", "CS0246"]
+    compiler_log.write_text("x" * 8192 + " CS9999", encoding="ascii")
+    assert native["compiler_error_codes"](compiler_log) == []
+    assert native["startup_facts"]()["compilerStatus"] == "not_started"
+print("PASS fixture compiler diagnostic projection offline; no native proof")

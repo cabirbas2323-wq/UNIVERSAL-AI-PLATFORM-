@@ -207,21 +207,29 @@ References:
 A previous hosted Windows diagnostic could initialize the pinned UIA backend
 but did not produce a fixture-window handshake. This is distinct from an
 accessibility-reading failure and still provides no native fixture proof.
-The fixture now synchronously creates its own native handle, shows only its
-own window, and writes the handshake before entering the WinForms message
-loop, rather than depending on a `Shown` delegate callback. No desktop
+A second hosted attempt launched the PowerShell child but never reported
+its first script stage or handshake before cleanup. This does not establish
+why that child was blocked. The controller now compiles the fixed
+`touchpoint-windows-fixture.cs` source using only the installed Windows
+.NET Framework `v4.0.30319/csc.exe` and its framework assemblies, in a new
+temporary directory. It does not search PATH for arbitrary compilers, install
+a runtime, or fall back to PowerShell. The C# fixture records entry before
+loading WinForms types, synchronously creates its own handle, shows only its
+own window, writes the handshake, then enters the message loop. No desktop
 switching, elevation, execution-policy bypass, or unrelated app access is
 used.
 
-The explicit run can also include a fixed `diagnostic` object: process
-launched, pre-cleanup exit code (null if running), stage/ready-file presence,
+The explicit run can also include a fixed `diagnostic` object: fixture
+backend, compiler status/start/exit and at most eight bounded C# error
+codes (no source paths or error text), process launched, pre-cleanup exit code (null if running), stage/ready-file presence,
 last valid startup stage, assembly/handle/managed visibility flags, verified
 own-HWND native visibility, valid handshake, known synthetic startup error
 category, stderr category, last reported worker stage, and child cleanup
 status. Missing values are null or `unreported`, never invented. Error text,
 local paths, PIDs, HWNDs, the random challenge and recorded accessibility
 data are not logged. The controller classifies at most a 4096-byte prefix of
-its own PowerShell child's temporary stderr into a fixed enum, discards the
-temporary file, and does not transmit the raw text. If PowerShell's policy
-blocks the script, the diagnostic reports that as a blocker without changing
-the policy. No startup or probe status proves native observation.
+its own fixture child's temporary stderr into a fixed enum, discards the
+temporary file, and does not transmit the raw text. A missing framework
+compiler/reference or timeout is an explicit blocker; a compile failure is
+a diagnostic failure, not native success. No startup or probe status proves
+native observation.

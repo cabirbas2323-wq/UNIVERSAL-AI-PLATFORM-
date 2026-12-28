@@ -28,7 +28,7 @@ VERSION = "0.3.0"
 ROOT = Path(__file__).resolve().parent
 MAX_RESPONSE = 1_500_000
 STARTUP_STAGES = {
-    "script_started", "assemblies_loaded", "form_created", "controls_created",
+    "script_started", "program_started", "assemblies_loaded", "form_created", "controls_created",
     "handle_created", "window_shown", "handshake_written", "message_loop_entered",
     "message_loop_exited",
 }
@@ -47,6 +47,8 @@ WORKER_STAGES = {
 
 def startup_facts():
     return {
+        "fixtureBackend": "netfx_csc", "compilerStatus": "not_started",
+        "compilerStarted": False, "compilerExitCode": None, "compilerErrorCodes": [],
         "processLaunched": False, "processExitCode": None, "stageFilePresent": False,
         "stage": "unreported", "assemblyLoaded": None, "handleCreated": None,
         "managedVisible": None, "nativeVisible": None, "readyFilePresent": False,
@@ -299,27 +301,88 @@ def fixture_worker(pid, hwnd, nonce, progress):
     return packet("passed", "native_fixture_observed", projection=result)
 
 
+def compiler_error_codes(path):
+    # The compiler can include private workspace paths in diagnostics. Keep
+    # only up to eight simple C# error codes from a bounded prefix.
+    try:
+        with path.open("rb") as source:
+            text = source.read(8192).decode("utf-8", errors="ignore").replace("\x00", "")
+    except OSError:
+        return []
+    return sorted(set(re.findall(r"\bCS[0-9]{4}\b", text)))[:8]
+
+
+def trusted_framework_compiler():
+    # Ask the OS for the Windows directory, rather than searching PATH or
+    # accepting a caller-supplied compiler. Only these framework paths qualify.
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetWindowsDirectoryW.argtypes = [wintypes.LPWSTR, wintypes.UINT]
+    kernel32.GetWindowsDirectoryW.restype = wintypes.UINT
+    buffer = ctypes.create_unicode_buffer(32768)
+    size = kernel32.GetWindowsDirectoryW(buffer, len(buffer))
+    if not 0 < size < len(buffer):
+        raise Blocked("framework_compiler_unavailable")
+    found_compiler = False
+    for family in ("Framework64", "Framework"):
+        candidate = Path(buffer.value) / "Microsoft.NET" / family / "v4.0.30319" / "csc.exe"
+        if not candidate.is_file():
+            continue
+        found_compiler = True
+        references = [candidate.parent / name for name in ("System.dll", "System.Windows.Forms.dll", "System.Drawing.dll")]
+        if all(path.is_file() for path in references):
+            return candidate, references
+    raise Blocked("framework_references_unavailable" if found_compiler else "framework_compiler_unavailable")
+
+
+def compile_fixture(directory, facts):
+    try:
+        compiler, references = trusted_framework_compiler()
+    except Blocked:
+        facts["compilerStatus"] = "unavailable"
+        raise
+    executable = Path(directory) / "uap-native-fixture.exe"
+    log = Path(directory) / "compiler-log.txt"
+    source = ROOT / "touchpoint-windows-fixture.cs"
+    require(source.is_file(), "fixture_source_missing")
+    with log.open("wb") as output:
+        try:
+            process = subprocess.Popen([
+                str(compiler), "/nologo", "/noconfig", "/target:winexe", "/out:" + str(executable),
+                *("/reference:" + str(path) for path in references), str(source),
+            ], cwd=directory, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+        except OSError:
+            facts["compilerStatus"] = "launch_unavailable"
+            raise Blocked("fixture_compiler_launch_unavailable") from None
+        facts["compilerStarted"] = True
+        try:
+            facts["compilerExitCode"] = process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            facts["compilerStatus"] = "timeout"
+            process.kill()
+            process.wait(timeout=3)
+            raise Blocked("fixture_compiler_timeout") from None
+    facts["compilerErrorCodes"] = compiler_error_codes(log)
+    if facts["compilerExitCode"] != 0 or not executable.is_file():
+        facts["compilerStatus"] = "failed"
+        raise Failed("fixture_compile_failed")
+    facts["compilerStatus"] = "compiled"
+    return executable
+
+
 def controlled_fixture(facts):
     check_desktop()
     nonce = secrets.token_hex(16)
-    # Resolve only Windows PowerShell from the current OS installation.
-    system_root = os.environ.get("SystemRoot")
-    if not system_root:
-        raise Blocked("powershell_unavailable")
-    powershell = Path(system_root) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
-    if not powershell.is_file():
-        raise Blocked("powershell_unavailable")
     with tempfile.TemporaryDirectory(prefix="uap-touchpoint-fixture-") as directory:
+        executable = compile_fixture(directory, facts)
         handshake = Path(directory) / "fixture.json"
         stage_file = Path(directory) / "fixture-stage.json"
         stderr_file = Path(directory) / "fixture-stderr.txt"
         with stderr_file.open("wb") as stderr_output:
             try:
                 app = subprocess.Popen([
-                    str(powershell), "-NoProfile", "-NonInteractive", "-STA", "-File",
-                    str(ROOT / "touchpoint-windows-fixture.ps1"), "-Handshake", str(handshake),
-                    "-StatusFile", str(stage_file), "-Nonce", nonce,
-                ], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr_output)
+                    str(executable), str(handshake), str(stage_file), nonce,
+                ], cwd=directory, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=stderr_output)
             except OSError:
                 raise Blocked("fixture_launch_unavailable") from None
             facts["processLaunched"] = True

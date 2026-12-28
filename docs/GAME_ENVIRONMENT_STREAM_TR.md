@@ -71,12 +71,31 @@ Bilinmeyen veya yetkisiz nesneyi karede bırakmayın. Eksik kapsama sahip bir ka
 
 | Hedef | Bağlantı ve doğrulama |
 | --- | --- |
-| Godot 4.7.2 | Önceki `UAP_GAME_V1` ve `UAP_GAME_V2` satırlarını `godotGameSample` dönüştürür. Gerçek headless 2B ve 3B fixture’ları çalıştı. Fizik teması, hareket, pause/resume ve kayıp nesne kapsamı ölçüldü. |
-| Luanti 5.10.0 | `integrations/luanti/publisher.lua`, sahibin seçtiği ObjectRef ve motorun yerel çarpışma kutusunu kullanır. Luanti sol elli olduğu için Z yansıtılır. Gerçek Linux sunucusunda üç örnek, hareket, Z dönüşümü, izin kapsamı ve silinmiş ObjectRef sınandı. |
+| Godot 4.7.2 / 4.8 | Önceki `UAP_GAME_V1` ve `UAP_GAME_V2` satırlarını `godotGameSample` dönüştürür. Gerçek headless 2B ve 3B fixture’ları çalıştı; 4.8 ile yerel pipe/stream üzerinden seçili dönüşümlü geometri, hareket delta karesi, fizik teması, pause/resume ve kayıp nesne kapsamı tekrar doğrulandı. |
+| Luanti 5.10.0 | `integrations/luanti/publisher.lua`, sahibin seçtiği ObjectRef ve motorun yerel çarpışma kutusunu kullanır. Luanti sol elli olduğu için Z yansıtılır. Gerçek Linux sunucusunda üç örnek, hareket, Z dönüşümü, izin kapsamı, seçili geometri ve silinmiş ObjectRef sınandı (Debian 5.10.0+dfsg-5+deb13u1). |
 | Minecraft Bedrock | Önceki `UAP_MINECRAFT_BEDROCK_V1` üreticisi ve dönüştürücüsü kullanılabilir. API şekli `@minecraft/server@2.12.0` ile doğrulanmıştı. Bedrock nesne API’si simüle edildi. |
 | Minecraft Java | Paper 1.21.4 API ve Java 21 için `integrations/minecraft-java`. API’nin gerçek `BoundingBox` sınıfıyla birim testi ve UAP’ye SDK fixture geçişi var. Canlı Paper/Minecraft dünya sunucusu çalıştırılmadı. |
 | Unity | `integrations/unity/GameStatePublisher.cs` ana thread’de seçilen Collider dünya AABB’sini okur. Sol elli Unity dünyasındaki Z yansıtılır. C# 9 kaynakları .NET 8 ile, sınırlı Unity stub’ları kullanılarak derlendi ve UAP’ye örnek aktarımı sınandı. Unity Editor/Player çalıştırılmadı. |
 | Roblox | `integrations/roblox/Publisher.luau` sunucu ModuleScript örneği. Sahip tarafından seçilen BasePart’ların sekiz köşesini CFrame ile dönüştürür. Luau 0.751 derleyicisi ve VM üzerinde Studio nesneleri simüle edildi. Roblox Studio çalıştırılmadı. |
+
+### Yerel motor uçtan uca kanıt kapsamı
+
+`game-stream-engine-smoke.mjs` yalnız depo içindeki bize ait sentetik oyunları
+başlatır. Yerel stdout pipe, açık izinli varlık listesi, gözlemci erişiminin
+reddedilmesi, snapshot/delta ve seçili geometri birlikte sınanır. Godot'un
+kendi fixture hareketi altı dünya birimidir; gerçek fixture başlangıç/bitiş
+zamanları ile en az beş birim için `succeeded`, en az yedi birim için
+`failed` doğrulanır. Kayıp varlık için `not_observed` ve `unverified`
+döner (silinme veya eylem başarısı çıkarılmaz). Lua tarafındaki varsayılan
+saniye çözünürlüklü UTC nedeniyle Luanti fixture hareketi için ayrı eylem-zamanı
+doğrulama iddiası yoktur; yansıyan koordinat ve gözlem deltası doğrulanır.
+Bunlar gerçek motor yürütmeleridir, dış oyunlar/hesaplar, tüm ekran, üretim
+oyun entegrasyonu veya ajan tarafından gerçekleştirilen gerçek oyun hareketi
+testi değildir. Luanti dünyası geçicidir; sunucu duyurusu ve uzak medya kapalı, UDP yalnız
+127.0.0.1 olarak yapılandırılır. Prometheus derleme seçeneği olan motorlarda
+ek metrik dinleyicisi de yalnız 127.0.0.1 ve geçici portta açılır. Debian
+fixture sürecinde iki bağlama da loopback olarak doğrulandı; sonuçlar dış
+sunucuya gönderilmez.
 
 ### Motoru bağlama
 
