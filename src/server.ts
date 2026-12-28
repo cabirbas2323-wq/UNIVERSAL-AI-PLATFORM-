@@ -317,7 +317,7 @@ app.post(
 );
 
 const templateInstantiationRetries = new Map<string, {
-  templateVersionId: string;
+  selectionFingerprint: string;
   roomIds: string[];
   expiresAt: number;
 }>();
@@ -342,14 +342,27 @@ app.post(
     );
 
     const templateVersionId = `${template.templateId}@${template.version}`;
+    const roomKeys: unknown = req.body?.roomKeys;
+    let selectedRooms = template.rooms;
+    if (roomKeys !== undefined) {
+      if (!Array.isArray(roomKeys) || roomKeys.length === 0 || roomKeys.length > template.rooms.length) {
+        throw new ValidationError("roomKeys must be a nonempty array of room keys from the selected template.");
+      }
+      const requested = new Set(roomKeys);
+      selectedRooms = template.rooms.filter((room) => requested.has(room.key));
+      if (selectedRooms.length !== roomKeys.length) {
+        throw new ValidationError("roomKeys must contain unique, known room keys from the selected template.");
+      }
+    }
+    const selectionFingerprint = JSON.stringify([templateVersionId, selectedRooms.map((room) => room.key)]);
     const idempotencyKey: unknown = req.body?.idempotencyKey;
     let retryScope: string | undefined;
     if (idempotencyKey !== undefined) {
       if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(idempotencyKey)) {
         throw new ValidationError("Invalid room template idempotencyKey.");
       }
-      if (Object.keys(req.body).some((key) => key !== "idempotencyKey")) {
-        throw new ValidationError("Keyed room template requests accept only idempotencyKey.");
+      if (Object.keys(req.body).some((key) => key !== "idempotencyKey" && key !== "roomKeys")) {
+        throw new ValidationError("Keyed room template requests accept only idempotencyKey and roomKeys.");
       }
       retryScope = JSON.stringify([actor, workspaceId, idempotencyKey]);
       const now = Date.now();
@@ -358,8 +371,8 @@ app.post(
       }
     }
     const prior = retryScope === undefined ? undefined : templateInstantiationRetries.get(retryScope);
-    if (prior && prior.templateVersionId !== templateVersionId) {
-      throw new ConflictError("This idempotencyKey was already used for a different room template version.");
+    if (prior && prior.selectionFingerprint !== selectionFingerprint) {
+      throw new ConflictError("This idempotencyKey was already used for a different room template version or room selection.");
     }
     if (retryScope !== undefined && !prior && templateInstantiationRetries.size >= 1024) {
       throw new PlatformError("Room template retry capacity is full.", 429);
@@ -374,7 +387,7 @@ app.post(
       }
       return room;
     }) : store.createRooms(
-      template.rooms.map((room) => ({
+      selectedRooms.map((room) => ({
         workspaceId,
         actorUserId: actor,
         name: room.name,
@@ -383,7 +396,7 @@ app.post(
     );
     if (retryScope !== undefined && !prior) {
       templateInstantiationRetries.set(retryScope, {
-        templateVersionId,
+        selectionFingerprint,
         roomIds: rooms.map((room) => room.roomId),
         expiresAt: Date.now() + 30 * 60_000,
       });
@@ -393,7 +406,7 @@ app.post(
       templateId: templateVersionId,
       requiredResources: [...template.requiredResources],
       rooms,
-      capabilityHints: template.rooms.map((room) => ({
+      capabilityHints: selectedRooms.map((room) => ({
         roomKey: room.key,
         recommendedAgentRole: room.recommendedAgentRole,
         capabilities: [...room.capabilityHints],

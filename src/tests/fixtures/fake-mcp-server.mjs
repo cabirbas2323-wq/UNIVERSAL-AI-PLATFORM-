@@ -29,6 +29,14 @@ let tools = [
 ];
 
 if (process.argv.includes("--duplicate-tools")) tools.push({ ...tools[0] });
+// Test-only slow startup cleanup, bounded by the manager's process-group
+// escalation. Independent safety timeout avoids a long-lived fixture.
+if (process.argv.includes("--slow-failed-startup")) {
+  tools.push({ ...tools[0] });
+  const timer = setInterval(() => {}, 1000);
+  process.on("SIGTERM", () => {});
+  setTimeout(() => { clearInterval(timer); process.exit(0); }, 8000).unref();
+}
 if (process.argv.includes("--ambiguous-tool")) tools.push({ ...tools[0], name: " echo " });
 
 function send(message) {

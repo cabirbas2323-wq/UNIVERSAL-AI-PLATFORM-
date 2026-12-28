@@ -170,3 +170,7 @@ without a notification. An exact named-tool grant and authorization at
 dispatch remain required; a catalog listing is not a grant. The local server
 must be trusted; subprocess launch is not an OS sandbox. Registrations are
 still in memory, and modern remote MCP transports are not yet implemented.
+
+### Local registration limits and failed startup cleanup
+
+Room identifiers are normalized consistently before a server is allocated, discovered, invoked or removed; whitespace variants cannot create separate 12-server room quotas. Failed startup reserves its slot until the process actually closes. If cleanup cannot be confirmed, the failed entry remains visible to the room owner and can be removed explicitly. These are local process controls, not an operating-system sandbox or a production multi-process resource guarantee.

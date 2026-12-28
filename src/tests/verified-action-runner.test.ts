@@ -353,3 +353,27 @@ test("2D world verification requires its own permission and valid pre-dispatch w
   const bad=await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"bad-frame"});
   assert.equal(bad.action.status,ActionStatus.FAILED);assert.equal(bad.dispatchAttempted,false);assert.equal(dispatches,1);
 });
+
+test("local movement host refuses mixed geometry before dispatch, even if invalid world part would be projected away",async()=>{
+  const s=setup();
+  const input:HostStructuralActionInput={...s.input,expectation:{kind:"position_changed",elementId:"target",minDistance:5}};
+  const grant=s.policy.grantActionPermission({...input,resourceType:STRUCTURAL_ACTION_RESOURCE_TYPE,resourceId:structuralActionResourceId(input)});
+  assert.ok(grant);
+  let dispatches=0;
+  const adapter:HostStructuralAdapter={
+    adapterId:input.adapterId,
+    async observe(){
+      const capturedAt=new Date().toISOString();
+      return {observationId:"mixed",environmentId:input.environmentId,adapterId:input.adapterId,capturedAt,
+        frames:[new CoordinateFrame({frameId:"viewport",space:CoordinateSpace.VIEWPORT,width:100,height:100})],
+        elements:[{elementId:"target",role:"button",frameId:"viewport",bounds:{x:0,y:0,width:1,height:1},
+          worldGeometry3D:{frameId:"other",basis:"right_handed_y_up",unit:"world",bounds:{x:NaN,y:0,z:0,width:1,height:1,depth:1}}}],
+        evidence:[{source:EvidenceSource.STRUCTURAL,capturedAt,description:""}],metadata:{},events:[]};
+    },
+    async dispatch(){dispatches++;}
+  };
+  const result=await runVerifiedStructuralAction(s.policy,adapter,input);
+  assert.equal(result.action.status,ActionStatus.FAILED);
+  assert.equal(result.dispatchAttempted,false);
+  assert.equal(dispatches,0);
+});

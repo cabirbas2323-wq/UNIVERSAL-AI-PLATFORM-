@@ -280,3 +280,38 @@ test("3D world geometry stays separate from 2D, invalid selections do not advanc
   world.bounds.x=999;
   assert.equal(result.geometry?.[0].world3D?.bounds.x,2);
 });
+
+test("geometry diagnosis names missing, invalid, unsupported and world-only evidence separately", () => {
+  const world = new CoordinateFrame({ frameId: "v", space: CoordinateSpace.GAME_WORLD, width: 800, height: 600 });
+  const cases = [
+    { frames: [baseFrame], elements: [node("button", { bounds: null })], reason: "bounds_unreported" },
+    { frames: [baseFrame], elements: [node("button", { bounds: { x: 0, y: 0, width: -1, height: 2 } })], reason: "bounds_invalid" },
+    { frames: [], elements: [node("button")], reason: "frame_unavailable" },
+    { frames: [new CoordinateFrame({ ...baseFrame, space: CoordinateSpace.CUSTOM })], elements: [node("button")], reason: "frame_unsupported" },
+    { frames: [world], elements: [node("button")], reason: "world_geometry_only" },
+  ];
+  for (const { reason, ...snapshot } of cases) {
+    const finding = diagnoseStructuralElement(observation(snapshot), "button").findings.find(f => f.code === "geometry_unavailable");
+    assert.equal(finding?.geometryIssue, reason);
+    assert.equal(finding?.basis, "unknown");
+  }
+});
+
+test("session distinguishes observed disappearance, document replacement and world replacement", () => {
+  const cases = [
+    { previous: { documentIdentity: "a".repeat(64) }, current: { documentIdentity: "b".repeat(64) }, expected: "document_boundary" },
+    { previous: { worldIdentity: "a".repeat(64) }, current: { worldIdentity: "b".repeat(64) }, expected: "world_boundary" },
+    { previous: {}, current: {}, expected: "no_longer_observed" },
+  ];
+  for (const { previous, current, expected } of cases) {
+    const session = new StructuralContextSession({ adapterId: "adapter", environmentId: "tab" });
+    session.accept(observation({ metadata: previous }));
+    const update = session.accept(observation({
+      observationId: "o2", elements: [], metadata: { ...current, elementsTruncated: true, windowVisible: false },
+    }), ["button"]);
+    assert.equal(update.diagnoses[0].continuity, expected);
+    assert.deepEqual(update.diagnoses[0].findings.map(f => f.code),
+      ["window_reported_hidden", "not_observed", "observation_bounded_or_unknown"]);
+    assert.doesNotMatch(JSON.stringify(update.diagnoses), /a{64}|b{64}/);
+  }
+});

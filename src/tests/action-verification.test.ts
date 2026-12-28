@@ -188,3 +188,13 @@ test("2D movement rejects mixed, missing, resized and ambiguous geometry",()=>{
   assertUnverified(verify(b,{...a,elements:[{...e,bounds:{...e.bounds!,x:Infinity}}]},worldMoving2D),"geometry_unavailable");
   assertUnverified(verify(b,{...a,elements:[{...e,worldGeometry3D:{frameId:"mixed",basis:"right_handed_y_up",unit:"world",bounds:{x:0,y:0,z:0,width:1,height:1,depth:1}}}]},worldMoving2D),"geometry_unavailable");
 });
+
+test("local movement cannot be verified from a relocated resize or a mixed world rectangle", () => {
+  assertUnverified(verify(observation(true), changed(false, {
+    bounds: { x: 80, y: 90, width: 90, height: 75 },
+  }), moving), "local_bounds_changed");
+  assertUnverified(verify(observation(true), changed(false, {
+    worldGeometry3D: { basis: "right_handed_y_up", unit: "world", frameId: "world",
+      bounds: { x: 0, y: 0, z: 0, width: 1, height: 1, depth: 1 } },
+  }), moving), "geometry_unavailable");
+});

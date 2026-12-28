@@ -80,11 +80,18 @@ async function bounded<T>(signal: AbortSignal, begin: () => Promise<T>): Promise
 }
 
 /** Copy only fields the verifier needs; host adapters may recycle mutable objects. */
-function captureProjection(o: EnvironmentObservation): EnvironmentObservation {
+function captureProjection(o: EnvironmentObservation, expectation: StructuralExpectation): EnvironmentObservation {
   if (!o || !Array.isArray(o.elements) || o.elements.length > 5000 ||
     !Array.isArray(o.frames) || o.frames.length > 5000 ||
     !Array.isArray(o.evidence) || o.evidence.length > 5000) throw new ValidationError("Invalid structural snapshot.");
   if(o.adapterId==="game-state-2d"&&o.elements.some(e=>e.worldGeometry3D!=null))throw new ValidationError("Mixed game geometry is not supported.");
+  // Check the selected local-position target before projecting. An invalid
+  // world geometry would otherwise be erased by the bounded projection and
+  // a mixed observation could authorize dispatch despite being unverifiable.
+  if(expectation.kind==="position_changed"&&o.elements.some(e=>
+    e.elementId===expectation.elementId&&e.worldGeometry3D!=null)) {
+    throw new ValidationError("Mixed world and local movement evidence is not supported.");
+  }
   return {
     observationId: o.observationId, adapterId: o.adapterId,
     environmentId: o.environmentId, capturedAt: o.capturedAt,
@@ -199,7 +206,7 @@ export async function runVerifiedStructuralAction(
         throw error;
       }
     };
-    const before = captureProjection(await bounded(signal, () => adapter.observe(request, signal)));
+    const before = captureProjection(await bounded(signal, () => adapter.observe(request, signal)), target.expectation);
     ensureActive();
     const state = validateBefore(before, target, Date.now());
     if (state !== "ready") {
@@ -225,7 +232,7 @@ export async function runVerifiedStructuralAction(
           status = ActionStatus.UNVERIFIED;
           errorCode = "structural_verification_denied";
         } else {
-          const after = captureProjection(await bounded(signal, () => { ensureActive(); return adapter.observe(request, signal); }));
+          const after = captureProjection(await bounded(signal, () => { ensureActive(); return adapter.observe(request, signal); }), target.expectation);
           ensureActive();
           // Avoid publishing evidence when authorization was revoked during asynchronous capture.
           if (!stillAuthorized()) {

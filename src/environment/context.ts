@@ -211,11 +211,16 @@ export type DiagnosticFinding =
   | "enabled_reported_false" | "outside_frame" | "partly_outside_frame" | "inside_frame"
   | "zero_area" | "geometry_unavailable" | "visibility_unreported"
   | "window_reported_hidden" | "window_reported_inactive";
+export type LocalGeometryIssue =
+  | "bounds_unreported" | "bounds_invalid" | "frame_unavailable" | "frame_unsupported"
+  | "world_geometry_only" | "coordinate_overflow";
+
 export interface StructuralDiagnostic {
   readonly code: DiagnosticFinding;
   readonly basis: "reported" | "derived" | "unknown";
   readonly observation: ObservationReference;
   readonly evidence: readonly string[];
+  readonly geometryIssue?: LocalGeometryIssue;
 }
 export interface ElementDiagnosis {
   readonly schemaVersion: 1;
@@ -223,6 +228,8 @@ export interface ElementDiagnosis {
   readonly observation: ObservationReference;
   /** Independent findings, not a synthesized probability or clickability verdict. */
   readonly findings: readonly StructuralDiagnostic[];
+  /** Available in session diagnoses when a scope boundary or observed disappearance is detected. */
+  readonly continuity?: "document_boundary" | "world_boundary" | "no_longer_observed";
 }
 
 function validLocalFrame(f: CoordinateFrame): boolean {
@@ -265,8 +272,22 @@ export function diagnoseStructuralElement(observation: EnvironmentObservation, e
   if (element.enabled === false) add("enabled_reported_false", "reported", "element.enabled=false");
   const frame = typeof element.frameId === "string" ? frames.get(element.frameId) : undefined;
   const bounds = element.bounds;
-  if (!frame || !validLocalFrame(frame) || !bounds || !rectValid(bounds)) {
-    add("geometry_unavailable", "unknown", "No suitable matching frame and finite local rectangle.");
+  function unavailable(geometryIssue: LocalGeometryIssue, evidence: string): void {
+    findings.push({ code: "geometry_unavailable", basis: "unknown", observation: ref(observation),
+      evidence: [evidence], geometryIssue });
+  }
+  if (!bounds || !rectValid(bounds) || !frame || !validLocalFrame(frame)) {
+    if (element.worldGeometry3D || (frame?.space === CoordinateSpace.GAME_WORLD && frame.unit === CoordinateUnit.WORLD)) {
+      unavailable("world_geometry_only", "The element is represented in a world frame; there is no verified local projection.");
+    } else if (!bounds) {
+      unavailable("bounds_unreported", "The adapter supplied no local rectangle for this element.");
+    } else if (!rectValid(bounds)) {
+      unavailable("bounds_invalid", "The reported rectangle has invalid dimensions or non-finite coordinates.");
+    } else if (!frame) {
+      unavailable("frame_unavailable", "The local rectangle has no matching coordinate frame in this observation.");
+    } else {
+      unavailable("frame_unsupported", "The reported frame does not support local clipping diagnostics.");
+    }
   } else if (bounds.width === 0 || bounds.height === 0) {
     add("zero_area", "derived", "Reported rectangle has zero width or height.");
   } else {
@@ -281,7 +302,7 @@ export function diagnoseStructuralElement(observation: EnvironmentObservation, e
     const left = Math.min(...xs), right = Math.max(...xs);
     const top = Math.min(...ys), bottom = Math.max(...ys);
     const evidence = "Rectangle intersects declared " + frame.space + " extent in local units";
-    if (![left, right, top, bottom].every(Number.isFinite)) add("geometry_unavailable", "unknown", "Coordinate conversion overflow");
+    if (![left, right, top, bottom].every(Number.isFinite)) unavailable("coordinate_overflow", "Frame-local coordinate conversion overflowed.");
     else if (right <= 0 || bottom <= 0 || left >= frame.width || top >= frame.height) add("outside_frame", "derived", evidence + ": no positive-area intersection.");
     else if (left < 0 || top < 0 || right > frame.width || bottom > frame.height) add("partly_outside_frame", "derived", evidence + ": partially intersecting; occlusion unknown.");
     else add("inside_frame", "derived", evidence + ": fully inside; actual visibility/clickability unknown.");
@@ -418,7 +439,18 @@ export class StructuralContextSession {
     const delta = this.#last ? compareStructuralObservations(this.#last, snapshot, deltaElementIds) : null;
     const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
     const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
-    const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
+    const priorElementIds = new Set(this.#last?.elements.map(element => element.elementId));
+    const diagnoses = diagnoseIds.map(id => {
+      const diagnosis = diagnoseStructuralElement(snapshot, id);
+      if (delta?.pageOriginChanged || delta?.documentBoundaryChanged) {
+        return { ...diagnosis, continuity: "document_boundary" as const };
+      }
+      if (delta?.worldBoundaryChanged) return { ...diagnosis, continuity: "world_boundary" as const };
+      if (priorElementIds.has(id) && diagnosis.findings.some(finding => finding.code === "not_observed")) {
+        return { ...diagnosis, continuity: "no_longer_observed" as const };
+      }
+      return diagnosis;
+    });
     const geometry = geometryIds.length ? projectGeometry(snapshot, geometryIds) : undefined;
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;

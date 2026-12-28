@@ -106,3 +106,22 @@ ilerlese bile önceki örnekten bu yana geçen sürenin tamamı olay sayımına 
 `truncated` ayrıca giriş veya çıktı sınırını bildirir. Boşluk işareti
 olmadığında da `coverage` yalnız örnek düzeyi bilgisi verir. Olay kimlikleri,
 olay zamanları, adaptör sıra numaraları ve olay içerikleri bu yanıta eklenmez.
+
+
+### Teşhis kanıtının kapsamı
+
+`geometry_unavailable` bulgusu, `geometryIssue` alanında eksik yerel
+dikdörtgen, geçersiz koordinat, eşleşmeyen çerçeve, desteklenmeyen çerçeve,
+dünya geometrisi veya koordinat taşması arasında ayrım yapar.
+`inside_frame`, `partly_outside_frame` ve `outside_frame` yerel birimlerle
+hesaplanır. Fiziksel ekran ölçeği tek tarafa uygulanmaz. Pencere görünürlük
+bildirimi, yerel dikdörtgenin çerçeveye göre konumundan bağımsız bir bulgudur.
+
+Oturum teşhisinde `continuity`, belge veya dünya sınırını ya da önceki
+örnekte görülen elemanın mevcut örnekte gözlenmediğini bildirir.
+`no_longer_observed` silinme kanıtı sayılmaz. Belge ve dünya kimliklerinin
+ham değerleri teşhise eklenmez.
+
+Yerel konum doğrulamasında yerel sınır kutusu yeniden boyutlanırsa sonuç
+`local_bounds_changed` olur. Aynı ölçekte ve aynı çerçevede karşılaştırma
+yapılır ve dünya geometrisi yerel hareket kanıtına dahil edilmez.

@@ -245,3 +245,39 @@ test("MCP removal during an in-flight catalog read prevents returning obsolete m
     assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
   } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });
+
+test("MCP canonical room identifiers share one registration quota and one server listing", async () => {
+  const { directory, room, manager } = createManager();
+  const input = {name:"quota fixture", command:process.execPath, args:[fixturePath]};
+  try {
+    const ids=await Promise.all(Array.from({length:12},(_,i)=>manager.registerServer(" ".repeat(i%3)+room.roomId+" ".repeat(i%4), " alice ", input)));
+    assert.ok(ids.every(server=>server.roomId===room.roomId));
+    assert.equal(manager.listServers(room.roomId,"alice").length,12);
+    assert.equal(manager.listServers(" "+room.roomId+" ","alice").length,12);
+    await assert.rejects(manager.registerServer("  "+room.roomId+"  ","alice",input),{statusCode:429});
+    const server=ids[0];
+    const catalog=await manager.readCatalog(" "+room.roomId+" "," "+server.serverId+" "," alice ");
+    assert.equal(catalog.tools.length,3);
+    assert.deepEqual((await manager.callTool(" "+room.roomId+" "," "+server.serverId+" ","echo",{text:"canonical"}," alice ",()=>undefined)).content,
+      [{type:"text",text:"echo: canonical"}]);
+    await manager.removeServer(" "+room.roomId+" "," "+server.serverId+" "," alice ");
+    assert.equal(manager.listServers(room.roomId,"alice").length,11);
+    await manager.registerServer(room.roomId,"alice",input);
+    assert.equal(manager.listServers(room.roomId,"alice").length,12);
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
+test("failed MCP startup keeps its reservation until its actual process closes", async () => {
+  if(process.platform==="win32")return; // POSIX signal fixture; Windows tree termination path is separate.
+  const {directory,room,manager}=createManager();
+  try {
+    const failed=manager.registerServer(room.roomId,"alice",{name:"slow failed fixture",command:process.execPath,args:[fixturePath,"--slow-failed-startup"]});
+    const rejected=assert.rejects(failed,/Could not connect/);
+    const deadline=Date.now()+1000;
+    while(!manager.listServers(room.roomId,"alice").some(s=>s.state==="failed")&&Date.now()<deadline) await new Promise(r=>setTimeout(r,10));
+    const retiring=manager.listServers(room.roomId,"alice");
+    assert.equal(retiring.length,1);assert.equal(retiring[0].state,"failed");
+    await rejected;
+    assert.deepEqual(manager.listServers(room.roomId,"alice"),[]);
+  } finally {await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});

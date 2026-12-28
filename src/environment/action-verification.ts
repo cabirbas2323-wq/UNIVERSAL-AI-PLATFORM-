@@ -25,7 +25,7 @@ export type VerificationReason =
   | "invalid_input" | "invalid_time_window" | "stale_or_unordered_observation"
   | "scope_mismatch" | "origin_changed_or_unknown" | "document_changed_or_unknown" | "structural_evidence_missing"
   | "target_missing_or_ambiguous" | "identity_mismatch" | "state_unreported"
-  | "geometry_unavailable" | "frame_changed" | "world_changed_or_unknown" | "world_bounds_changed";
+  | "geometry_unavailable" | "frame_changed" | "world_changed_or_unknown" | "world_bounds_changed" | "local_bounds_changed";
 
 export interface StructuralVerificationResult {
   readonly status: EnvironmentActionStatus.SUCCEEDED | EnvironmentActionStatus.FAILED | EnvironmentActionStatus.UNVERIFIED;
@@ -222,11 +222,17 @@ export function verifyStructuralAction(
       [bb.x,bb.y,bb.z,bb.width,bb.height,bb.depth],[ab.x,ab.y,ab.z,ab.width,ab.height,ab.depth],expectation.minDistance];
     return distance>=expectation.minDistance ? result(SUCCESS,"transition_observed",facts) : result(FAILED,"postcondition_not_met",facts);
   }
-  if (!rectValid(b.bounds) || !rectValid(a.bounds) || !id(b.frameId) || !id(a.frameId)) return unsure("geometry_unavailable");
+  if (b.worldGeometry3D != null || a.worldGeometry3D != null ||
+      !rectValid(b.bounds) || !rectValid(a.bounds) || !id(b.frameId) || !id(a.frameId)) {
+    return unsure("geometry_unavailable");
+  }
   if (b.frameId !== a.frameId) return unsure("frame_changed");
   const bf = findFrame(before, b.frameId), af = findFrame(after, a.frameId);
   if (!bf || !af) return unsure("geometry_unavailable");
   if (JSON.stringify(frameProjection(bf)) !== JSON.stringify(frameProjection(af))) return unsure("frame_changed");
+  if (b.bounds.width !== a.bounds.width || b.bounds.height !== a.bounds.height) {
+    return unsure("local_bounds_changed");
+  }
   const distance = Math.hypot(a.bounds.x - b.bounds.x, a.bounds.y - b.bounds.y);
   if (!Number.isFinite(distance)) return unsure("geometry_unavailable");
   const facts = ["position_changed", frameProjection(bf),

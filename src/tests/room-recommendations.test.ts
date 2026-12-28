@@ -293,3 +293,51 @@ test("room overview HTTP exposes bounded local metadata only for rooms visible t
   assert.equal(bounded.sessions.length, 10);
   assert.equal(bounded.sessionsTruncated, true);
 });
+
+test("room instantiation selects catalog rooms and replays canonical selections", async () => {
+  const owner = "template-selection-owner";
+  const viewer = "template-selection-viewer";
+  const workspace = store.createWorkspace("Template selection", owner);
+  store.addWorkspaceMember(workspace.workspaceId, owner, viewer, WorkspaceRole.VIEWER);
+  const endpoint = (workspaceId: string) =>
+    `${base}/api/workspaces/${workspaceId}/room-templates/video-editing@1/instantiate`;
+  const url = endpoint(workspace.workspaceId);
+  const key = { idempotencyKey: "selection" };
+  for (const roomKeys of [[], ["assets", "assets"], ["missing"], ["assets", "missing"], [42], "assets", null]) {
+    assert.equal((await post(url, owner, { ...key, roomKeys })).status, 400);
+  }
+  assert.deepEqual(store.listRooms(workspace.workspaceId, owner), []);
+  assert.equal((await post(url, viewer, { ...key, roomKeys: ["assets"] })).status, 403);
+  assert.equal((await post(url, "template-selection-outsider", { ...key, roomKeys: ["assets"] })).status, 403);
+
+  const first = await post(endpoint(`%20${workspace.workspaceId}%20`), owner, {
+    ...key, roomKeys: ["review", "assets"],
+  });
+  assert.equal(first.status, 201);
+  const batch = await first.json();
+  assert.deepEqual(batch.rooms.map((room: { name: string }) => room.name), ["Media Assets", "Export Review"]);
+  assert.deepEqual(batch.capabilityHints.map((hint: { roomKey: string }) => hint.roomKey), ["assets", "review"]);
+  assert.deepEqual([batch.permissionsGranted, batch.agentSessionsCreated, batch.resourcesBound], [false, false, false]);
+  for (const room of batch.rooms) {
+    assert.deepEqual(store.listRoomSessions(room.roomId, owner), []);
+    assert.deepEqual(policy.listActionPermissionGrants(room.roomId, owner), []);
+    assert.deepEqual(mcpManager.listServers(room.roomId, owner), []);
+  }
+  const retry = await post(url, owner, { ...key, roomKeys: ["assets", "review"] });
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), batch);
+  assert.equal((await post(url, owner, { ...key, roomKeys: ["assets"] })).status, 409);
+  assert.equal((await post(url, owner, key)).status, 409);
+  assert.equal(store.listRooms(workspace.workspaceId, owner).length, 2);
+  assert.deepEqual(store.listRooms(workspace.workspaceId, viewer), []);
+
+  const fullKey = { idempotencyKey: "all-rooms" };
+  const full = await post(url, owner, fullKey);
+  assert.equal(full.status, 201);
+  const fullBatch = await full.json();
+  const fullRetry = await post(url, owner, { ...fullKey, roomKeys: ["review", "editing", "assets"] });
+  assert.equal(fullRetry.status, 200);
+  assert.deepEqual(await fullRetry.json(), fullBatch);
+  assert.equal(fullBatch.rooms.length, 3);
+  assert.equal(store.listRooms(workspace.workspaceId, owner).length, 5);
+});
