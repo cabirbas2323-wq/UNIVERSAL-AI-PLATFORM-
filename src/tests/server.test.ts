@@ -793,3 +793,73 @@ test("local task handoff requires same-room bilateral opt-in and an explicit rec
   assert.equal((await api(recipient,recipient.ownerUserId,{decision:"complete",result:"Old"},freshRoute)).status,404);
   assert.equal((await api(sender,sender.ownerUserId,{...offer,idempotencyKey:"fixture-request-3"})).status,201);
 });
+
+test("handoff HTTP pages authorized tasks by state and direction", async () => {
+  const { RoomRole } = await import("../platform/models.js");
+  const owner = "handoff-page-owner";
+  const peer = "handoff-page-peer";
+  const workspace = store.createWorkspace("Handoff paging", owner);
+  const room = store.createRoom(workspace.workspaceId, owner, "Task room");
+  store.addWorkspaceMember(workspace.workspaceId, owner, peer, WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId, owner, peer, RoomRole.EDITOR);
+  const sender = store.createAgentSession(room.roomId, owner, "local", "Sender");
+  const recipient = store.createAgentSession(room.roomId, peer, "local", "Recipient");
+  for (const session of [sender, recipient]) {
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.READY);
+    store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
+  }
+
+  const api = (session: typeof sender, suffix = "", body?: object, actor = session.ownerUserId) =>
+    fetch(`${baseUrl}/api/sessions/${session.sessionId}/handoffs${suffix}`, {
+      method: body ? "POST" : "GET",
+      headers: { "x-actor-user-id": actor, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const offer = (target: typeof sender, key: string) => ({
+    recipientSessionId: target.sessionId, body: key, idempotencyKey: key,
+  });
+  const firstOffer = offer(recipient, "paging-one");
+  const completedOffer = offer(recipient, "paging-completed");
+  const secondOffer = offer(recipient, "paging-two");
+  const incomingOffer = offer(sender, "paging-incoming");
+  const tasks = [];
+  for (const [session, body] of [
+    [sender, firstOffer], [sender, completedOffer], [sender, secondOffer], [recipient, incomingOffer],
+  ] as const) {
+    const response = await api(session, "", body);
+    assert.equal(response.status, 201);
+    tasks.push((await response.json()).task);
+  }
+  const [first, completed, second, incoming] = tasks;
+  const decision = `/${completed.taskId}/decision`;
+  assert.equal((await api(recipient, decision, { decision: "accept" })).status, 200);
+  const finish = await api(recipient, decision, { decision: "complete", result: "Private result" });
+  assert.equal(finish.status, 200);
+  const finishedTask = (await finish.json()).task;
+
+  assert.deepEqual(await (await api(sender)).json(), { tasks: [first, finishedTask, second, incoming] });
+  const query = "?state=offered&direction=sent&limit=1";
+  assert.deepEqual(await (await api(sender, query)).json(), { tasks: [first], nextOffset: 1 });
+  assert.deepEqual(await (await api(sender, query + "&offset=1")).json(), { tasks: [second], nextOffset: null });
+  assert.deepEqual(await (await api(sender, query + "&offset=256")).json(), { tasks: [], nextOffset: null });
+  assert.deepEqual(await (await api(sender, "?direction=received")).json(), { tasks: [incoming], nextOffset: null });
+  assert.deepEqual(await (await api(recipient, "?direction=received&state=completed")).json(), {
+    tasks: [finishedTask], nextOffset: null,
+  });
+  assert.equal((await api(sender, query, undefined, peer)).status, 403);
+  for (const invalid of [
+    "?state=unknown", "?state=offered&state=accepted", "?direction=owner",
+    "?limit=0", "?limit=51", "?limit=1e0", "?limit=1&limit=2", "?offset=-1", "?offset=257",
+  ]) {
+    assert.equal((await api(sender, invalid)).status, 400, invalid);
+  }
+
+  // Store-side revocation and re-consent bypass the HTTP revoke hook.
+  store.setAgentMessaging(recipient.sessionId, peer, false);
+  assert.deepEqual(await (await api(sender, query)).json(), { tasks: [], nextOffset: null });
+  store.setAgentMessaging(recipient.sessionId, peer, true);
+  assert.deepEqual(await (await api(sender, "?state=completed")).json(), { tasks: [], nextOffset: null });
+  assert.deepEqual(await (await api(recipient, "?direction=received")).json(), { tasks: [], nextOffset: null });
+  assert.equal((await api(sender, "", completedOffer)).status, 409);
+});

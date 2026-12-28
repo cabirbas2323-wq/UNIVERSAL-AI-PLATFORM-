@@ -14,13 +14,17 @@ export interface ContextEventSummary {
   readonly counts: readonly { readonly kind: ContextEventKind; readonly count: number }[];
   /** True when adapter or projection capped input/output. Not a complete event history. */
   readonly truncated: boolean;
+  /** Set when the elapsed time since the prior sample exceeds the event lookback. */
+  readonly gap?: "lookback_exceeded";
 }
 export function summarizeContextEvents(observation: EnvironmentObservation, previousCapturedAt: string | null,
   prior: readonly string[]): { summary: ContextEventSummary; recent: string[] } {
   const captured = Date.parse(observation.capturedAt);
   // Strict lower bound on successive samples; equal-clock events from the older
   // sample are suppressed rather than double-counted. Never claim completeness.
-  const lower = Math.max(captured - MAX_AGE_MS, previousCapturedAt ? Date.parse(previousCapturedAt) : -Infinity);
+  const oldestEligibleTime = captured - MAX_AGE_MS;
+  const previousTime = previousCapturedAt === null ? null : Date.parse(previousCapturedAt);
+  const lower = Math.max(oldestEligibleTime, previousTime ?? -Infinity);
   const recent = new Set(prior.slice(-MAX_RECENT));
   const counts = new Map<ContextEventKind, number>();
   const events = Array.isArray(observation.events) ? observation.events : [];
@@ -43,5 +47,6 @@ export function summarizeContextEvents(observation: EnvironmentObservation, prev
     coverage: observation.metadata.eventCoverage === "sample_only" ? "sample_only" : "unknown",
     counts: CONTEXT_EVENT_KINDS.filter(kind => counts.has(kind)).map(kind => ({kind, count: counts.get(kind)!})),
     truncated,
+    ...(previousTime !== null && previousTime < oldestEligibleTime ? { gap: "lookback_exceeded" } : {}),
   }, recent: [...recent].slice(-MAX_RECENT) };
 }

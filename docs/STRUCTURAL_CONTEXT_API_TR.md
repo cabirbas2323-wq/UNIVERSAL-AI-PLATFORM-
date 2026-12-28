@@ -95,3 +95,14 @@ Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, 
 `POST /api/environment/context/observe` gövdesindeki isteğe bağlı `deltaElementIds`, en çok 64 benzersiz eleman kimliği alır. Karşılaştırma, yalnız seçilen elemanları ve bu elemanların önceki veya güncel örnekte bağlı olduğu yerel çerçeveleri `delta.changes` alanına alır. Filtre çıktı sınırından önce uygulanır. Boş dizi, değişiklik listesini boş döndürür. Alan gönderilmediğinde mevcut genel delta davranışı geçerlidir.
 
 Seçim, her istek için yeniden yapılır. Karşılaştırma aynı yetkili oturumun son örneğini kullanır. İlk örnek ve reset sonrası ilk örnekte `delta` null olur. Kapsama, sınır değişiklikleri, pencere durumu ve olay özeti örnek kapsamındadır. Sayısal geometri için ayrıca `geometryElementIds` kullanılabilir. SDK'da aynı seçim `StructuralContextSession.accept` çağrısının dördüncü veya `compareStructuralObservations` çağrısının üçüncü parametresidir.
+
+
+### Olay penceresi boşluğu
+
+Ardışık iki örneğin yakalama zamanları arasında 120 saniyeden fazla varsa
+`eventSummary.gap` alanı `lookback_exceeded` olur. Örnekleme sırası kesintisiz
+ilerlese bile önceki örnekten bu yana geçen sürenin tamamı olay sayımına giremez.
+İlk örnekte veya tam 120 saniye arayla alınan örneklerde alan gönderilmez.
+`truncated` ayrıca giriş veya çıktı sınırını bildirir. Boşluk işareti
+olmadığında da `coverage` yalnız örnek düzeyi bilgisi verir. Olay kimlikleri,
+olay zamanları, adaptör sıra numaraları ve olay içerikleri bu yanıta eklenmez.

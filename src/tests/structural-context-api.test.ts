@@ -297,3 +297,42 @@ test("HTTP selected deltas omit unrelated identities before applying the output 
     await f.close();
   }
 });
+
+test("HTTP event summary flags observation gaps beyond the event lookback", async () => {
+  const f = await fixture();
+  try {
+    const start = 1_700_000_000_000;
+    const times = [start, start + 120_000, start + 240_001];
+    f.setObserve(async (req, serial) => {
+      const value = sample(req, serial);
+      const now = times[serial - 1];
+      return {
+        ...value,
+        capturedAt: new Date(now).toISOString(),
+        metadata: { ...value.metadata, eventCoverage: "sample_only" },
+        events: [
+          { eventId: "omitted-private-id", eventType: "entity_moved", schemaVersion: 1,
+            occurredAt: new Date(now - 120_000).toISOString(), payload: { private: "detail" } },
+          { eventId: "private-id-" + serial, eventType: "game_paused", schemaVersion: 1,
+            occurredAt: new Date(now).toISOString(), payload: { private: "detail" } },
+        ],
+      };
+    });
+    const updates = [];
+    for (let i = 0; i < times.length; i++) {
+      const response = await f.send("observe", scope, "owner");
+      assert.equal(response.status, 200);
+      updates.push((await response.json()).context);
+    }
+    assert.equal(updates[0].eventSummary.gap, undefined);
+    assert.equal(updates[1].eventSummary.gap, undefined);
+    assert.equal(updates[2].sampleSequence, 3);
+    assert.deepEqual(updates[2].eventSummary, {
+      coverage: "sample_only", counts: [{ kind: "game_paused", count: 1 }],
+      truncated: false, gap: "lookback_exceeded",
+    });
+    assert.doesNotMatch(JSON.stringify(updates), /private-id|detail/);
+  } finally {
+    await f.close();
+  }
+});

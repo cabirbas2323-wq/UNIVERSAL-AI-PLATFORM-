@@ -493,7 +493,35 @@ app.post("/api/messages", (req: Request, res: Response) => {
 });
 
 app.get("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
-  res.json({ tasks: handoffs.list(param(req, "sessionId"), actorFrom(req)) });
+  const sessionId = param(req, "sessionId").trim();
+  const tasks = handoffs.list(sessionId, actorFrom(req));
+  const { state, direction, limit, offset } = req.query;
+  if (state === undefined && direction === undefined && limit === undefined && offset === undefined) {
+    res.json({ tasks });
+    return;
+  }
+  if (state !== undefined && (typeof state !== "string" ||
+    !["offered", "accepted", "completed", "declined", "withdrawn"].includes(state))) {
+    throw new ValidationError("Unknown handoff state.");
+  }
+  if (direction !== undefined && direction !== "sent" && direction !== "received") {
+    throw new ValidationError("Handoff direction must be sent or received.");
+  }
+  if (limit !== undefined && (typeof limit !== "string" || !/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit))) {
+    throw new ValidationError("Handoff limit must be an integer from 1 to 50.");
+  }
+  if (offset !== undefined && (typeof offset !== "string" || !/^(?:0|[1-9][0-9]{0,2})$/.test(offset) || Number(offset) > 256)) {
+    throw new ValidationError("Handoff offset must be an integer from 0 to 256.");
+  }
+
+  const start = Number(offset ?? 0);
+  const end = start + Number(limit ?? 50);
+  const matching = tasks.filter((task) =>
+    (state === undefined || task.state === state) &&
+    (direction !== "sent" || task.senderSessionId === sessionId) &&
+    (direction !== "received" || task.recipientSessionId === sessionId)
+  );
+  res.json({ tasks: matching.slice(start, end), nextOffset: end < matching.length ? end : null });
 });
 
 app.post("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
