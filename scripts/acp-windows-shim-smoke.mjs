@@ -30,6 +30,10 @@ const result = {
   platform: "win32",
   probeExtensionless: false,
   probeExplicitCmd: false,
+  probeGeminiSimpleRoot: null,
+  probeGeminiSimpleNested: null,
+  probeGeminiSimpleExplicit: null,
+  probeNodeDirect: null,
   probeFullEnv: null,
   probeProviderEnv: null,
   probeProviderEnvExplicitCmd: null,
@@ -65,32 +69,60 @@ try {
   copyFileSync(fileURLToPath(new URL("../src/tests/fixtures/fake-acp-agent.mjs", import.meta.url)), join(bin, "fake-acp-agent.mjs"));
   writeFileSync(join(bin, "fixture-entry.mjs"),
     'import { writeFileSync } from "node:fs";\n' +
+    'writeFileSync(new URL("./shim-invoked.marker", import.meta.url),"fixture");\n' +
     'writeFileSync(new URL("./node-invoked.marker", import.meta.url),"fixture");\n' +
     'await import("./fake-acp-agent.mjs");\n');
-  // The trusted absolute Node path avoids a second, unrelated PATH lookup.
-  // Reject metacharacters rather than interpolate an unsafe host path.
-  assert.ok(isAbsolute(process.execPath) && !/[%!\r\n"]/u.test(process.execPath), "Unsupported fixture Node executable path");
-  writeFileSync(join(bin, "gemini.cmd"),
-    '@echo off\r\nsetlocal DisableDelayedExpansion\r\n' +
-    'echo fixture>"%~dp0shim-invoked.marker"\r\n' +
-    'if not "%~1"=="--acp" exit /b 23\r\n' +
-    `"${process.execPath}" "%~dp0fixture-entry.mjs"\r\n`);
-  writeFileSync(join(bin, "uap-probe.cmd"),
-    '@echo off\r\nif not "%~1"=="--acp" exit /b 24\r\necho UAP_SYNTHETIC_PROBE\r\n');
+  // Both trusted absolute paths are generated locally. Never interpolate a
+  // path with cmd expansion characters; no request-derived input is used.
+  const entry = join(bin,"fixture-entry.mjs");
+  for (const path of [process.execPath, entry]) {
+    assert.ok(isAbsolute(path) && !/[%!\r\n"]/u.test(path), "Unsupported fixture executable/entry path");
+  }
+  const simpleProbe = '@echo off\r\nif not "%~1"=="--acp" exit /b 24\r\necho UAP_SYNTHETIC_PROBE\r\n';
+  // First probe the exact built-in command name, before replacing it with
+  // the Node wrapper. Distinguish name lookup from the script contents.
+  writeFileSync(join(bin, "gemini.cmd"), simpleProbe);
+  writeFileSync(join(bin, "uap-probe.cmd"), simpleProbe);
 
   stage = "cmd-probe";
   // Independently distinguish cmd resolution/quoting from Node/ACP boot.
   // Keep only the bounded boolean; do not print stdout/stderr or host paths.
-  const probe = (command) => {
+  const classifyOutput = (value) => {
+    if (typeof value !== "string" || !value.trim()) return null;
+    if (/not recognized as an internal or external command/i.test(value)) return "not-recognized";
+    if (/syntax of the command is incorrect|was unexpected at this time/i.test(value)) return "syntax-incorrect";
+    if (/access is denied/i.test(value)) return "access-denied";
+    if (/cannot find the path|cannot find the file|file not found/i.test(value)) return "path-not-found";
+    if (/cannot find module|ERR_MODULE_NOT_FOUND/i.test(value)) return "module-not-found";
+    if (/invalid argument|invalid parameter/i.test(value)) return "invalid-argument";
+    return "other";
+  };
+  const probe = (command, cwd=workspaceRoot) => {
     const ran = spawnSync(cmd, ["/d", "/s", "/c", `""${command}" "--acp""`], {
-      cwd: workspaceRoot, env: process.env, encoding: "utf8",
+      cwd, env: process.env, input:"", encoding: "utf8",
       windowsHide: true, windowsVerbatimArguments: true, shell: false,
       timeout: 3_000, maxBuffer: 4_096,
     });
-    return ran.status === 0 && ran.stdout?.trim() === "UAP_SYNTHETIC_PROBE";
+    return {
+      success: ran.status===0 && ran.stdout?.trim()==="UAP_SYNTHETIC_PROBE",
+      status: Number.isSafeInteger(ran.status) ? ran.status : null,
+      stderrCategory:classifyOutput(ran.stderr),
+    };
   };
-  result.probeExtensionless = probe("uap-probe");
-  result.probeExplicitCmd = probe("uap-probe.cmd");
+  result.probeExtensionless = probe("uap-probe").success;
+  result.probeExplicitCmd = probe("uap-probe.cmd").success;
+  const probeDirectory = join(workspaceRoot,"room-probe");
+  mkdirSync(probeDirectory);
+  result.probeGeminiSimpleRoot = probe("gemini");
+  result.probeGeminiSimpleNested = probe("gemini",probeDirectory);
+  result.probeGeminiSimpleExplicit = probe("gemini.cmd",probeDirectory);
+
+  // Minimal fixed-path Node wrapper: no setlocal, no file redirection, no
+  // %%~dp0 expansion. Entry writes both provenance markers itself; if the
+  // shim launches this entry, its marker proves a trusted fixture executed.
+  writeFileSync(join(bin, "gemini.cmd"),
+    '@echo off\r\nif not "%~1"=="--acp" exit /b 23\r\n' +
+    `"${process.execPath}" "${entry}"\r\n`);
 
   stage = "gemini-preflight";
   // Mirror exactly the manager's trusted common allowlist (all provider
@@ -106,8 +138,6 @@ try {
   for (const name of commonKeys) {
     if (process.env[name] !== undefined) projectedEnv[name] = process.env[name];
   }
-  const probeDirectory = join(workspaceRoot, "room-probe");
-  mkdirSync(probeDirectory);
   const classifySpawn = (error) => {
     const code = error?.code;
     return ["ENOENT","EINVAL","EACCES","EPERM","ETIMEDOUT","EPIPE","ENOBUFS","UNKNOWN"].includes(code) ? code : error ? "other" : null;
@@ -116,13 +146,15 @@ try {
     rmSync(shimMarker,{force:true});
     rmSync(nodeMarker,{force:true});
   };
-  const rawProviderProbe = (command, env) => {
+  const rawProviderProbe = (command, env, directNode=false) => {
     clearMarkers();
-    const ran = spawnSync(cmd, ["/d","/s","/c",`""${command}" "--acp""`], {
+    const executable=directNode ? process.execPath : cmd;
+    const args=directNode ? [entry] : ["/d","/s","/c",`""${command}" "--acp""`];
+    const ran = spawnSync(executable,args,{
       cwd: probeDirectory, env,
       input: JSON.stringify({jsonrpc:"2.0",id:1,method:"initialize",
         params:{protocolVersion:1,clientCapabilities:{}}})+"\n",
-      encoding:"utf8",windowsHide:true,windowsVerbatimArguments:true,shell:false,
+      encoding:"utf8",windowsHide:true,windowsVerbatimArguments:!directNode,shell:false,
       timeout:5_000,maxBuffer:8_192,
     });
     let initializeVerified=false;
@@ -136,6 +168,8 @@ try {
     const facts = {
       status: Number.isSafeInteger(ran.status) ? ran.status : null,
       error: classifySpawn(ran.error),
+      stderrCategory: classifyOutput(ran.stderr),
+      stdoutCategory: initializeVerified ? null : classifyOutput(ran.stdout),
       shimInvoked: existsSync(shimMarker),
       nodeInvoked: existsSync(nodeMarker),
       initializeVerified,
@@ -143,6 +177,7 @@ try {
     clearMarkers();
     return facts;
   };
+  result.probeNodeDirect=rawProviderProbe("",projectedEnv,true);
   result.probeFullEnv=rawProviderProbe("gemini", process.env);
   result.probeProviderEnv=rawProviderProbe("gemini", projectedEnv);
   result.probeProviderEnvExplicitCmd=rawProviderProbe("gemini.cmd", projectedEnv);

@@ -136,3 +136,178 @@ test("the same opt-in helper accepts a validated TypeScript client response over
     await fixture.close();
   }
 });
+
+function selectedUpdate() {
+  return new StructuralContextSession(scope).accept(snapshot(), ["chosen"], ["chosen"]);
+}
+
+function withGeometry(update: StructuralContextUpdate, value: unknown): StructuralContextUpdate {
+  return { ...update, geometry: [value] as unknown as StructuralContextUpdate["geometry"] };
+}
+
+test("malformed selected numeric evidence is uncertain for every goal, never a visual hint", () => {
+  const update = selectedUpdate();
+  const entry = update.geometry![0], local = entry.local2D!;
+  const malformed: unknown[] = [
+    { ...entry, presence: "present" },
+    { ...entry, presence: "not_observed" },
+    { ...entry, local2D: undefined },
+    { ...entry, local2D: { ...local, frame: null } },
+    { ...entry, local2D: { ...local, frame: [] } },
+    { ...entry, local2D: { ...local, bounds: null } },
+    { ...entry, local2D: { ...local, bounds: { ...local.bounds, z: 10, depth: 10 } } },
+    { ...entry, local2D: { ...local, bounds: { ...local.bounds, x: "10" } } },
+    { ...entry, local2D: { ...local, bounds: { ...local.bounds, x: Infinity } } },
+    { ...entry, local2D: { ...local, bounds: { ...local.bounds, height: -1 } } },
+    { ...entry, local2D: { ...local, bounds: { ...local.bounds, width: NaN } } },
+    { ...entry, local2D: { ...local, bounds: { ...local.bounds, x: Number.MAX_VALUE, width: Number.MAX_VALUE } } },
+    { ...entry, local2D: { ...local, bounds: { ...local.bounds, x: 1e20, width: 1 } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, frameId: "" } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, width: 0 } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, height: Infinity } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, scaleFactor: -1 } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, origin: "centerish" } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, xAxis: "positive_up" } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, screenOffsetX: 10, screenOffsetY: null } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, unit: "world" } } },
+    { ...entry, local2D: { ...local, frame: { ...local.frame, space: "unknown" } } },
+  ];
+  const goals: ContextGuidanceGoal[] = ["structure", "local_geometry", "world_geometry", "event_history"];
+  for (const value of malformed) {
+    for (const goal of goals) {
+      assert.deepEqual(decide(withGeometry(update, value), goal, true), {
+        elementId: "chosen", recommendation: "uncertain", reason: "inconsistent_evidence",
+      });
+    }
+  }
+});
+
+test("world-only evidence must be finite, unambiguously dimensional and not claim a screen projection", () => {
+  const world = new CoordinateFrame({ frameId: "world2", space: CoordinateSpace.GAME_WORLD,
+    unit: CoordinateUnit.WORLD, width: 100, height: 100 });
+  const world3D = { frameId: "world3", basis: "right_handed_y_up", unit: "world", bounds: { ...bounds, z: 3, depth: 6 } };
+  const update = selectedUpdate(), entry = update.geometry![0];
+  const samples = [
+    { ...entry, world3D }, // simultaneous local and world frames don't establish projection
+    { ...entry, local2D: { frame: world, bounds }, world3D }, // ambiguous two world dimensions
+    { ...entry, local2D: null, world3D: { ...world3D, frameId: "" } },
+    { ...entry, local2D: null, world3D: { ...world3D, basis: "left_handed" } },
+    { ...entry, local2D: null, world3D: { ...world3D, unit: "pixel" } },
+    { ...entry, local2D: null, world3D: { ...world3D, bounds: null } },
+    { ...entry, local2D: null, world3D: { ...world3D, bounds: { ...world3D.bounds, depth: -1 } } },
+    { ...entry, local2D: null, world3D: { ...world3D, bounds: { ...world3D.bounds, z: Infinity } } },
+    { ...entry, local2D: null, world3D: { ...world3D, bounds: { ...world3D.bounds, z: 1e10 } } },
+    { ...entry, local2D: { frame: { ...world, unit: "pixel" }, bounds }, world3D: null },
+    { ...entry, local2D: { frame: { ...world, screenOffsetX: 0, screenOffsetY: 0 }, bounds }, world3D: null },
+  ];
+  for (const sample of samples) {
+    const value = withGeometry({ ...update, diagnoses: [] }, sample);
+    assert.equal(decide(value, "world_geometry").reason, "inconsistent_evidence");
+    assert.equal(decide(value, "local_geometry", true).reason, "inconsistent_evidence");
+    assert.equal(decide(value, "structure").reason, "inconsistent_evidence");
+  }
+});
+
+test("contradictory diagnostic claims or mismatched geometry never justify sufficiency", () => {
+  const update = selectedUpdate();
+  const diagnosis = update.diagnoses[0];
+  const inside = diagnosis.findings.find(f => f.code === "inside_frame")!;
+  const visibility = diagnosis.findings.find(f => f.code === "visibility_unreported")!;
+  const malformed: unknown[] = [
+    { ...diagnosis, schemaVersion: 2 },
+    { ...diagnosis, findings: [null] },
+    { ...diagnosis, findings: [{ ...inside, code: "clickable" }] },
+    { ...diagnosis, findings: [{ ...inside, basis: "reported" }] },
+    { ...diagnosis, findings: [{ ...inside, evidence: null }] },
+    { ...diagnosis, findings: [{ ...inside, geometryIssue: "bounds_unreported" }] },
+    { ...diagnosis, findings: [inside, inside] },
+    { ...diagnosis, findings: [inside, { ...inside, code: "outside_frame" }] },
+    { ...diagnosis, findings: [{ ...inside, code: "outside_frame" }] }, // numbers show inside
+    { ...diagnosis, findings: [{ ...inside, code: "zero_area" }] },
+    { ...diagnosis, findings: [visibility, { ...visibility, code: "visibility_reported_hidden", basis: "reported" }] },
+    { ...diagnosis, findings: [{ ...visibility, code: "not_observed", basis: "reported" }] },
+    { ...diagnosis, findings: [{ ...visibility, code: "geometry_unavailable", geometryIssue: "bounds_unreported" }] },
+    { ...diagnosis, findings: [{ ...visibility, code: "geometry_unavailable", geometryIssue: "world_geometry_only" }] },
+    { ...diagnosis, continuity: "no_longer_observed" },
+  ];
+  for (const value of malformed) {
+    const altered = { ...update, diagnoses: [value] as unknown as StructuralContextUpdate["diagnoses"] };
+    assert.equal(decide(altered, "structure").reason, "inconsistent_evidence");
+    assert.equal(decide(altered, "local_geometry", true).reason, "inconsistent_evidence");
+  }
+  const noBox = withGeometry(update, { ...update.geometry![0], local2D: null });
+  assert.equal(decide(noBox, "local_geometry", true).reason, "inconsistent_evidence");
+  const noBounds = new StructuralContextSession(scope).accept(snapshot({
+    elements: [{ elementId: "chosen", role: "button", visible: true }],
+  }), ["chosen"], ["chosen"]);
+  const unavailable = noBounds.diagnoses[0].findings[0];
+  const ambiguous = { ...noBounds, diagnoses: [{ ...noBounds.diagnoses[0], findings: [
+    unavailable, { ...unavailable, geometryIssue: "bounds_invalid" as const },
+  ] }] };
+  assert.equal(decide(ambiguous, "local_geometry", true).reason, "inconsistent_evidence");
+});
+
+test("malformed sample envelopes and selection identity are ValidationError, not arbitrary exceptions", () => {
+  const update = selectedUpdate();
+  const malformed: unknown[] = [
+    null, { ...update, observation: { ...update.observation, capturedAt: 10 } },
+    { ...update, sampleSequence: 0 }, { ...update, sampleSequence: 2 },
+    { ...update, delta: undefined }, { ...update, delta: [] },
+    { ...update, eventSummary: null },
+    { ...update, eventSummary: { ...update.eventSummary, truncated: "false" } },
+    { ...update, eventSummary: { ...update.eventSummary, coverage: "complete" } },
+    { ...update, eventSummary: { ...update.eventSummary, gap: "lookback_exceeded" } },
+    { ...update, eventSummary: { ...update.eventSummary, counts: [
+      { kind: "page_loaded", count: 1 }, { kind: "page_loaded", count: 1 },
+    ] } },
+    { ...update, diagnoses: [null] }, { ...update, diagnoses: [undefined] },
+    { ...update, geometry: null }, { ...update, geometry: new Array(1) },
+  ];
+  for (const input of malformed) {
+    assert.throws(() => decide(input as StructuralContextUpdate, "structure", true), { name: "ValidationError" });
+  }
+  assert.throws(() => guideStructuralContext(update, [{ elementId: "chosen", goal: "local_geometry", visualSurfaceConfirmed: "yes" } as never], options),
+    { name: "ValidationError" });
+  assert.throws(() => guideStructuralContext(update, [], null as never), { name: "ValidationError" });
+});
+
+test("selected evidence contradictions in delta do not establish observed presence", () => {
+  const session = new StructuralContextSession(scope);
+  session.accept(snapshot({ elements: [] }));
+  const current = session.accept(snapshot({ observationId: "next" }), ["chosen"], ["chosen"], ["chosen"]);
+  const delta = current.delta!;
+  assert.equal(decide(current, "local_geometry").reason, "local_geometry_reported");
+  const changed = { ...current, delta: { ...delta, changes: [
+    { subject: "element" as const, id: "chosen", kind: "no_longer_observed" as const, fields: [] },
+  ] } };
+  assert.equal(decide(changed, "local_geometry").reason, "inconsistent_evidence");
+  assert.throws(() => decide({ ...current, delta: { ...delta, changes: [...delta.changes, ...delta.changes] } }, "local_geometry"),
+    { name: "ValidationError" });
+});
+
+test("valid host world diagnoses and document-local geometry remain useful without claiming a projection", () => {
+  const world = new CoordinateFrame({ frameId: "world2", space: CoordinateSpace.GAME_WORLD,
+    unit: CoordinateUnit.WORLD, width: 100, height: 100 });
+  for (const [example, reason] of [
+    [{ frames: [world], elements: [{ elementId: "chosen", role: "entity", frameId: world.frameId, bounds }] }, "world_2d_reported"],
+    [{ frames: [], elements: [{ elementId: "chosen", role: "entity", worldGeometry3D: {
+      frameId: "world3", basis: "right_handed_y_up" as const, unit: "world" as const, bounds: { ...bounds, z: 3, depth: 6 },
+    } }] }, "world_3d_reported"],
+  ] as const) {
+    const update = new StructuralContextSession(scope).accept(snapshot({
+      frames: [...example.frames], elements: [...example.elements],
+    }), ["chosen"], ["chosen"]);
+    assert.equal(decide(update, "world_geometry").reason, reason);
+    assert.equal(decide(update, "local_geometry", true).reason, "world_geometry_has_no_local_projection");
+  }
+  const document = new CoordinateFrame({ frameId: "doc", space: CoordinateSpace.DOCUMENT, width: 1000, height: 1000 });
+  const update = new StructuralContextSession(scope).accept(snapshot({ frames: [document],
+    elements: [{ elementId: "chosen", role: "document-element", frameId: document.frameId, bounds }] }), ["chosen"], ["chosen"]);
+  assert.equal(decide(update, "local_geometry").reason, "local_geometry_reported");
+  // A legitimate zero-area rectangle remains reported structure, not local usable area.
+  const zero = new StructuralContextSession(scope).accept(snapshot({
+    elements: [{ elementId: "chosen", role: "button", frameId: frame.frameId, bounds: { ...bounds, width: 0 } }],
+  }), ["chosen"], ["chosen"]);
+  assert.equal(decide(zero, "structure").reason, "target_observed");
+  assert.equal(decide(zero, "local_geometry", true).reason, "local_geometry_unavailable");
+});

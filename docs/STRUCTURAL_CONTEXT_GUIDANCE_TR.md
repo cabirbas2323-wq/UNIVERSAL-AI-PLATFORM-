@@ -39,3 +39,27 @@ boşluğu ve çıktı sınırı, örnek düzeyindeki `sampleCaveats` listesinded
 Taze yerel geometri, geçmiş olayların eksik kapsamından bağımsız olarak
 kullanılabilir. `event_history` amacı, örnek olay sayımından tam hedef
 geçmişi çıkarmaz.
+
+## Çağıran tarafından sağlanan kanıtların doğrulanması
+
+Yardımcı, HTTP istemcisinden bağımsız olarak SDK tüketicisinin verdiği
+örneğin yapısını kontrol eder. Hatalı örnek zarfı, olay sayımı/zaman
+ilişkisi veya hedef kimlik listesi `ValidationError` ile reddedilir.
+Seçilmiş hedefe ait biçimsiz ya da çelişkili geometri/teşhis
+`uncertain / inconsistent_evidence` sonucunu üretir. Bu durumlarda görsel
+inceleme veya yapısal yeterlilik önerilmez. Seçilmeyen hedeflerin içerik
+alanları yorumlanmaz.
+
+Örneğin negatif/sonlu olmayan veya taşan sınır, yanlış koordinat
+birimi/uzayı/ekseni, eşlenmemiş ekran ofseti, birlikte bulunan 2B ve 3B
+geometrileri, çelişen çerçeve içi/dışı teşhisleri ve yanlış gözlem
+referansları güvenli sonuç verir. Sayısal yerel geometri ile bildirilen
+kırpılma aynı çerçevede karşılaştırılır; dünya koordinatları ekran
+koordinatlarına dönüştürülmez. Geçerli 2B/3B dünya verisi ve yerel host
+kutusu mevcut davranışı korur. Belge koordinatı yalnız belgeye göre
+yorumlanır; fiziksel ekran eşlemesi veya tıklanabilirlik kanıtı değildir.
+
+Bu kontrol örneğin gerçek dış dünyadan geldiğini ispatlamaz; yalnız
+sunulan yapısal kanıtın kendi iç tutarlılığını denetler. Bir görsel model,
+otomatik ekran görüntüsü alma sistemi, yeni güven yüzdesi veya eylem
+yürütücüsü eklenmemiştir.

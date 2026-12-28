@@ -41,7 +41,7 @@ async function signal(asGuest,method,...args){
   default:throw Error("Unknown signaling method");
  }
 }
-let browser;const contexts=[];
+let browser,turnFixture;const contexts=[];
 try{
  await new Promise((res,rej)=>{server.once("error",rej);server.listen(0,"127.0.0.1",res);});
  const port=server.address().port;
@@ -49,7 +49,9 @@ try{
   workerFixture=await(await import("./cloudflare-local-runtime-smoke.mjs")).createLocalWorkerFixture("http://127.0.0.1:"+port);
   provider=workerFixture.host;guestProvider=workerFixture.guest;
  }
+ if(process.env.UAP_LOCAL_TURN==="1")turnFixture=await(await import("./peer-local-turn-fixture.mjs")).createLocalTurnFixture();
  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:executablePath||undefined,
+  ...(turnFixture?{env:{PATH:process.env.PATH,HOME:turnFixture.home}}:{}),
   args:["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"]});
  const pages=[];
  for(let i=0;i<4;i++){
@@ -57,13 +59,15 @@ try{
   const page=await context.newPage();pages.push(page);
   await page.exposeFunction("localSignal",(method,...args)=>signal(i!==0,method,...args));
   await page.goto("http://127.0.0.1:"+port+"/");
-  await page.evaluate(async()=>{
+  await page.evaluate(async rtcConfig=>{
    globalThis.sdk=await import("/lib/peer-browser-room.js");
    globalThis.messages=[];
    const call=method=>(...args)=>globalThis.localSignal(method,...args);
    globalThis.signaling={create:call("create"),join:call("join"),publish:call("publish"),poll:call("poll"),close:call("close")};
-   globalThis.roomOptions={rtcConfig:{iceServers:[]},timeoutMs:15000,disconnectGraceMs:2000};
-  });
+   globalThis.peers=[];
+   globalThis.roomOptions={rtcConfig,rtcFactory:config=>{const peer=new RTCPeerConnection(config);peers.push(peer);return peer;},
+    timeoutMs:15000,disconnectGraceMs:2000};
+  },turnFixture?.rtcConfig??{iceServers:[]});
  }
  const [owner,...guests]=pages;
  await owner.evaluate(async()=>{
@@ -100,6 +104,21 @@ try{
  assert.equal(await owner.evaluate(()=>group.list().every(m=>m.state==="ready")),true);
  assert.ok((await Promise.all(guests.map(p=>p.evaluate(()=>room.state)))).every(s=>s==="ready"));
  console.log("PASS 3 signaling mailboxes retired and old capabilities rejected before local application traffic");
+ if(turnFixture){
+  // SDP relay candidates alone are not proof of actual usage: inspect the
+  // selected successful pair on all six live RTCPeerConnections.
+  const selected=await Promise.all(pages.map(page=>page.evaluate(async()=>Promise.all(peers.map(async peer=>{
+   const stats=await peer.getStats();
+   const transport=[...stats.values()].find(s=>s.type==="transport"&&s.selectedCandidatePairId);
+   const pair=stats.get(transport?.selectedCandidatePairId);
+   const local=stats.get(pair?.localCandidateId),remote=stats.get(pair?.remoteCandidateId);
+   return {state:pair?.state,local:local?.candidateType,remote:remote?.candidateType,relayProtocol:local?.relayProtocol};
+  })))));
+  assert.deepEqual(selected.map(list=>list.length),[3,1,1,1]);
+  for(const pair of selected.flat())assert.deepEqual(pair,{state:"succeeded",local:"relay",remote:"relay",relayProtocol:"tls"});
+  console.log("PASS all six selected ICE pairs are successful relay-to-relay, actual local TLS TURN transport");
+ }
+
  assert.deepEqual(await owner.evaluate(()=>group.send(["c"],"guest-c-only")),[{memberId:"c",status:"transport_accepted"}]);
  await guests[2].waitForFunction(()=>messages.length===1,null,{timeout:10000});
  assert.deepEqual(await guests[0].evaluate(()=>messages),[]);
@@ -119,9 +138,12 @@ try{
  assert.deepEqual(await guests[0].evaluate(()=>messages),expected);
  assert.deepEqual(await guests[2].evaluate(()=>messages),[{text:"guest-c-only",sender:"owner"},...expected]);
  assert.equal(published.length,6);
- for(const d of published){const hosts=[...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm)].map(m=>m[1]);assert.ok(hosts.length&&hosts.every(h=>h==="127.0.0.1"||h==="::1"));}
+ for(const d of published){
+  const candidates=[...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ (\w+)/gm)];
+  assert.ok(candidates.length&&candidates.every(([,host,kind])=>(host==="127.0.0.1"||host==="::1")&&(!turnFixture||kind==="relay")));
+ }
  const wire=JSON.stringify(published);
- const privateValues=["group-broadcast","after-revoke","guest-b-private","guest-c-only",...invites.map(i=>i.invite.invitation)];
+ const privateValues=["group-broadcast","after-revoke","guest-b-private","guest-c-only",...invites.map(i=>i.invite.invitation),...(turnFixture?.privateValues??[])];
  for(const value of privateValues)assert.ok(!wire.includes(value));
  if(workerFixture){
   for(const body of workerFixture.bodies){
@@ -137,7 +159,14 @@ try{
  await Promise.all([guests[0],guests[2]].map(p=>p.waitForFunction(()=>room.state==="closed",null,{timeout:10000})));
  for(const cap of ownerCapabilities)await assert.rejects(()=>provider.poll(cap));
  assert.equal(ownerCapabilities.length,3);
- console.log("PASS real local Chromium 4 contexts, 3 independent encrypted pairs, default adaptive polling, explicit owner fanout, selected guest payload isolation, private guest message, one-peer revoke and owner-all-close; signaling SDP only, loopback ICE"+(workerFixture?" via actual local workerd/SQLite DO":" via in-memory signaling"));
+ console.log("PASS real local Chromium 4 contexts, 3 independent encrypted pairs, default adaptive polling, explicit owner fanout, selected guest payload isolation, private guest message, one-peer revoke and owner-all-close; signaling SDP only, loopback ICE"+(workerFixture?" via actual local workerd/SQLite DO":" via in-memory signaling")+(turnFixture?" + TLS TURN relay-only":""));
 }finally{
- await Promise.allSettled(contexts.map(c=>c.close()));await browser?.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await workerFixture?.dispose();
+ try{
+  await Promise.allSettled(contexts.map(c=>c.close()));await browser?.close();
+ }finally{
+  try{
+   server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+   await workerFixture?.dispose();
+  }finally{await turnFixture?.dispose();}
+ }
 }

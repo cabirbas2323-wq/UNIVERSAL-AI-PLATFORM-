@@ -57,3 +57,44 @@ Sahip açık checkbox ile alıcıları seçer. Yalnız hazır ve seçilmiş alı
 ### Gerçek yerel browser + native workerd fixture
 
 `node scripts/peer-group-ui-live-smoke.mjs` güvenilir Chromium, Playwright ve Miniflare mutlak modül yolları ile `UAP_RTC_LOOPBACK=1` gerektirir (bkz. LOCAL_VERIFICATION_TR.md). Gerçek 320px sahibi sayfasından iki farklı Chromium misafir sayfası davet edildi. Gerçek RTC/WebCrypto, yalnız seçilen misafire gönderim, iki alıcı, misafir özel mesajı düz metin, bir üyeyi çıkarma ve sahibi kapatma doğrulandı. Playwright sentetik .invalid HTTPS isteklerini **yerel** workerd/SQLite DO'ya yönlendirir; gerçek DNS, TLS, canlı Workers, fiziksel WAN/TURN veya kullanıcı hesabı değildir. Sinyal gövdesine mesaj veya davet sırrı gitmediği test edilir. Tam guest↔guest mesh, grup anahtarı ve untrusted same-host üretim güvenliği henüz yok.
+
+### Yerel TLS TURN yedek taşıma doğrulaması (28 Aralık)
+
+İzole Linux fixture'ı için güvenilir kurulu coturn, openssl, certutil, Chromium,
+Playwright ve Miniflare gerekir. Test otomatik indirme veya sistem kurulumu yapmaz.
+TLS TURN endpoint'i, kullanıcı ve geçici parola fixture tarafından üretilir;
+gerçek TURN hesabı/alan adı girilmez. Komut:
+
+```sh
+npm run build
+PLAYWRIGHT_MODULE=/mutlak/playwright/index.mjs \
+CHROMIUM_EXECUTABLE_PATH=/mutlak/chromium \
+MINIFLARE_MODULE=/mutlak/miniflare/dist/src/index.js \
+UAP_TURN_SERVER=/mutlak/turnserver \
+UAP_RTC_LOOPBACK=1 UAP_LOCAL_WORKER=1 UAP_LOCAL_TURN=1 \
+node scripts/peer-owner-group-live-smoke.mjs
+```
+
+Coturn izole bir dizine çıkarılmışsa güvenilir kütüphane yolunu
+`UAP_TURN_LIBRARY_PATH=/mutlak/yerel/lib` ile verin. Test, rastgele yerel
+yüksek portlar ve 127.0.0.1 listener/relay kullanır; düz UDP/TCP ve DTLS
+client listener, uzak peer, CLI ve TCP relay uçları kapalıdır. Geçici sertifika
+yalnız disposable browser NSS veritabanında güvenilirdir; OpenSSL IP/sertifika
+doğrulaması başarılı olmalıdır. Tarayıcı sandbox'ı açık tutulur; sertifika
+hatası yok sayılmaz. Fake media permission ve loopback ICE opt-in'i yalnız
+bu izole teste aittir. Sertifika, özel anahtar, süreç, DB ve profil temizlenir.
+
+Node 24 ile yerel gerçek coturn 4.6.1, Chromium 158 ve
+Miniflare/workerd SQLite DO üzerinde 4 bağlam/3 ayrı WebRTC+WebCrypto çiftinin
+tamamı relay-only çalıştı. Altı canlı peer bağlantısının seçili ICE pair
+istatistiği (succeeded, local=relay, remote=relay, relayProtocol=tls) doğrulandı;
+yalnız SDP adayları değil, gerçekten seçilmiş taşıma kontrol edildi. Üç
+sinyal mailbox'ı uygulama mesajlarından önce temizlendi. Seçili alıcı,
+fanout, özel guest mesajı, iptal ve owner close başarılı; sinyal gövdelerinde
+uygulama içeriği, TURN parolası veya diğer gizli davet/yetki bilgileri yoktu.
+Genişletilmiş doğrulamada `UAP_TURN_SERVER` verilirse bu senaryo da koşar.
+
+Bu, doğrudan bağlantı yerine açıkça seçilen **relay-only** yerel testtir;
+fiziksel WAN/NAT veya otomatik WAN fallback algoritması doğrulaması değildir.
+Gerçek TURN sağlayıcısı maliyeti, uzak sertifikası, erişimi, log/retention
+politikası ve canlı Cloudflare dağıtımı hâlâ ayrı değerlendirme gerektirir.

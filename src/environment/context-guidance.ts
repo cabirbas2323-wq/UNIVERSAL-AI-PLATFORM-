@@ -1,7 +1,8 @@
 /** Opt-in interpretation of selected structural evidence. No I/O, actions or capture. */
 import { ValidationError } from "../platform/models.js";
-import type { ElementDiagnosis, ObservationReference, StructuralContextUpdate, StructuralElementGeometry } from "./context.js";
-import { CoordinateSpace, CoordinateUnit, type Rect } from "./coordinates.js";
+import type { ElementDiagnosis, StructuralContextUpdate, StructuralElementGeometry } from "./context.js";
+import { record, validId, sameObservation, validGuidanceSample, validateSelectedGeometry,
+  validSelectedDiagnosis, consistentDiagnosisGeometry } from "./context-guidance-evidence.js";
 
 export type ContextGuidanceGoal = "structure" | "local_geometry" | "world_geometry" | "event_history";
 
@@ -44,50 +45,17 @@ export interface ContextGuidance {
 
 const MAX_TARGETS = 64;
 const DEFAULT_AGE_MS = 5_000;
-const localSpaces = new Set([CoordinateSpace.VIEWPORT, CoordinateSpace.WINDOW, CoordinateSpace.SCREEN,
-  CoordinateSpace.APPLICATION, CoordinateSpace.DOCUMENT]);
 const goals: readonly ContextGuidanceGoal[] = ["structure", "local_geometry", "world_geometry", "event_history"];
-
-function validId(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.length <= 512 &&
-    value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
-}
-
-function sameObservation(a: ObservationReference, b: ObservationReference): boolean {
-  return a?.observationId === b.observationId && a?.capturedAt === b.capturedAt;
-}
 
 function indexTargets<T extends { elementId: string }>(items: readonly T[], selected: Set<string>): Map<string, T | null> {
   if (!Array.isArray(items) || items.length > MAX_TARGETS) throw new ValidationError("Invalid context guidance evidence list");
   const indexed = new Map<string, T | null>();
   for (const item of items) {
-    if (!item || !selected.has(item.elementId)) continue;
+    if (!record(item as unknown) || !validId(item.elementId)) throw new ValidationError("Invalid context guidance evidence identity");
+    if (!selected.has(item.elementId)) continue;
     indexed.set(item.elementId, indexed.has(item.elementId) ? null : item);
   }
   return indexed;
-}
-
-function finiteBounds(bounds: Rect): boolean {
-  return [bounds.x, bounds.y, bounds.width, bounds.height, bounds.x + bounds.width, bounds.y + bounds.height]
-    .every(Number.isFinite) && bounds.width >= 0 && bounds.height >= 0;
-}
-
-function localGeometry(geometry: StructuralElementGeometry | undefined): boolean {
-  const local = geometry?.local2D;
-  return !!local && localSpaces.has(local.frame.space) &&
-    (local.frame.unit === CoordinateUnit.PIXEL || local.frame.unit === CoordinateUnit.DIP) &&
-    finiteBounds(local.bounds) && local.bounds.width > 0 && local.bounds.height > 0;
-}
-
-function worldGeometry(geometry: StructuralElementGeometry | undefined): "world_2d_reported" | "world_3d_reported" | null {
-  const world = geometry?.world3D;
-  if (world?.basis === "right_handed_y_up" && world.unit === "world" && finiteBounds(world.bounds) &&
-      Number.isFinite(world.bounds.z) && Number.isFinite(world.bounds.depth) && world.bounds.depth >= 0) {
-    return "world_3d_reported";
-  }
-  const local = geometry?.local2D;
-  return local?.frame.space === CoordinateSpace.GAME_WORLD && local.frame.unit === CoordinateUnit.WORLD &&
-    finiteBounds(local.bounds) ? "world_2d_reported" : null;
 }
 
 function classify(
@@ -100,11 +68,11 @@ function classify(
 ): GuidanceDecision {
   if (time < 0) return { recommendation: "refresh_structural_sample", reason: "future_sample" };
   if (time > maxAge) return { recommendation: "refresh_structural_sample", reason: "stale_sample" };
+  const numeric = validateSelectedGeometry(geometry);
   if ((update.delta && !sameObservation(update.delta.current, update.observation)) ||
-      diagnosis === null || geometry === null ||
-      (diagnosis && (!sameObservation(diagnosis.observation, update.observation) ||
-      !Array.isArray(diagnosis.findings) || diagnosis.findings.length > 16 ||
-      diagnosis.findings.some(f => !f || !sameObservation(f.observation, update.observation))))) {
+      diagnosis === null || !numeric ||
+      (diagnosis !== undefined && !validSelectedDiagnosis(diagnosis, update.observation)) ||
+      !consistentDiagnosisGeometry(diagnosis, numeric, geometry !== undefined)) {
     return { recommendation: "uncertain", reason: "inconsistent_evidence" };
   }
   if (update.delta?.pageOriginChanged || update.delta?.documentBoundaryChanged || diagnosis?.continuity === "document_boundary") {
@@ -113,11 +81,6 @@ function classify(
   if (update.delta?.worldBoundaryChanged || diagnosis?.continuity === "world_boundary") {
     return { recommendation: "refresh_structural_sample", reason: "world_boundary" };
   }
-  if (target.goal === "event_history") {
-    if (update.eventSummary.gap) return { recommendation: "uncertain", reason: "event_window_gap" };
-    if (update.eventSummary.truncated) return { recommendation: "uncertain", reason: "event_sample_truncated" };
-    return { recommendation: "uncertain", reason: "event_history_unavailable" };
-  }
   const findings = diagnosis?.findings ?? [];
   const has = (code: ElementDiagnosis["findings"][number]["code"]) => findings.some(f => f.code === code);
   const absent = has("not_observed") || geometry?.presence === "not_observed";
@@ -125,21 +88,31 @@ function classify(
   const observed = geometry?.presence === "observed" || has("inside_frame") || clipping !== null ||
     has("zero_area") || has("geometry_unavailable") || has("visibility_unreported") ||
     has("visibility_reported_hidden") || has("enabled_reported_false");
-  if (absent && observed) return { recommendation: "uncertain", reason: "inconsistent_evidence" };
+  const change = update.delta?.changes.find(c => c.subject === "element" && c.id === target.elementId);
+  if ((absent && observed) || (change && (
+      (observed && change.kind === "no_longer_observed") ||
+      (absent && change.kind !== "no_longer_observed")))) {
+    return { recommendation: "uncertain", reason: "inconsistent_evidence" };
+  }
+  if (target.goal === "event_history") {
+    if (update.eventSummary.gap) return { recommendation: "uncertain", reason: "event_window_gap" };
+    if (update.eventSummary.truncated) return { recommendation: "uncertain", reason: "event_sample_truncated" };
+    return { recommendation: "uncertain", reason: "event_history_unavailable" };
+  }
   if (absent) {
     const bounded = has("observation_bounded_or_unknown") || update.delta?.coverage !== "adapter_reports_not_truncated";
     return { recommendation: "refresh_structural_sample", reason: bounded ? "not_observed_bounded" : "not_observed" };
   }
   if (!observed) return { recommendation: "uncertain", reason: "selected_evidence_missing" };
 
-  const world = worldGeometry(geometry);
+  const world = numeric.world;
   if (target.goal === "world_geometry") {
     if (world) return { recommendation: "structure_may_suffice", reason: world };
     return geometry
       ? { recommendation: "uncertain", reason: "world_geometry_unavailable" }
       : { recommendation: "refresh_structural_sample", reason: "geometry_not_requested" };
   }
-  if (target.goal === "local_geometry" && !localGeometry(geometry) && (world ||
+  if (target.goal === "local_geometry" && !numeric.local && (world ||
       findings.some(f => f.geometryIssue === "world_geometry_only"))) {
     return { recommendation: "uncertain", reason: "world_geometry_has_no_local_projection" };
   }
@@ -148,9 +121,9 @@ function classify(
     if (has("visibility_reported_hidden")) return { recommendation: "structure_may_suffice", reason: "reported_hidden" };
     return { recommendation: "structure_may_suffice", reason: clipping ?? "target_observed" };
   }
-  if (localGeometry(geometry)) return { recommendation: "structure_may_suffice", reason: clipping ?? "local_geometry_reported" };
+  if (numeric.local) return { recommendation: "structure_may_suffice", reason: clipping ?? "local_geometry_reported" };
   if (!geometry) return { recommendation: "refresh_structural_sample", reason: "geometry_not_requested" };
-  if (target.visualSurfaceConfirmed === true && !has("window_reported_hidden") && !has("visibility_reported_hidden") &&
+  if (target.visualSurfaceConfirmed === true && !numeric.hasLocal2D && !has("window_reported_hidden") && !has("visibility_reported_hidden") &&
       !clipping && !has("zero_area") && findings.some(f => f.geometryIssue === "bounds_unreported")) {
     return { recommendation: "visual_review_may_help", reason: "local_bounds_unreported" };
   }
@@ -162,23 +135,26 @@ export function guideStructuralContext(
   targets: readonly ContextGuidanceTarget[],
   options: ContextGuidanceOptions,
 ): ContextGuidance {
-  const maxAge = options.maxAgeMs ?? DEFAULT_AGE_MS;
-  const capturedAt = Date.parse(update?.observation?.capturedAt);
-  if (update?.schemaVersion !== 1 || !validId(update.observation?.observationId) ||
-      !Number.isFinite(capturedAt) || !Number.isSafeInteger(options.nowMs) || options.nowMs < 0 ||
-      !Number.isSafeInteger(maxAge) || maxAge < 1 || !update.eventSummary ||
+  if (!record(options) || !validGuidanceSample(update)) {
+    throw new ValidationError("Invalid structural context guidance input");
+  }
+  const maxAge = options.maxAgeMs === undefined ? DEFAULT_AGE_MS : options.maxAgeMs;
+  const capturedAt = Date.parse(update.observation.capturedAt);
+  if (!Number.isSafeInteger(options.nowMs) || options.nowMs < 0 ||
+      !Number.isSafeInteger(maxAge) || maxAge < 1 ||
       !Array.isArray(targets) || targets.length > MAX_TARGETS) {
     throw new ValidationError("Invalid structural context guidance input");
   }
   const selected = new Set<string>();
   for (const target of targets) {
-    if (!target || !validId(target.elementId) || !goals.includes(target.goal) || selected.has(target.elementId)) {
+    if (!record(target as unknown) || !validId(target.elementId) || !goals.includes(target.goal) || selected.has(target.elementId) ||
+        (target.visualSurfaceConfirmed !== undefined && typeof target.visualSurfaceConfirmed !== "boolean")) {
       throw new ValidationError("Invalid or duplicate structural guidance target");
     }
     selected.add(target.elementId);
   }
   const diagnoses = indexTargets(update.diagnoses, selected);
-  const geometry = indexTargets(update.geometry ?? [], selected);
+  const geometry = indexTargets(update.geometry === undefined ? [] : update.geometry, selected);
   const sampleCaveats: SampleCaveat[] = [];
   if (!update.delta || update.delta.coverage === "bounded_or_unknown") sampleCaveats.push("coverage_bounded_or_unknown");
   if (update.delta?.outputTruncated) sampleCaveats.push("delta_truncated");
