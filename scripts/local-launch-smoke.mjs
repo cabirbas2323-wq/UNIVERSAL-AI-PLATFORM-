@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, copyFileSync, cpSync, writeFileSync, rmSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,8 +31,8 @@ function run(name, args, extra, expected, pattern, script = entry) {
   assert.equal(existsSync(join(fixture, name)), false, "preflight must not create the store/workspace");
   return result;
 }
-function start(name, args, extra) {
-  const child = spawn(process.execPath, [entry, ...args], {
+function start(name, args, extra, script = entry) {
+  const child = spawn(process.execPath, [script, ...args], {
     cwd: fixture, env: env(name, extra), stdio: ["ignore", "pipe", "pipe"], shell: false,
   });
   let out = "", err = "";
@@ -118,14 +118,48 @@ try {
   run("check-dev", ["--check", "--dev", "--memory"], {}, 0, /Sunucu başlatılmadı/);
   console.log("PASS actual built identity preflight without DB, listener or secret logs");
 
+  // Real compiled release copied to a path containing spaces and Turkish
+  // letters. Only its own isolated files are removed/emptied below.
+  const release = join(fixture, "Dağıtım Kopyası");
+  mkdirSync(join(release, "scripts"), { recursive: true });
+  copyFileSync(entry, join(release, "scripts", "launch-local.mjs"));
+  copyFileSync(join(repo, "package.json"), join(release, "package.json"));
+  for (const dir of ["dist", "public", "node_modules"]) {
+    cpSync(join(repo, dir), join(release, dir), { recursive: true, dereference: true });
+  }
+  const releaseEntry = join(release, "scripts", "launch-local.mjs");
+  run("portable-complete", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
+  rmSync(join(release, "public", "dashboard.js"));
+  run("portable-ui-missing", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*dashboard\.js/, releaseEntry);
+  // Normal launch must stop before importing the server as well.
+  run("portable-no-start", ["--dev"], {}, 1, /Arayüz kaynak dosyaları eksik.*dashboard\.js/, releaseEntry);
+  copyFileSync(join(repo, "public", "dashboard.js"), join(release, "public", "dashboard.js"));
+  writeFileSync(join(release, "public", "messages.css"), "");
+  run("portable-ui-empty", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*messages\.css/, releaseEntry);
+  copyFileSync(join(repo, "public", "messages.css"), join(release, "public", "messages.css"));
+  rmSync(join(release, "dist", "collaboration", "peer-sdk.js"));
+  run("portable-peer-missing", ["--check", "--dev", "--memory"], {}, 1, /Derlenmiş tarayıcı modülleri eksik.*peer-sdk\.js/, releaseEntry);
+  copyFileSync(join(repo, "dist", "collaboration", "peer-sdk.js"), join(release, "dist", "collaboration", "peer-sdk.js"));
+  run("portable-restored", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
+  console.log("PASS portable release path with spaces/Unicode, partial or empty UI and compiled peer assets rejected before server or DB");
+
   for (const [name, args, extra, isBearer] of [
     ["dev-runtime", ["--dev", "--port", "0"], {}, false],
     ["bearer-runtime", ["--memory"], { UAP_LOCAL_AUTH_JSON: auth }, true],
   ]) {
-    const proc = start(name, args, extra);
+    const proc = start(name, args, extra, isBearer ? releaseEntry : entry);
     let base, outcome;
     try {
       base = "http://127.0.0.1:" + await waitForPort(proc);
+      for (const [asset, mime] of [
+        ["/", /text\/html/], ["/ui/dashboard.js", /javascript/],
+        ["/ui/dashboard.css", /text\/css/], ["/peer-sdk/peer-sdk.js", /javascript/],
+      ]) {
+        const response = await fetch(base + asset, { headers: { Accept: "text/html" }, signal: AbortSignal.timeout(5000) });
+        assert.equal(response.status, 200, asset);
+        assert.match(response.headers.get("content-type"), mime);
+        assert.ok((await response.text()).length > 0, "empty asset: " + asset);
+      }
       const actorHeaders = { "x-actor-user-id": "user_owner" };
       const bearerHeaders = { Authorization: "Bearer " + token };
       await get(base, "/api/identity", 401);
@@ -153,7 +187,7 @@ try {
     if (process.platform !== "win32") assert.deepEqual(outcome, [0, null]);
     assert.equal(proc.child.exitCode === null && proc.child.signalCode === null, false);
     if (base) await assert.rejects(fetch(base + "/api/identity", { signal: AbortSignal.timeout(1000) }));
-    console.log("PASS real loopback HTTP " + name + " auth, cross-origin denial, shutdown and closed listener");
+    console.log("PASS real loopback HTTP " + name + " auth, static UI assets, cross-origin denial, shutdown and closed listener");
   }
   console.log("PASS local launcher smoke; no real user data, accounts, remote services, package installation or .exe.");
 } finally {

@@ -110,6 +110,25 @@ def observe_selected(tp, selected, include_labels=False):
     return payload
 
 
+def _select_window(tp, environment_id):
+    # Do not silently collapse duplicate identities before the Node adapter
+    # can validate them. The same scan bound applies on each lookup.
+    selected = None
+    for window in islice(tp.windows(), MAX_WINDOW_SCAN):
+        if str(window.id) == environment_id:
+            if selected is not None:
+                raise ValueError("ambiguous window identity")
+            selected = window
+    return selected
+
+
+def _window_scope(window):
+    if window is None:
+        return None
+    return (str(window.id), getattr(window, "pid", None),
+            tuple(window.position), tuple(window.size), bool(window.is_visible))
+
+
 def main():
     line = sys.stdin.readline(MAX_REQUEST_CHARS + 1)
     if len(line) > MAX_REQUEST_CHARS:
@@ -129,19 +148,33 @@ def main():
     import touchpoint as tp
     configure_read_only(tp)
 
-    windows = islice(tp.windows(), MAX_WINDOW_SCAN)
     if operation == "targets":
+        windows = islice(tp.windows(), MAX_WINDOW_SCAN)
         visible = (w for w in windows if w.is_visible and 0 < len(str(w.id)) <= 256)
         payload = [_window_payload(w, False) for w in islice(visible, MAX_WINDOWS)]
         print(json.dumps({"ok": True, "windows": payload}, separators=(",", ":"), allow_nan=False))
         return
 
-    selected = next((w for w in windows if str(w.id) == environment_id), None)
-    if selected is None:
+    selected = _select_window(tp, environment_id)
+    if selected is None or not selected.is_visible:
         print(json.dumps({"ok": True, "windows": []}, separators=(",", ":")))
         return
 
-    print(json.dumps(observe_selected(tp, selected, include_labels), separators=(",", ":"), allow_nan=False))
+    before = _window_scope(selected)
+    payload = observe_selected(tp, selected, include_labels)
+    after_window = _select_window(tp, environment_id)
+    # The traversal and its coordinate frame are not an atomic OS snapshot.
+    # Reject any detectable geometry/identity/visibility change rather than
+    # associate stale element bounds or labels with a different window.
+    if before != _window_scope(selected) or before != _window_scope(after_window):
+        raise ValueError("window scope changed during observation")
+    after_payload = _window_payload(after_window, include_labels)
+    if before != (after_payload["id"], getattr(after_window, "pid", None),
+                  tuple(after_payload["position"]), tuple(after_payload["size"]),
+                  after_payload["is_visible"]):
+        raise ValueError("window scope changed during projection")
+    payload["windows"] = [after_payload]
+    print(json.dumps(payload, separators=(",", ":"), allow_nan=False))
 
 
 if __name__ == "__main__":

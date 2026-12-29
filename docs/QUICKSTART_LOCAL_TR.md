@@ -9,7 +9,17 @@ localhost'una veya genel internete sunucu açmaz.
 
 Kendi bilgisayarındaki güvenilir kaynak ZIP'ini ayrı bir klasöre çıkar.
 PowerShell (Windows) veya terminalde **package.json ve scripts/** bulunan
-kaynak kökünü aç.
+kaynak kökünü aç. Önceki kurulumu üzerine yazma. Yayımlayan kişi ZIP için
+SHA-256 özeti verdiyse arşivi çıkarmadan önce karşılaştır. Windows'ta:
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath '.\INDIRDIGIN-DOSYA.zip'
+```
+
+Dosya adını kendi indirdiğin arşivin adıyla değiştir. Sonucu yalnız aynı
+sürümün güvenilir kaynakta yayımlanmış SHA-256 değeriyle karşılaştır; farklı
+özet veya bilinmeyen kaynağı çalıştırma. Özet eşleşmesi yayın sahibinin
+güvenilir olduğunun veya uygulamanın güvenli olduğunun tek başına kanıtı değildir.
 
 ```text
 node --version
@@ -33,7 +43,8 @@ node scripts/launch-local.mjs --dev --memory
 ```
 
 İlk komut yalnız Node, bağımlılık, derleme ve kimlik konfigürasyonunu kontrol
-eder. Sunucuyu/DB'yi açmaz veya portu ayırmaz. İkinci komut, geçici bellekte
+eder. Ana arayüz, mesajlaşma kaynakları ve derlenmiş tarayıcı modüllerinin
+eksik/boş olup olmadığını da denetler. Sunucuyu/DB'yi açmaz veya portu ayırmaz. İkinci komut, geçici bellekte
 yerel runtime'ı başlatır. Terminalin **listening on** satırındaki gerçek
 adresi kendi tarayıcında aç (varsayılan http://127.0.0.1:3000). Panelde açıkça
 geliştirme kimliği modunu ve varsayılan `user_owner` aktörünü seçip alanları
@@ -109,7 +120,12 @@ token değişkenini kaldır (belleğin güvenli silinmesi garantisi değildir).
 - NODE_ENV önceki terminalde production veya test ise bu yerel başlatıcıyı
   kullanmadan önce, gerçekten yerel deneme istiyorsan, yalnız o terminalde
   development ayarla.
-- "Bağımlılıklar/derlenmiş uygulama eksik": 1. adımı tamamla.
+- "Bağımlılıklar/derlenmiş uygulama" veya "Derlenmiş tarayıcı modülleri eksik":
+  1. adımı tamamla. Ön kontrol derlemenin bütün içeriğini veya kaynaklarla
+  birebir eşleşmesini kriptografik olarak doğrulamaz.
+- "Arayüz kaynak dosyaları eksik veya boş": güvenilir kaynak ZIP'ini ayrı
+  temiz bir klasöre yeniden çıkar. Eksik JavaScript/CSS ile sunucu açılmış
+  görünse bile arayüz çalışmayabilir.
 - "Port zaten kullanılıyor" veya başlatma hatası: eski kendi UAP oturumunu
   normal durdur veya `--port 3001` gibi başka boş bir port seç. Başlatıcı
   başka bir süreci otomatik öldürmez.

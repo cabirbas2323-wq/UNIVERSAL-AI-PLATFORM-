@@ -30,7 +30,7 @@ def elements(**options):
     return [root]
 
 
-mock = SimpleNamespace(configure=configure, windows=lambda: [window] * 1000, elements=elements)
+mock = SimpleNamespace(configure=configure, windows=lambda: [window, *[SimpleNamespace(**{**vars(window), "id": "other-" + str(i)}) for i in range(999)]], elements=elements)
 
 
 def run(request, return_code=0):
@@ -56,6 +56,30 @@ assert "private" not in json.dumps(observed)
 assert not run('{"operation":"observe","environmentId":"missing"}')["windows"]
 assert not run("x" * 5000, 1)["ok"]
 assert len(calls) == 1
+# A successful traversal must still belong to the requested visible window,
+# with unchanged coordinate geometry. Do not return stale labels or bounds.
+standard_windows = mock.windows
+for replacement in (
+    SimpleNamespace(**{**vars(window), "pid": 800, "position": (30, 40)}),
+    SimpleNamespace(**{**vars(window), "pid": 800, "size": (400, 300)}),
+    SimpleNamespace(**{**vars(window), "pid": 800, "is_visible": False}),
+    SimpleNamespace(**{**vars(window), "pid": 900}),
+    None,
+):
+    first = SimpleNamespace(**{**vars(window), "pid": 800})
+    scans = iter(([first], [] if replacement is None else [replacement]))
+    mock.windows = lambda: next(scans)
+    rejected = run('{"operation":"observe","environmentId":"window-fixture","includeLabels":true}', 1)
+    assert not rejected["ok"] and "private" not in json.dumps(rejected)
+mock.windows = lambda: [window, window]
+assert not run('{"operation":"observe","environmentId":"window-fixture"}', 1)["ok"]
+# Active status can change without invalidating a stable frame. Use the
+# latest active status, and never require a title lookup for private labels.
+scans = iter(([window], [SimpleNamespace(**{**vars(window), "is_active": True})]))
+mock.windows = lambda: next(scans)
+stable = run('{"operation":"observe","environmentId":"window-fixture"}')
+assert stable["windows"][0]["is_active"] and "private" not in json.dumps(stable)
+mock.windows = standard_windows
 print("PASS real Python helper, simulated UI Automation: bounded request/window/tree, explicit target, private fields omitted")
 
 # Exercise the new Windows fixture validator offline. This is not native proof

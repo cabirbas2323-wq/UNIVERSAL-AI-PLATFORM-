@@ -25,6 +25,7 @@ import {
 } from "../platform/models.js";
 import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
 import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
+import { isAcpStopReason } from "./acp-stop-reason.js";
 
 export interface ProviderCommand {
   readonly providerId: string;
@@ -430,7 +431,9 @@ class AcpStdioClient {
       if (this.terminationPromise) await this.terminationPromise;
       throw error;
     }
-    if (!isRecord(result) || typeof result.stopReason !== "string") {
+    if (!isRecord(result) || !isAcpStopReason(result.stopReason)) {
+      // A provider can place arbitrary private text in an invalid reason.
+      // Never return it or treat an unknown completion as verified.
       throw new Error("ACP agent returned an invalid session/prompt response.");
     }
     return { stopReason: result.stopReason };

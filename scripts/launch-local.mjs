@@ -84,6 +84,38 @@ function regularFile(path) {
   try { return statSync(path).isFile(); } catch { return false; }
 }
 
+// Explicitly required release assets mirrored from src/server.ts's static
+// routes. A partial extraction can otherwise pass dependency/identity checks
+// and serve an HTTP 200 shell with a missing script. Presence is not integrity.
+const PUBLIC_RELEASE_FILES = [
+  "index.html", "dashboard.css", "dashboard.js",
+  "trio.html", "trio.js", "trio.css", "messages.html", "messages-group.js",
+  "messages.css", "messages.js", "peer-room.html", "peer-room.css",
+  "peer-room-ui.js", "peer-group.html", "peer-group-ui.js",
+];
+const COMPILED_PEER_FILES = [
+  "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js",
+  "peer-webcrypto.js", "peer-negotiation.js", "peer-sdp.js", "http-signaling.js",
+  "http-signaling-protocol.js", "peer-owner-group.js", "peer-group-controller.js",
+  "peer-sdk.js", "peer-ice-config.js",
+];
+function nonemptyFile(path) {
+  try { const value = statSync(path); return value.isFile() && value.size > 0; }
+  catch { return false; }
+}
+function validateReleaseAssets() {
+  const publicMissing = PUBLIC_RELEASE_FILES.filter(name => !nonemptyFile(join(root, "public", name)));
+  if (publicMissing.length) {
+    bad("Arayüz kaynak dosyaları eksik veya boş: " + publicMissing.join(", ") +
+      ". Kaynak ZIP'ini temiz bir klasöre yeniden çıkarın.");
+  }
+  const compiledMissing = COMPILED_PEER_FILES.filter(name => !nonemptyFile(join(root, "dist", "collaboration", name)));
+  if (compiledMissing.length) {
+    bad("Derlenmiş tarayıcı modülleri eksik veya boş: " + compiledMissing.join(", ") +
+      ". Güncel kaynak kopyasında npm run build çalıştırın.");
+  }
+}
+
 async function dependenciesAndIdentity(config, env) {
   const entry = join(root, "dist", "server.js");
   const identityPath = join(root, "dist", "platform", "local-identity.js");
@@ -96,6 +128,7 @@ async function dependenciesAndIdentity(config, env) {
   if (!regularFile(entry) || !regularFile(identityPath)) {
     bad("Derlenmiş uygulama eksik. Güncel kaynak kopyasında npm run build çalıştırın.");
   }
+  validateReleaseAssets();
   try { await import("node:sqlite"); } catch {
     bad("Bu Node.js kurulumunda node:sqlite kullanılabilir değil. Node.js 22.13+ kurulumunu doğrulayın.");
   }

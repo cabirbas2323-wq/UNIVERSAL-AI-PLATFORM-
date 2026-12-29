@@ -242,6 +242,12 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     const code=await script.text();
     assert.doesNotMatch(code,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
     assert.match(code,/from "\/peer-sdk\/peer-ice-config\.js"/);
+    assert.match(code,/from "\/peer-sdk\/peer-sdk\.js"/);
+    assert.match(code,/readSelectedPeerIcePath\(connection\)/);
+    assert.match(code,/setTimeout\(\(\) => resolve\(null\), 1000\)/);
+    assert.match(code,/Doğrudan P2P/);
+    assert.match(code,/TURN rölesi \(TLS\)/);
+    assert.match(code,/Bağlantı yolu doğrulanamadı/);
     assert.match(code,/from "\/peer-sdk\/http-signaling-protocol\.js"/);
     assert.match(code,/rtcConfig = peerRtcConfig\(readIcePolicy\(\)\)/);
     assert.match(code,/provision\(id, tokens\[index\]\)/);

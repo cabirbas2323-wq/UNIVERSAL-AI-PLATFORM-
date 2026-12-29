@@ -89,6 +89,26 @@ It never returns:
 - Click/type/keyboard/mouse/action tools.
 - Browser CDP discovery; Touchpoint CDP auto-discovery is explicitly disabled in the helper.
 
+For Linux AT-SPI2, the child receives only bounded local Unix session routes from
+the explicitly enabled host: a local X11 display (for example `:0`), a Wayland
+socket basename, absolute XDG runtime/Xauthority paths, and single Unix
+D-Bus/AT-SPI addresses. TCP, SSH-forwarded display names, multiple bus
+transports, relative paths and unrelated environment secrets are not passed.
+This does not install accessibility services, grant OS permissions, or verify
+a live session. Requiring a local socket is not a secure OS sandbox.
+
+The normal production sidecar checks the selected visible window's unique ID,
+PID when reported, position, size and visibility both before and after native
+element traversal. Detectable changes fail the entire observation rather
+than returning stale geometry or labels. A bounded second discovery (up to
+512 windows, the existing scan limit) does not create an atomic snapshot: an
+unseen move-and-return or reused identity can still occur. Focus/active flags
+can change without invalidating the geometry, and the later flag is returned.
+The reported native geometry is in the backend's coordinate units; the current
+frame uses its reported offset and a 1.0 scale, not independently calibrated
+physical DPI. Mixed-DPI and multi-monitor physical screen accuracy remain
+unverified.
+
 The sidecar is started for each request and terminated after the JSON response. It is not a persistent agent session. Element IDs are ephemeral and must not be treated as stable across observations or process restarts.
 
 **Important:** UI Automation exposes information from applications running in the same desktop session. Only enable this integration on a trusted local machine and only when the user explicitly requests desktop observation. The platform's current development identity mode is not production authentication. The observer does not create an OS sandbox around other ACP processes.

@@ -129,6 +129,21 @@ function childEnvironment(): NodeJS.ProcessEnv {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
   }
+  // AT-SPI may need the explicitly authorised host's own local desktop
+  // session routing. Do not inherit SSH-forwarded/TCP display addresses,
+  // multiple D-Bus transports, arbitrary environment variables or secrets.
+  const localSession: Record<string, (value: string) => boolean> = {
+    DISPLAY: (value) => /^(?:unix\/?|):[0-9]+(?:\.[0-9]+)?$/.test(value),
+    WAYLAND_DISPLAY: (value) => /^[A-Za-z0-9_.-]{1,108}$/.test(value) && value !== "." && value !== "..",
+    XDG_RUNTIME_DIR: (value) => value.startsWith("/") && !/[\r\n\0]/.test(value),
+    XAUTHORITY: (value) => value.startsWith("/") && !/[\r\n\0]/.test(value),
+    DBUS_SESSION_BUS_ADDRESS: (value) => /^unix:(?:path=\/|abstract=)[^;\r\n\0]+$/.test(value),
+    AT_SPI_BUS_ADDRESS: (value) => /^unix:(?:path=\/|abstract=)[^;\r\n\0]+$/.test(value),
+  };
+  for (const [key, valid] of Object.entries(localSession)) {
+    const value = process.env[key];
+    if (value !== undefined && value.length <= 4096 && valid(value)) env[key] = value;
+  }
   env.TOUCHPOINT_CDP_DISCOVER = "false";
   env.TOUCHPOINT_FALLBACK_INPUT = "false";
   env.TOUCHPOINT_MAX_ELEMENTS = String(MAX_ELEMENTS);

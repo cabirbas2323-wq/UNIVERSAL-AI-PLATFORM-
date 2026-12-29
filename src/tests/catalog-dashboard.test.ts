@@ -45,13 +45,13 @@ async function dashboard(actor: string) {
     return elements.get(id)!;
   };
   get("actor").value = actor;
-  const requests: {url:string;method:string;body:unknown}[] = [];
+  const requests: {url:string;method:string;body:unknown;bounded:boolean}[] = [];
   const script = await (await fetch(base + "/ui/dashboard.js")).text();
   runInNewContext(script, {
     document:{getElementById:get,createElement:()=>new Element()},
-    Option,
+    Option, AbortSignal,
     fetch: (url:string, options: RequestInit) => {
-      requests.push({url,method:String(options.method),body: options.body ? JSON.parse(String(options.body)) : null});
+      requests.push({url,method:String(options.method),body: options.body ? JSON.parse(String(options.body)) : null, bounded: options.signal instanceof AbortSignal});
       return fetch(base + url, options);
     },
   });
@@ -188,7 +188,10 @@ test("role snapshots reveal only the caller role and refresh safely after demoti
   assert.doesNotMatch(JSON.stringify(payload),/roomMembers|workspaceMembers/);
   store.addWorkspaceMember(ws.workspaceId,owner,member,WorkspaceRole.VIEWER);
   store.addRoomMember(room.roomId,owner,member,RoomRole.VIEWER);
+  const beforeRefresh = requests.length;
   await get("refresh-scope").fire("click");
+  assert.equal(requests.length - beforeRefresh, 3);
+  assert.ok(requests.slice(beforeRefresh).every(request => request.method === "GET" && request.bounded));
   assert.equal(get("workspace").value,ws.workspaceId);
   assert.equal(get("room").value,room.roomId);
   assert.equal(get("create-room").disabled,true);

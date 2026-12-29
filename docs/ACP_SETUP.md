@@ -225,3 +225,39 @@ not create a resume grant from uncertain consent continuity. Otherwise the
 runtime returns a bounded error and retains the stopping fence until an
 explicit retry confirms terminal state. This runtime fence is process-local;
 it is not a durable OS-level containment or remote-side cancellation guarantee.
+
+### Accepted task handoff execution safety
+
+An execution attachment is restricted to the recipient session owner and its
+exact UUID prompt run ID. A terminal provider response must match that run
+and use a defined ACP v1 stop reason before any completion metadata is
+written (see the [ACP v1 prompt turn specification](https://agentclientprotocol.com/protocol/v1/prompt-turn#stop-reasons)).
+An unknown provider reason is not copied to response or durable metadata;
+previous-version malformed receipt metadata is returned as unverified with
+the raw field omitted. `completed` indicates a verified end of the correlated
+provider turn, not independent proof that the requested task succeeded; the
+stop reason, including refusal or limits, remains important.
+
+Live receipt reads re-check the same authority/consent/stop fences as the
+local task. Cancellation and local suppression do not wait for a durable
+revocation/failure write that might fail. When storage is unavailable, bounded
+process-local revocation markers keep affected receipts hidden; a session-wide
+failed cleanup blocks new handoffs in that scope until consent revocation is
+retried (or the bounded receipt window expires). Exact expired/invalidated task
+receipt cleanup is retried on receipt access. An execution with unrecorded
+failure stays unverified locally; an idempotent read can reconcile a stale
+running/reserved ledger record without ever rerunning the prompt. No prompt or
+response text is placed in the durable record by these paths. A restart still
+recovers reserved/running executions as unverified. The extra local revocation
+markers cannot survive a crash if their durable revocation never committed;
+these safeguards do not claim durable retroactive erasure or remote cancellation.
+
+Room member removal tombstones the member's durable handoff receipts in both
+sender and recipient directions inside the same SQLite membership/consent/
+permission-revocation transaction. A restart before in-process queue cleanup
+and later re-add cannot resurrect those receipts. Other members/rooms retain
+their own relevant receipts, and normal shutdown still recovers unfinished
+executions as unverified. The transaction must commit before removal succeeds;
+this does not erase previously shared data or guarantee external process
+cancellation after abrupt host loss. Explicit consent and role-downgrade
+revocation remain separate lifecycle operations.

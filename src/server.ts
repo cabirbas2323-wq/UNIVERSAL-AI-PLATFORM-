@@ -759,19 +759,36 @@ app.post("/api/sessions/:sessionId/handoffs/:taskId/execute", async (req: Reques
     res.status(reserved.task.execution?.status === "running" ? 202 : 200).json({ task: reserved.task, started: false });
     return;
   }
+  let correlatedRunId: string | undefined;
   try {
     const pending = acpManager.prompt(sessionId, actor, expectedBody, clientRequestId);
+    // Attach immediately: durable correlation or membership can fail before
+    // await below, and the provider can reject later. Never expose/leave an
+    // unhandled provider rejection or wait indefinitely for an unbound run.
+    void pending.catch(() => undefined);
     const active = acpManager.activePrompt(sessionId, actor);
     if (!active || active.clientRequestId !== clientRequestId) {
-      await pending;
       throw new PlatformError("Handoff ACP execution could not be correlated.", 502);
     }
-    handoffs.attachPromptRun(sessionId, actor, param(req, "taskId"), clientRequestId, active.promptRunId);
+    correlatedRunId = active.promptRunId;
+    handoffs.attachPromptRun(sessionId, actor, param(req, "taskId"), clientRequestId, correlatedRunId);
     const outcome = await pending;
     const task = handoffs.finishExecution(sessionId, actor, param(req, "taskId"), clientRequestId, outcome);
     res.json({ task, started: true });
   } catch {
-    handoffs.failExecution(sessionId, actor, param(req, "taskId"), clientRequestId);
+    // Best effort only, and never cancel a newer or different user's run.
+    // This neither proves cancellation nor reverses any provider effects.
+    if (correlatedRunId) {
+      try {
+        const active = acpManager.activePrompt(sessionId, actor);
+        if (active?.promptRunId === correlatedRunId && active.clientRequestId === clientRequestId) {
+          acpManager.cancelPrompt(sessionId, actor, correlatedRunId);
+        }
+      } catch { /* revoked access or already ended */ }
+    }
+    // The queue handles local invalidation first. A subsequent durable write
+    // may fail too; preserve the same sanitized, unknown-result contract.
+    try { handoffs.failExecution(sessionId, actor, param(req, "taskId"), clientRequestId); } catch { /* unknown */ }
     throw new PlatformError("Handoff ACP execution outcome is unverified.", 502);
   }
 });

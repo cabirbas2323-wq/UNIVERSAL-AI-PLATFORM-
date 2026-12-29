@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { AccessDeniedError, ConflictError, NotFoundError, PlatformError, RoomRole, ValidationError } from "./models.js";
 import { requiredText, type InMemoryPlatformStore } from "./store.js";
 import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handoff-execution-ledger.js";
+import { isAcpStopReason } from "../adapters/acp-stop-reason.js";
 
 type TaskState = "offered" | "accepted" | "completed" | "declined" | "withdrawn" | "cancelled" | "unverified";
 type Decision = "accept" | "decline" | "complete" | "withdraw";
@@ -41,6 +42,10 @@ interface StoredHandoff extends CapacityScope {
 const MAX_TASKS = 256;
 const TTL_MS = 30 * 60_000;
 const MAX_REQUEST_KEYS = MAX_TASKS;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function isUuidV4(value: unknown): value is string {
+  return typeof value === "string" && UUID_V4.test(value);
+}
 // Scope limits protect unrelated users/rooms without evicting existing proof.
 // They apply separately to retained tasks and retry markers (including revoked
 // markers) and are deliberately charged to the originating owner, not receiver.
@@ -60,6 +65,13 @@ export class TaskHandoffQueue {
   // Markers contain no body, result, recipient data, or credentials. They keep
   // only local originating scope, task identity and expiry for bounded fairness.
   readonly #requestKeys = new Map<string, RequestKeyRecord>();
+  // Storage errors must not undo process-local revocation. Mark pending
+  // durable revocations without retaining task text, and never evict a live
+  // marker just to regain capacity. A session-wide retry blocks new handoffs
+  // in that scope so it cannot accidentally revoke newly authorized work.
+  readonly #pendingTaskRevocations = new Map<string, number>();
+  readonly #pendingSessionRevocations = new Map<string, number>();
+  #revocationOverflowUntil = 0;
 
   constructor(
     private readonly store: InMemoryPlatformStore,
@@ -70,11 +82,43 @@ export class TaskHandoffQueue {
   ) {}
 
   revoke(sessionId: string): void {
-    this.executionLedger?.revokeHandoffExecutionsForSession(sessionId);
-    for (const [id, { task }] of this.#tasks) if (this.#other(task, sessionId)) {
-      if (task.execution?.status === "running") this.#cancelExecution(task);
-      this.#tasks.delete(id);
+    // Install the receipt fence before calling any reentrant cancel callback.
+    if (this.executionLedger) {
+      this.#rememberRevocation(this.#pendingSessionRevocations, sessionId, this.now() + TTL_MS, MAX_TASKS * 2);
     }
+    // Hide the task and close its active prompt before storage can fail.
+    for (const [id, { task }] of this.#tasks) if (this.#other(task, sessionId)) {
+      this.#tasks.delete(id);
+      if (task.execution?.status === "running") this.#cancelExecution(task);
+    }
+    try {
+      this.executionLedger?.revokeHandoffExecutionsForSession(sessionId);
+      this.#pendingSessionRevocations.delete(sessionId);
+    } catch {
+      this.#rememberRevocation(this.#pendingSessionRevocations, sessionId, this.now() + TTL_MS, MAX_TASKS * 2);
+      throw new PlatformError("Handoff revocation cleanup is unresolved; retry revoking consent.", 503);
+    }
+  }
+
+  #rememberRevocation(markers: Map<string, number>, id: string, expiresAt: number, limit: number): void {
+    const now = this.now();
+    if (expiresAt <= now) return;
+    if (markers.size >= limit) {
+      for (const [key, expiry] of markers) if (expiry <= now) markers.delete(key);
+    }
+    const previous = markers.get(id);
+    if (previous !== undefined || markers.size < limit) {
+      markers.set(id, Math.max(previous ?? 0, expiresAt));
+    } else {
+      // All affected durable tickets have bounded lifetimes. If a storage
+      // outage exhausts marker capacity, deny receipt access and new work
+      // instead of dropping proof of an outstanding revocation.
+      this.#revocationOverflowUntil = Math.max(this.#revocationOverflowUntil, expiresAt);
+    }
+  }
+
+  #pendingSessionRevocation(sessionId: string): boolean {
+    return (this.#pendingSessionRevocations.get(sessionId) ?? 0) > this.now();
   }
 
   #cancelExecution(task: Readonly<TaskHandoff>): void {
@@ -91,13 +135,25 @@ export class TaskHandoffQueue {
       // HTTP revocation hooks. Never resurrect body/result after re-opt-in.
       if (task.expiresAt <= now ||
           this.store.captureHandoffAuthorityRevision(task.senderSessionId, task.recipientSessionId) !== authorityRevision) {
-        if (task.execution?.status === "running") this.#cancelExecution(task);
-        this.executionLedger?.revokeHandoffExecution(task.taskId);
+        if (this.executionLedger) this.#rememberRevocation(this.#pendingTaskRevocations, id, task.expiresAt, MAX_TASKS);
         this.#tasks.delete(id);
+        if (task.execution?.status === "running") this.#cancelExecution(task);
+        try {
+          this.executionLedger?.revokeHandoffExecution(task.taskId);
+          this.#pendingTaskRevocations.delete(id);
+        } catch {
+          // Unrelated tasks must remain usable during a targeted ledger
+          // failure. The exact revoked receipt stays inaccessible and its
+          // durable tombstone may be retried on a later receipt read.
+          this.#rememberRevocation(this.#pendingTaskRevocations, id, task.expiresAt, MAX_TASKS);
+        }
       }
     }
     for (const [key, record] of this.#requestKeys) {
       if (record.expiresAt <= now) this.#requestKeys.delete(key);
+    }
+    for (const markers of [this.#pendingTaskRevocations, this.#pendingSessionRevocations]) {
+      for (const [id, expiry] of markers) if (expiry <= now) markers.delete(id);
     }
   }
 
@@ -105,6 +161,10 @@ export class TaskHandoffQueue {
     const scope = this.store.validateAgentMessage(senderId, recipientId, actor, body);
     this.assertAvailable(scope.senderSessionId);
     this.assertAvailable(scope.recipientSessionId);
+    if (this.#revocationOverflowUntil > this.now() || this.#pendingSessionRevocation(scope.senderSessionId) ||
+        this.#pendingSessionRevocation(scope.recipientSessionId)) {
+      throw new PlatformError("Handoff revocation cleanup is unresolved; retry revoking consent.", 503);
+    }
     return scope;
   }
 
@@ -112,28 +172,71 @@ export class TaskHandoffQueue {
     return { ...task, ...(task.execution ? { execution: { ...task.execution } } : {}) };
   }
 
-  #publicExecution(record: PersistedHandoffExecution): { taskId: string; status: "running" | "completed" | "cancelled" | "unverified";
+  #publicExecution(record: PersistedHandoffExecution, local?: HandoffExecution): { taskId: string; status: "running" | "completed" | "cancelled" | "unverified";
     clientRequestId: string; promptRunId?: string; cancelRequested: boolean; stopReason?: string; expiresAt: number } {
-    const status = record.status === "reserved" || record.status === "revoked" ? "unverified" : record.status;
+    if (!isUuidV4(record.clientRequestId)) throw new NotFoundError("Handoff execution is unavailable.");
+    const promptRunId = isUuidV4(record.promptRunId) ? record.promptRunId : undefined;
+    let status: "running" | "completed" | "cancelled" | "unverified" =
+      record.status === "reserved" || record.status === "revoked" ? "unverified" : record.status;
+    const terminal = status === "completed" || status === "cancelled";
+    if (local?.status === "unverified" ||
+        (status === "running" && !promptRunId) ||
+        (terminal && (!promptRunId || !isAcpStopReason(record.stopReason) ||
+          (status === "cancelled") !== (record.stopReason === "cancelled")))) status = "unverified";
+    // Older versions could store arbitrary provider reason text. Do not
+    // project it, or a false completed/cancelled outcome, on read.
+    const stopReason = (status === "completed" || status === "cancelled") && isAcpStopReason(record.stopReason)
+      ? record.stopReason : undefined;
     return { taskId: record.taskId, status,
-      clientRequestId: record.clientRequestId, promptRunId: record.promptRunId ?? undefined,
-      cancelRequested: record.cancelRequested, stopReason: record.stopReason ?? undefined, expiresAt: record.expiresAt };
+      clientRequestId: record.clientRequestId, promptRunId,
+      cancelRequested: record.cancelRequested || local?.cancelRequested === true, stopReason, expiresAt: record.expiresAt };
   }
 
   readExecutionRecord(sessionId: string, actor: string, rawId: string) {
     const session = this.store.getAgentSession(sessionId, actor);
     if (session.ownerUserId !== actor) throw new AccessDeniedError("Only the session owner can read a handoff execution.");
     const id = requiredText("task_id", rawId, 128);
+    this.#expire();
+    if (this.#revocationOverflowUntil > this.now() || this.#pendingSessionRevocation(session.sessionId)) {
+      throw new NotFoundError("Handoff execution is unavailable.");
+    }
+    if ((this.#pendingTaskRevocations.get(id) ?? 0) > this.now()) {
+      // Retry only this exact tombstone. Never reveal the stale record,
+      // even if durable revocation fails again or finally succeeds.
+      try {
+        this.executionLedger?.revokeHandoffExecution(id);
+        this.#pendingTaskRevocations.delete(id);
+      } catch {}
+      throw new NotFoundError("Handoff execution is unavailable.");
+    }
     const record = this.executionLedger?.readHandoffExecution(id);
-    if (!record || record.status === "revoked" || record.recipientSessionId !== session.sessionId ||
-        record.recipientOwnerUserId !== actor || record.roomId !== session.roomId) {
+    if (!record || record.status === "revoked" || record.expiresAt <= this.now() ||
+        record.recipientSessionId !== session.sessionId || record.recipientOwnerUserId !== actor ||
+        record.roomId !== session.roomId || this.#pendingSessionRevocation(record.senderSessionId)) {
       throw new NotFoundError("Handoff execution is unavailable.");
     }
     const sender = this.store.getSessionInternal(record.senderSessionId);
     if (!sender || sender.roomId !== session.roomId) throw new NotFoundError("Handoff execution is unavailable.");
     this.store.requireRoomRole(session.roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
     this.store.requireRoomRole(session.roomId, sender.ownerUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
-    return this.#publicExecution(record);
+    const live = this.#tasks.get(id)?.task;
+    if (live) {
+      // A receipt for a live local task has the same consent and stop fences
+      // as its body/result. An authorized prior-process receipt may still be
+      // recovered as metadata when the temporary local queue is absent.
+      try { this.#check(session.sessionId, sender.sessionId, actor, live.body); }
+      catch { throw new NotFoundError("Handoff execution is unavailable."); }
+      if (live.execution && live.execution.clientRequestId !== record.clientRequestId) {
+        throw new NotFoundError("Handoff execution is unavailable.");
+      }
+      if (live.execution?.status === "unverified" && (record.status === "reserved" || record.status === "running")) {
+        // The local outcome is already unverified even though its first
+        // terminal ledger write failed. Retry idempotently without exposing
+        // a stale running state or starting another provider call.
+        try { this.executionLedger?.failHandoffExecution(id, record.clientRequestId); } catch {}
+      }
+    }
+    return this.#publicExecution(record, live?.execution);
   }
 
   #ownedTask(sessionId: string, actor: string, rawId: string): { task: TaskHandoff; stored: StoredHandoff; other: string } {
@@ -267,7 +370,7 @@ export class TaskHandoffQueue {
     const body = requiredText("expected_body", expectedBody, 4_000);
     if (body !== task.body) throw new ConflictError("The selected handoff content no longer matches the accepted task.");
     const requestId = requiredText("client_request_id", clientRequestId, 64);
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId)) {
+    if (!isUuidV4(requestId)) {
       throw new ValidationError("client_request_id must be a UUID v4.");
     }
     if (task.execution) {
@@ -289,12 +392,22 @@ export class TaskHandoffQueue {
 
   attachPromptRun(sessionId: string, actor: string, rawId: string, clientRequestId: string, promptRunId: string): TaskHandoff {
     const { task } = this.#ownedTask(sessionId, actor, rawId);
+    if (sessionId.trim() !== task.recipientSessionId) throw new AccessDeniedError("Only the recipient can attach a handoff execution.");
     if (task.state !== "accepted" || task.execution?.status !== "running" || task.execution.clientRequestId !== clientRequestId) {
       throw new ConflictError("The handoff execution is no longer current.");
     }
+    if (!isUuidV4(promptRunId)) throw new ValidationError("prompt_run_id must be a UUID v4.");
     if (task.execution.promptRunId && task.execution.promptRunId !== promptRunId) throw new ConflictError("The handoff prompt is already attached.");
-    task.execution.promptRunId = requiredText("prompt_run_id", promptRunId, 64);
-    this.executionLedger?.attachHandoffPromptRun(task.taskId, clientRequestId, promptRunId);
+    try {
+      this.executionLedger?.attachHandoffPromptRun(task.taskId, clientRequestId, promptRunId);
+    } catch {
+      // The ACP call may already have been dispatched. Do not leave a
+      // falsely live or retryable queue entry merely because attachment
+      // persistence failed. Suppress any later outcome and cancel if possible.
+      try { this.#markUnverified(task); } catch {}
+      throw new PlatformError("The handoff prompt could not be durably correlated; outcome is unverified.", 503);
+    }
+    task.execution.promptRunId = promptRunId;
     return this.#copy(task);
   }
 
@@ -322,17 +435,23 @@ export class TaskHandoffQueue {
   }
 
   finishExecution(sessionId: string, actor: string, rawId: string, clientRequestId: string,
-    outcome: { stopReason: string; response: string; cancelRequested: boolean }): TaskHandoff {
+    outcome: { promptRunId: string; stopReason: string; response: string; cancelRequested: boolean }): TaskHandoff {
     const { task } = this.#ownedTask(sessionId, actor, rawId);
     const execution = task.execution;
     if (sessionId.trim() !== task.recipientSessionId || task.state !== "accepted" || execution?.status !== "running" ||
         execution.clientRequestId !== clientRequestId) throw new ConflictError("The handoff execution is no longer current.");
+    // Validate every provider outcome field before writing terminal metadata.
+    // A stop reason is an enum, not an arbitrary model-supplied text field.
+    if (!outcome || !isUuidV4(execution.promptRunId) || outcome.promptRunId !== execution.promptRunId ||
+        !isAcpStopReason(outcome.stopReason) || typeof outcome.response !== "string" || typeof outcome.cancelRequested !== "boolean") {
+      throw new ConflictError("The handoff execution outcome is not verified.");
+    }
     this.executionLedger?.finishHandoffExecution(task.taskId, clientRequestId, {
       status: outcome.stopReason === "cancelled" ? "cancelled" : "completed",
-      promptRunId: execution.promptRunId ?? "", stopReason: outcome.stopReason,
+      promptRunId: execution.promptRunId, stopReason: outcome.stopReason,
       cancelRequested: outcome.cancelRequested || execution.cancelRequested === true,
     });
-    execution.stopReason = requiredText("stop_reason", outcome.stopReason, 256);
+    execution.stopReason = outcome.stopReason;
     execution.cancelRequested = outcome.cancelRequested || execution.cancelRequested === true;
     if (execution.stopReason === "cancelled") {
       execution.status = "cancelled";
@@ -351,13 +470,25 @@ export class TaskHandoffQueue {
       const { task } = this.#ownedTask(sessionId, actor, rawId);
       if (sessionId.trim() !== task.recipientSessionId || task.state !== "accepted" || task.execution?.status !== "running" ||
           task.execution.clientRequestId !== clientRequestId) return null;
-      this.executionLedger?.failHandoffExecution(task.taskId, clientRequestId);
-      task.execution.status = "unverified";
-      task.state = "unverified";
+      this.#markUnverified(task);
       return this.#copy(task);
     } catch (error) {
       if (error instanceof PlatformError && [403, 404, 409].includes(error.statusCode)) return null;
       throw error;
     }
   }
+
+  #markUnverified(task: TaskHandoff): void {
+    const execution = task.execution;
+    if (!execution || execution.status !== "running") return;
+    const active = this.#copy(task);
+    // Retire the task locally and attempt cancellation before persisting an
+    // uncertainty marker. Retrying storage cannot restart the ACP call.
+    execution.status = "unverified";
+    task.state = "unverified";
+    this.#cancelExecution(active);
+    try { this.executionLedger?.failHandoffExecution(task.taskId, execution.clientRequestId); }
+    catch { throw new PlatformError("Handoff outcome is unverified; durable cleanup is unresolved.", 503); }
+  }
+
 }

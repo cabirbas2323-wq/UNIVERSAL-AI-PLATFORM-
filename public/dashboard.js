@@ -611,7 +611,7 @@ on("refresh-scope", () => run(async () => {
   const [ws,room,session] = [$("workspace").value,$("room").value,$("session").value];
   clearPrivate(); clearRecommendation();
   workspaces = []; rooms = []; sessions = [];
-  await loadWorkspaces(ws,room,session);
+  await loadWorkspaces(ws,room,session,{signal:AbortSignal.timeout(15_000)});
 }, "Alan ve oda yetkileri yenilendi."));
 on("create-room", () => run(async () => {
   requireWriteScope(workspaceRole());
@@ -943,7 +943,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     );
     modal.setAttribute("aria-label", heading);
     let writing = false,
-      changed = false;
+      changed = false,
+      uncertain = false,
+      requestOptions;
     modal.addEventListener("cancel", (e) => {
       if (writing) e.preventDefault();
     });
@@ -967,6 +969,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         : mode === "move"
           ? source === selected() && canMove()
           : roomRole() === "owner" && (mode !== "edit" || mayWrite(workspaceRole())));
+    // Bounded administrative metadata operations; ACP prompt lifecycles are separate.
+    const adminApi = (method, url, data) => api(method, url, data, requestOptions || roomDialogDeadline());
     const field = (label, id, choices) => {
       const input = make(choices ? "select" : "input", "");
       input.id = "admin-" + id;
@@ -984,9 +988,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             : "İşlem doğrulanamadı. " + error.message;
     }
     async function submit(description, mutate) {
-      if (writing || !current() || !window.confirm(caption + "\n" + description)) return;
+      if (writing || uncertain || !current() || !window.confirm(caption + "\n" + description)) return;
       writing = true;
       changed = true;
+      requestOptions = roomDialogDeadline();
       body.disabled = true;
       modal.querySelector(".dismiss").disabled = true;
       feedback.textContent = "Sunucuda doğrulanıyor…";
@@ -1000,19 +1005,24 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         await load(0);
         if (current()) feedback.textContent = "Değişiklik doğrulandı.";
       } catch (error) {
-        problem(error);
+        // A failed transport/read-back does not prove that a mutation failed.
+        // Freeze this form instead of replaying a write with an unknown outcome.
+        uncertain = true;
+        if (modal.open) feedback.textContent =
+          "İşlem doğrulanamadı. Tekrar denemeden önce pencereyi kapatıp güncel kapsamı ve kayıtları kontrol edin.";
       } finally {
+        requestOptions = undefined;
         writing = false;
-        body.disabled = false;
+        body.disabled = uncertain;
         modal.querySelector(".dismiss").disabled = false;
       }
     }
     const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
     async function load(offset) {
-      if (!current()) throw STALE;
+      if (!current() || uncertain) throw STALE;
       body.replaceChildren();
       if (mode === "edit") {
-        const profile = await api("GET", root + "/profile");
+        const profile = await adminApi("GET", root + "/profile");
         if (!current() || profile.roomId !== $("room").value) throw STALE;
         const name = field("Oda adı", "name");
         name.maxLength = 120;
@@ -1026,10 +1036,14 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         const save = btn("Değişiklikleri kaydet", () => {
           const change = { name: name.value.trim(), description: description.value.trim(), expectedRevision: profile.revision };
           return submit("Oda bilgileri güncellensin mi? Yeni ad: " + change.name, async () => {
-            const updated = await api("PATCH", root + "/profile", change);
+            const updated = await adminApi("PATCH", root + "/profile", change);
             if (!current() || updated.roomId !== profile.roomId || updated.name !== change.name ||
                 updated.description !== change.description || updated.revision !== profile.revision + 1)
               throw new Error("Sunucudan gelen kayıt sürümü doğrulanamadı.");
+            const observed = await adminApi("GET", root + "/profile");
+            if (!current() || observed.roomId !== profile.roomId || observed.name !== change.name ||
+                observed.description !== change.description || observed.revision !== updated.revision)
+              throw new Error("Güncel oda bilgileri doğrulanamadı.");
           });
         }, "primary");
         const validate = () => {
@@ -1067,7 +1081,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                   destination.selectedOptions[0].textContent +
                   " yapılandırması taşınsın mı?",
                 async () => {
-                  const result = await api("POST", sessionPath() + "/move", {
+                  const result = await adminApi("POST", sessionPath() + "/move", {
                     destinationRoomId: destination.value,
                   });
                   if (
@@ -1083,7 +1097,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         return;
       }
       if (mode === "grants") {
-        const { grants } = await api("GET", root + "/grants");
+        const { grants } = await adminApi("GET", root + "/grants");
         if (!current()) throw STALE;
         const rules = grants.filter(
           (g) => !g.revokedAt && (!g.expiresAt || Date.parse(g.expiresAt) > Date.now()),
@@ -1106,8 +1120,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 submit(
                   desc + "\nKural kaldırılsın mı? Engel kaldırma başka izinleri etkinleştirebilir.",
                   async () => {
-                    const result = await api("DELETE", "/api/grants/" + path(g.grantId));
+                    const result = await adminApi("DELETE", "/api/grants/" + path(g.grantId));
                     if (!result.revoked) throw new Error("Kural kaldırılamadı.");
+                    const { grants: observed } = await adminApi("GET", root + "/grants");
+                    if (!observed.some(item => item.grantId === g.grantId && item.roomId === g.roomId && item.revokedAt))
+                      throw new Error("Kuralın geri alındığı doğrulanamadı.");
                   },
                 ),
               ),
@@ -1162,9 +1179,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                   "15 dakika",
                 ].join(" · "),
                 async () => {
-                  const { grant } = await api("POST", root + "/grants", rule);
-                  if (!grant.grantId || grant.roomId !== $("room").value)
-                    throw new Error("Kural doğrulanamadı.");
+                  const { grant } = await adminApi("POST", root + "/grants", rule);
+                  const matches = item => item.grantId === grant.grantId &&
+                    item.roomId === $("room").value && !item.revokedAt &&
+                    item.principalType === rule.principalType && item.principalId === rule.principalId &&
+                    item.resourceType === rule.resourceType && item.resourceId === rule.resourceId &&
+                    item.operation === rule.operation && item.effect === rule.effect && item.expiresAt === rule.expiresAt;
+                  if (!grant.grantId || !matches(grant)) throw new Error("Kural doğrulanamadı.");
+                  const { grants: observed } = await adminApi("GET", root + "/grants");
+                  if (!observed.some(matches)) throw new Error("Güncel kural doğrulanamadı.");
                 },
               );
             },
@@ -1173,7 +1196,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         );
         return;
       }
-      const page = await api("GET", root + "/members?limit=10&offset=" + offset);
+      const page = await adminApi("GET", root + "/members?limit=10&offset=" + offset);
       if (!current()) throw STALE;
       body.append(
         box(
@@ -1201,9 +1224,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             " rolü verilsin mi?" +
             (!workspace && requested === "viewer" ? " Oturumlar durdurulabilir." : "");
         submit(id + " · " + warning, async () => {
-          if (remove) await api("DELETE", root + "/members/" + path(id));
-          else await api("POST", root + "/members", { memberUserId: id, role: requested });
-          const readback = await api("GET", root + "/members?actorId=" + path(id));
+          if (remove) await adminApi("DELETE", root + "/members/" + path(id));
+          else await adminApi("POST", root + "/members", { memberUserId: id, role: requested });
+          const readback = await adminApi("GET", root + "/members?actorId=" + path(id));
           const observed = readback.members.find((m) => m.actorId === id)?.role;
           if (observed !== (remove ? undefined : requested))
             throw new Error("Üyelik değişikliği doğrulanamadı.");

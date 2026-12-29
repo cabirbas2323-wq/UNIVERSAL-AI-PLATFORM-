@@ -211,3 +211,59 @@ test("Touchpoint rejects unscoped elements when the sidecar returns multiple win
   await assert.rejects(adapter.observe({ environmentId: windowFixture.id, requestedBy: "owner" }),
     { statusCode: 502 });
 });
+
+test("desktop child gets only local Unix accessibility session routing, not remote display/bus or credentials", async () => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "uap-desktop-env-"));
+  const script = join(directory, "sidecar.mjs");
+  const safe = {
+    DISPLAY: ":77.0",
+    WAYLAND_DISPLAY: "wayland-77",
+    XDG_RUNTIME_DIR: "/tmp/uap-own-session",
+    XAUTHORITY: "/tmp/uap-own-session/xauth",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/uap-own-session/bus,guid=0123",
+    AT_SPI_BUS_ADDRESS: "unix:abstract=/tmp/uap-own-session/atspi"
+  };
+  const unsafe = {
+    DISPLAY: "remote.example:0",
+    WAYLAND_DISPLAY: "../other/socket",
+    XDG_RUNTIME_DIR: "relative/runtime",
+    XAUTHORITY: "relative/auth",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/bus;tcp:host=remote.example,port=4444",
+    AT_SPI_BUS_ADDRESS: "tcp:host=remote.example,port=4444"
+  };
+  const secretKey = "UAP_SYNTHETIC_PRIVATE_ENV_TOKEN";
+  const prior = new Map([...Object.keys(safe), secretKey].map(key => [key, process.env[key]]));
+  try {
+    // Use a real child process, but not a real desktop or account. The
+    // fixed fixture checks only our synthetic values; nothing is printed.
+    await writeFile(script, `
+      const request = JSON.parse(await new Promise(resolve => {
+        let data = ""; process.stdin.on("data", c => data += c);
+        process.stdin.on("end", () => resolve(data));
+      }));
+      const keys = ${JSON.stringify(Object.keys(safe))};
+      const expected = ${JSON.stringify(safe)};
+      const pass = process.env.TOUCHPOINT_CDP_DISCOVER === "false" &&
+        process.env.TOUCHPOINT_FALLBACK_INPUT === "false" &&
+        process.env[${JSON.stringify(secretKey)}] === undefined &&
+        keys.every(k => process.env[k] === (request.environmentId === "safe" ? expected[k] : undefined));
+      if (!pass) process.exit(1);
+      console.log(JSON.stringify({ ok: true, windows: [{id:request.environmentId,
+        position:[-50,-20],size:[300,200],is_active:true,is_visible:true}],elements:[] }));
+    `);
+    const adapter = new TouchpointDesktopAdapter({ pythonExecutable: process.execPath, helperPath: script });
+    Object.assign(process.env, safe, { [secretKey]: "synthetic-only-never-forward" });
+    assert.equal((await adapter.observe({ environmentId: "safe", requestedBy: "owner" })).frames[0].screenOffsetX, -50);
+    Object.assign(process.env, unsafe);
+    assert.equal((await adapter.observe({ environmentId: "unsafe", requestedBy: "owner" })).frames[0].screenOffsetY, -20);
+  } finally {
+    for (const [key, value] of prior) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
