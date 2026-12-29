@@ -2,7 +2,7 @@
 
 ## Kapsam
 
-Başlangıç SHA `63289207267b8a366b0c44a0be5f7e99cf2f53b5` ve tree `a7cf1ed20460899f4b6874bd990952f67a22d56b` doğrulandı; çalışma `/workspace/uap-dec29-1200` izole worktree'sindeki `dot/dec29-1200` dalında yapıldı. Başlangıç çalışma ağacı korunmuştur. Bu dalda host-only (varsayılan), opsiyonel STUN/TLS TURN direct-preferred ve TURN-only relay ICE seçenekleri, güvenli URL/credential doğrulamaları, yalnız UI'da yerel ayar ve sanitized ICE path tanısı; ikili ve owner-mediated grup akışı için güncellendi. STUN sağlayıcısının public IP ICE adayını görebileceği açıklanır. Üçlü sohbet direct mesh/E2E grubu olarak tanıtılmıyor.
+Başlangıç SHA `63289207267b8a366b0c44a0be5f7e99cf2f53b5` ve tree `a7cf1ed20460899f4b6874bd990952f67a22d56b` doğrulandı; çalışma `/workspace/uap-dec29-1200` izole worktree'sindeki `dot/dec29-1200` dalında yapıldı. Son commit `6074a399a13ed157a81d8c74ee473d955274fad4`, tree `c084894e8a802ac1d65e0d18af6d69244da9fc40`; tabandan 20 izlenen dosya değişti. Ayrı remote dalı bu SHA'da doğrulandı. Başlangıç çalışma ağacı korunmuştur. Bu dalda host-only (varsayılan), opsiyonel STUN/TLS TURN direct-preferred ve TURN-only relay ICE seçenekleri, güvenli URL/credential doğrulamaları, yalnız UI'da yerel ayar ve sanitized ICE path tanısı; ikili ve owner-mediated grup akışı için güncellendi. STUN sağlayıcısının public IP ICE adayını görebileceği açıklanır. Üçlü sohbet direct mesh/E2E grubu olarak tanıtılmıyor.
 
 ## Son doğrulama
 
