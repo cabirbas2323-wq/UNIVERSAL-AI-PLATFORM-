@@ -1594,7 +1594,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     ? () => globalThis.UapRoomPluginPreview.open({ api, scope: pluginPreviewScope }) : null);
   const repositoryScope = () => {
     const selectedScope=mcpScope(), workspaceAccess=workspaceRole();
-    return selectedScope && workspaceAccess ? {...selectedScope,workspaceRole:workspaceAccess} : null;
+    const workspaceId=$("workspace").value;
+    return selectedScope && workspaceAccess && workspaceId ? {...selectedScope,workspaceId,workspaceRole:workspaceAccess} : null;
   };
   const repositoryAction = (label,initialKind="repo",ownerOnly=false) => {
     const current=repositoryScope(), canManage=current?.role==="owner"&&mayWrite(current.workspaceRole);

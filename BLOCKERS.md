@@ -1,18 +1,34 @@
-# BLOCKERS (29 Aralık 2026)
+# Güncel açık engeller — Universal AI Platform
 
-## Ürün güvenliği ve kullanıcı kurulumu
+Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipin **henüz tamamlanmamış** ürün alanlarını izler. Eski başlangıç engelleri ayrı [tarihsel kayıtta](docs/HISTORICAL_BLOCKERS_DEC29_EARLY_TR.md) korunmuştur; o kayıttaki eski araç eksiklikleri güncel durum değildir.
 
-- Mevcut room-create API'si `SIGNALING_OPERATOR_TOKEN` bekliyor. Bu Worker runtime secret aynı kaldığı sürece tekrar kullanılabilir; UI alanını temizlemesi yalnızca istemci form state'ini kaldırır. API tarafında kısa ömürlü, oda kapsamlı, tek kullanımlı/replay'e dayanıklı owner grants veya güvenilir kimlik doğrulama broker'ı yok.
-- Sıradan oda sahibi/misafirin Cloudflare/Termux kurması ya da paylaşılan operatör secret'ı bilmesi ürün hedefi değildir. Güvenli owner provisioning için önce kimlik/owner kanıtı, scoped grant minting, süre sonu, tek kullanımlılık/replay koruması, iptal ve abuse/rate limiting tasarlanıp test edilmelidir. Anonim create açmak bu blocker'ı çözmez ve uygulanmamalıdır.
-- Kullanıcı ayrı sohbetinde mevcut pilotun kurulduğunu ve anonim create'in `403` döndürdüğünü bildirdi. Bu dal canlı pilotu incelemedi, bağımsız doğrulamadı, ayarlarını veya secret'larını okumadı/değiştirmedi ve deploy yapmadı.
+## P0 — Gerçek kullanıcı kurulumu ve güvenlik
 
-## Gerçek ağ / tarayıcı kanıtı
+- Yerel kimlik, owner/room/agent izinleri, kısa ömürlü tek kullanımlık create grant, replay/revoke ve isteğe bağlı operatör onaylı P-256 cihaz kaydı gerçek yerel Workerd/SQLite ve sentetik tarayıcılarla denendi. Anonim create açık değildir. **Üretim kimlik doğrulaması, cihaz sahipliği ve iptal yaşam döngüsü, ayrı kullanıcı/OS süreç izolasyonu, bağımsız güvenlik incelemesi, gerçek hesaplarla kabul testi** henüz tamamlanmış değildir.
+- Kullanıcının canlı Cloudflare pilotu ve gerçek secret değerleri bu geliştirme turunda kullanılmadı veya değiştirilmedi. Live Worker konfigürasyonu, deploy, WAN/NAT, iki fiziksel cihaz, dış TURN sağlayıcısı ve ölçülmüş gerçek ücretsiz kota davranışı ayrı yetkili test gerektirir. Yerel Workerd, Chromium ve TLS coturn başarısı üretim garantisi değildir.
+- Cloudflare yalnız bağlantı/sinyalleşme için; mesaj ve açıkça seçilmiş dosya içeriği şifreli peer kanallarında. SDP/ICE metaverisi ve TURN trafiği gerçek ağda hizmete göre görünür olabilir; sunucuda mesaj/AI sonuçlarının tutulması hedef değildir. Oda sahibinin kapatması yerel fixture'da test edildi, ağ kopması/otomatik yeniden bağlantı ve genel mobil güvenilirlik tamamlanmış değildir.
 
-- UI, gerçek paylaşılan Chromium'da açıldı; güvenli varsayılan ve ICE seçeneği/alanları görüldü. Bu, başarılı RTC bağlantısı kanıtı değildir.
-- Headless gerçek Chromium RTC smoke, mevcut `/usr/lib/chromium/chrome-sandbox` owner/mode güvenlik kontrolünde abort oldu. Sandbox devre dışı bırakılmadı. Dolayısıyla yeni ICE UI'sı için yerel gerçek iki bağımsız context + Workerd + TURN relay e2e kanıtı yok.
-- Bu ortamda Workerd/Miniflare, coturn ve Bun CLI bulunmadı; Node 22 bulunmadı. Kontrol/build/testler yalnız Node 24.22.3'te yapılabildi. Gerçek WAN, başka platform/Windows ve harici STUN/TURN provider davranışı doğrulanmadı.
-- Cloudflare ücretsiz kota veya canlı pilot davranışı varsayılmadı; hiçbir harici servis testi ya da deployment yapılmadı.
+## P0 — Gerçek AI oturumları ve işletim sistemi
 
-## Sonraki güvenli adım
+- ACP provider profilleri, izin/iptal/stop, 50 eşzamanlı yerel **sahte** süreç ve cleanup denendi; gerçek Codex/Claude/Gemini hesaplarına bağlanma, gerçek 50 model çalıştırma, kullanıcıların özel hesapları ayrı güven sınırlarında tutan üretim entegrasyonu ve gerçek sağlayıcı limitleri doğrulanmadı.
+- Yerel başlatıcı ve kalıcı SQLite testleri, Unicode taşınabilir kopyalar ve hosted Windows own-window UIA/process fixture'ları çalıştırıldı; sonuçları ilgili CI commit'inden kontrol edilmelidir. Kullanıcının fiziksel Windows bilgisayarında, gerçek masaüstü uygulamalarında ve macOS'ta tam uçtan uca kurulum ve native paket (.exe/installer) henüz doğrulanmadı. Geçmiş hosted Windows 22 portable testinde Express manifest eksikliği görüldü; commit 785609a üzerinde Windows 22 ve 24 hosted CI başarıyla geçti: gerçek kopyadaki Express manifest ve giriş dosyası, Unicode yol, process cleanup ve yerel HTTP; Windows 24 kendi WinForms UIA örneği de geçti. İki Windows işinde 698 testten 697 geçti, eski platforma özgü bir skip var; fiziksel kullanıcı Windows testi değildir.
+- Yerel MVP, native uygulama paketi değildir. MCP local stdio ve belirli araçlar doğrulandı; uzak Streamable HTTP/OAuth, yeni protokol yaşam döngüsü ve üretim eklenti izolasyonu eksik. Eklenti manifest önizlemesi yalnız beyanı ve izin önerisini okur; kurulum, otomatik araç çalıştırma veya yetki vermez.
 
-Önce owner kimliği doğrulayan güvenilir bir provisioning broker'ı ve kısa ömürlü oda-kapsamlı grant protokolünü tasarla; server-side replay/revoke/rate-limit kontrolleriyle yerel test et. Ardından iki ayrı Chromium context, lokal Workerd/SQLite DO ve kontrollü TLS TURN ile doğrudan bağlantı başarısızlığı, relay-only, close/revoke/replay ve oda izolasyonunu çalıştır. Gerçek WAN/Cloudflare pilotunu ayrıca, açıkça yetkilendirilmiş ve secret'ları koruyan bir test penceresinde doğrula.
+## P1 — Evrensel ortam farkındalığı
+
+- Gerçek yerel Chromium yapısal gözlemi, Godot 2D/3D ve Luanti fixture'ları, Windows hosted own-window UIA; diğer motor/uygulama adaptörleri yalnız mevcut test ve belgelerdeki ölçüde doğrulandı. Bedrock testleri gerçek UAP ayrıştırması ile sentetik engine publisher API kullanır; Roblox Studio ve Luau çalışma zamanı doğrulanmamıştır. Luau runtime erişim engeli nedeniyle timestamp düzeltmesi aday yama olarak ayrı saklandı; gerçek Roblox başarısı iddia edilmez.
+- Eylem doğrulama host'a ait güvenilir eyleyici ve gözlem sözleşmesine bağlıdır; genel amaçlı üretim fare/klavye/oyun eyleyicisi, kullanıcı uygulamasında canlı etkileşim, fiziksel sembol/ekran algılama ve nedensellik kanıtı değildir. Kullanıcının bağlı AI'sı görsel algılamayı yapar; UAP bunlara yapısal ve olay bilgisi sunar.
+- Çok sayıda desteklenen oyun, masaüstü, tarayıcı ve API için bağımsız adaptör ve izin testleri gerekli; "evrensel" bütün uygulamalarda çalışıyor anlamına gelmiyor.
+
+## P1 — Kullanılabilirlik ve kapasite
+
+- Türkçe ana ekran, oda/alt oda/ayarlar, mesajlaşma koyu/açık, erişilebilirlik ve seçili manifest akışları gerçek yerel tarayıcıyla test edildi. Referans ekranlarına tam kullanıcı onayı, kurulum kolaylığı, mobil ve ekran okuyucu testleri bütün ürün için tamamlanmadı.
+- Yerel iki kişilik ayrı dosya eşi 1 MiB ile sınırlıdır; alıcı onayı, parça ACK ve doğrulanmış digest sonrası açık indirme. Ses/video paylaşımı, geniş dosya boyutları, kalıcı offline mesaj teslimi ve otomatik NAT fallback üretimde desteklenmiş sayılmamalıdır.
+- Performans ölçümleri yerel sentetik workload ve eşdeğer sonuç hash'lerine bağlıdır; tüm platform, modeller veya kullanıcı donanımı için genel hız garantisi yoktur. Proje tamamlanma oranı test sayısı olarak hesaplanmaz.
+
+## Sıradaki güvenli adım
+
+1. Hosted CI'yi commit bazında incele; eski platforma özgü skip ve aktif hataları sakla.
+2. Gerçek kullanıcı makinesi/iki bağımsız cihaz ve ayrı izinli Cloudflare/TURN pilotu için güvenlik ön koşullarını ve ölçülebilir kabul senaryolarını belirle.
+3. Gerçek sağlayıcıların bağımsız oturum/izin, hata ve iptal davranışlarını kullanıcı açıkça yetkilendirdiğinde sınayarak üretim hazırlığını artır.
+4. Eksik platform ve oyunlar için yalnız izinli açık runtime fixture; desteklenmeyenleri fail-closed bırak.

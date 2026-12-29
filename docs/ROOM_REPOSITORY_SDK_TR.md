@@ -13,6 +13,11 @@ açıkça seçilmiş güvenilir sayısal loopback UAP sunucusuna bağlanır. Kim
 ve oda üyeliği sunucu tarafından her istekte doğrulanır. Oda üyesi
 okuyabilir; yalnızca güncel workspace owner/editor yetkisine de sahip
 oda sahibinin ekleme/kaldırma izni vardır. SDK izin üretmez veya yükseltmez.
+Tarayıcı kataloğu göstermeden önce ve her salt-okunur katalog yanıtından sonra
+workspace ve oda üyeliğini yeniden okur. Yanıtta rol değişmişse veya güncel
+yetki doğrulanamazsa bekleyen katalog temizlenir ve bu iletişim kutusunda
+değişiklik yapılamaz. Sunucu yine her mutasyon isteğinde kendi yetki kontrolünü
+yapar.
 [Yerel Bearer kimliği](LOCAL_BEARER_IDENTITY_TR.md) kurallarını uygulayın.
 Token gerçek AI modeline, URL'ye, Git'e, log'a veya paylaşılan config'e
 gönderilmemelidir.

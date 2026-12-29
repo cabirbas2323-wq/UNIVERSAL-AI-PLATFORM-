@@ -32,7 +32,7 @@
 
   function open({api,scope,initialKind="repo",containsCredential=()=>false}){
     const start=scope();
-    if(!start||!safeId(start.roomId)||!safeId(start.actorId)||!roles.has(start.role)||!roles.has(start.workspaceRole)||typeof start.stamp!=="string"||document.querySelector("dialog[open]"))return;
+    if(!start||!safeId(start.roomId)||!safeId(start.workspaceId)||!safeId(start.actorId)||!roles.has(start.role)||!roles.has(start.workspaceRole)||typeof start.stamp!=="string"||document.querySelector("dialog[open]"))return;
     const roomId=start.roomId,base="/api/rooms/"+encodeURIComponent(roomId)+"/repositories";
     const key=JSON.stringify([start.actorId,roomId,start.stamp]);
     const owner=start.role==="owner"&&["owner","editor"].includes(start.workspaceRole);
@@ -57,13 +57,13 @@
 
     let links=[],prepared=null,loaded=false,writing=false,reading=false,closed=false,invalidated=false,controller=null;
     let confirmBtn=null,cancelBtn=null;
-    const scopeOk=()=>{const now=scope();return !closed&&!invalidated&&now&&now.stamp===start.stamp&&now.roomId===roomId&&now.actorId===start.actorId&&now.role===start.role&&now.workspaceRole===start.workspaceRole;};
+    const scopeOk=()=>{const now=scope();return !closed&&!invalidated&&now&&now.stamp===start.stamp&&now.roomId===roomId&&now.workspaceId===start.workspaceId&&now.actorId===start.actorId&&now.role===start.role&&now.workspaceRole===start.workspaceRole;};
     function announce(message){feedback.textContent=message;}
     function clearConfirm(){prepared=null;confirmBtn=null;cancelBtn=null;confirmation.replaceChildren();confirmation.hidden=true;}
     function stale(){
       if(invalidated||closed)return;
       invalidated=true;controller?.abort();links=[];loaded=false;clearConfirm();list.replaceChildren();form.hidden=true;
-      announce("Oda veya kimlik değişti. Bu katalog kapatıldı; doğru odayı yeniden açın.");updateControls();
+      announce("Oda, kimlik veya yetki değişti ya da doğrulanamadı. Bu katalog kapatıldı; doğru odayı yeniden açın.");updateControls();
     }
     function check(){if(scopeOk())return true;stale();return false;}
     function updateControls(){
@@ -99,7 +99,26 @@
         return result;
       }finally{clearTimeout(timer);if(controller===current)controller=null;}
     }
-    async function readCatalog(){const result=catalog(await request("GET",base),roomId);if(result.some(x=>containsCredential(x.url)))throw Error("Private credential echo");return result;}
+    async function verifyAuthority(){
+      try{
+        const workspaceReply=await request("GET","/api/workspaces");
+        if(!only(workspaceReply,["workspaces"])||!Array.isArray(workspaceReply.workspaces)||workspaceReply.workspaces.length>256)throw Error("Invalid workspace authority");
+        const matches=workspaceReply.workspaces.filter(x=>obj(x)&&x.workspaceId===start.workspaceId);
+        if(matches.length!==1||!roles.has(matches[0].selfRole)||matches[0].selfRole!==start.workspaceRole)throw Error("Workspace authority changed");
+        const roomReply=await request("GET","/api/workspaces/"+encodeURIComponent(start.workspaceId)+"/rooms");
+        if(!only(roomReply,["rooms"])||!Array.isArray(roomReply.rooms)||roomReply.rooms.length>256)throw Error("Invalid room authority");
+        const roomMatches=roomReply.rooms.filter(x=>obj(x)&&x.roomId===roomId);
+        if(roomMatches.length!==1||!roles.has(roomMatches[0].selfRole)||roomMatches[0].selfRole!==start.role)throw Error("Room authority changed");
+      }catch(error){stale();throw error;}
+      return true;
+    }
+    async function readCatalog(){
+      await verifyAuthority();
+      const result=catalog(await request("GET",base),roomId);
+      if(result.some(x=>containsCredential(x.url)))throw Error("Private credential echo");
+      await verifyAuthority();
+      return result;
+    }
     async function refresh(explicit){
       if(reading||writing||!check())return;reading=true;loaded=false;clearConfirm();links=[];render();
       announce("Oda bağlantıları okunuyor…");

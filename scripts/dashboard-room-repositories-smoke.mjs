@@ -12,11 +12,17 @@ const {WorkspaceRole,RoomRole}=await import("../dist/platform/models.js");
 const owner="repo_ui_owner",viewer="repo_ui_viewer",outsider="repo_ui_outsider";
 const w=store.createWorkspace("Synthetic repo UI workspace",owner),room=store.createRoom(w.workspaceId,owner,"Synthetic repository room");
 const other=store.createRoom(w.workspaceId,owner,"Different room");
+const roleOwner="repo_ui_role_owner",roleEditor="repo_ui_role_editor";
+const roleWorkspace=store.createWorkspace("Synthetic role downgrade workspace",roleOwner);
+store.addWorkspaceMember(roleWorkspace.workspaceId,roleOwner,roleEditor,WorkspaceRole.EDITOR);
+const roleRoom=store.createRoom(roleWorkspace.workspaceId,roleEditor,"Synthetic role downgrade room");
+store.addRoomRepository(roleRoom.roomId,roleEditor,{url:"https://github.com/example/role-fixture",kind:"repo"});
 store.addWorkspaceMember(w.workspaceId,owner,viewer,WorkspaceRole.VIEWER);store.addRoomMember(room.roomId,owner,viewer,RoomRole.VIEWER);
 store.addRoomRepository(other.roomId,owner,{url:"https://github.com/secret/other-room-fixture",kind:"repo"});
 const server=app.listen(0,"127.0.0.1");await new Promise((r,j)=>{server.once("listening",r);server.once("error",j);});
 const origin="http://127.0.0.1:"+server.address().port,base="/api/rooms/"+room.roomId+"/repositories";
-const requests=[],errors=[];let browser,drop="";
+const requests=[],errors=[];let browser,drop="",holdRolePath=null,roleReadEntered,releaseRoleRead;
+const roleReadArrived=new Promise(resolve=>{roleReadEntered=resolve;});
 try{
  browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:exe});
  const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:"block"});
@@ -25,6 +31,10 @@ try{
   const path=new URL(q.url()).pathname;requests.push({method:q.method(),path,body:q.postData()});
   if(drop===q.method()&&path.startsWith(base)){
    drop="";const result=await r.fetch();assert.ok(result.ok(),"fixture write actually committed");await result.dispose();return r.abort("failed");
+  }
+  if(q.method()==="GET"&&holdRolePath===path){
+   holdRolePath=null;const response=await r.fetch();roleReadEntered();await new Promise(resolve=>{releaseRoleRead=resolve;});
+   try{return await r.fulfill({response});}catch{return;}
   }
   return r.continue();
  });
@@ -95,9 +105,27 @@ try{
  assert.ok(!await url.isVisible());assert.equal(await dlg.getByRole("button",{name:"Bağlantıyı kaldır"}).count(),0);
  if(output)await page.screenshot({path:join(output,"repo-viewer.png")});
  store.removeRoomMember(room.roomId,owner,viewer);
- await dlg.getByRole("button",{name:"Yeniden oku"}).click();await waitNotice("Bağlantılar doğrulanamadı");
+ await dlg.getByRole("button",{name:"Yeniden oku"}).click();await waitNotice("yetki değişti ya da doğrulanamadı");
  assert.equal(await dlg.getByText("https://github.com/example/lost",{exact:true}).count(),0);
  assert.ok(!await url.isVisible());
  console.log("PASS viewer read-only and room membership revocation clears list, narrow viewport fits; no external navigation");
+
+ const rolePage=await context.newPage();rolePage.on("pageerror",e=>errors.push("role page error "+e.message));
+ await rolePage.goto(origin+"/#settings");await rolePage.locator("#actor").fill(roleEditor);await rolePage.locator("#connect").click();
+ await rolePage.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
+ await rolePage.locator("#rooms-page").click();
+ await rolePage.locator("#screen").getByRole("button",{name:/Synthetic role downgrade workspace/}).click();
+ await rolePage.locator("#screen").getByRole("button",{name:/Synthetic role downgrade room/}).first().click();
+ await rolePage.getByRole("main",{name:"Oda yönetimi"}).waitFor();
+ const roleDlg=rolePage.locator("dialog.room-repository-admin");
+ holdRolePath="/api/rooms/"+roleRoom.roomId+"/repositories";
+ await rolePage.locator("#screen").getByRole("button",{name:"Git / Fork",exact:true}).click();await roleDlg.waitFor();await roleReadArrived;
+ store.addWorkspaceMember(roleWorkspace.workspaceId,roleOwner,roleEditor,WorkspaceRole.VIEWER);
+ releaseRoleRead?.();
+ await roleDlg.getByText(/yetki değişti ya da doğrulanamadı/).waitFor();
+ assert.equal(await roleDlg.getByText("https://github.com/example/role-fixture",{exact:true}).count(),0,"stale delayed catalog must be cleared after workspace role downgrade");
+ assert.equal(await roleDlg.locator("fieldset").isVisible(),false,"stale delayed catalog must disable mutations after workspace role downgrade");
+ console.log("PASS delayed repo read is cleared after live workspace editor-to-viewer downgrade");
+ await rolePage.close();
  assert.deepEqual(errors,[]);
 }finally{if(browser)await browser.close();await acpManager.stopAll();await mcpManager.stopAll();await new Promise(r=>{server.closeAllConnections();server.close(r);});}

@@ -147,6 +147,11 @@ export function nowIso(): string {
   return new Date().toISOString();
 }
 
+/** Preserve the public history's locale-sensitive ordering. */
+function compareMessageOrder(a: AgentMessage, b: AgentMessage): number {
+  return a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId);
+}
+
 export class InMemoryPlatformStore {
   private readonly workspaces = new Map<string, Workspace>();
   private readonly workspaceMembers = new Map<string, Map<string, WorkspaceRole>>();
@@ -998,7 +1003,7 @@ export class InMemoryPlatformStore {
     return message;
   }
 
-  listAgentMessages(sessionId: string, requestedBy: string): AgentMessage[] {
+  private authorizeMessageHistory(sessionId: string, requestedBy: string): string {
     const cleanSession = requiredText("session_id", sessionId, 128);
     const cleanUser = requiredText("requested_by", requestedBy, 128);
     const session = this.sessions.get(cleanSession);
@@ -1008,28 +1013,89 @@ export class InMemoryPlatformStore {
     if (session.ownerUserId !== cleanUser) {
       throw new AccessDeniedError("message history is private to the session owner");
     }
+    return cleanSession;
+  }
+
+  listAgentMessages(sessionId: string, requestedBy: string): AgentMessage[] {
+    const cleanSession = this.authorizeMessageHistory(sessionId, requestedBy);
     return this.messages
       .filter(
         (m) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession
       )
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.messageId.localeCompare(b.messageId));
+      .sort(compareMessageOrder);
   }
 
   /** Latest page in chronological order, with an exclusive owner-scoped cursor. */
   listAgentMessagePage(sessionId: string, requestedBy: string, limit = 100, before?: string): {
     messages: AgentMessage[]; nextBefore: string | null;
   } {
-    const history = this.listAgentMessages(sessionId, requestedBy);
+    // Keep the original page path for small total histories (measured
+    // 120 messages); batching has no material benefit at that scale.
+    if (this.messages.length <= 256) {
+      const history = this.listAgentMessages(sessionId, requestedBy);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ValidationError("message page limit must be between 1 and 100");
+      let end = history.length;
+      if (before !== undefined) {
+        const cursor = requiredText("before", before, 128);
+        end = history.findIndex(m => m.messageId === cursor);
+        if (end < 0) throw new ValidationError("message cursor is not in this session history");
+      }
+      const start = Math.max(0, end - limit);
+      const messages = history.slice(start, end).map(m => ({...m}));
+      return {messages, nextBefore: start > 0 ? messages[0].messageId : null};
+    }
+    const cleanSession = this.authorizeMessageHistory(sessionId, requestedBy);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new ValidationError("message page limit must be between 1 and 100");
-    let end = history.length;
+    const belongs = (m: AgentMessage) => m.senderSessionId === cleanSession || m.recipientSessionId === cleanSession;
+    // A cursor needs its first sorted occurrence. Filter the private session
+    // references once rather than scanning all other sessions twice. This
+    // call-local array contains exactly the same references as the old
+    // filter, with no retained index or durable read path.
+    const source = before === undefined ? this.messages : this.messages.filter(belongs);
+    let cursorMessage: AgentMessage | undefined;
+    let cursorIndex = -1;
     if (before !== undefined) {
       const cursor = requiredText("before", before, 128);
-      end = history.findIndex(m => m.messageId === cursor);
-      if (end < 0) throw new ValidationError("message cursor is not in this session history");
+      // Match the first occurrence in the old stable, sorted history, even
+      // for a restored snapshot with noncanonical or duplicate identifiers.
+      for (let i = 0; i < source.length; i++) {
+        const message = source[i];
+        if (message.messageId === cursor &&
+            (!cursorMessage || compareMessageOrder(message, cursorMessage) < 0)) {
+          cursorMessage = message;
+          cursorIndex = i;
+        }
+      }
+      if (!cursorMessage) throw new ValidationError("message cursor is not in this session history");
     }
-    const start = Math.max(0, end - limit);
-    const messages = history.slice(start, end).map(m => ({...m}));
-    return {messages, nextBefore: start > 0 ? messages[0].messageId : null};
+    // Keep only the latest limit+1 eligible messages. The additional item
+    // proves that another older page exists. Stable batched sort preserves
+    // the existing locale-sensitive order and source-order ties, without
+    // retaining an index or an entire sorted history between calls.
+    const cap = limit + 1;
+    let candidates: AgentMessage[] = [];
+    let minimum: AgentMessage | undefined;
+    for (let i = 0; i < source.length; i++) {
+      const message = source[i];
+      if (before === undefined && !belongs(message)) continue;
+      if (cursorMessage) {
+        const order = compareMessageOrder(message, cursorMessage);
+        if (order > 0 || (order === 0 && i >= cursorIndex)) continue;
+      }
+      // Do not discard equal values: a later source-order tie can outrank
+      // the oldest retained one when selecting the latest page.
+      if (minimum && compareMessageOrder(message, minimum) < 0) continue;
+      candidates.push(message);
+      if (candidates.length === 2 * cap) {
+        candidates.sort(compareMessageOrder);
+        candidates = candidates.slice(-cap);
+        minimum = candidates[0];
+      }
+    }
+    candidates.sort(compareMessageOrder);
+    const hasMore = candidates.length > limit;
+    const messages = candidates.slice(-limit).map(m => ({...m}));
+    return { messages, nextBefore: hasMore ? messages[0].messageId : null };
   }
 
   requireWorkspaceRole(
