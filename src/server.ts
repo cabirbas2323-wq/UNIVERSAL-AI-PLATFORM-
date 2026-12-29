@@ -184,6 +184,8 @@ app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), 
 // Source and compiled entry points both resolve the project-level dist folder.
 const peerCsp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string; page?: boolean }>>> = {
+  "/messages-group": { file: uiFile("messages.html"), mime: "text/html", page: true },
+  "/messages-group.js": { file: uiFile("messages-group.js"), mime: "text/javascript" },
   "/messages": { file: uiFile("messages.html"), mime: "text/html", page: true },
   "/messages.css": { file: uiFile("messages.css"), mime: "text/css" },
   "/messages.js": { file: uiFile("messages.js"), mime: "text/javascript" },

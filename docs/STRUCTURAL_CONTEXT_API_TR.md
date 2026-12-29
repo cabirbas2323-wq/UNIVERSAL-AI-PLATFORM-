@@ -56,7 +56,9 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
     "delta": null,
     "diagnoses": [],
     "sampleSequence": 1,
-    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false}
+    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false,
+      "sourceRevision":null,"sourceContinuity":"unknown","eventOrder":"unknown",
+      "sequenceGap":"unknown","staleEvents":false,"duplicateEvents":false}
   }
 }
 ```
@@ -84,10 +86,16 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
 
 Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
 
-### Olay özeti (gece turu 2)
-Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını, `sample_only` veya `unknown` kapsamını ve kesilme bayrağını içerir. Ham bildirim parametreleri, event ID, sayfa adresi ve adaptörün kendi sequence değeri cevapta yoktur. En çok 256 giriş incelenir; 1024 yakın event ID digest'i oturuma özgü tutulur. Önceki örnek zamanından eski/eşit, gelecekteki, geçersiz ve tekrar ID'li olaylar sayılmaz; ilk örnekte 120 saniyelik üst sınır vardır. Aynı observation ID ile tekrar örnek kabul edilmez. Belge sınırında event dedup kapsamı resetlenir.
+### Olay özeti ve süreklilik
+Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını ve küçük bütünlük alanlarını verir. `sourceRevision` yalnız trusted yerel adapter'ın revision/tick değeridir; `sourceContinuity` aynı opak source kimliği içinde sürekliliği açıklar. Yalnız `contiguous_sample_counter` taahhüdü verilmişse art arda olmayan revision `gap` olur. Monotonik revision/tick kaynaklarında artış `advanced` olarak verilir; örnek atlandığı iddia edilmez. Gerileme `stale`, source kimliği değişimi `source_changed` olur. Adapter bu bilgilerin semantiğini sağlamazsa `unknown` kalır. Revision bilgisi olay veya eylem başarısı kanıtı değildir.
+
+`eventOrder` yalnız tüm örnek olaylarında güvenli integer `sequence` varsa `ordered` olur; sıra düşüşü `reordered` olur. `sequenceGap` yalnız adapter `eventSequenceSemantics=contiguous_event_counter` bildirdiğinde hesaplanır. `sample_tick` ve anlamsal taahhüdü olmayan kaynaklarda sayısal sıçrama için `unknown` kalır. `staleEvents` örnek penceresi dışı zamanları, `duplicateEvents` aynı örnek veya önceki oturumlarda tekrar kullanılan ID'leri işaretler. Reordered, boşluk, gerileme, stale veya tekrar işaretli örneklerden event-history yönlendirmesi yapılmaz; HTTP SDK bu çelişkili sample-only sayımları reddeder. En çok 256 giriş incelenir; 1024 yakın event ID digest'i scope oturumunda tutulur. Kimlik, event zamanı ve payload cevapta yoktur.
 
 Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, Page.loadEventFired, DOM.documentUpdated ve Accessibility.nodesUpdated bildirimlerini toplar; payload tutulmaz. Erişim kapalıyken veya örnekler arasında sürekli takip yok. Diğer adaptörler event desteği bildirmediğinde kapsam `unknown` kalır. Sıfır olay değişiklik olmadığı anlamına gelmez, bir olay da beklenen kullanıcı eyleminin başarı kanıtı değildir. Olaylar ve sayaçlar otomatik P2P/oda paylaşımına gönderilmez.
+
+Gerçek yerel Chromium giriş kontrolü `node scripts/context-event-continuity-chromium.mjs` ile çalışır (build edilmiş `dist` gerektirir); sistem Chromium'unda yalnız loopback fixture sayfasını açıp adapter ve `StructuralContextSession` üzerinden iki okuma yapar. Gerçek headless Godot V1/V2 entegrasyonları `node scripts/godot-state-smoke.mjs` ve `node scripts/godot-state-3d-smoke.mjs` ile denenir. Bunlar yerel sentetik fixture'lardır; gerçek kullanıcı tarayıcısı, Godot oyunu veya prod yetkisi kullanılmaz.
+
+Sentetik byte/latency karşılaştırması `node scripts/context-event-continuity-benchmark.mjs` ile yapılır: 512 adet 1 KiB payload taşıyan fixture olayı, 256 girişlik SDK projection tavanından geçirilir. Süre yalnız bu yerel ölçüm çağrısıdır, üretim SLA'sı değildir.
 
 
 ### Seçili eleman değişiklikleri
@@ -104,8 +112,8 @@ Ardışık iki örneğin yakalama zamanları arasında 120 saniyeden fazla varsa
 ilerlese bile önceki örnekten bu yana geçen sürenin tamamı olay sayımına giremez.
 İlk örnekte veya tam 120 saniye arayla alınan örneklerde alan gönderilmez.
 `truncated` ayrıca giriş veya çıktı sınırını bildirir. Boşluk işareti
-olmadığında da `coverage` yalnız örnek düzeyi bilgisi verir. Olay kimlikleri,
-olay zamanları, adaptör sıra numaraları ve olay içerikleri bu yanıta eklenmez.
+olmadığında da `coverage` yalnız örnek düzeyi bilgisi verir. Event ID, olay zamanı
+ve ham payload yanıta eklenmez. Bir olay, beklenen kullanıcı eyleminin başarı kanıtı değildir.
 
 
 ### Teşhis kanıtının kapsamı

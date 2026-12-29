@@ -1,0 +1,303 @@
+import { PeerGroupController } from "/peer-sdk/peer-group-controller.js";
+import { BrowserOwnerPeerGroup } from "/peer-sdk/peer-owner-group.js";
+import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
+
+export function startGroup({ $, node, symbol, clearPreview }) {
+  const directory = $("directory"),
+    message = $("message"),
+    send = $("send"),
+    create = $("create"),
+    leave = $("leave");
+  const selected = new Set(),
+    list = node("div", ""),
+    targets = node("div", ""),
+    back = node("a", "group-back", "Odalarım ve davetle katıl (yeni sekme)");
+  let view,
+    title = "",
+    showing = "",
+    pending = false;
+  back.href = "/messages";
+  back.target = "_blank";
+  back.rel = "noopener noreferrer";
+  targets.id = "targets";
+  targets.role = "status";
+  message.setAttribute("aria-describedby", "targets");
+  $("composer").prepend(targets);
+  create.replaceChildren(symbol("add"), "Davet oluştur");
+  directory.replaceChildren(
+    node(
+      "div",
+      "spread",
+      node("h2", "", symbol("users"), "Grup odası"),
+      create,
+    ),
+    back,
+    node(
+      "small",
+      "",
+      "Her kişi için ayrı kod oluşturun. Misafirler yalnızca size yazar. Mesajlar diğer katılımcılara otomatik iletilmez.",
+    ),
+    node("h3", "", "Katılımcılar · alıcı seç"),
+    list,
+    node(
+      "small",
+      "",
+      "En çok 8 misafir. Numaralar bağlantıları belirtir, kimlik doğrulamaz. Gönderim durumu teslim garantisi vermez.",
+    ),
+  );
+  document.title = "Mesajlaşma · Grup odası";
+  leave.title = "Grubu kapat";
+  leave.setAttribute("aria-label", leave.title);
+  $("guest-fields").hidden = true;
+  $("token").required = true;
+  $("setup-title").textContent = "Özel misafir daveti";
+  $("start").textContent = "Davet oluştur";
+  const codeDialog = node("dialog", ""),
+    code = $("code"),
+    copy = $("copy"),
+    dismiss = node("button", "", "Kapat");
+  codeDialog.id = "group-code";
+  codeDialog.setAttribute("aria-label", "Özel davet");
+  codeDialog.append($("invite"), dismiss);
+  document.body.append(codeDialog);
+  $("invite").hidden = false;
+  copy.replaceChildren(symbol("copy"), "Kodu seç");
+  copy.onclick = () => {
+    code.focus();
+    code.select();
+  };
+  const hideCode = () => {
+    showing = "";
+    code.value = "";
+    codeDialog.close();
+  };
+  dismiss.onclick = hideCode;
+  codeDialog.oncancel = hideCode;
+  const label = (id) => "Misafir " + id.split("-")[1];
+  function reveal(id) {
+    const value = view.members.find((m) => m.memberId === id)?.invite;
+    if (!value) return;
+    showing = id;
+    code.value = value;
+    codeDialog.querySelector("label").textContent =
+      label(id) +
+      " · Kodu yalnızca ilgili kişiyle güvenli bir kanaldan paylaşın.";
+    codeDialog.showModal();
+    copy.focus();
+  }
+  function controls() {
+    const busy = view.adding || view.sending || pending;
+    const names = [...selected].map(label).join(", ");
+    targets.textContent = names
+      ? "Yalnızca → " + names
+      : "Göndermek için hazır bir alıcı seçin";
+    message.disabled = busy || !selected.size;
+    send.disabled = message.disabled || !message.value.trim();
+    create.disabled = busy || view.members.length >= 8;
+    leave.disabled = !view.active;
+  }
+  function render(next) {
+    view = next;
+    const focus = document.activeElement?.id;
+    const ready = view.members.filter((m) => m.state === "ready");
+    if (
+      showing &&
+      !view.members.some((m) => m.memberId === showing && m.invite)
+    )
+      hideCode();
+    if (
+      [...selected].some((id) => !ready.some((m) => m.memberId === id)) ||
+      !view.active
+    ) {
+      selected.clear();
+      message.value = "";
+    }
+    $("room-title").textContent = view.active ? title : "Çok kişili oda";
+    $("subtitle").textContent = view.active
+      ? "Oda sahibi · " +
+        ready.length +
+        " şifreli bağlantı · " +
+        (view.members.length - ready.length) +
+        " bekleyen"
+      : "İlk misafiri davet ederek başlayın";
+    $("count").textContent = "Aktif oda · " + Number(view.active);
+    $("connection").textContent = $("signal").textContent = ready.length
+      ? "P2P bağlı"
+      : "P2P bekliyor";
+    $("total").textContent =
+      (view.active ? 1 + ready.length : 0) + " katılımcı";
+    list.replaceChildren();
+    if (view.active)
+      list.append(
+        node(
+          "div",
+          "member",
+          node("span", "orb", symbol("user")),
+          "Siz · Oda sahibi",
+        ),
+      );
+    const states = {
+      transport_accepted: "Yerel taşıma kabul etti",
+      busy: "Meşgul",
+      failed: "Başarısız",
+      not_ready: "Hazır değil",
+      closed: "Kapandı",
+    };
+    for (const m of view.members) {
+      const id = m.memberId,
+        row = node("div", "group-row"),
+        choice = node("input", "");
+      choice.type = "checkbox";
+      choice.id = "select-" + id;
+      choice.checked = selected.has(id);
+      choice.disabled =
+        m.state !== "ready" || view.adding || view.sending || pending;
+      choice.onchange = () => {
+        if (
+          message.value &&
+          !confirm("Alıcı değişirse mevcut taslak silinir. Devam edilsin mi?")
+        ) {
+          choice.checked = selected.has(id);
+          return;
+        }
+        message.value = "";
+        if (choice.checked) selected.add(id);
+        else selected.delete(id);
+        controls();
+      };
+      row.append(
+        node(
+          "label",
+          "",
+          choice,
+          node("span", "orb guest", symbol("user")),
+          label(id),
+        ),
+        node(
+          "small",
+          "",
+          m.state === "ready" ? "Şifreli hazır" : "Bağlantı bekleniyor",
+        ),
+      );
+      const result = view.results.find((r) => r.memberId === id);
+      if (result) row.append(node("small", "", states[result.status]));
+      const actions = node("div", "row"),
+        remove = node("button", "", symbol("leave"), "Kaldır");
+      remove.id = "remove-" + id;
+      remove.setAttribute("aria-label", label(id) + " bağlantısını kaldır");
+      remove.disabled = view.sending || pending;
+      remove.onclick = async () => {
+        if (
+          !confirm(label(id) + " bağlantısı ve ilgili geçmiş kaldırılsın mı?")
+        )
+          return;
+        await controller.remove(id);
+        create.focus();
+      };
+      if (m.invite) {
+        const show = node("button", "", "Kodu göster");
+        show.id = "show-" + id;
+        show.onclick = () => reveal(id);
+        actions.append(show);
+      }
+      actions.append(remove);
+      row.append(actions);
+      list.append(row);
+    }
+    $("status").textContent =
+      view.error || (view.adding ? "Davet hazırlanıyor…" : "");
+    const log = $("log"),
+      bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    const rows = view.transcript.map((item) => {
+      const own = item.sender === "owner";
+      const meta = own
+        ? "Siz → " + label(item.memberId)
+        : label(item.memberId) + " → Siz";
+      return node(
+        "div",
+        own ? "post self" : "post",
+        node(
+          "div",
+          "content",
+          node("strong", "meta", meta),
+          node("div", "bubble", item.text),
+        ),
+      );
+    });
+    if (!rows.length)
+      rows.push(
+        node("div", "empty", symbol("chat"), "Özel mesajlar burada görünür."),
+      );
+    log.replaceChildren(...rows);
+    if (bottom) log.scrollTop = log.scrollHeight;
+    controls();
+    if (focus && /^(select|remove|show)-misafir-/.test(focus))
+      $(focus)?.focus();
+  }
+  const controller = new PeerGroupController({
+    provider: (endpoint, provisionToken) =>
+      new HttpSignalingProvider({ endpoint, provisionToken }),
+    createGroup: (options) => new BrowserOwnerPeerGroup(options),
+    render,
+  });
+  create.onclick = () => {
+    $("label").value = view.active ? title : "Grup odası";
+    $("label").readOnly = view.active;
+    $("origin").value = view.origin;
+    $("origin").readOnly = view.active;
+    $("setup").showModal();
+    $(view.active ? "token" : "label").focus();
+  };
+  $("cancel").onclick = () => $("setup").close();
+  $("setup").onclose = () => {
+    $("token").value = "";
+  };
+  $("connect").onsubmit = async (e) => {
+    e.preventDefault();
+    if (!view.active) title = $("label").value.trim() || "Grup odası";
+    const token = $("token").value;
+    $("token").value = "";
+    $("setup").close();
+    const id = await controller.add($("origin").value, token);
+    if (id) reveal(id);
+  };
+  message.oninput = controls;
+  message.onkeydown = (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      if (!send.disabled) $("composer").requestSubmit();
+    }
+  };
+  $("composer").onsubmit = async (e) => {
+    e.preventDefault();
+    if (send.disabled) return;
+    pending = true;
+    try {
+      await controller.send([...selected], message.value);
+    } finally {
+      pending = false;
+      selected.clear();
+      message.value = "";
+      render(controller.view);
+      list.querySelector("input:enabled")?.focus();
+    }
+  };
+  function close() {
+    hideCode();
+    $("setup").close();
+    $("connect").reset();
+    $("local").close();
+    clearPreview();
+    title = "";
+    controller.close();
+  }
+  leave.onclick = () => {
+    if (
+      confirm("Tüm bağlantılar kapatılsın ve yerel grup geçmişi silinsin mi?")
+    ) {
+      close();
+      create.focus();
+    }
+  };
+  window.addEventListener("pagehide", close);
+}

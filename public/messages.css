@@ -632,3 +632,20 @@ dialog p {
     scroll-margin-top: 0.3em;
   }
 }
+
+#group-link, .group-back {
+  color:var(--ink);
+  padding:.8em;
+  border:1px solid var(--stroke);
+  border-radius:.8em;
+  background:var(--card);
+}
+#group-link:hover,.group-back:hover { border-color:var(--accent) }
+.group-row {padding:.7em 0;border-bottom:1px solid var(--stroke)}
+.group-row button {font-size:.85em;margin-top:.5em}
+.group-row label {display:flex;align-items:center;gap:.55em;cursor:pointer}
+.group-row input {width:1.3em;height:1.3em;accent-color:#6840ec}
+.group-row small {display:block;margin-left:2.65em}
+#targets {font-weight:600;overflow-wrap:anywhere;margin-bottom:.6em}
+#group-code textarea {width:100%}
+#group-code {max-width:min(94vw,32em)}

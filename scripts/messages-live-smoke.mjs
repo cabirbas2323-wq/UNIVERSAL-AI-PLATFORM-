@@ -7,7 +7,9 @@ import { pathToFileURL } from "node:url";
 import { createLocalWorkerFixture } from "./cloudflare-local-runtime-smoke.mjs";
 const output = process.env.UAP_MESSAGES_OUTPUT;
 if (!output || !isAbsolute(output))
-  throw Error("Set UAP_MESSAGES_OUTPUT to an isolated absolute fixture output directory.");
+  throw Error(
+    "Set UAP_MESSAGES_OUTPUT to an isolated absolute fixture output directory.",
+  );
 const modulePath = process.env.PLAYWRIGHT_MODULE,
   executablePath = process.env.CHROMIUM_EXECUTABLE_PATH;
 if (
@@ -39,7 +41,10 @@ try {
     headless: true,
     chromiumSandbox: process.env.UAP_ISOLATED_CHROMIUM !== "1",
     executablePath,
-    args: ["--use-fake-device-for-media-stream", "--allow-loopback-in-peer-connection"],
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--allow-loopback-in-peer-connection",
+    ],
   });
   async function newPage(path) {
     const context = await browser.newContext({
@@ -65,7 +70,11 @@ try {
         headers = await req.allHeaders();
       const body = req.postData();
       if (method === "POST") posts.push({ path: new URL(url).pathname, body });
-      const resp = await fixture.worker.dispatchFetch(url, { method, headers, ...(body ? { body } : {}) });
+      const resp = await fixture.worker.dispatchFetch(url, {
+        method,
+        headers,
+        ...(body ? { body } : {}),
+      });
       await route.fulfill({
         status: resp.status,
         headers: Object.fromEntries(resp.headers),
@@ -83,7 +92,13 @@ try {
   const owner = await newPage("/"),
     guest = await newPage("/");
   const name = "Oyun Geliştirme Odası";
-  console.log("Chromium", browser.version(), "Node", process.version, "synthetic loopback fixture");
+  console.log(
+    "Chromium",
+    browser.version(),
+    "Node",
+    process.version,
+    "synthetic loopback fixture",
+  );
   assert.equal(posts.length, 0);
   await owner.screenshot({ path: join(output, "messages-empty.png") });
   for (const p of [owner, guest]) p.setDefaultTimeout(15000);
@@ -102,11 +117,16 @@ try {
   await guest.fill("#guest-code", raw);
   await guest.click("#start");
   for (const p of [owner, guest]) {
-    await p.waitForFunction(() => document.querySelector("#connection").textContent === "P2P bağlı", null, {
-      timeout: 22000,
-    });
+    await p.waitForFunction(
+      () => document.querySelector("#connection").textContent === "P2P bağlı",
+      null,
+      {
+        timeout: 22000,
+      },
+    );
     assert.equal(await p.locator(".member").count(), 2);
-    for (const field of ["#token", "#guest-code", "#code"]) assert.equal(await p.inputValue(field), "");
+    for (const field of ["#token", "#guest-code", "#code"])
+      assert.equal(await p.inputValue(field), "");
   }
   console.log(
     "PASS dashboard -> two isolated messaging pages, owner invite and guest join, real WebRTC encrypted ready",
@@ -136,7 +156,11 @@ try {
   assert.equal(await owner.locator("#log img").count(), 0);
   await owner.click("#preview");
   const png = await guest.locator(".chat-head").screenshot();
-  await owner.setInputFiles("#file", { name: "private-preview.png", mimeType: "image/png", buffer: png });
+  await owner.setInputFiles("#file", {
+    name: "private-preview.png",
+    mimeType: "image/png",
+    buffer: png,
+  });
   await owner.locator("#image").waitFor({ state: "visible" });
   await owner.screenshot({ path: join(output, "messages-preview.png") });
   await owner.setInputFiles("#file", {
@@ -147,13 +171,24 @@ try {
   await owner.getByText(/secret-preview-only/).waitFor();
   assert.ok(!(await guest.textContent("body")).includes("secret-preview-only"));
   await owner.keyboard.press("Escape");
-  await owner.waitForFunction(() => !document.querySelector("#file").files.length);
+  await owner.waitForFunction(
+    () => !document.querySelector("#file").files.length,
+  );
   assert.equal(await owner.textContent("#snippet"), "");
-  console.log("PASS local PNG and JSON previews, Escape removed file and contents");
+  console.log(
+    "PASS local PNG and JSON previews, Escape removed file and contents",
+  );
   for (const width of [320, 390, 768, 1024, 1280, 1600]) {
     await owner.setViewportSize({ width, height: width < 500 ? 844 : 900 });
-    assert.equal(await owner.evaluate(() => document.documentElement.scrollWidth), width);
-    if (width === 390) await owner.screenshot({ path: join(output, "messages-mobile.png"), fullPage: true });
+    assert.equal(
+      await owner.evaluate(() => document.documentElement.scrollWidth),
+      width,
+    );
+    if (width === 390)
+      await owner.screenshot({
+        path: join(output, "messages-mobile.png"),
+        fullPage: true,
+      });
   }
   console.log("PASS responsive layouts 320, 390, 768, 1024, 1280, 1600");
   const guest2 = await newPage("/");
@@ -180,9 +215,13 @@ try {
   await guest2.fill("#guest-code", raw2);
   await guest2.click("#start");
   for (const p of [owner, guest2])
-    await p.waitForFunction(() => document.querySelector("#connection").textContent === "P2P bağlı", null, {
-      timeout: 22000,
-    });
+    await p.waitForFunction(
+      () => document.querySelector("#connection").textContent === "P2P bağlı",
+      null,
+      {
+        timeout: 22000,
+      },
+    );
   assert.equal(await owner.inputValue("#message"), "");
   assert.equal(await owner.textContent("#pinned"), "");
   await guest.fill("#message", "first-room-unread");
@@ -207,7 +246,9 @@ try {
   await owner.locator(".room").last().click();
   owner.once("dialog", (dialog) => dialog.accept());
   await owner.click("#leave");
-  await guest2.waitForFunction(() => document.querySelector("#connection").textContent === "Oda kapandı");
+  await guest2.waitForFunction(
+    () => document.querySelector("#connection").textContent === "Oda kapandı",
+  );
   assert.equal(await owner.locator(".room").count(), 1);
   assert.ok(!(await owner.textContent("#log")).includes("second-room-only"));
   console.log(
@@ -219,9 +260,17 @@ try {
     .map((p) => JSON.parse(p.body).description);
   assert.equal(descriptions.length, 4);
   for (const d of descriptions) {
-    const ips = [...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm)].map((m) => m[1]);
+    const ips = [
+      ...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm),
+    ].map((m) => m[1]);
     assert.ok(
-      ips.length && ips.every((ip) => ip === "127.0.0.1" || ip === "::1" || /^[a-f0-9-]+\.local$/i.test(ip)),
+      ips.length &&
+        ips.every(
+          (ip) =>
+            ip === "127.0.0.1" ||
+            ip === "::1" ||
+            /^[a-f0-9-]+\.local$/i.test(ip),
+        ),
     );
   }
   const wire = JSON.stringify(posts);
@@ -244,12 +293,115 @@ try {
   );
   owner.once("dialog", (dialog) => dialog.accept());
   await owner.click("#leave");
-  await guest.waitForFunction(() => document.querySelector("#connection").textContent === "Oda kapandı");
-  for (const p of [owner, guest]) assert.equal(await p.locator(".bubble").count(), 0);
+  await guest.waitForFunction(
+    () => document.querySelector("#connection").textContent === "Oda kapandı",
+  );
+  for (const p of [owner, guest])
+    assert.equal(await p.locator(".bubble").count(), 0);
   assert.deepEqual(errors, []);
   assert.equal(await owner.textContent("#pinned"), "");
   assert.equal(await owner.inputValue("#message"), "");
   console.log("PASS close cleared both transcripts, pin and draft");
+  const popup = owner.context().waitForEvent("page");
+  await owner.focus("#group-link");
+  await owner.keyboard.press("Enter");
+  const group = await popup;
+  group.setDefaultTimeout(20000);
+  await group.waitForURL(local + "/messages-group");
+  const guests = [guest, await newPage("/")];
+  for (const [i, p] of guests.entries()) {
+    await group.click("#create");
+    if (!i) {
+      await group.fill("#origin", fixture.origin);
+      await group.fill("#label", "Oyun Geliştirme Odası");
+    }
+    await group.fill("#token", fixture.operator);
+    await group.click("#start");
+    await group.waitForSelector("#code");
+    const code = await group.inputValue("#code");
+    await group.keyboard.press("Escape");
+    await p.click("#join");
+    await p.fill("#label", "Oyun");
+    await p.fill("#origin", fixture.origin);
+    await p.fill("#guest-code", code);
+    await p.click("#start");
+    await group.waitForSelector("#select-misafir-" + (i + 1) + ":enabled");
+    await p.waitForSelector("#message:enabled");
+    await p.fill(
+      "#message",
+      i ? "Yeni bölümü test edebilirim." : "Harita tasarımı hazır.",
+    );
+    await p.press("#message", "Enter");
+    await group.waitForSelector(".bubble:nth-child(2)");
+  }
+  await group
+    .getByText("Yeni bölümü test edebilirim.", { exact: true })
+    .waitFor();
+  assert.equal(await group.textContent("#total"), "3 katılımcı");
+  assert.ok(await group.isDisabled("#send"));
+  await group.press("#select-misafir-1", "Space");
+  const secret = "Haritayı birlikte inceleyelim.";
+  await group.fill("#message", secret);
+  group.once("dialog", (d) => d.dismiss());
+  await group.click("#select-misafir-2");
+  assert.ok(!(await group.isChecked("#select-misafir-2")));
+  await group.press("#message", "Enter");
+  await guest.getByText(secret, { exact: true }).waitFor();
+  assert.ok(await group.isDisabled("#message"));
+  await group.check("#select-misafir-1");
+  await group.check("#select-misafir-2");
+  for (const theme of ["dark", "light"]) {
+    await group.screenshot({ path: join(output, "group-" + theme + ".png") });
+    await group.click("#theme");
+  }
+  await group.setViewportSize({ width: 360, height: 800 });
+  assert.ok(
+    await group.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await group.screenshot({
+    path: join(output, "group-mobile.png"),
+    fullPage: true,
+  });
+  const shared = "Test planını birlikte gözden geçirelim.";
+  await group.fill("#message", shared);
+  await group.click("#send");
+  for (const p of guests) await p.getByText(shared, { exact: true }).waitFor();
+  assert.ok(!(await guests[1].textContent("#log")).includes(secret));
+  assert.ok(
+    !(await guests[1].textContent("#log")).includes("Harita tasarımı hazır."),
+  );
+  assert.ok(
+    !(await guest.textContent("#log")).includes("Yeni bölümü test edebilirim."),
+  );
+  assert.ok(
+    !JSON.stringify(posts).includes(secret) &&
+      !JSON.stringify(posts).includes(shared),
+  );
+  console.log(
+    "PASS 3 contexts, group via keyboard, private recipient, draft guard, explicit fanout, no relay, narrow and themes",
+  );
+  await group.check("#select-misafir-1");
+  await group.fill("#message", "Geçici taslak");
+  group.once("dialog", (d) => d.accept());
+  await group.click("#remove-misafir-1");
+  await guest.waitForFunction(
+    () => document.querySelector("#connection").textContent === "Oda kapandı",
+  );
+  assert.equal(await group.inputValue("#message"), "");
+  assert.ok(!(await group.textContent("#log")).includes(secret));
+  assert.equal(await group.textContent("#total"), "2 katılımcı");
+  group.once("dialog", (d) => d.accept());
+  await group.click("#leave");
+  await guests[1].waitForFunction(
+    () => document.querySelector("#connection").textContent === "Oda kapandı",
+  );
+  assert.equal(await group.locator(".bubble").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log(
+    "PASS revoke cleared draft and private history, owner close disconnected remaining guest",
+  );
 } finally {
   await Promise.allSettled(contexts.map((c) => c.close()));
   await browser?.close();

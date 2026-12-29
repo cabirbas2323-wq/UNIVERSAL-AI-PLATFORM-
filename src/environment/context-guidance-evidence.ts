@@ -47,6 +47,10 @@ export function validGuidanceSample(value: unknown): value is StructuralContextU
       !record(value.eventSummary)) return false;
   const e = value.eventSummary;
   if (!oneOf(e.coverage, ["sample_only", "unknown"]) || !bool(e.truncated) ||
+      !(e.sourceRevision === null || (typeof e.sourceRevision === "number" && Number.isSafeInteger(e.sourceRevision) && e.sourceRevision >= 0)) ||
+      !oneOf(e.sourceContinuity, ["initial", "continuous", "advanced", "gap", "stale", "source_changed", "unknown"]) ||
+      !oneOf(e.eventOrder, ["ordered", "unknown", "reordered"]) || !oneOf(e.sequenceGap, ["detected", "none_observed", "unknown"]) ||
+      !bool(e.staleEvents) || !bool(e.duplicateEvents) ||
       !oneOf(e.gap, [undefined, "lookback_exceeded"]) ||
       !Array.isArray(e.counts) || e.counts.length > CONTEXT_EVENT_KINDS.length) return false;
   let total = 0;

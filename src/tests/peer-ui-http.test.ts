@@ -174,7 +174,12 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const code=await script.text();
     assert.match(code,/from "\/peer-sdk\/peer-room-controller.js"/);
     assert.doesNotMatch(code,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
-    for(const path of ["/messages","/messages.js","/messages.css"]){
+    assert.match(html,/href="\/messages-group"/);
+    checkHeaders(await fetch(base+"/messages-group"),/text\/html/);
+    const groupScript=await fetch(base+"/messages-group.js");
+    checkHeaders(groupScript,/javascript/);
+    assert.doesNotMatch(await groupScript.text(),/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
       assert.equal(await rawStatus(port,path+"?invite=blocked",{}),404);
     }

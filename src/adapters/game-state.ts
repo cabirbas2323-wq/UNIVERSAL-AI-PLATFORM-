@@ -139,7 +139,7 @@ export class GameStateAdapter implements ReadOnlyEnvironmentAdapter {
       this.#last={instance,tick,timestamp:stamp,fingerprint};
       return {observationId:randomUUID(),environmentId:this.#environmentId,adapterId:this.descriptor.adapterId,capturedAt:new Date(stamp).toISOString(),frames,elements,events,
         evidence:[{source:EvidenceSource.API,description:"Host-supplied bounded "+(three?"3D":"2D")+" game state, not screen projection or independent proof",reference:"game-sample:"+digest(this.#environmentId,instance,String(tick)),capturedAt:new Date(stamp).toISOString()}],
-        metadata:{elementsTruncated:payload.truncated,eventsTruncated:payload.truncated,eventCoverage:"sample_only",gamePaused:payload.paused,gameTick:tick,worldIdentity:digest(this.#environmentId,instance),screenProjectionAvailable:false,gameDimension:this.#dimension}};
+        metadata:{elementsTruncated:payload.truncated,eventsTruncated:payload.truncated,eventCoverage:"sample_only",gamePaused:payload.paused,gameTick:tick,sourceRevision:tick,sourceRevisionSemantics:"monotonic_tick",sourceIdentity:digest(this.#environmentId,instance),worldIdentity:digest(this.#environmentId,instance),eventSequenceSemantics:"sample_tick",screenProjectionAvailable:false,gameDimension:this.#dimension}};
     }finally{this.#busy=false;}
   }
 }

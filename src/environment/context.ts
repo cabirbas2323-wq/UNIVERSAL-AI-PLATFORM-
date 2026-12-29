@@ -434,6 +434,15 @@ export class StructuralContextSession {
       const identity = observation.metadata.worldIdentity;
       metadata.worldIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
     }
+    if (typeof observation.metadata.sourceIdentity === "string" && /^[a-f0-9]{64}$/.test(observation.metadata.sourceIdentity)) {
+      metadata.sourceIdentity = observation.metadata.sourceIdentity;
+    }
+    if (Number.isSafeInteger(observation.metadata.sourceRevision) && Number(observation.metadata.sourceRevision) >= 0) {
+      metadata.sourceRevision = Number(observation.metadata.sourceRevision);
+    }
+    if (typeof observation.metadata.sourceRevisionSemantics === "string") {
+      metadata.sourceRevisionSemantics = observation.metadata.sourceRevisionSemantics;
+    }
     const snapshot: EnvironmentObservation = {
       observationId: observation.observationId, capturedAt: observation.capturedAt,
       adapterId: observation.adapterId, environmentId: observation.environmentId,
@@ -453,7 +462,13 @@ export class StructuralContextSession {
     if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
     const delta = this.#last ? compareStructuralObservations(this.#last, snapshot, deltaElementIds) : null;
     const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
-    const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
+    const previousSource = this.#last ? {
+      identity: typeof this.#last.metadata.sourceIdentity === "string" ? this.#last.metadata.sourceIdentity : null,
+      revision: Number.isSafeInteger(this.#last.metadata.sourceRevision) ? Number(this.#last.metadata.sourceRevision) : null,
+      semantics: typeof this.#last.metadata.sourceRevisionSemantics === "string" ? this.#last.metadata.sourceRevisionSemantics : null,
+    } : undefined;
+    const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null,
+      boundary ? [] : this.#recentEvents, previousSource);
     const priorElementIds = new Set(this.#last?.elements.map(element => element.elementId));
     // Reuse a validated index of only the detached structural snapshot for
     // this call. No raw observation objects or index survive the accept().

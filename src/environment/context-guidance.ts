@@ -30,10 +30,10 @@ type GuidanceDecision =
   | { readonly recommendation: "uncertain"; readonly reason:
       "selected_evidence_missing" | "inconsistent_evidence" | "local_geometry_unavailable" |
       "world_geometry_unavailable" | "world_geometry_has_no_local_projection" |
-      "event_window_gap" | "event_sample_truncated" | "event_history_unavailable" };
+      "event_window_gap" | "event_sample_truncated" | "event_history_unavailable" | "event_continuity_unreliable" };
 
 type SampleCaveat = "coverage_bounded_or_unknown" | "delta_truncated" | "event_window_gap" |
-  "event_sample_truncated" | "event_coverage_unknown";
+  "event_sample_truncated" | "event_coverage_unknown" | "event_continuity_unreliable";
 
 export interface ContextGuidance {
   readonly schemaVersion: 1;
@@ -96,6 +96,11 @@ function classify(
   }
   if (target.goal === "event_history") {
     if (update.eventSummary.gap) return { recommendation: "uncertain", reason: "event_window_gap" };
+    if (["gap", "stale", "source_changed"].includes(update.eventSummary.sourceContinuity) ||
+        update.eventSummary.eventOrder === "reordered" || update.eventSummary.sequenceGap === "detected" ||
+        update.eventSummary.staleEvents || update.eventSummary.duplicateEvents) {
+      return { recommendation: "uncertain", reason: "event_continuity_unreliable" };
+    }
     if (update.eventSummary.truncated) return { recommendation: "uncertain", reason: "event_sample_truncated" };
     return { recommendation: "uncertain", reason: "event_history_unavailable" };
   }
@@ -159,6 +164,9 @@ export function guideStructuralContext(
   if (!update.delta || update.delta.coverage === "bounded_or_unknown") sampleCaveats.push("coverage_bounded_or_unknown");
   if (update.delta?.outputTruncated) sampleCaveats.push("delta_truncated");
   if (update.eventSummary.gap) sampleCaveats.push("event_window_gap");
+  if (["gap", "stale", "source_changed"].includes(update.eventSummary.sourceContinuity) ||
+      update.eventSummary.eventOrder === "reordered" || update.eventSummary.sequenceGap === "detected" ||
+      update.eventSummary.staleEvents || update.eventSummary.duplicateEvents) sampleCaveats.push("event_continuity_unreliable");
   if (update.eventSummary.truncated) sampleCaveats.push("event_sample_truncated");
   if (update.eventSummary.coverage === "unknown") sampleCaveats.push("event_coverage_unknown");
 

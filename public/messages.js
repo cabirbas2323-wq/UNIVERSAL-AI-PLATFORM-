@@ -53,6 +53,59 @@ $("theme").onclick = () => {
   $("theme").replaceChildren(symbol(light ? "moon" : "sun"), light ? "Koyu tema" : "Açık tema");
 };
 
+$("preview").onclick = () => $("local").showModal();
+$("dismiss").onclick = () => $("local").close();
+let previewGeneration = 0;
+function clearPreview() {
+  previewGeneration++;
+  $("snippet").hidden = true;
+  $("snippet").textContent = "";
+  $("file").value = "";
+  $("image").width = 0;
+  $("image").hidden = true;
+  $("metadata").textContent = "";
+}
+$("local").onclose = clearPreview;
+$("file").onchange = async () => {
+  $("snippet").hidden = true;
+  $("snippet").textContent = "";
+  const generation = ++previewGeneration;
+  const file = $("file").files[0],
+    canvas = $("image");
+  canvas.hidden = true;
+  canvas.width = 0;
+  $("metadata").textContent = file ? file.name + " · " + file.size + " bayt" : "";
+  if (!file) return;
+  try {
+    if (["application/json", "text/plain", "text/markdown"].includes(file.type)) {
+      const content = await file.slice(0, 4096).text();
+      if (generation !== previewGeneration) return;
+      $("snippet").textContent = content;
+      $("snippet").hidden = false;
+      return;
+    }
+    if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 5000000) return;
+    const image = await createImageBitmap(file);
+    try {
+      if (generation !== previewGeneration) return;
+      const ratio = Math.min(1, 720 / image.width, 720 / image.height);
+      canvas.width = Math.max(1, Math.round(image.width * ratio));
+      canvas.height = Math.max(1, Math.round(image.height * ratio));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.hidden = false;
+    } finally {
+      image.close();
+    }
+  } catch {
+    if (generation === previewGeneration) $("metadata").append(" · Görsel açılamadı.");
+  }
+};
+if (location.pathname === "/messages-group") {
+  const { startGroup } = await import("/messages-group.js");
+  startGroup({ $, node, symbol, clearPreview });
+} else startPairs();
+
+function startPairs() {
 const rooms = new Set();
 let selected,
   readyOnly = false,
@@ -354,53 +407,6 @@ $("copy").onclick = async () => {
     }
   }
 };
-$("preview").onclick = () => $("local").showModal();
-$("dismiss").onclick = () => $("local").close();
-let previewGeneration = 0;
-function clearPreview() {
-  previewGeneration++;
-  $("snippet").hidden = true;
-  $("snippet").textContent = "";
-  $("file").value = "";
-  $("image").width = 0;
-  $("image").hidden = true;
-  $("metadata").textContent = "";
-}
-$("local").onclose = clearPreview;
-$("file").onchange = async () => {
-  $("snippet").hidden = true;
-  $("snippet").textContent = "";
-  const generation = ++previewGeneration;
-  const file = $("file").files[0],
-    canvas = $("image");
-  canvas.hidden = true;
-  canvas.width = 0;
-  $("metadata").textContent = file ? file.name + " · " + file.size + " bayt" : "";
-  if (!file) return;
-  try {
-    if (["application/json", "text/plain", "text/markdown"].includes(file.type)) {
-      const content = await file.slice(0, 4096).text();
-      if (generation !== previewGeneration) return;
-      $("snippet").textContent = content;
-      $("snippet").hidden = false;
-      return;
-    }
-    if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 5000000) return;
-    const image = await createImageBitmap(file);
-    try {
-      if (generation !== previewGeneration) return;
-      const ratio = Math.min(1, 720 / image.width, 720 / image.height);
-      canvas.width = Math.max(1, Math.round(image.width * ratio));
-      canvas.height = Math.max(1, Math.round(image.height * ratio));
-      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-      canvas.hidden = false;
-    } finally {
-      image.close();
-    }
-  } catch {
-    if (generation === previewGeneration) $("metadata").append(" · Görsel açılamadı.");
-  }
-};
 window.addEventListener("pagehide", () => {
   for (const room of rooms) room.controller.close();
   rooms.clear();
@@ -412,3 +418,4 @@ window.addEventListener("pagehide", () => {
   $("local").close();
 });
 draw();
+}

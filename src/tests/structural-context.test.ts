@@ -230,13 +230,14 @@ test("context summarizes bounded fresh known events without payloads, and suppre
   const ev=(eventId:string,eventType:string,occurredAt:string)=>({eventId,eventType,occurredAt,schemaVersion:1 as const,payload:{secret:"private event"}});
   const t0="2026-01-01T00:00:00.000Z", t1="2026-01-01T00:00:01.000Z",t2="2026-01-01T00:00:02.000Z";
   const first=session.accept(observation({capturedAt:t0,metadata:{eventCoverage:"sample_only"},events:[ev("private-id","page_loaded",t0),ev("private-id","page_loaded",t0),ev("other","private-unknown",t0),ev("future","document_updated",t2)]}));
-  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[{kind:"page_loaded",count:1}],truncated:false});
+  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[{kind:"page_loaded",count:1}],truncated:false,
+    sourceRevision:null,sourceContinuity:"unknown",eventOrder:"unknown",sequenceGap:"unknown",staleEvents:false,duplicateEvents:true});
   assert.equal(first.sampleSequence,1);
   const second=session.accept(observation({observationId:"o2",capturedAt:t1,events:[ev("private-id","page_loaded",t1),ev("stale","window_activated",t0),ev("new","viewport_resized",t1)]}));
   assert.deepEqual(second.eventSummary.counts,[{kind:"viewport_resized",count:1}]);
   assert.equal(second.eventSummary.coverage,"unknown");
   assert.equal(second.sampleSequence,2);
-  assert.doesNotMatch(JSON.stringify([first,second]),/private|secret|future|stale/);
+  assert.doesNotMatch(JSON.stringify([first,second]),/private|secret|"future"|"stale"/);
   assert.throws(()=>session.accept(observation({observationId:"o2",capturedAt:t2})),ValidationError);
   session.reset();
   const after=session.accept(observation({capturedAt:t1,events:[ev("private-id","page_loaded",t1)]}));
@@ -247,7 +248,8 @@ test("context event projection always bounds per-sample input",()=>{
   const session=new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
   const sample=observation();
   const update=session.accept({...sample,events:Array.from({length:300},(_,i)=>({eventId:"event"+i,eventType:"document_updated",occurredAt:sample.capturedAt,schemaVersion:1,payload:{}}))});
-  assert.deepEqual(update.eventSummary,{coverage:"unknown",counts:[{kind:"document_updated",count:256}],truncated:true});
+  assert.deepEqual(update.eventSummary,{coverage:"unknown",counts:[{kind:"document_updated",count:256}],truncated:true,
+    sourceRevision:null,sourceContinuity:"unknown",eventOrder:"unknown",sequenceGap:"unknown",staleEvents:false,duplicateEvents:false});
 });
 
 test("explicit geometry targets opt in to bounded numeric facts without labels or screen guesses", () => {

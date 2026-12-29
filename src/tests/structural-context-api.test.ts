@@ -330,7 +330,8 @@ test("HTTP event summary flags observation gaps beyond the event lookback", asyn
     assert.equal(updates[2].sampleSequence, 3);
     assert.deepEqual(updates[2].eventSummary, {
       coverage: "sample_only", counts: [{ kind: "game_paused", count: 1 }],
-      truncated: false, gap: "lookback_exceeded",
+      truncated: false, sourceRevision: null, sourceContinuity: "unknown", eventOrder: "unknown",
+      sequenceGap: "unknown", staleEvents: true, duplicateEvents: false, gap: "lookback_exceeded",
     });
     assert.doesNotMatch(JSON.stringify(updates), /private-id|detail/);
   } finally {

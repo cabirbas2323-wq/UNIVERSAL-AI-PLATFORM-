@@ -77,6 +77,10 @@ const delta: Check = value => value === null || shape(value, {
 });
 const eventSummary: Check = value => shape(value, {
   coverage: oneOf("sample_only", "unknown"), truncated: bool,
+  sourceRevision: v => v === null || (typeof v === "number" && Number.isSafeInteger(v) && v >= 0),
+  sourceContinuity: oneOf("initial", "continuous", "advanced", "gap", "stale", "source_changed", "unknown"),
+  eventOrder: oneOf("ordered", "unknown", "reordered"), sequenceGap: oneOf("detected", "none_observed", "unknown"),
+  staleEvents: bool, duplicateEvents: bool,
   counts: list(CONTEXT_EVENT_KINDS.length, item => shape(item, {
     kind: oneOf(...CONTEXT_EVENT_KINDS), count: n => typeof n === "number" && Number.isInteger(n) && n > 0 && n <= 256,
   })),
@@ -102,6 +106,9 @@ export function contextResponse(value: unknown, scope: RequestScope): Structural
   // history. Reject contradictory/replayed deltas and impossible event totals
   // before presenting them as evidence to the user's AI.
   const events = result.eventSummary;
+  if ((events.sourceContinuity === "stale" || events.sourceContinuity === "gap" || events.sourceContinuity === "source_changed" ||
+       events.eventOrder === "reordered" || events.sequenceGap === "detected" || events.staleEvents || events.duplicateEvents) &&
+      events.coverage === "sample_only" && events.counts.length > 0) return undefined;
   if (!unique(events.counts.map(item => item.kind)) ||
       events.counts.reduce((sum, item) => sum + item.count, 0) > 256 ||
       (result.delta === null) !== (result.sampleSequence === 1)) return undefined;

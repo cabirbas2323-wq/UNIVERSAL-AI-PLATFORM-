@@ -71,7 +71,8 @@ test("client rejects malformed, unscoped, credential-bearing and oversized JSON 
   const sample = { observationId: "o1", capturedAt: "2026-12-28T00:00:00.000Z" };
   const context = {
     schemaVersion: 1, observation: sample, delta: null, diagnoses: [], sampleSequence: 1,
-    eventSummary: { coverage: "sample_only", truncated: false, counts: [] },
+    eventSummary: { coverage: "sample_only", truncated: false, counts: [], sourceRevision: null,
+      sourceContinuity: "unknown", eventOrder: "unknown", sequenceGap: "unknown", staleEvents: false, duplicateEvents: false },
   };
   let mode = 0;
   const host = await serve((_req, res) => {
@@ -140,7 +141,9 @@ test("client rejects contradictory delta history and impossible bounded event su
     changes: [{ subject: "element", id: "chosen", kind: "changed", fields: ["bounds"] }],
     outputTruncated: false, windowStateChanged: ["windowActive"],
   };
-  const events = { coverage: "sample_only", truncated: false, counts: [{ kind: "entity_moved", count: 32 }] };
+  const events = { coverage: "sample_only", truncated: false, counts: [{ kind: "entity_moved", count: 32 }],
+    sourceRevision: 2, sourceContinuity: "continuous", eventOrder: "ordered", sequenceGap: "none_observed",
+    staleEvents: false, duplicateEvents: false };
   const valid = { schemaVersion: 1, observation: current, delta, diagnoses: [], sampleSequence: 2, eventSummary: events };
   const cases = [
     { ...valid, sampleSequence: 1 },
@@ -157,6 +160,8 @@ test("client rejects contradictory delta history and impossible bounded event su
     { ...valid, eventSummary: { ...events, counts: [...events.counts, ...events.counts] } },
     { ...valid, eventSummary: { ...events, counts: [{ kind: "page_loaded", count: 225 }, ...events.counts] } },
     { ...valid, eventSummary: { ...events, gap: "lookback_exceeded" } },
+    { ...valid, eventSummary: { ...events, sequenceGap: "detected" } },
+    { ...valid, eventSummary: { ...events, eventOrder: "reordered" } },
     { ...valid, delta: { ...delta, previous: { ...previous, capturedAt: "2026-12-27T23:59:59.999Z" } } },
     { ...valid, delta: null, sampleSequence: 1, eventSummary: { ...events, gap: "lookback_exceeded" } },
   ];

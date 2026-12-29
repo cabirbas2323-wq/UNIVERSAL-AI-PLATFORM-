@@ -39,6 +39,7 @@ test("registry host fixture supplies scoped selected geometry, delta, diagnosis 
   registry.register(adapter);
   const read = registry.getAdapter(adapterId);
   const first = await read.observe(request);
+  assert.equal(first.metadata.sourceRevision, 1);
   const id = first.elements[0].elementId;
   assert.equal(first.frames[0].space, CoordinateSpace.APPLICATION);
   assert.equal(first.frames[0].screenOffsetX, null);
@@ -64,6 +65,8 @@ test("registry host fixture supplies scoped selected geometry, delta, diagnosis 
   assert.deepEqual(sample.events[0].payload, {});
   assert.doesNotMatch(JSON.stringify(sample), /host-event-id|customer account/);
   const second = context.accept(sample, [id], [id], [id]);
+  assert.equal(second.eventSummary.sourceRevision, 2);
+  assert.equal(second.eventSummary.sourceContinuity, "advanced");
   assert.deepEqual(second.delta?.changes, [{ subject: "element", id, kind: "changed", fields: ["bounds"] }]);
   assert.equal(second.geometry?.[0].local2D?.bounds.x, 790);
   assert.equal(second.geometry?.[0].world3D, null);
