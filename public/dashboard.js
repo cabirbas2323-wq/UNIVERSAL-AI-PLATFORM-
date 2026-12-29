@@ -393,7 +393,20 @@ function contextBody(observe) {
 const changeKinds = new Set(["first_observed","no_longer_observed","changed"]);
 const changeFields = new Set(["space","width","height","unit","origin","xAxis","yAxis","scaleFactor","screenOffsetX","screenOffsetY","role","frameId","bounds","visible","enabled"]);
 const diagnosticCodes = new Set(["not_observed","observation_bounded_or_unknown","visibility_reported_hidden","enabled_reported_false","outside_frame","partly_outside_frame","inside_frame","zero_area","geometry_unavailable","visibility_unreported","window_reported_hidden","window_reported_inactive"]);
-function safeContextOutput(context) {
+const contextTermsTr = new Map(Object.entries({
+  frame:"Çerçeve",element:"Eleman",first_observed:"ilk kez gözlendi",no_longer_observed:"artık gözlenmedi",changed:"değişti",
+  space:"koordinat alanı",width:"genişlik",height:"yükseklik",unit:"birim",origin:"başlangıç noktası",xAxis:"X ekseni",yAxis:"Y ekseni",scaleFactor:"ölçek",
+  screenOffsetX:"ekran X ofseti",screenOffsetY:"ekran Y ofseti",role:"rol",frameId:"çerçeve",bounds:"konum/boyut",visible:"görünürlük",enabled:"etkinlik",
+  windowActive:"pencere etkinliği",windowVisible:"pencere görünürlüğü",viewport_resized:"görünüm boyutu değişti",page_loaded:"sayfa yüklendi",
+  document_updated:"belge güncellendi",accessibility_updated:"erişilebilirlik ağacı güncellendi",window_activated:"pencere etkinleşti",
+  window_visibility_changed:"pencere görünürlüğü değişti",entity_moved:"nesne hareketi bildirildi",game_paused:"oyun durakladı",game_resumed:"oyun devam etti",collision_reported:"çarpışma bildirildi",
+  not_observed:"eleman gözlenmedi",observation_bounded_or_unknown:"gözlem kapsamı sınırlı veya bilinmiyor",visibility_reported_hidden:"gizli olarak bildirildi",
+  enabled_reported_false:"etkin değil olarak bildirildi",outside_frame:"çerçeve dışında",partly_outside_frame:"kısmen çerçeve dışında",inside_frame:"çerçeve içinde",
+  zero_area:"sıfır alan",geometry_unavailable:"geometri bilinmiyor",visibility_unreported:"görünürlük bildirilmedi",window_reported_hidden:"pencere gizli olarak bildirildi",
+  window_reported_inactive:"pencere etkin değil olarak bildirildi",reported:"bildirilen",derived:"türetilen",unknown:"bilinmiyor",
+}));
+function safeContextOutput(context, localized = false) {
+  const term = value => localized ? contextTermsTr.get(value) || value : value;
   if (!context || context.schemaVersion !== 1 || !Array.isArray(context.diagnoses) || context.diagnoses.length > 64) throw new Error("Geçersiz yapısal bağlam yanıtı.");
   const lines = [];
   if (context.delta === null) lines.push("İlk örnek: karşılaştırma tabanı oluşturuldu.");
@@ -405,10 +418,10 @@ function safeContextOutput(context) {
     if (delta.pageOriginChanged === true) lines.push("Sayfa kökeni değişti; eleman kimlikleri eşleştirilmedi.");
     if (delta.worldBoundaryChanged === true) lines.push("Oyun dünyası değişti veya kimliği belirsiz; nesne kimlikleri eşleştirilmedi.");
     if (delta.documentBoundaryChanged === true) lines.push("Belge değişti veya kimliği belirsiz; eleman kimlikleri eşleştirilmedi.");
-    lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).join(", ") || "yok"));
+    lines.push("Pencere durumu değişimleri: " + (delta.windowStateChanged.filter(field => ["windowActive","windowVisible"].includes(field)).map(term).join(", ") || "yok"));
     for (const item of delta.changes) {
       if (!item || !["frame","element"].includes(item.subject) || !boundedContextId(item.id) || !changeKinds.has(item.kind) || !Array.isArray(item.fields)) throw new Error("Geçersiz yapısal fark kaydı.");
-      lines.push(item.subject + " · " + item.id + " · " + item.kind + " · " + item.fields.filter(field => changeFields.has(field)).join(", "));
+      lines.push(term(item.subject) + " · " + item.id + " · " + term(item.kind) + " · " + item.fields.filter(field => changeFields.has(field)).map(term).join(", "));
     }
   }
   if (context.eventSummary !== undefined) {
@@ -417,7 +430,7 @@ function safeContextOutput(context) {
     lines.push("Örnek sıra: " + context.sampleSequence + "; olay kapsamı: " + (e.coverage === "sample_only" ? "yalnız gözlem aralığı" : "bilinmiyor"));
     for (const row of e.counts) {
       if (!row || !kinds.has(row.kind) || !Number.isSafeInteger(row.count) || row.count < 1 || row.count > 256) throw new Error("Geçersiz olay sayısı.");
-      lines.push("Olay · " + row.kind + " · " + row.count);
+      lines.push("Olay · " + term(row.kind) + " · " + row.count);
     }
     if (e.truncated === true) lines.push("Olay özeti sınırlandı.");
     lines.push("Olay görülmemesi, değişiklik olmadığını kanıtlamaz.");
@@ -428,7 +441,7 @@ function safeContextOutput(context) {
     for (const finding of diagnosis.findings) {
       if (!finding || !diagnosticCodes.has(finding.code) || !["reported","derived","unknown"].includes(finding.basis)) throw new Error("Geçersiz tanı bulgusu.");
       // Codes and basis only; do not render raw evidence strings or properties.
-      lines.push(finding.code + " · " + finding.basis);
+      lines.push(term(finding.code) + " · " + term(finding.basis));
     }
   }
   lines.push("Görülmeme silinmeyi; çerçeve içinde olma görünürlüğü veya tıklanabilirliği kanıtlamaz.");
@@ -1575,6 +1588,173 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     if (!id) window.scrollTo(0, 0);
   };
   const open = (id) => () => go("settings", id);
+  // A local target is discovered only on explicit user action. The same
+  // platform-owner endpoints enforce authorization; room ownership alone
+  // does not grant permission to inspect the host environment.
+  const contextTargetTypes = new Map([
+    ["chromium-cdp-browser", {label:"Tarayıcı · Chromium",path:"/api/browser/targets"}],
+    ["touchpoint-native-desktop", {label:"Masaüstü · Touchpoint",path:"/api/desktop/targets"}],
+  ]);
+  const contextScope = () => !dirtyIdentity() && !pending && !busy
+    ? scopeStamp() + "\u0000" + scopeRefreshRevision + "\u0000" + actor : null;
+  function readContextTargets(reply, adapterId) {
+    if (!reply || !Array.isArray(reply.targets) || reply.targets.length > 512) throw new Error("invalid_target_list");
+    const seen = new Set(), browser = adapterId === "chromium-cdp-browser";
+    const containsCredential = value => Boolean(token && value.toLowerCase().includes(token.toLowerCase()));
+    return reply.targets.map(item => {
+      const id = item?.environmentId;
+      if (!boundedContextId(id) || seen.has(id) || containsCredential(id) ||
+          (browser && !/^[A-Za-z0-9_-]{1,128}$/.test(id))) throw new Error("invalid_target_list");
+      let origin = "";
+      if (browser) {
+        if (typeof item.pageOrigin !== "string" || item.pageOrigin.length > 512 || containsCredential(item.pageOrigin))
+          throw new Error("invalid_target_list");
+        const url = new URL(item.pageOrigin);
+        if (!["http:","https:"].includes(url.protocol) || url.origin !== item.pageOrigin) throw new Error("invalid_target_list");
+        origin = url.origin;
+      }
+      seen.add(id);
+      return {id,origin};
+    });
+  }
+  function directContextDialog() {
+    const openedScope = contextScope();
+    if (!openedScope || document.querySelector("dialog[open]")) return;
+    const opener = document.activeElement;
+    const dialog = make("dialog","admin direct-context-dialog");
+    dialog.setAttribute("aria-label","Yerel ortam gözlemi");
+    const adapter = make("select","");
+    adapter.id = "direct-context-adapter";
+    adapter.add(new Option("Ortam türünü seçin",""));
+    for(const [id,info] of contextTargetTypes) adapter.add(new Option(info.label,id));
+    const target = make("select","");
+    target.id = "direct-context-target";
+    const elements = make("textarea","");
+    elements.id = "direct-context-elements";
+    elements.rows = 2; elements.maxLength = 32832; elements.autocomplete = "off"; elements.spellcheck = false;
+    const subset = make("input",""); subset.type = "checkbox";
+    subset.id = "direct-context-subset";
+    const status = make("p","direct-context-status","Önce ortam türünü seçip yerel hedefleri listeleyin.");
+    status.setAttribute("role","status"); status.setAttribute("aria-live","polite");
+    const result = make("pre","direct-context-result","Henüz gözlem alınmadı.");
+    result.setAttribute("aria-label","Yerel yapısal gözlem sonucu");result.tabIndex=0;
+    let targets = [], controller, running = false, closed = false, invalidated = false;
+    const current = () => !closed && !invalidated && contextScope() === openedScope;
+    const field = (label,control) => { const l=make("label","",label,control); l.htmlFor=control.id;return l; };
+    const clearTargets = () => {
+      targets = [];target.replaceChildren(new Option("Önce hedefleri listeleyin",""));target.value="";
+      elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";
+    };
+    const list = btn("Yerel hedefleri listele",listTargets);
+    const observe = btn("Tek gözlem al",()=>operate(true),"primary");
+    const reset = btn("Karşılaştırma tabanını sıfırla",()=>operate(false));
+    const close = btn("Kapat",()=>dialog.close());
+    const update = () => {
+      const disabled = running || !current(), chosen = targets.some(item=>item.id===target.value);
+      adapter.disabled = disabled;
+      list.disabled = disabled || !contextTargetTypes.has(adapter.value);
+      target.disabled = disabled || !targets.length;
+      elements.disabled = subset.disabled = disabled || !chosen;
+      observe.disabled = reset.disabled = disabled || !chosen;
+    };
+    const stale = () => {
+      if (closed || invalidated) return;
+      invalidated=true;controller?.abort();clearTargets();
+      status.textContent="Yerel kimlik veya oda kapsamı değişti. Bu pencereyi kapatıp yeniden açın.";
+      update();
+    };
+    const check = () => { if(current())return true;stale();return false; };
+    const errorNotice = error => {
+      if (/^(401|403):/.test(error?.message||"")) return "Bu cihazdaki ortamı yalnız platform sahibi listeleyebilir veya gözleyebilir.";
+      if (/^503:/.test(error?.message||"")) return "Yerel adaptör hazır değil. Ayrı Chromium profilini veya etkin Touchpoint kurulumunu kontrol edin.";
+      if (/^(409|429|504):/.test(error?.message||"")) return "Ortam değişti, meşgul veya zaman aşımına uğradı. Hedefi yeniden listeleyip seçin.";
+      return "Yerel istek doğrulanamadı. Hedefi yeniden listeleyin.";
+    };
+    const requestOptions = (timeout=15000) => ({signal:AbortSignal.any([controller.signal,AbortSignal.timeout(timeout)])});
+    async function fetchTargets(id) {
+      const info=contextTargetTypes.get(id);
+      if(!info)throw new Error("invalid_target_list");
+      return readContextTargets(await api("GET",info.path,undefined,requestOptions()),id);
+    }
+    async function listTargets() {
+      if(!check()||running||!contextTargetTypes.has(adapter.value))return;
+      const chosenAdapter=adapter.value;running=true;controller=new AbortController();clearTargets();
+      status.textContent="Yerel hedefler listeleniyor…";update();
+      try {
+        const available=await fetchTargets(chosenAdapter);
+        if(!check())return;
+        targets=available;
+        target.replaceChildren(new Option("Bir hedef seçin",""));
+        for(const [i,item] of targets.entries()) {
+          const label=(item.origin||"Pencere")+" · "+(i+1)+" · "+item.id.slice(-10);
+          target.add(new Option(label,item.id));
+        }
+        target.value="";
+        status.textContent=targets.length?targets.length+" yerel hedef listelendi. Gözlem için birini açıkça seçin.":"Görünen uygun yerel hedef bulunamadı.";
+      }catch(error){if(check()){clearTargets();status.textContent=errorNotice(error);}}
+      finally{running=false;controller=undefined;if(!closed)update();}
+    }
+    async function operate(observing) {
+      if(!check()||running)return;
+      const chosenAdapter=adapter.value, chosen=targets.find(item=>item.id===target.value);
+      if(!chosen)return;
+      const raw=elements.value, ids=raw.split(/\r?\n/).filter(Boolean);
+      if(observing&&(raw.length>32832||ids.length>64||ids.some(id=>!boundedContextId(id)||(token&&id.toLowerCase().includes(token.toLowerCase())))||new Set(ids).size!==ids.length||
+          (subset.checked&&!ids.length))) {
+        status.textContent="En fazla 64 benzersiz opak eleman kimliği girin; seçili fark için en az bir kimlik gerekir.";return;
+      }
+      const body={adapterId:chosenAdapter,environmentId:chosen.id};
+      if(observing){body.diagnoseElementIds=ids;if(subset.checked)body.deltaElementIds=ids;}
+      running=true;controller=new AbortController();result.textContent="Önceki sonuç temizlendi.";
+      status.textContent="Seçili yerel hedef tekrar kontrol ediliyor…";update();
+      let dispatched=false;
+      try{
+        // Re-check exact opaque ID and listed origin, without automatically
+        // substituting another tab/window. The target may still change
+        // after this read; the observer's own document/geometry fences apply.
+        const fresh=await fetchTargets(chosenAdapter);
+        if(!check())return;
+        if(!fresh.some(item=>item.id===chosen.id&&item.origin===chosen.origin)) {
+          clearTargets();status.textContent="Seçili hedef veya sayfa kökeni değişti. Yeniden listeleyip açıkça seçin; gözlem gönderilmedi.";return;
+        }
+        status.textContent=observing?"Tek yapısal gözlem alınıyor…":"Karşılaştırma tabanı sıfırlanıyor…";
+        dispatched=true;
+        const reply=await api("POST","/api/environment/context/"+(observing?"observe":"reset"),body,requestOptions(35000));
+        if(!check())return;
+        if(observing){
+          const summary=safeContextOutput(reply?.context,true);
+          if(token&&summary.toLowerCase().includes(token.toLowerCase()))throw new Error("invalid_context");
+          result.textContent=summary;
+          status.textContent="Tek gözlem tamamlandı. Yalnız yapısal farklar ve tanılar; görüntü, etiket veya eylem yok.";
+        }else{
+          if(reply?.reset!==true)throw new Error("invalid_context");
+          result.textContent="Karşılaştırma tabanı sıfırlandı.";
+          status.textContent="Yeni gözlem yeni bir karşılaştırma tabanı oluşturacak.";
+        }
+      }catch(error){if(check()){clearTargets();status.textContent=errorNotice(error)+(dispatched?" İşlemin sonucu kesin değilse otomatik tekrar yapılmaz.":" Gözlem gönderilmedi.");}}
+      finally{running=false;controller=undefined;if(!closed)update();}
+    }
+    adapter.addEventListener("change",()=>{clearTargets();status.textContent="Seçili ortam türü için yerel hedefleri listeleyin.";update();});
+    target.addEventListener("change",()=>{elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";status.textContent=target.value?"Hedef seçildi. Tek gözlem açık onayla başlar.":"Bir yerel hedef seçin.";update();});
+    for(const control of [elements,subset])control.addEventListener("input",()=>{
+      result.textContent="Seçili tanı kapsamı değişti. Yeni gözlem alın.";
+      status.textContent="Tanı kapsamı değişti; otomatik gözlem yapılmaz.";
+    });
+    const advanced=make("details","direct-context-advanced",make("summary","","İsteğe bağlı eleman tanısı"),
+      field("Opak eleman kimlikleri (her satırda bir)",elements),
+      make("label","direct-context-check",subset," Yalnız seçili elemanların farklarını göster"));
+    dialog.append(box("direct-context-header",make("h2","","Yerel ortam gözlemi"),close),
+      make("p","small","Yalnız bu bilgisayardaki yetkili platform sahibi. Ekran görüntüsü, metin/etiket, AI'ya veya başka kullanıcıya otomatik gönderim yok."),
+      field("Ortam türü",adapter),list,field("Listelenen yerel hedef",target),
+      make("p","small","Tarayıcı kökeni anlık bilgidir. Başlık, URL yolu veya masaüstü uygulama adı gösterilmez. İlk gözlem karşılaştırma tabanıdır; sonraki gözlemler fark üretir."),
+      advanced,box("direct-context-actions",observe,reset),status,result,
+      make("p","small","Gözlemler otomatik izleme veya eylem yürütme değildir. Chromium ayrı, loopback debug profili; masaüstü etkin yerel Touchpoint gerektirir."));
+    const monitor=new MutationObserver(()=>{if(!current())stale();});
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    dialog.addEventListener("close",()=>{closed=true;controller?.abort();monitor.disconnect();clearTargets();dialog.remove();restoreRoomFocus(opener);},{once:true});
+    clearTargets();document.body.append(dialog);dialog.showModal();adapter.focus();update();
+  }
+  const contextAction = label => btn(label,contextScope()?directContextDialog:null);
   const action = (label, id) =>
     btn(label, $(id).matches(":disabled") ? null : open(id === "start" ? "provider" : id));
   // Only the direct room MCP link uses the standalone catalog dialog; hidden
@@ -2731,7 +2911,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           addAgent(),
           action(marked("stop", "AI Durdur"), "stop"),
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
-          btn(marked("minus", "AI Kaldır")),
+          btn(marked("minus", "AI kaydını sil (desteklenmiyor)")),
+          box("small", "AI Durdur işlemi oturum kaydını ve geçmişini korur."),
           mcpAction(marked("plugin", "Eklenti Kataloğu")),
           mcpRegistrationAction(marked("add", "Eklenti Ekle")),
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
@@ -2902,7 +3083,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 "Çoklu AI　·　Oda yönetimi　·　Evrensel ortam farkındalığı",
                 line(
                   btn(marked("rooms", "AI Odaları"), () => go("rooms")),
-                  btn(marked("screen", "Ortam Algısı"), open("context-adapter")),
+                  contextAction(marked("screen", "Ortam Algısı")),
                   mcpAction(marked("plugin", "Eklentiler")),
                   btn(marked("shield", "Güvenlik"), open("auth-mode")),
                 ),
@@ -3121,7 +3302,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                   "tile",
                   title("Yapısal önizleme"),
                   preview,
-                  action("Ortamı incele", "context-adapter"),
+                  contextAction("Ortamı incele"),
                 ),
               ),
             ),

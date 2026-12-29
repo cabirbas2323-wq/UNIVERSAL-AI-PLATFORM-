@@ -705,3 +705,18 @@ body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
 @media (forced-colors:active) {
   #astra .room-filter-input:focus-visible,#astra .room-filter-clear:focus-visible {outline-color:Highlight;box-shadow:none}
 }
+
+/* Local structural target dialog, independent of technical settings. */
+.admin.direct-context-dialog {width:min(670px,94vw);box-sizing:border-box;overflow:auto}
+.direct-context-dialog .direct-context-header {display:flex;align-items:center;justify-content:space-between;gap:.8rem;position:sticky;top:-1.25em;background:var(--card);padding:.6rem 0;z-index:1;border-bottom:1px solid var(--stroke)}
+.direct-context-dialog .direct-context-header h2 {margin:0;font-size:1.35rem}
+.direct-context-dialog label {display:block;font-weight:650;margin:.8rem 0 .35rem}
+.direct-context-dialog label > :is(select,textarea) {display:block;box-sizing:border-box;margin-top:.45rem;width:100%;border-color:var(--room-control-stroke,var(--stroke));color:var(--ink);background:var(--surface)}
+.direct-context-dialog .direct-context-check {display:flex;align-items:center;gap:.5rem;font-size:.85rem}
+.direct-context-dialog .direct-context-check input {width:auto;min-height:auto}
+.direct-context-dialog .direct-context-actions {display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.6rem}
+.direct-context-dialog .direct-context-status {color:var(--ink);padding:.65rem;background:var(--surface);border-left:3px solid var(--accent);overflow-wrap:anywhere}
+.direct-context-dialog .direct-context-result {max-height:15rem;min-height:3.5rem;white-space:pre-wrap;overflow-wrap:anywhere}
+.direct-context-dialog :focus-visible {outline:3px solid var(--room-focus-ring,var(--accent));outline-offset:2px}
+@media (forced-colors:active){.direct-context-dialog :focus-visible{outline-color:Highlight;box-shadow:none}}
+.direct-context-dialog .direct-context-header > button {flex:none;white-space:nowrap;min-width:max-content}
