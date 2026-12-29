@@ -71,9 +71,12 @@ export class PeerGroupController {
   async add(rawOrigin:string,token:string,ice?:PeerIcePolicy):Promise<string|null>{
     if(this.#pendingId||this.#sending)return null;
     let origin:string;
-    try{origin=endpoint(rawOrigin);peerRtcConfig(ice);if(!TOKEN.test(token))throw Error();
-      if(this.#group&&(origin!==this.#origin||JSON.stringify(ice??{mode:"host-only"})!==this.#iceKey))throw Error();
-    }catch{this.#error="Geçerli HTTPS origin ve operatör anahtarı gerekir; grupta adres değişmez.";this.#render();return null;}
+    try{origin=endpoint(rawOrigin);}catch{this.#error="Yalnızca güvenilir HTTPS origin girin; adres grup boyunca değişmez.";this.#render();return null;}
+    if(!TOKEN.test(token)){this.#error="Geçerli operatör kurulum anahtarı gerekli; AI hesabı parolası kullanmayın.";this.#render();return null;}
+    try{peerRtcConfig(ice);}catch{this.#error="STUN/TLS TURN ayarı geçersiz veya süresi dolmuş; adresi kontrol edin, yeni geçici TURN credential alın.";this.#render();return null;}
+    if(this.#group&&(origin!==this.#origin||JSON.stringify(ice??{mode:"host-only"})!==this.#iceKey)){
+      this.#error="Grup başladıktan sonra origin veya ICE ayarı değiştirilemez; odayı kapatıp yeniden açın.";this.#render();return null;
+    }
     if(!this.#group){try{this.#start(origin,ice);}catch{this.#origin="";this.#error=ERROR;this.#render();return null;}}
     const group=this.#group!,generation=this.#generation;
     if(group.list().length>=MAX){this.#error="En fazla 8 bağımsız misafir bağlantısı.";this.#render();return null;}

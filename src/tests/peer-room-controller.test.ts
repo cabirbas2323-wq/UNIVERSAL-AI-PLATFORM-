@@ -57,9 +57,9 @@ function setup(overrides: Partial<PeerRoomDependencies> = {}) {
 test("UI keeps the host-only ICE default and forwards explicit temporary TURN policy only to the local SDK", async () => {
   const p = setup(), relay = {url:"turns:relay.example:5349?transport=tcp",username:"ephemeral-user",
     credential:"ephemeral-secret",expiresAt:Date.now()+10*60_000};
-  const pending=p.controller.create(url,token,{mode:"relay-only",relays:[relay]});
+  const pending=p.controller.create(url,token,{mode:"direct-preferred",relays:[relay],stunUrls:["stun:stun.example:3478"]});
   await delay(0);
-  assert.deepEqual(p.ownerOptions.ice,{mode:"relay-only",relays:[relay]});
+  assert.deepEqual(p.ownerOptions.ice,{mode:"direct-preferred",relays:[relay],stunUrls:["stun:stun.example:3478"]});
   assert.equal(JSON.stringify(p.ownerOptions.signaling).includes(relay.credential),false);
   p.ownerRoom.markReady(); await pending; p.controller.close();
   const guest=setup(), joining=guest.controller.join(url,wrappedInvite,{mode:"direct-preferred",relays:[relay]});
@@ -161,6 +161,8 @@ test("invalid origin and input never call provider or expose token/invite in err
     assert.equal(p.controller.view.state, "idle");
   }
   await p.controller.create(url, "invalid");
+  await p.controller.create(url,token,{mode:"direct-preferred",stunUrls:["stun:user@bad.example"]});
+  assert.equal(p.providers.length,0,"invalid ICE endpoint is rejected before signaling");
   await p.controller.join(url, "not json");
   await p.controller.join(url, "x".repeat(2049));
   await p.controller.join("https://wrong.example", wrappedInvite);

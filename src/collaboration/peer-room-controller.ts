@@ -95,7 +95,7 @@ export class PeerRoomController {
   }
   #connectionHelp(): string {
     if(this.#iceMode==="relay-only")return "Bağlantı kurulamadı veya kapandı. TLS TURN adresi/erişimi ve geçici credential süresini operatörle doğrulayın; relay-only modunda doğrudan bağlantıya geçiş yoktur.";
-    if(this.#iceMode==="direct-preferred")return "Bağlantı kurulamadı veya kapandı. Her iki uçtaki geçici TLS TURN bilgilerinin geçerli olduğunu ve signaling origin'inin erişilebilirliğini kontrol edin.";
+    if(this.#iceMode==="direct-preferred")return "Bağlantı kurulamadı veya kapandı. Açıkça girdiğiniz STUN/TLS TURN adresi ve varsa geçici TURN credential süresini, iki uçta da kontrol edin.";
     return "Bağlantı kurulamadı veya kapandı. İki uç aynı yerel ağda değilse operatörden geçici TLS TURN bilgisi alın ve her cihazda açıkça seçin.";
   }
   #append(message: Transcript): void {

@@ -13,7 +13,7 @@ Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflar
 
 1. İki bilgisayarda (veya iki ayrı Chromium context'inde) aynı, güvenilen, HTTPS signaling origin'ini kullanın. Owner provisioning token'ı ve misafir davetini ayrı kanalda verin.
 2. Önce varsayılan **Yalnız yerel ağ** ile aynı makine/loopback testinde deneyin. Bu seçim STUN/TURN'e dış istek yapmaz; iki ayrı LAN/WAN cihazının bağlanacağı garantisini vermez.
-3. Operatör size kendi ağınız için kısa ömürlü TLS TURN credentials verdiyse iki cihazda da `Doğrudan + TLS TURN yedek` veya tanı amacıyla `Yalnız TLS TURN rölesi`ni açıkça seçin. Her grupta owner'ın aynı yerel seçim kullanılır; her misafire ayrıca kendi sağlayıcı credentials gerekir. `relay-only` başarısızsa direct'e sessiz fallback olmaz.
+3. Kendi ağınızda açıkça izin verilen STUN sağlayıcı adresiniz varsa iki cihazda da `Doğrudan + isteğe bağlı STUN / TLS TURN` seçin. STUN servisi bağlanabilir public IP adayınızı görebilir. Operatör size kısa ömürlü TLS TURN credentials verdiyse aynı cihaz modunda ayrıca ekleyin; relay kullanımı bir yedek sağlar. Yalnız TLS rölesini teşhis etmek için `Yalnız TLS TURN rölesi`ni seçin. Her grupta owner'ın aynı yerel seçim kullanılır; her misafire ayrıca kendi sağlayıcı credentials gerekir. `relay-only` başarısızsa direct'e sessiz fallback olmaz.
 4. Çift cihaz sayfasında başarıyı **Şifreli oturum hazır** state'iyle doğrulayın. Mesaj gönderimi, uzaktaki kullanıcının aldığı/okuduğunu kanıtlamaz. Trio sayfasında her misafir owner ile ayrı bir şifreli çifte sahiptir; misafirler birbirine doğrudan bağlı değildir, grup anahtarı/mesh yoktur.
 5. Kapatma/üyeyi çıkarma sonrası daveti tekrar kullanmayın. Yeni bağlantı için owner yeni davet üretir. Tarayıcı panosuna açıkça kopyalanan daveti kullanıcı ayrıca temizler.
 6. İki cihaz sayfası, seçili ICE yolunu yalnız `direct` veya `TURN rölesi (TLS/TCP/UDP)` şeklinde gösterir. Yerel/uzak adres, relay URL'si veya ICE username/password göstermez. Browser path raporu yoksa arayüz bunu açıkça “doğrulanamadı” olarak yazar.
@@ -30,9 +30,9 @@ Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflar
 | --- | --- |
 | Owner oda açamıyor | Origin tam HTTPS origin mi (path/query/userinfo yok)? Provisioning token operatörden alındı mı? Worker secret binding mevcut mu? Secret'ı loga kopyalamayın; yeni token provisioning gerekebilir. |
 | Misafir “origin eşleşmiyor” alıyor | Davet içindeki origin ile yazılan origin aynı olmalı. Daveti başka origin'e yönlendirmeyin. |
-| Host-only'de aday yok / bağlanmıyor | Bu mod yalnız host adaylarını kullanır. İki uç aynı LAN'da olmalı; değilse operatörce sağlanmış, kısa ömürlü TLS TURN'i her uçta açıkça yapılandırın. |
+| Host-only'de aday yok / bağlanmıyor | Bu mod yalnız host adaylarını kullanır. İki uç aynı LAN'da olmalı; değilse operatörce izin verilmiş, STUN ve/veya kısa ömürlü TLS TURN'i her uçta açıkça yapılandırın. |
 | TURN alanları reddediliyor | `turns:host[:port]?transport=tcp` girin. Kullanıcı/parola yazdırılabilir ASCII ve expiresAt en fazla bir saatliktir; UI bir deneme için 15 dk sınır koyar. Credential ve gerçek URL içeren ekran görüntüsü paylaşmayın. |
 | TURN-only başarısız | Direct fallback yoktur. Sağlayıcıya/operatöre credential süre sonunu, TLS host/port ve ulaşılabilirliği ayrı güvenli kanalda sorun. Yeniden denemeden önce yeni geçici credential alın. |
 | Oda kapandı / izin kaldırıldı | Yeni tek kullanımlık davet üretin; eski ticket/room replay edilmemelidir. Yerel ekran geçmişi oda kapanınca silinir, clipboard kopyasını ayrıca temizleyin. |
 
-Bu arayüz bağlantı/credential tanısı için provider'a yeni başvuru yapmaz; gerçek ağ arızasını ayırt etmek her zaman mümkün değildir. Ayrıntılı browser stats'tan IP, host, URL veya credential çıkarmayın.
+Bu arayüz bağlantı/credential tanısı için provider'a yeni başvuru yapmaz; gerçek ağ arızasını ayırt etmek her zaman mümkün değildir. Ayrıntılı browser stats'tan IP, host, URL veya credential çıkarmayın. UI yalnız `stun:` hostname/port girdisini kabul eder; TLS TURN için yalnız `turns:` TCP.

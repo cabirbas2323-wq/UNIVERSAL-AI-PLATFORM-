@@ -15,13 +15,18 @@ const roleInputs = [...setup.querySelectorAll('input[name="role"]')];
 function updateIceFields() {
   const enabled = iceMode.value !== "host-only";
   iceFields.hidden = !enabled;
-  for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).required = enabled;
+  const relayOnly = iceMode.value === "relay-only";
+  byId("stun-url").hidden = relayOnly;
+  byId("turn-url").required = relayOnly;
+  byId("turn-user").required = relayOnly;
+  byId("turn-secret").required = relayOnly;
 }
 function readIcePolicy() {
   if (iceMode.value === "host-only") return undefined;
-  return { mode: iceMode.value, relays: [{ url: byId("turn-url").value.trim(),
-    username: byId("turn-user").value.trim(), credential: byId("turn-secret").value,
-    expiresAt: Date.now() + 15 * 60_000 }] };
+  const url=byId("turn-url").value.trim(), username=byId("turn-user").value.trim(), credential=byId("turn-secret").value;
+  const hasTurn=!!(url||username||credential), relays=hasTurn?[{url,username,credential,expiresAt:Date.now()+15*60_000}]:[];
+  const stun=iceMode.value==="direct-preferred"?byId("stun-url").value.trim():"";
+  return { mode: iceMode.value, relays, ...(stun?{stunUrls:[stun]}:{}) };
 }
 function role() { return roleInputs.find(input => input.checked)?.value || "owner"; }
 function updateRole() {
@@ -40,7 +45,7 @@ function render(view) {
   roleInputs.forEach(input => { input.disabled = working; });
   provision.disabled = working; guestInvite.disabled = working;
   iceMode.disabled = working;
-  for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).disabled = working;
+  for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).disabled = working;
   connect.disabled = working; disconnect.disabled = !working;
   message.disabled = view.state !== "ready" || view.sending;
   send.disabled = message.disabled;
@@ -86,14 +91,14 @@ setup.addEventListener("submit", event => {
     const ice = readIcePolicy();
     provision.value = "";
     guestInvite.value = "";
-    for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
     void controller.create(endpoint, secret, ice);
   } else {
     const invite = guestInvite.value;
     const ice = readIcePolicy();
     guestInvite.value = "";
     provision.value = "";
-    for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
     void controller.join(endpoint, invite, ice);
   }
 });

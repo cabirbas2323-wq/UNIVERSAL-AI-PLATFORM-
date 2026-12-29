@@ -122,6 +122,14 @@ test("served browser module graph is self-contained and initializes without any 
     }
     const entry = await load("/peer-room-ui.js");
     assert.deepEqual([...fetched.keys()].sort(), ["/peer-room-ui.js", ...modulePaths].sort());
+    const roomUi=fetched.get("/peer-room-ui.js")!;
+    assert.match(roomUi,/stun-url/);assert.match(roomUi,/stunUrls/);
+    assert.doesNotMatch(roomUi,/localStorage|sessionStorage|indexedDB|sendBeacon/);
+    const groupPage=await fetch(base+"/peer-group"),groupUi=await fetch(base+"/peer-group-ui.js");
+    const groupCode=await groupUi.text();
+    checkHeaders(groupPage,/text\/html/);checkHeaders(groupUi,/javascript/);
+    assert.match(groupCode,/stunUrls/);assert.match(groupCode,/groupIcePolicy/);
+    assert.doesNotMatch(groupCode,/localStorage|sessionStorage|indexedDB|sendBeacon/);
     class Element {
       value = ""; checked = false; textContent = ""; hidden = false; disabled = false; required = false;
       scrollTop = 0; scrollHeight = 0;
@@ -133,7 +141,7 @@ test("served browser module graph is self-contained and initializes without any 
     const roles: Element[] = [Object.assign(new Element(), { value: "owner", checked: true }), Object.assign(new Element(), { value: "guest" })];
     const elements = new Map<string, Element>();
     const doc = {
-      getElementById: (id: string) => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id)!; },
+      getElementById: (id: string) => { if (!elements.has(id)) elements.set(id, Object.assign(new Element(),id==="ice-mode"?{value:"host-only"}:{})); return elements.get(id)!; },
       createElement: () => new Element(),
     };
     const globals = globalThis as unknown as Record<string,unknown>;
@@ -150,6 +158,7 @@ test("served browser module graph is self-contained and initializes without any 
       assert.equal(elements.get("owner-invite")?.value, "");
       assert.equal(elements.get("status")?.textContent, "Bağlantı bekleniyor");
       assert.equal(elements.get("send")?.disabled, true);
+      assert.equal(elements.get("ice-mode")?.value,"host-only");
     } finally {
       if (oldDocument === undefined) delete globals.document; else globals.document = oldDocument;
       if (oldWindow === undefined) delete globals.window; else globals.window = oldWindow;

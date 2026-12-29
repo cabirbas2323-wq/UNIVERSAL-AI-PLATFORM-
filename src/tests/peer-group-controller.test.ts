@@ -82,6 +82,8 @@ test("stale invite resolving after close cannot update new group or expose secre
 });
 test("group host-only remains default; explicit temporary TLS TURN is local and fixed for every invite",async()=>{
  const f=fixture(),relay={url:"turns:relay.example:5349?transport=tcp",username:"temporary-user",credential:"private-turn-secret",expiresAt:Date.now()+10*60_000};
+ assert.equal(await f.controller.add(origin,token,{mode:"direct-preferred",stunUrls:["stun:user@bad.example"]}),null);
+ assert.match(f.controller.view.error,/STUN\/TLS TURN ayarı geçersiz/);assert.equal(f.provision.length,0);
  assert.equal(await f.controller.add(origin,token,{mode:"relay-only",relays:[relay]}),"misafir-1");
  assert.equal(f.options().roomOptions?.rtcConfig?.iceTransportPolicy,"relay");
  assert.equal(JSON.stringify(f.entries[0].opts.signaling).includes(relay.credential),false);

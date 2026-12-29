@@ -44,3 +44,14 @@ test("direct-preferred advertises only explicit temporary TLS TURN and allows br
   });
   assert.throws(() => directPreferredRtcConfig([{ ...relay, url: "stun:example.invalid" }], now), /Invalid or expired/);
 });
+
+test("STUN is opt-in, bounded and host-validated; it is never enabled by host-only or relay-only modes",()=>{
+ const now=1000;
+ assert.deepEqual(peerRtcConfig(),{iceServers:[],iceCandidatePoolSize:0});
+ assert.deepEqual(peerRtcConfig({mode:"direct-preferred",stunUrls:["stun:stun.example:3478"]},now),{
+  iceServers:[{urls:"stun:stun.example:3478"}],iceTransportPolicy:"all",iceCandidatePoolSize:0});
+ assert.equal(peerRtcConfig({mode:"relay-only",relays:[{url:"turns:relay.example:5349?transport=tcp",username:"u",credential:"p",expiresAt:now+1000}]},now).iceServers?.length,1);
+ for(const stun of ["stuns:stun.example","stun:user@stun.example","stun:stun..example","stun:-host.example","stun:stun.example:99999","stun:stun.example/path","stun:stun.example?x=1"])
+  assert.throws(()=>peerRtcConfig({mode:"direct-preferred",stunUrls:[stun]},now),/Invalid or expired/);
+ assert.throws(()=>peerRtcConfig({mode:"direct-preferred",stunUrls:Array(5).fill("stun:stun.example")},now),/Invalid or expired/);
+});

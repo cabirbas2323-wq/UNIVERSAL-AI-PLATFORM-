@@ -40,10 +40,12 @@
         <label for="ice-mode">Ağ yolu</label>
         <select id="ice-mode">
           <option value="host-only" selected>Yalnız yerel ağ · uzak ICE servisi kapalı</option>
-          <option value="direct-preferred">Doğrudan + TLS TURN yedek</option>
+          <option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option>
           <option value="relay-only">Yalnız TLS TURN rölesi</option>
         </select>
         <div id="ice-fields" hidden>
+          <label for="stun-url">İsteğe bağlı STUN adresi (yalnız doğrudan modda)</label>
+          <input id="stun-url" type="text" maxlength="320" placeholder="stun:stun.example:3478" autocomplete="off" spellcheck="false">
           <label for="turn-url">Geçici TLS TURN adresi</label>
           <input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false">
           <label for="turn-user">Geçici TURN kullanıcı adı</label>
@@ -51,7 +53,7 @@
           <label for="turn-secret">Geçici TURN parolası</label>
           <input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false">
         </div>
-        <p id="ice-help" class="subtle">Varsayılan yalnız yerel ağ adaylarını kullanır. TURN seçimi bu sayfada bellekte kalır; her cihaz sahibi kendi kısa ömürlü TURN bilgisini kendi cihazında girer. Bu bilgi davete veya sinyal servisine gönderilmez. Seçim bağlantı IP metadatasını etkileyebilir.</p>
+        <p id="ice-help" class="subtle">Varsayılan yalnız yerel ağ adaylarını kullanır. STUN seçilirse dış servis IP adayınızı görebilir. TURN bilgisi bu sayfada bellekte kalır; her cihaz sahibi kendi kısa ömürlü TURN bilgisini kendi cihazında girer. STUN/TURN ayarları davete veya sinyal servisine gönderilmez. Seçim bağlantı IP metadatasını etkileyebilir.</p>
       </fieldset>
       <div class="actions">
         <button id="connect" type="submit">Oda aç</button>
