@@ -40,7 +40,7 @@ function updateRole() {
   else provision.value = "";
 }
 function render(view) {
-  const working = view.state === "connecting" || view.state === "ready";
+  const working = view.state === "connecting" || view.state === "ready" || view.state === "reconnecting";
   origin.disabled = working;
   roleInputs.forEach(input => { input.disabled = working; });
   provision.disabled = working; guestInvite.disabled = working;
@@ -51,7 +51,7 @@ function render(view) {
   send.disabled = message.disabled;
   byId("status").textContent = ({
     idle:"Bağlantı bekleniyor", connecting:"Sinyal ve şifreli onay bekleniyor",
-    ready:"Şifreli oturum hazır", closed:"Oda kapandı, geçmiş temizlendi",
+    ready:"Şifreli oturum hazır", reconnecting:"Bağlantı geçici kesildi; gönderim durduruldu", closed:"Oda kapandı, geçmiş temizlendi",
   })[view.state];
   const path = view.icePath;
   byId("ice-status").textContent = view.state !== "ready" ? "" : !path

@@ -21,3 +21,25 @@ Mesajlaşma içindeki Çok kişili oda aç bağlantısı /messages-group ekranı
 Mevcut PeerGroupController ile bir sahip ve en çok sekiz bağımsız konuk bağlantısı yönetilir. Konuk yalnızca sahibi görür ve ona yazar. Sahip her gönderimde hazır alıcıları açıkça seçer. Kullanıcı numaraları yalnızca bağlantıları ayırt eder. Gönderim denemesinden sonra taslak ve seçim temizlenir. Yerel taşıma kabulü okundu veya teslim edildi anlamına gelmez. Kaldır işlemi ilgili bağlantı ve geçmişi, grubu kapat işlemi tüm yerel grubu temizler. Karşı tarafın önceden kaydettiği kopyalar geri alınamaz.
 
 scripts/messages-live-smoke.mjs grup akışını da çalıştırır. Üç Chromium bağlamında iki şifreli bağlantı, klavyeyle açma, tek ve çift alıcı, taslak koruması, konuklar arasında otomatik iletim olmaması, kaldırma ve kapatma denendi. Grup görselleri 1600×900 ve 360 piksel genişlikte alındı. Gerçek hesap, WAN, TURN veya canlı hizmet kullanılmadı. Klasik /peer-group erişimi korunur.
+
+### Geçici taşıma kesintisi (tekil oda)
+
+Şifreli oturum doğrulandıktan sonra tarayıcının yerel bağlantı kullanılabilirliği
+`false` olayı, tekil oda görünümünü geçici "toparlanma bekleniyor" durumuna
+geçirir: aktif oda kaydı ve yerel taslak/geçmiş korunur, gönderim durur,
+önceki seçili ICE yolu artık doğrulanmış gibi gösterilmez. Aynı bağlantı
+tekrar kullanılabilir olursa yeni ICE istatistiği gözlenir; önceki gecikmiş
+istatistik sonucu yeni bağlantı görünümüne yazılmaz. Kullanılmış davet
+yeniden görünmez; kesin kapanış yerel geçmiş/davet/taslağı temizler ve
+sonradan gelen eski olaylar odayı tekrar açmaz. Bu, otomatik yeni WebRTC
+bağlantısı veya fiziksel WAN yeniden bağlanma garantisi değildir.
+
+`scripts/messages-live-smoke.mjs` için isteğe bağlı
+`UAP_PAIR_OUTAGE_REGRESSION=1`, gerçek yerel Chromium/WebRTC ve Workerd
+oda bağlantısına **sentetik** tarayıcı connection-state olayı verir.
+Gönderim düğmesi ve ICE etiketinin kesintide doğru davranması, yerel taslağın
+korunması ve aynı bağlantıda toparlanınca yeni istatistik/etkin gönderim
+durumu doğrulanır. Yalnız tekil oda yaşam döngüsü ve bu regresyon için
+ek olarak `UAP_PAIR_OUTAGE_ONLY=1` kullanılabilir; varsayılan tam smoke
+grup ve trio testlerini yürütmeye devam eder. Gerçek TCP/UDP ağ kesintisi
+simüle edilmez.

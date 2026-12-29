@@ -127,6 +127,24 @@ try {
         return current;
       }});
     });
+    // Real loopback connection, but controlled fault notification: the native
+    // data channel remains established. This tests UI response to a browser
+    // ICE/peer state event, not physical network failover.
+    if(process.env.UAP_PAIR_OUTAGE_REGRESSION==="1")await context.addInitScript(()=>{
+      if(window.__fixtureSetPairOutage)return;
+      const Native=window.RTCPeerConnection;
+      const peers=[];
+      let forced=false;
+      window.RTCPeerConnection=class extends Native{
+        constructor(config){super(config);peers.push(this);}
+        get connectionState(){return forced?"disconnected":super.connectionState;}
+      };
+      Object.defineProperty(window,"__fixtureSetPairOutage",{value:value=>{
+        if(peers.length!==1)throw Error("Expected exactly one local fixture peer");
+        forced=value;
+        peers[0].dispatchEvent(new Event("connectionstatechange"));
+      }});
+    });
     const page = await context.newPage();
     await context.route("**/*", async (route) => {
       const req = route.request(),
@@ -236,6 +254,27 @@ try {
   await owner.locator(".pin-action").first().press("Enter");
   assert.equal(await owner.textContent("#pinned"), messages[0]);
   assert.equal(await guest.textContent("#pinned"), "");
+  if(process.env.UAP_PAIR_OUTAGE_REGRESSION==="1"){
+    await owner.fill("#message","outage-draft-fixture");
+    await owner.waitForFunction(()=>document.querySelector("#status").textContent.includes("Doğrudan P2P yolu doğrulandı"));
+    const requestCount=workerRequests.length;
+    await owner.evaluate(()=>window.__fixtureSetPairOutage(true));
+    await owner.waitForFunction(()=>document.querySelector("#connection").textContent.includes("toparlanma bekleniyor"));
+    assert.equal(await owner.isDisabled("#send"),true);
+    assert.equal(await owner.isDisabled("#message"),true);
+    assert.equal(await owner.inputValue("#message"),"outage-draft-fixture");
+    assert.equal(await owner.inputValue("#code"),"");
+    assert.equal(await owner.textContent("#pinned"),messages[0]);
+    assert.ok(!(await owner.textContent("#status")).includes("Doğrudan P2P yolu doğrulandı"));
+    await owner.evaluate(()=>window.__fixtureSetPairOutage(false));
+    await owner.waitForFunction(()=>document.querySelector("#connection").textContent==="P2P bağlı");
+    await owner.waitForFunction(()=>document.querySelector("#status").textContent.includes("Doğrudan P2P yolu doğrulandı"));
+    assert.equal(await owner.isDisabled("#send"),false);
+    assert.equal(await owner.inputValue("#message"),"outage-draft-fixture");
+    assert.equal(workerRequests.length,requestCount,"No new signaling during synthetic transport state transition");
+    await owner.fill("#message","");
+    console.log("PASS controlled synthetic outage event on real local WebRTC: misleading ready/path removed, send disabled, draft retained, recovered fresh path without new signaling");
+  }
   await owner.screenshot({ path: join(output, "messages-dark.png") });
   await owner.click("#theme");
   await owner.screenshot({ path: join(output, "messages-light.png") });
@@ -480,6 +519,12 @@ try {
   assert.equal(await owner.textContent("#pinned"), "");
   assert.equal(await owner.inputValue("#message"), "");
   console.log("PASS close cleared both transcripts, pin and draft");
+  // The pair outage validation can run independently of the group/trio
+  // suites; default full smoke remains unchanged.
+  if(process.env.UAP_PAIR_OUTAGE_ONLY==="1"){
+    assert.equal(process.env.UAP_PAIR_OUTAGE_REGRESSION,"1","Pair-only mode requires explicit outage regression");
+    console.log("PASS focused pair lifecycle smoke complete");
+  }else{
   const popup = owner.context().waitForEvent("page");
   await owner.focus("#group-link");
   await owner.keyboard.press("Enter");
@@ -601,6 +646,7 @@ try {
   fixture = await createLocalWorkerFixture(local);
   await (await import("./trio-smoke.mjs")).trioSmoke({pages:[owner,...guests],fixture,posts,output});
   assert.deepEqual(errors,[]);
+  }
 } finally {
   await Promise.allSettled(contexts.map((c) => c.close()));
   await browser?.close();

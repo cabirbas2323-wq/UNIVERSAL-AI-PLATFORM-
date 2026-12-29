@@ -15,7 +15,7 @@ const MAX_TRANSCRIPT_COUNT = 100;
 const MAX_TRANSCRIPT_CHARS = 100_000;
 const MAX_INVITE = 2048;
 export type RoomView = Readonly<{
-  state: "idle" | "connecting" | "ready" | "closed";
+  state: "idle" | "connecting" | "ready" | "reconnecting" | "closed";
   role: "owner" | "guest" | null;
   invite: string;
   transcript: readonly Readonly<{ sender: "owner" | "guest"; text: string }>[];
@@ -69,6 +69,8 @@ export class PeerRoomController {
   #icePath: SelectedPeerIcePath | null = null;
   #iceMode: PeerIcePolicy["mode"] = "host-only";
   #generation = 0;
+  #pathRevision = 0;
+  #transportAvailable = true;
   #abort?: AbortController;
   #room?: BrowserPeerRoom;
   constructor(deps: PeerRoomDependencies) {
@@ -85,6 +87,8 @@ export class PeerRoomController {
     this.#state = state; this.#role = null; this.#invite = ""; this.#transcript = [];
     this.#sending = false; this.#error = error;
     this.#icePath = null;
+    this.#pathRevision++;
+    this.#transportAvailable = true;
   }
   #retire(state: RoomView["state"], error = ""): void {
     const room = this.#room;
@@ -122,7 +126,24 @@ export class PeerRoomController {
       signaling: provider, signal: this.#abort!.signal,
       ice,
       onMessage: message => {
-        if (this.#live(generation) && this.#state === "ready" && message.sender !== this.#role) this.#append({ ...message });
+        if (this.#live(generation) && (this.#state === "ready" || this.#state === "reconnecting") && message.sender !== this.#role) this.#append({ ...message });
+      },
+      onTransportAvailability: available => {
+        if (!this.#live(generation) || this.#transportAvailable === available) return;
+        this.#transportAvailable = available;
+        this.#pathRevision++;
+        this.#icePath = null;
+        // During initial negotiation keep the authentication gate; the
+        // ready promise will establish reconnecting or ready as appropriate.
+        if (this.#state === "ready" && !available) {
+          this.#state = "reconnecting";
+          this.#render();
+        } else if (this.#state === "reconnecting" && available) {
+          this.#state = "ready";
+          this.#error = "";
+          this.#render();
+          if (this.#room) this.#refreshIcePath(generation, this.#room);
+        }
       },
       onState: state => {
         if (!this.#live(generation)) return;
@@ -132,14 +153,17 @@ export class PeerRoomController {
       },
     };
   }
-  #observeIcePath(generation: number, room: BrowserPeerRoom, getPath: () => Promise<SelectedPeerIcePath | null>): void {
+  #refreshIcePath(generation: number, room: BrowserPeerRoom): void {
+    const getPath = room.getSelectedIcePath;
+    if (typeof getPath !== "function") return;
+    const revision = ++this.#pathRevision;
     const timedOut = Symbol("ice-stats-timeout");
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<typeof timedOut>(resolve => {
       timer = setTimeout(() => resolve(timedOut), 1_000);
     });
     void Promise.race([Promise.resolve().then(() => getPath.call(room)), timeout]).then(path => {
-      if (path === timedOut || !this.#live(generation) || this.#room !== room || this.#state !== "ready") return;
+      if (path === timedOut || !this.#live(generation) || this.#room !== room || this.#state !== "ready" || revision !== this.#pathRevision) return;
       this.#icePath = safeIcePath(path);
       this.#render();
     }).catch(() => {}).finally(() => { if (timer !== undefined) clearTimeout(timer); });
@@ -159,9 +183,9 @@ export class PeerRoomController {
       await room.ready;
       if (!this.#live(generation)) { await room.close(); return; }
       if (room.state !== "ready") { this.#retire("closed", this.#connectionHelp()); return; }
-      const getPath = (room as BrowserPeerRoom & {getSelectedIcePath?:()=>Promise<SelectedPeerIcePath|null>}).getSelectedIcePath;
-      this.#state = "ready"; this.#invite = ""; this.#error = ""; this.#render();
-      if (typeof getPath === "function") this.#observeIcePath(generation, room, getPath);
+      this.#state = this.#transportAvailable ? "ready" : "reconnecting";
+      this.#invite = ""; this.#error = ""; this.#render();
+      if (this.#state === "ready") this.#refreshIcePath(generation, room);
     } catch (error) {
       if (this.#live(generation)) this.#retire("closed", httpSignalingGuidance(error) ?? this.#connectionHelp());
     }
@@ -230,7 +254,7 @@ export class PeerRoomController {
     this.#sending = true; this.#error = ""; this.#render();
     try {
       await room.send(text);
-      if (!this.#live(generation) || this.#state !== "ready") return false;
+      if (!this.#live(generation) || (this.#state !== "ready" && this.#state !== "reconnecting")) return false;
       this.#append({ sender: role, text });
       return true;
     } catch {
