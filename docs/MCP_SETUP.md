@@ -82,6 +82,37 @@ $serverId = $registered.server.serverId
 
 The process starts immediately. A successful registration means the child process completed MCP initialization and returned a valid tool catalog. It does not mean any tool has permission to execute.
 
+### Stop the selected process through the Node SDK
+
+`stopMcpServer` requires the room and server ID selected by the caller plus a
+separate literal stop confirmation. It reads the server list before DELETE,
+uses the existing owner-only route once, and reads the list again. A verified
+receipt distinguishes an absent room registration from process closure: the
+closure flag is true only when the DELETE endpoint acknowledged success (the
+host sends that response after awaiting the child exit) and the exact record is
+absent on readback. An absent record after a timeout or malformed response
+proves removal only; process closure remains unknown. Unknown results must not
+be retried automatically. Raw launch arguments and environment values are not
+returned.
+
+~~~js
+import { LocalRoomClient } from "./dist/sdk/index.js";
+
+const client = new LocalRoomClient({
+  baseUrl: "http://127.0.0.1:3000",
+  auth: { mode: "development", actorId: "user_owner" },
+});
+const result = await client.stopMcpServer(
+  "room_default",
+  selectedServerId,
+  true, // explicit confirmation to stop this local process
+);
+if (result.status !== "verified") {
+  // Inspect fresh local state before deciding what to do. Do not replay DELETE.
+  console.log(result.registrationRemoved, result.processStopped);
+}
+~~~
+
 The working directory must resolve inside UAP_WORKSPACE_ROOT. Absolute paths, parent traversal, and symlinks that resolve outside that root are rejected.
 
 ## 4. Discover tools

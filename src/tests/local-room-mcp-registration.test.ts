@@ -4,7 +4,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { LocalRoomClient, type LocalMcpRegistrationInput } from "../sdk/local-room-client.js";
+import { LocalRoomClient, type LocalMcpRegistrationInput } from "../sdk/index.js";
 import { RoomRole, WorkspaceRole } from "../platform/models.js";
 
 async function listen(server: Server): Promise<string> {
@@ -54,6 +54,12 @@ test("explicit MCP registration starts a fake local process only for the owner a
     assert.equal(safe[0].serverId,receipt.serverId);
     assert.equal(policy.listActionPermissionGrants(room.roomId,owner).length,0);
     assert.equal((await ownerClient.readMcpCatalog(room.roomId,receipt.serverId)).executionRequiresGrant,true);
+    await assert.rejects(ownerClient.stopMcpServer(room.roomId,receipt.serverId,false as true),{code:"input"});
+    await assert.rejects(sdk(editor).stopMcpServer(room.roomId,receipt.serverId,true),{code:"http",status:403});
+    assert.equal(mcpManager.listServers(room.roomId,owner).some(server=>server.serverId===receipt.serverId),true);
+    assert.deepEqual(await ownerClient.stopMcpServer(room.roomId,receipt.serverId,true),{
+      roomId:room.roomId,serverId:receipt.serverId,status:"verified",registrationRemoved:true,processStopped:true});
+    assert.equal(mcpManager.listServers(room.roomId,owner).some(server=>server.serverId===receipt.serverId),false);
   } finally {
     await mcpManager.stopAll();
     await close(host);
@@ -143,5 +149,53 @@ test("MCP registration requires exact new ID and independent owner record, rejec
     reset(); readStatus=403; await unknown(["GET","POST","GET"]);
     reset(); before={servers:[{...record,roomId:"wrong"}]};
     await assert.rejects(register(),{code:"response"}); assert.deepEqual(calls,["GET"]);
+  } finally {await close(host)}
+});
+
+test("typed MCP stop never retries malformed or ambiguous DELETE outcomes", async () => {
+  const roomId="room_fixture",serverId="mcp_"+"a".repeat(32);
+  const record={serverId,roomId,name:"safe",state:"connected",protocolVersion:"2025-11-25",toolCount:1,createdAt:"2026-01-01T00:00:00.000Z"};
+  let calls:string[]=[];let deleteBody="{\"removed\":true}";let deleteStatus=200;let presentAfter=true;let nextRead: string | undefined;let initialRead: string | undefined;
+  const host=createServer((req,res)=>{
+    calls.push(req.method??"");res.setHeader("content-type","application/json");
+    if(req.method==="GET") {
+      res.statusCode=200;
+      const first=calls.filter(method=>method==="GET").length===1;
+      res.end((first?initialRead:nextRead) ?? JSON.stringify({servers:first?[record]:(presentAfter?[record]:[])}));
+      return;
+    }
+    res.statusCode=deleteStatus;res.end(deleteBody);
+  });
+  const baseUrl=await listen(host);
+  try {
+    const client=new LocalRoomClient({baseUrl,auth:{mode:"bearer",token:"B".repeat(43)}});
+    assert.deepEqual(await client.stopMcpServer(roomId,serverId,true),{
+      roomId,serverId,status:"unknown",registrationRemoved:false,processStopped:null});
+    assert.deepEqual(calls,["GET","DELETE","GET"]);
+    calls=[];deleteBody="malformed";presentAfter=false;
+    assert.deepEqual(await client.stopMcpServer(roomId,serverId,true),{
+      roomId,serverId,status:"unknown",registrationRemoved:true,processStopped:null});
+    assert.deepEqual(calls,["GET","DELETE","GET"]);
+    calls=[];deleteStatus=403;deleteBody=JSON.stringify({error:"private detail"});
+    await assert.rejects(client.stopMcpServer(roomId,serverId,true),{code:"http",status:403});
+    assert.deepEqual(calls,["GET","DELETE"]);
+    calls=[];deleteStatus=200;deleteBody=JSON.stringify({removed:true});
+    nextRead='{"servers":['+JSON.stringify(record)+'],"servers":[]}';
+    assert.deepEqual(await client.stopMcpServer(roomId,serverId,true),{
+      roomId,serverId,status:"unknown",registrationRemoved:null,processStopped:null});
+    assert.deepEqual(calls,["GET","DELETE","GET"]);
+    calls=[];nextRead=undefined;initialRead=JSON.stringify({servers:[{...record,roomId:"wrong_room"}]});
+    await assert.rejects(client.stopMcpServer(roomId,serverId,true),{code:"response"});
+    assert.deepEqual(calls,["GET"]);
+    calls=[];initialRead=JSON.stringify({servers:[record,record]});
+    await assert.rejects(client.stopMcpServer(roomId,serverId,true),{code:"response"});
+    assert.deepEqual(calls,["GET"]);
+    calls=[];initialRead=undefined;
+    await assert.rejects(client.stopMcpServer(roomId,undefined as unknown as string,true),{code:"input"});
+    assert.deepEqual(calls,[]);
+    calls=[];deleteStatus=503;
+    assert.deepEqual(await client.stopMcpServer(roomId,serverId,true),{
+      roomId,serverId,status:"unknown",registrationRemoved:true,processStopped:null});
+    assert.deepEqual(calls,["GET","DELETE","GET"]);
   } finally {await close(host)}
 });

@@ -13,14 +13,14 @@ export type { RoomRecommendationInput, RoomRecommendations } from "../platform/r
 export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
-  LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
+  LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
   LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
   LocalAcpEvent, LocalAcpPermission, LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalActionState, LocalAuditCategory,
-  LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
+  LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery, LocalEmptyRoomCloneReceipt,
   HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
@@ -718,6 +718,50 @@ export class LocalRoomClient {
       // including a readback denial, timeout, malformed receipt or uncertain cleanup.
     }
     return unknown;
+  }
+
+  /** Stops and removes only the explicitly selected room/server pair. The
+   * boolean is a separate destructive-action acknowledgement. A DELETE is
+   * never replayed; absent registration and host-confirmed process closure
+   * are reported as separate facts. */
+  async stopMcpServer(roomId: string, serverId: string, confirmStopLocalProcess: true): Promise<LocalMcpStopReceipt> {
+    const path = mcpServerPath(roomId, serverId);
+    if (typeof serverId !== "string" || roomId !== roomId.trim() ||
+        this.#transport.containsCredential(roomId) || this.#transport.containsCredential(serverId) ||
+        confirmStopLocalProcess !== true) throw new LocalRoomClientError("input");
+    const unknown: LocalMcpStopReceipt = {roomId,serverId,status:"unknown",registrationRemoved:null,processStopped:null};
+    const list = async () => (await this.#transport.call(mcpServerPath(roomId),
+      (value): value is {servers:LocalMcpServer[]} => isMcpServerList(value) &&
+        value.servers.every(server=>server.roomId===roomId) &&
+        new Set(value.servers.map(server=>server.serverId)).size===value.servers.length &&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson)).servers;
+    const before = await list();
+    const selected = before.find(server => server.serverId === serverId);
+    if (!selected || selected.roomId !== roomId) throw new LocalRoomClientError("response");
+    let acknowledged = false;
+    try {
+      await this.#transport.call(path, (value): value is {removed:true} =>
+        only(value,"removed") && value.removed === true,
+        undefined,"DELETE",undefined,200,parseStrictJson);
+      acknowledged = true;
+    } catch (error) {
+      // Authorization is checked before the host stops a process. All other
+      // outcomes may be ambiguous; do a readback, never another DELETE.
+      if (error instanceof LocalRoomClientError && error.code === "http" &&
+          (error.status === 401 || error.status === 403)) throw error;
+    }
+    try {
+      const after = await list();
+      const stillPresent = after.some(server => server.serverId === serverId && server.roomId === roomId);
+      const registrationRemoved = !stillPresent;
+      if (acknowledged && registrationRemoved) {
+        return {roomId,serverId,status:"verified",registrationRemoved:true,processStopped:true};
+      }
+      return {roomId,serverId,status:"unknown",registrationRemoved,processStopped:null};
+    } catch {
+      return unknown;
+    }
   }
 
   async readMcpCatalog(roomId: string, serverId: string): Promise<LocalMcpCatalog> {

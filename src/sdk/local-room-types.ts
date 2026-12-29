@@ -126,6 +126,13 @@ export type LocalMcpRegistrationReceipt =
   | {roomId: string; status: "verified"; serverId: string; toolCount: number}
   | {roomId: string; status: "unknown"; serverId: null; toolCount: null};
 
+/** A verified stop requires the owner DELETE acknowledgement (which is sent
+ * only after the host has awaited child-process closure) and an absent exact
+ * room/server record on the independent post-read. */
+export type LocalMcpStopReceipt =
+  | {roomId: string; serverId: string; status: "verified"; registrationRemoved: true; processStopped: true}
+  | {roomId: string; serverId: string; status: "unknown"; registrationRemoved: boolean | null; processStopped: null};
+
 export interface LocalMcpCatalog {
   catalogRevision: number;
   executionRequiresGrant: true;
