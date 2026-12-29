@@ -33,3 +33,7 @@ Mevcut `BrowserPeerDataSession` and `PeerDataSession` yalnızca text ve close/co
 ## Doğrulama kapsamı
 
 Yerel synthetic bytes dışında gerçek/private file kullanılmaz. Gerçek provider, Cloudflare, WAN, browser two-device transfer, auto download veya local file system integration bu slice içinde yoktur. Trio/grup protokolü değişmez. Root-owned Workerd/Chromium smoke scripts untouched.
+
+## Local contract checkpoint result
+
+The separate v4 offer/chunk shape validators and synthetic negative tests were added. The project type-check/build and full test suite pass on Node 22.13.0 and Node 24.22.3. This confirms the isolated contract compiles alongside current text implementations; it does not claim a working file share.
