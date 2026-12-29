@@ -6,6 +6,9 @@
  * A host may give an AI the read-only reader without giving it mutation methods.
  */
 import { types } from "node:util";
+import { createHash } from "node:crypto";
+// Pure bounded JSON duplicate-key checker; no MCP transport/runtime dependency.
+import { parseStrictJson } from "../mcp-host/strict-json.js";
 import { ConflictError, NotFoundError, PlatformError, ValidationError } from "./models.js";
 import { recommendRoomTemplates, type RoomRecommendation } from "./room-recommendations.js";
 import { listRoomTemplates } from "./room-templates.js";
@@ -75,10 +78,37 @@ export interface PluginDescriptorReader {
   catalog(): PluginDescriptorCatalog;
   recommend(options?: PluginRecommendationOptions): PluginRoomRecommendations;
 }
+export interface PluginDescriptorManifestReview extends PluginMetadataOnly {
+  readonly source: "explicit-host-provided-manifest";
+  readonly format: "uap-plugin-descriptor";
+  readonly schemaVersion: 1;
+  readonly manifestSha256: string;
+  readonly manifestSizeBytes: number;
+  readonly descriptor: PluginDescriptor;
+}
+export interface PluginManifestRegistrationOptions {
+  /** Catalog revision read by the reviewing host, required for import. */
+  readonly expectedCatalogRevision: number;
+  /** Exact UTF-8 byte hash from parsePluginDescriptorManifest, not a signature. */
+  readonly expectedManifestSha256: string;
+}
+export interface PluginManifestImportReceipt extends PluginMetadataOnly {
+  readonly source: "explicit-host-provided-manifest";
+  readonly format: "uap-plugin-descriptor";
+  readonly schemaVersion: 1;
+  readonly manifestSha256: string;
+  readonly manifestSizeBytes: number;
+  readonly pluginId: string;
+  readonly previousCatalogRevision: number;
+  readonly catalogRevision: number;
+}
 export interface PluginDescriptorRegistry {
   readonly reader: PluginDescriptorReader;
   register(descriptor: PluginDescriptorInput, expectedCatalogRevision?: number): number;
   unregister(pluginId: string, expectedCatalogRevision?: number): number;
+}
+export interface PluginDescriptorManifestRegistry extends PluginDescriptorRegistry {
+  registerManifest(bytes: Uint8Array, options: PluginManifestRegistrationOptions): PluginManifestImportReceipt;
 }
 
 // Explicit limits fit the generic room recommender; no implicit clipping.
@@ -94,6 +124,15 @@ const ALIAS = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const CAPABILITY = /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/;
 const RESOURCE = /^[a-z][a-z0-9-]{0,63}$/;
 const SOURCE = "host-declared-plugin-metadata" as const;
+const MANIFEST_FORMAT = "uap-plugin-descriptor" as const;
+const MANIFEST_SOURCE = "explicit-host-provided-manifest" as const;
+/** Fits a compact manifest containing the registry's maximal single-plugin
+ * descriptor (32 tools × 32 bounded capabilities) without implicit clipping. */
+export const MAX_PLUGIN_MANIFEST_BYTES = 192 * 1024;
+const SHA256 = /^[0-9a-f]{64}$/;
+const typedArrayPrototype=Object.getPrototypeOf(Uint8Array.prototype);
+const intrinsicByteLength=Object.getOwnPropertyDescriptor(typedArrayPrototype,"byteLength")!.get!;
+const intrinsicBuffer=Object.getOwnPropertyDescriptor(typedArrayPrototype,"buffer")!.get!;
 const NO_EFFECTS = {
   verified: false, permissionsGranted: false, resourcesBound: false,
   agentSessionsCreated: false, roomsCreated: false, toolsExecuted: false,
@@ -172,6 +211,32 @@ function normalize(value: unknown): PluginDescriptor {
   tools.sort((a, b) => byAlias(a.toolId, b.toolId));
   return frozen({ pluginId, tools, resources });
 }
+function invalidManifest(): never { throw new ValidationError("Invalid plugin descriptor manifest."); }
+
+/** Pure local data admission. The caller must explicitly supply the selected
+ * manifest bytes. This never opens a file, reads a path, or loads plugin code. */
+export function parsePluginDescriptorManifest(input: Uint8Array): PluginDescriptorManifestReview {
+  try {
+    // Read only genuine typed-array internals. No getters, proxy traps,
+    // array-like iterators, subclass code or shared concurrent backing memory.
+    if (types.isProxy(input) || !types.isUint8Array(input) ||
+        ![Uint8Array.prototype,Buffer.prototype].includes(Object.getPrototypeOf(input))) invalidManifest();
+    const length=intrinsicByteLength.call(input) as number;
+    if (!Number.isSafeInteger(length) || length < 1 || length > MAX_PLUGIN_MANIFEST_BYTES ||
+        types.isSharedArrayBuffer(intrinsicBuffer.call(input))) invalidManifest();
+    const snapshot=new Uint8Array(length);
+    Uint8Array.prototype.set.call(snapshot,input);
+    // A strict UTF-8 decoder, with BOM preserved so JSON rejects it. Hash the
+    // exact detached snapshot (not reserialized/normalized JSON).
+    const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(snapshot);
+    const raw=record(parseStrictJson(text),["format","schemaVersion","descriptor"]);
+    if(raw.format!==MANIFEST_FORMAT || raw.schemaVersion!==1 || !Object.hasOwn(raw,"descriptor"))invalidManifest();
+    const descriptor=normalize(raw.descriptor);
+    return frozen({source:MANIFEST_SOURCE,format:MANIFEST_FORMAT,schemaVersion:1,
+      manifestSha256:createHash("sha256").update(snapshot).digest("hex"),manifestSizeBytes:length,descriptor,...NO_EFFECTS});
+  } catch { return invalidManifest(); } // Never echo raw JSON, paths or credential-like input.
+}
+
 function copyDescriptor(descriptor: PluginDescriptor): PluginDescriptor {
   return {
     pluginId: descriptor.pluginId,
@@ -181,7 +246,7 @@ function copyDescriptor(descriptor: PluginDescriptor): PluginDescriptor {
 }
 
 /** Independent, disposable registry; state is local to this returned capability. */
-export function createPluginDescriptorRegistry(): PluginDescriptorRegistry {
+export function createPluginDescriptorRegistry(): PluginDescriptorManifestRegistry {
   const descriptors = new Map<string, PluginDescriptor>();
   let revision = 0;
   function checkRevision(expected: unknown): void {
@@ -246,21 +311,40 @@ export function createPluginDescriptorRegistry(): PluginDescriptorRegistry {
     },
   });
 
+  function registerNormalized(descriptor: PluginDescriptor): number {
+    if (descriptors.has(descriptor.pluginId)) throw new ConflictError("Plugin descriptor is already registered; explicitly unregister first.");
+    const proposed = [...descriptors.values(), descriptor];
+    const resourceCount = new Set(proposed.flatMap(plugin => plugin.resources)).size;
+    if (proposed.length > MAX_PLUGINS || proposed.reduce((sum, item) => sum + item.tools.length, 0) > MAX_TOOLS || resourceCount > MAX_RESOURCES) {
+      throw new PlatformError("Plugin descriptor catalog capacity is full.", 429);
+    }
+    const next = nextRevision();
+    descriptors.set(descriptor.pluginId, descriptor);
+    revision = next;
+    return revision;
+  }
   return Object.freeze({
     reader,
     register(input: PluginDescriptorInput, expectedCatalogRevision?: number): number {
       checkRevision(expectedCatalogRevision);
-      const descriptor = normalize(input);
-      if (descriptors.has(descriptor.pluginId)) throw new ConflictError("Plugin descriptor is already registered; explicitly unregister first.");
-      const proposed = [...descriptors.values(), descriptor];
-      const resourceCount = new Set(proposed.flatMap(plugin => plugin.resources)).size;
-      if (proposed.length > MAX_PLUGINS || proposed.reduce((sum, item) => sum + item.tools.length, 0) > MAX_TOOLS || resourceCount > MAX_RESOURCES) {
-        throw new PlatformError("Plugin descriptor catalog capacity is full.", 429);
-      }
-      const next = nextRevision();
-      descriptors.set(descriptor.pluginId, descriptor);
-      revision = next;
-      return revision;
+      return registerNormalized(normalize(input));
+    },
+    registerManifest(bytes: Uint8Array, options: PluginManifestRegistrationOptions): PluginManifestImportReceipt {
+      const reviewed=record(options,["expectedCatalogRevision","expectedManifestSha256"]);
+      if(!Object.hasOwn(reviewed,"expectedCatalogRevision") || reviewed.expectedCatalogRevision===undefined ||
+        typeof reviewed.expectedManifestSha256!=="string" || reviewed.expectedManifestSha256.length!==64 ||
+        !SHA256.test(reviewed.expectedManifestSha256))invalidManifest();
+      checkRevision(reviewed.expectedCatalogRevision);
+      const manifest=parsePluginDescriptorManifest(bytes);
+      if(manifest.manifestSha256!==reviewed.expectedManifestSha256)
+        throw new ConflictError("Plugin manifest changed; review the current bytes before importing.");
+      const previousCatalogRevision=revision;
+      // Same atomic registry limits and duplicate behavior; only after both
+      // explicit review fences. No replacement or side-effectful execution.
+      const catalogRevision=registerNormalized(manifest.descriptor);
+      return frozen({source:manifest.source,format:manifest.format,schemaVersion:manifest.schemaVersion,
+        manifestSha256:manifest.manifestSha256,manifestSizeBytes:manifest.manifestSizeBytes,
+        pluginId:manifest.descriptor.pluginId,previousCatalogRevision,catalogRevision,...NO_EFFECTS});
     },
     unregister(value: string, expectedCatalogRevision?: number): number {
       checkRevision(expectedCatalogRevision);

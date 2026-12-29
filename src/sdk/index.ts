@@ -5,10 +5,11 @@ export type { ContextClientAuth, ContextClientOptions, ContextScope, ContextObse
 export { guideStructuralContext } from "../environment/context-guidance.js";
 export type { ContextGuidance, ContextGuidanceTarget, ContextGuidanceGoal, ContextGuidanceOptions } from "../environment/context-guidance.js";
 export type { DiscoverableEnvironmentAdapterId, DiscoverableEnvironmentCapability, DiscoveredEnvironmentAdapter } from "../environment/adapter-discovery.js";
-export { createPluginDescriptorRegistry } from "../platform/plugin-descriptors.js";
+export { createPluginDescriptorRegistry, parsePluginDescriptorManifest, MAX_PLUGIN_MANIFEST_BYTES } from "../platform/plugin-descriptors.js";
 export type { PluginToolDescriptorInput, PluginDescriptorInput, PluginDescriptor, PluginMetadataOnly,
   PluginDescriptorCatalog, PluginCapabilityCandidate, PluginEffectHint, PluginPermissionReview,
-  PluginRecommendationOptions, PluginRoomRecommendations, PluginDescriptorReader, PluginDescriptorRegistry } from "../platform/plugin-descriptors.js";
+  PluginRecommendationOptions, PluginRoomRecommendations, PluginDescriptorReader, PluginDescriptorRegistry,
+  PluginDescriptorManifestRegistry, PluginDescriptorManifestReview, PluginManifestRegistrationOptions, PluginManifestImportReceipt } from "../platform/plugin-descriptors.js";
 export { createAcpProviderPreflight } from "../platform/acp-provider-preflight.js";
 export type { AcpPreflightProviderId, AcpPreflightPlatform, AcpCandidateMetadata, AcpCandidateStatus,
   AcpPreflightRequest, AcpPreflightCandidate, AcpProviderPreflightHost,

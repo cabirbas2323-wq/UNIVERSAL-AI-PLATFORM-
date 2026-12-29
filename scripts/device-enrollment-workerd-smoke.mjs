@@ -12,11 +12,12 @@ const mod=await import(pathToFileURL(modulePath).href),Miniflare=mod.Miniflare??
 const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
 const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","device-enrollment.js","device-provisioning-proof.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
 const origin="https://uap-device-fixture.invalid",operator=randomBytes(32).toString("base64url");
-export async function createDeviceWorkerFixture(enabled,rate){
+export async function createDeviceWorkerFixture(enabled,rate,allowedOrigin="http://127.0.0.1:3000"){
+ if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(allowedOrigin))throw Error("Only synthetic local UI origin");
  const worker=new Miniflare({host:"127.0.0.1",port:0,telemetry:{enabled:false},enableDevRegistry:false,logRequests:false,cf:false,
   workers:[{config:{name:"uap-device-fixture",compatibilityDate:"2026-12-26",workersDev:false,previewUrls:false,
    manifest:{mainModule:"cloudflare-signaling.js",modulesRoot:root,modules},
-   env:{SIGNALING_OPERATOR_TOKEN:{type:"text",value:operator},SIGNALING_ALLOWED_ORIGIN:{type:"text",value:"http://127.0.0.1:3000"},
+   env:{SIGNALING_OPERATOR_TOKEN:{type:"text",value:operator},SIGNALING_ALLOWED_ORIGIN:{type:"text",value:allowedOrigin},
     ...(enabled?{SIGNALING_DEVICE_PILOT:{type:"text",value:"staging"},SIGNALING_DEVICE_ORIGIN:{type:"text",value:origin}}:{}),
     ...(rate?{SIGNAL_LIMIT:{type:"rate-limit",namespace:"1001",simple:{limit:30,period:60}}}:{}),
     SIGNALING_MAILBOX:{type:"durable-object",worker:"uap-device-fixture",exportName:"SignalMailboxDurableObject"}},

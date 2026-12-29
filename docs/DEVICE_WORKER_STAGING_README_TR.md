@@ -63,3 +63,45 @@ ancak bu yerel fixture için kullanılan Miniflare/Undici sürümü Node
 22.19+ ister, dolayısıyla gerçek workerd fixture Node22.13'te başlamadı.
 Bu UAP unit test başarısı ve ayrı gerçek Node24 kanıtından farklıdır;
 Node22.13 gerçek workerd çalışması doğrulanmamıştır.
+
+## Deneysel yerel cihaz ayar ekranı
+
+Yerel UAP'de `/device-setup` (Ayarlar > deneysel cihaz onayı) ayrı ve
+açıkça kullanılacak bir sayfadır. Sayfayı açmak herhangi bir ağ çağrısı,
+kimlik oluşturma, operatör onayı veya oda açma işlemi yapmaz.
+
+1. Güvendiğiniz operatörden **tam HTTPS signaling origin** adresini ayrı
+   kanaldan doğrulayın. Yerel kaydı okuyun ya da açıkça yeni anahtar oluşturun.
+2. Yalnızca origin'e bağlı açık JSON'u (origin, spki, fingerprint, deviceId:null) güvenilir operatöre iletin. Eşleştirilmiş cihaz yeniden onay için kopyalanmaz.
+   Operatör, staging açık olduğunda ve bağımsız kimlik/onay koşullarını
+   sağladığında mevcut enroll-device sözleşmesiyle cihazı onaylar. Bunun için ayrı [operatör komut satırı](SIGNALING_DEVICE_ADMIN_TR.md) vardır; önce ağsız kontrol, sonra açıkça onaylanan kayıt veya iptal.
+   Operatör master secret'ını browser'a, bu sayfaya veya model sohbetine
+   vermeyin. Dönen deviceId'yi güvenilir ayrı kanaldan alın.
+3. Tam origin ve açık anahtar için onayı teyit edip deviceId'yi yerel
+   olarak bir defa eşleştirin. Bu aşama tek başına uzaktan yetkilendirme kanıtı değildir.
+4. **Kısa oda kodu iste** düğmesi, private key'i dışarı çıkarmadan iki
+   açık imzalı HTTPS çağrısı yapar. Başarı yalnız tam scope'lu, süreli,
+   tek kullanımlık grant doğrulanınca gösterilir. Kodu bilinçli olarak
+   mevcut Mesajlaşma ekranının oda açma alanına aktarın. Koda URL'de,
+   local/session storage'da veya otomatik logda yer verilmez.
+5. Kayıp challenge/grant cevabında güvenli duruş ve genel belirsiz sonuç,
+   otomatik tekrar veya master token fallback yoktur. Yerel anahtarı
+   unutmak **uzak cihaz iptali değildir**; operatör ayrıca revoke-device
+   çağrısını yetkili olarak gerçekleştirmelidir. Tarayıcı local origin'i
+   (örneğin farklı port) değişirse farklı IndexedDB alanı oluşabilir.
+
+Gerçek Chromium + gerçek yerel Miniflare/workerd SQLite DO testinde
+sayfa açılışında sıfır signaling isteği, browser'da operator secret'ı yok,
+açık metadata ile ayrı fixture operatör onayı, yerel eşleştirme, maskeli
+kısa grant, tek create/replay reddi, reload ve ayrı browser-context
+izolasyonu, Worker'da commit edilen ama cevabı kaybolan grant için
+otomatik tekrar yapılmaması, yerel forget ve ayrıca operatör revoke
+doğrulandı. Gerçek kullanıcının canlı Worker'ı değildir; gerçek HTTPS
+WAN/TLS, production identity ve güvenilir onay kanalı kabul testleri ayrı.
+Ekran henüz mevcut mesajlaşma oluşturma formuna otomatik grant aktarmaz;
+kısa kodu kullanıcı bilinçli olarak aktarır.
+
+`scripts/device-setup-ui-smoke.mjs` yalnız açıkça etkinleştirilen yerel
+fixture ile çalıştırılır, `UAP_DEVICE_WORKER_FIXTURE=1`,
+`UAP_RTC_LOOPBACK=1`, güvenilir Miniflare/Playwright/Chromium yolları
+gerekir. Browser'da yalnız sentetik yerel veriler kullanılır.

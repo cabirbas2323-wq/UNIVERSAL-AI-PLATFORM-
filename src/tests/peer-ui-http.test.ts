@@ -70,6 +70,17 @@ test("source and compiled server serve only the exact browser SDK allowlist with
     assert.doesNotMatch(html, /<script>|<script[^>]*src="https:|<input[^>]*id="provision"[^>]*name=/);
     checkHeaders(await fetch(base + "/peer-room.css"), /text\/css/);
     checkHeaders(await fetch(base + "/peer-room-ui.js"), /javascript/);
+    const devicePage=await fetch(base+"/device-setup");checkHeaders(devicePage,/text\/html/);
+    assert.equal(devicePage.headers.get("content-security-policy"),csp);
+    const deviceHtml=await devicePage.text();
+    assert.match(deviceHtml,/script type="module" src="\/device-setup.js"/);
+    assert.match(deviceHtml,/input id="short-grant" type="password" readonly/);
+    assert.doesNotMatch(deviceHtml,/SIGNALING_OPERATOR_TOKEN|<script>|src="https:/);
+    checkHeaders(await fetch(base+"/device-setup.css"),/text\/css/);
+    checkHeaders(await fetch(base+"/device-setup.js"),/javascript/);
+    for(const name of ["device-proof-vault.js","device-provisioning-proof.js","device-grant-client.js"])checkHeaders(await fetch(base+"/peer-sdk/"+name),/javascript/);
+    assert.equal(await rawStatus(port,"/device-setup?token=ignored"),404);
+
     for (const name of allModules) checkHeaders(await fetch(base + "/peer-sdk/" + name), /javascript/);
     const groupPage=await fetch(base+"/peer-group");
     checkHeaders(groupPage,/text\/html/);
@@ -81,6 +92,28 @@ test("source and compiled server serve only the exact browser SDK allowlist with
     checkHeaders(await fetch(base+"/peer-group-ui.js"),/javascript/);
     assert.equal(await rawStatus(port,"/peer-group?token=ignored"),404);
     assert.equal(await rawStatus(port,"/peer-group-ui.js",{"Sec-Fetch-Site":"cross-site"}),403);
+    const filePage=await fetch(base+"/file-pair");checkHeaders(filePage,/text\/html/);
+    assert.equal(filePage.headers.get("content-security-policy"),csp);
+    const fileHtml=await filePage.text();
+    assert.match(fileHtml,/<script type="module" src="\/file-pair-ui.js"><\/script>/);
+    assert.match(fileHtml,/id="offer-card"/);assert.match(fileHtml,/id="download" type="button" hidden/);
+    checkHeaders(await fetch(base+"/file-pair.css"),/text\/css/);
+    const fileUiResponse=await fetch(base+"/file-pair-ui.js");checkHeaders(fileUiResponse,/javascript/);
+    const fileUi=await fileUiResponse.text();
+    assert.match(fileUi,/experimentalFile/);assert.match(fileUi,/application\/octet-stream/);
+    assert.match(fileUi,/receiver\.accept\(offer,\s*accepted\)/);
+    assert.match(fileUi,/createBrowserPeerInvitation\(context\.connectionId/);
+    assert.match(fileUi,/ownerConnectionId !== room\.join\.connectionId/);
+    assert.match(fileUi,/Object\.freeze\(\{ role, pair, state \}\)/);
+    assert.match(fileUi,/oneTimeGrant/);
+    assert.match(fileUi,/receiveChain = receiveChain\.then/);
+    assert.doesNotMatch(fileUi,/peer\.role\s*=(?!=)/);
+    // The localized status must keep the same uncertainty, not imply delivery.
+    assert.match(fileUi,/karşı cihazın alım sonucu bilinmiyor/);
+    assert.match(fileUi,/karşı cihazın durumu bilinmiyor/);
+    assert.doesNotMatch(fileUi,/localStorage|sessionStorage|indexedDB|sendBeacon|innerHTML|window\.open/);
+    assert.equal(await rawStatus(port,"/file-pair?invite=secret"),404);
+    assert.equal(await rawStatus(port,"/file-pair-ui.js",{"Sec-Fetch-Site":"cross-site"}),403);
     for (const path of ["/peer-sdk/server.js", "/peer-sdk/peer-data-channel.js", "/peer-sdk/peer-room.js",
       "/peer-sdk/peer-messages.js", "/peer-sdk/signaling.js", "/peer-sdk/cloudflare-signaling.js",
       "/dist/server.js", "/peer-sdk/../server.js", "/peer-sdk/%2e%2e/server.js",

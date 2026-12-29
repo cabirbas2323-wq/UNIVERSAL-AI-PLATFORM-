@@ -209,12 +209,19 @@ const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string;
   "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },
   "/peer-group": { file: uiFile("peer-group.html"), mime: "text/html", page: true },
   "/peer-group-ui.js": { file: uiFile("peer-group-ui.js"), mime: "text/javascript" },
+  "/file-pair": { file: uiFile("file-pair.html"), mime: "text/html", page: true },
+  "/file-pair.css": { file: uiFile("file-pair.css"), mime: "text/css" },
+  "/file-pair-ui.js": { file: uiFile("file-pair-ui.js"), mime: "text/javascript" },
+  "/device-setup": { file: uiFile("device-setup.html"), mime: "text/html", page: true },
+  "/device-setup.js": { file: uiFile("device-setup.js"), mime: "text/javascript" },
+  "/device-setup.css": { file: uiFile("device-setup.css"), mime: "text/css" },
 };
 const peerModules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
   "peer-owner-group.js", "peer-group-controller.js", "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js",
   "peer-file-share-contract.js", "peer-file-wire-contract.js", "peer-file-sender.js", "experimental-file-receiver-v4.js",
+  "device-proof-vault.js", "device-provisioning-proof.js", "device-grant-client.js",
 ] as const;
 function servePeerAsset(route: string, file: string, mime: string, page = false): void {
   app.get(route, (req, res, next) => {

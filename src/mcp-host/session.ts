@@ -56,6 +56,9 @@ function tools(bridge:HostMetadataBridge):Record<string,unknown>[] {
   return [
     {name:"uap_room_status",description:"Read aggregate status metadata for the one operator-configured local room. No room or session selection, labels, identifiers, commands, messages, files, AI invocation or tool execution. Not a live provider health test.",
       inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},
+    ...(bridge.repositoriesEnabled?[{name:"uap_room_repository_links",
+      description:"Read only explicitly room-shared GitHub URL metadata for the one operator-configured local room. The repo/fork kinds are user declarations, not verified. No repository access, navigation, clone, credentials, remote calls, or write permissions. Large results may be explicitly truncated.",
+      inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]:[]),
     ...(bridge.adapterEnabled?[{name:"uap_environment_adapter_status",
       description:"Read registry metadata only for the one explicitly operator-configured built-in browser or desktop structure adapter; existing local owner authorization still applies. No target discovery, observation, screenshot, action or connection test.",
       inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]:[]),
@@ -138,13 +141,13 @@ export class McpHostSession {
     }
     if(this.#state!=="ready"){await this.#send(protocolError(id,"init"));return;}
     if(method==="tools/list"){
-      // Static at most two entries; no cursor is ever issued.
+      // Static at most three entries; no cursor is ever issued.
       await this.#send(emptyParams(params)?result(id,{tools:tools(this.#bridge)}):protocolError(id,"params"));
       return;
     }
     if(!allowed(params,["name"],["arguments","_meta"])||!meta(params)||
       !boundedText(params.name,128)||
-      (params.name!=="uap_room_status"&&!(params.name==="uap_environment_adapter_status"&&this.#bridge.adapterEnabled))||
+      (params.name!=="uap_room_status"&&!(params.name==="uap_environment_adapter_status"&&this.#bridge.adapterEnabled)&&!(params.name==="uap_room_repository_links"&&this.#bridge.repositoriesEnabled))||
       (Object.hasOwn(params,"arguments")&&(!isRecord(params.arguments)||Object.keys(params.arguments).length!==0))){
       await this.#send(protocolError(id,"params"));return;
     }

@@ -119,7 +119,8 @@ const PUBLIC_RELEASE_FILES = [
   "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js", "room-repositories.js",
   "trio.html", "trio.js", "trio.css", "messages.html", "messages-group.js",
   "messages.css", "messages.js", "peer-room.html", "peer-room.css",
-  "peer-room-ui.js", "peer-group.html", "peer-group-ui.js",
+  "peer-room-ui.js", "peer-group.html", "peer-group-ui.js", "device-setup.html", "device-setup.js", "device-setup.css",
+  "file-pair.html", "file-pair.css", "file-pair-ui.js",
 ];
 const COMPILED_PEER_FILES = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js",
@@ -127,6 +128,7 @@ const COMPILED_PEER_FILES = [
   "http-signaling-protocol.js", "peer-owner-group.js", "peer-group-controller.js",
   "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js",
   "peer-file-share-contract.js", "peer-file-wire-contract.js", "peer-file-sender.js", "experimental-file-receiver-v4.js",
+  "device-proof-vault.js", "device-provisioning-proof.js", "device-grant-client.js",
 ];
 function nonemptyFile(path) {
   try { const value = statSync(path); return value.isFile() && value.size > 0; }
