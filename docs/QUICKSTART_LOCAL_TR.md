@@ -5,6 +5,10 @@ kurulumu, doğrulanmış internet üzerinden P2P, gerçek AI hesabı kurulumu ve
 OS sandbox'ı değildir. Başlatıcı yalnız loopback'e bağlanır; başka cihazın
 localhost'una veya genel internete sunucu açmaz.
 
+Bağımlılık kurulumundan sonra seçenekli yerel başlatma rehberi için Windows'ta
+Start-UAP-Setup.cmd, Linux/macOS'ta sh Start-UAP-Setup.sh kullanabilirsiniz.
+Ayrıntılar: [Yerel kurulum sihirbazı](LOCAL_SETUP_GUIDE_TR.md).
+
 ## 1. İlk kurulum
 
 Güvenilir yayıncıdan **önceden derlenmiş yerel önizleme** paketi aldıysanız

@@ -200,6 +200,14 @@ try {
   const release = join(fixture, "Dağıtım Kopyası");
   mkdirSync(join(release, "scripts"), { recursive: true });
   copyFileSync(entry, join(release, "scripts", "launch-local.mjs"));
+  for (const [source, target] of [
+    [join(repo, "scripts", "local-setup-guide.mjs"), join(release, "scripts", "local-setup-guide.mjs")],
+    [join(repo, "scripts", "local-owner-profile.mjs"), join(release, "scripts", "local-owner-profile.mjs")],
+    [join(repo, "Start-UAP-Setup.cmd"), join(release, "Start-UAP-Setup.cmd")],
+    [join(repo, "Start-UAP-Setup.sh"), join(release, "Start-UAP-Setup.sh")],
+  ]) copyFileSync(source, target);
+  for (const asset of ["scripts/local-setup-guide.mjs", "scripts/local-owner-profile.mjs", "Start-UAP-Setup.cmd", "Start-UAP-Setup.sh"])
+    assert.ok(existsSync(join(release, asset)), "portable setup asset missing: " + asset);
   copyFileSync(join(repo, "package.json"), join(release, "package.json"));
   for(const dir of ["dist","public","node_modules"]){
     const counts=copyPortableFixtureTree(join(repo,dir),join(release,dir));
@@ -221,6 +229,12 @@ try {
   verifyPortableExpress(repo,release);
   console.log("PASS copied actual Express manifest and physical entry match installed bytes and local resolution; missing/altered copied manifest rejected");
   const releaseEntry = join(release, "scripts", "launch-local.mjs");
+  const stagedGuide = spawnSync(process.execPath, [join(release, "scripts", "local-setup-guide.mjs"), "--help"], {
+    cwd: fixture, env: env("staged-guide-help"), encoding: "utf8", timeout: 5000, windowsHide: true,
+  });
+  assert.equal(stagedGuide.status, 0, "staged setup guide must run from packaged files");
+  assert.match(stagedGuide.stdout, /etkileşimli terminalde/);
+  console.log("PASS portable setup guide entry and dependencies included in staged release");
   run("portable-complete", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
   rmSync(join(release, "public", "dashboard.js"));
   assert.equal(launchDiagnostic(run("portable-ui-missing", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*dashboard\.js/, releaseEntry)),"launcher=PUBLIC_ASSETS");

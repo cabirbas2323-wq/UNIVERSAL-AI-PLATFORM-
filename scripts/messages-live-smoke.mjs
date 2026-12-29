@@ -36,7 +36,25 @@ let browser, fixture, stun;
 let stunRequests = 0;
 const contexts = [],
   posts = [],
+  workerRequests = [],
   errors = [];
+// A different context's already-authorized poll is independent of the
+// rejected guest invitation. Keep the negative assertion strict: no guest
+// request of any method, no non-poll traffic from any other context.
+function assertNoBadInviteTraffic(requests, ownerContext, targetContext) {
+  assert.notEqual(ownerContext,targetContext,"isolate owner and target");
+  assert.ok(requests.every(({path,method,contextId}) =>
+    contextId === ownerContext && method === "POST" && path === "/v1/signaling/poll"),
+    "rejected invitation must not cause any request from the rejecting context or other unexpected traffic");
+}
+// Deterministic negative controls for the assertion itself, without keys or SDP.
+const benignPoll={path:"/v1/signaling/poll",method:"POST",contextId:0};
+assertNoBadInviteTraffic([],0,3);assertNoBadInviteTraffic([benignPoll],0,3);
+for(const bad of [
+  {...benignPoll,contextId:3}, {...benignPoll,contextId:1},
+  {...benignPoll,path:"/v1/signaling/join"}, {...benignPoll,method:"GET"}
+])assert.throws(()=>assertNoBadInviteTraffic([bad],0,3));
+console.log("PASS malformed-invite assertion permits only independent owner POST polling, rejects target or unexpected method/path/context");
 try {
   fixture = await createLocalWorkerFixture(local);
   // Disposable IPv4 loopback STUN binding fixture. Respond only to binding
@@ -122,8 +140,9 @@ try {
         errors.push("Unexpected destination");
         return route.abort();
       }
-      const method = req.method(),
-        headers = await req.allHeaders();
+      const method = req.method();
+      workerRequests.push({path:new URL(url).pathname,method,contextId});
+      const headers = await req.allHeaders();
       assert.notEqual(headers.authorization, "Bearer " + fixture.operator, "master operator secret must never enter browser signaling");
       const body = req.postData();
       if (method === "POST") posts.push({ path: new URL(url).pathname, body, contextId });
@@ -346,15 +365,16 @@ try {
   await guest2.click("#join");
   const expectedInvite = JSON.parse(raw2);
   const unrelatedOriginInvite = JSON.stringify({ ...expectedInvite, origin: "https://unknown.invalid" });
-  const postCountBeforeBadInvite = posts.length;
+  const requestCountBeforeBadInvite = workerRequests.length, errorsBeforeBadInvite = errors.length;
+  const targetContext=contexts.indexOf(guest2.context()), ownerContext=contexts.indexOf(owner.context());
   await guest2.fill("#guest-code", unrelatedOriginInvite);
   await guest2.click("#start");
   await guest2.getByText(/eşleşmiyor/).waitFor();
   assert.equal(await guest2.inputValue("#guest-code"), "");
-  if(posts.length!==postCountBeforeBadInvite)console.log(JSON.stringify({badInviteRequestRace:true,
-    targetContext:contexts.indexOf(guest2.context()),ownerContext:contexts.indexOf(owner.context()),
-    extra:posts.slice(postCountBeforeBadInvite).map(({path,contextId})=>({path,contextId}))}));
-  assert.equal(posts.length, postCountBeforeBadInvite, "an invite cannot select a new endpoint or cause a signaling request");
+  const intervening=workerRequests.slice(requestCountBeforeBadInvite);
+  assertNoBadInviteTraffic(intervening,ownerContext,targetContext);
+  assert.equal(errors.length,errorsBeforeBadInvite,"rejected invitation cannot select a different destination");
+  if(intervening.length)console.log(JSON.stringify({independentOwnerPolls:intervening.length,rejectingGuestRequests:0}));
   assert.ok(await guest2.locator("#send").isDisabled());
   guest2.once("dialog", (dialog) => dialog.accept());
   await guest2.click("#leave");

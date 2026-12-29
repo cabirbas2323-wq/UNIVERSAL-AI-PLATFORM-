@@ -9,6 +9,10 @@ Projenin LICENSE dosyası içerilir; ayrı kurulan üçüncü taraf paketlerin
 lisansları ve bildirimleri kendi paketlerine aittir. Lockfile/hash eşleşmesi
 tedarik zinciri veya tüm lisans yükümlülüklerinin denetlendiği anlamına gelmez.
 
+Bağımlılık kurulumundan sonra seçenekli yerel başlatma rehberi için Windows'ta
+Start-UAP-Setup.cmd, Linux/macOS'ta sh Start-UAP-Setup.sh kullanabilirsiniz.
+Ayrıntılar: önizleme kökündeki docs/LOCAL_SETUP_GUIDE_TR.md dosyası.
+
 ## Kullanıcı: derlemeden başlat
 
 Güvenilir yayıncıdan SHA-256 özeti aldıysanız önce karşılaştırın.

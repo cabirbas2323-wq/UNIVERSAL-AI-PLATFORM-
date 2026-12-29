@@ -74,6 +74,13 @@ jobs:
       - name: Offline local launcher and asset preflight
         run: node scripts/local-launch-smoke.mjs
 
+      - name: Offline local setup guide state machine
+        run: node scripts/local-setup-guide-smoke.mjs
+
+      - name: Offline local setup guide disposable PTY
+        if: runner.os == 'Linux'
+        run: python scripts/local-setup-guide-pty-smoke.py
+
       - name: Offline prebuilt preview staging and manifest checks
         run: node scripts/stage-local-preview-smoke.mjs
 

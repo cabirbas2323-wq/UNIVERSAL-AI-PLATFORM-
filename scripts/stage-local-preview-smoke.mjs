@@ -41,6 +41,12 @@ try{
  for(const path of ["src","node_modules",".git",".env","profiles","test-logs","dist/tests","data.sqlite","config.json","tsconfig.json"])
   assert.equal(existsSync(join(release,path)),false,"excluded path unexpectedly created");
  verify(release,digest);
+ for(const path of ["Start-UAP-Setup.cmd","Start-UAP-Setup.sh","scripts/local-setup-guide.mjs","docs/LOCAL_SETUP_GUIDE_TR.md"])
+  assert.ok(manifest.files.some(f=>f.path===path)&&existsSync(join(release,path)),"required setup asset not staged");
+ const guide=join(release,"scripts","local-setup-guide.mjs");
+ assert.match(invoke(guide,["--help"],0),/etkileşimli terminalde/);
+ invoke(guide,[],1);
+ console.log("PASS staged local setup guide, wrappers and documentation included; non-TTY refuses to start");
  invoke(entry,["--output",release],1,"OUTPUT_EXISTS");assert.equal(hash(readFileSync(manifestFile)),digest);
  invoke(join(release,"scripts","stage-local-preview.mjs"),["--verify",release,"--expect-manifest-sha256","0".repeat(64)],1,"MANIFEST_HASH");
  const asset=join(release,"public","dashboard.js"),assetBytes=readFileSync(asset);
@@ -87,10 +93,10 @@ try{
  // Independent source fixture, never edit the real source checkout.
  const source=join(fixture,"synthetic source");mkdirSync(source);
  for(const dir of ["src","dist","public","node_modules"])copyPortableFixtureTree(join(root,dir),join(source,dir));
- for(const path of ["LICENSE","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh",
-  "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/sqlite-snapshot.mjs",
+ for(const path of ["LICENSE","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh",
+  "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
   "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
-  "docs/SQLITE_SNAPSHOT_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/PREBUILT_PREVIEW_TR.md"]){
+  "docs/SQLITE_SNAPSHOT_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md"]){
   const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,...path.split("/")),target);
  }
  for(const path of [".env",".git/config","profile/auth.json","data.sqlite","test-logs/private.log","config.json"]){

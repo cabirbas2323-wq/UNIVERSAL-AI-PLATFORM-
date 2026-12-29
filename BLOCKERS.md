@@ -39,3 +39,8 @@ Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipi
 - İsteğe bağlı yerel signaling SQLite denetimi yalnız taze izole dizinle çalışır; bilinen sentetik mesaj/dosya içeriğinin mevcut kayıt ve signaling trafiğinde bulunmaması adli silme veya canlı Cloudflare garantisi değildir.
 
 - Üçlü ortak sohbet yenileme: birleşik tarayıcı koşusundaki tek 18 saniyelik kabul timeout'u, üç bağımsız gerçek koşuda tekrar üretilemedi (her biri 18/18 aşama, toplam 9 kohort); nedeni doğrulanamadı, çözülmüş sayılmaz. Normal süreler ve kabul koşulları gevşetilmedi.
+
+- Hatalı davet testindeki aralıklı global POST sayısı farkı, izole gerçek koşuda hedef misafir değil, farklı ve önceden yetkili oda sahibinin /v1/signaling/poll isteği olarak kaydedildi. Test artık yalnız bu ayrı sahibin POST poll trafiğini kabul eder, hedef misafirin tüm yöntemlerini, diğer bağlam/yol ve dış hedefleri reddeder; gerçek ürün yetkisi değiştirilmedi. Üçlü kohort timeout nedeni bundan ayrı ve doğrulanmadı.
+
+- Son gerçek Chromium testinde hatalı davet için bağlama özgü negatif kontroller geçti; üç ardışık koşunun ikisi tüm 19 aşamayı geçti. Üçüncü koşuda ayrı yenilenen üçlü oturumun misafir kabulü 18 saniyede hazır olmadı; önceki üç bağımsız geçişe rağmen aralıklı trio kusuru çözülmüş değildir. Yeni tanı sürüyor.
+- Yerel kurulum sihirbazı mevcut güvenli araçlara devreder. Gerçek Linux PTY'de geçici demo, yeni profil yalnız hash, mevcut profil aç/kapat, iptal ve mevcut dizini koruma doğrulandı; hedefte bağımlılıkları kullanıcı kurar. Fiziksel Windows/macOS kurulum veya .exe değildir.
