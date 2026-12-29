@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mesajlaşma | Universal AI Platform</title>
+  <link rel="stylesheet" href="/ui/dashboard.css">
+  <link rel="stylesheet" href="/messages.css">
+  <script type="module" src="/messages.js"></script>
+</head>
+<body class="shell">
+<a class="skip-link" href="#chat">Sohbete geç</a>
+<nav id="rail" aria-label="Ana menü">
+  <div class="brand"><i></i>UNIVERSAL<br>AI PLATFORM</div>
+  <a href="/" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="home">Ana Ekran</a>
+  <a href="/#rooms" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="rooms">Odalar</a>
+  <a href="#chat" aria-current="page" data-icon="chat">Mesajlaşma</a>
+  <a href="/#settings" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="settings">Ayarlar</a>
+  <div id="signals"><div data-icon="screen">Yerel uygulama</div><div id="signal">P2P bekliyor</div><div id="count">Aktif oda · 0</div><div data-icon="lock">Yalnızca metin</div></div>
+</nav>
+<div id="stage">
+  <div id="bar">
+    <div class="row"><span class="brand-icon" data-icon="chat"></span><div><h1>Mesajlaşma</h1>Gerçek kullanıcılarla oda kodu üzerinden güvenli iletişim.</div></div>
+    <div class="row"><span class="pill" id="connection" role="status">P2P bekliyor</span><span id="total" class="pill">0 kullanıcı</span><button type="button" id="theme" data-icon="sun">Açık tema</button></div>
+  </div>
+  <main>
+    <aside id="directory">
+      <div class="spread"><h2 data-icon="chat">Mesajlaşma</h2><button class="primary" id="create" data-icon="add">Yeni Oda</button></div>
+      <div class="tabs"><button class="primary" id="mine" data-icon="users" aria-pressed="true">Odalarım</button><button disabled aria-describedby="limits" data-icon="user">DM (Özel)</button></div>
+      <button id="join" data-icon="key">Davet koduyla katıl</button>
+      <div class="row"><label class="search" data-icon="search"><input type="search" id="search" autocomplete="off" placeholder="Oda veya katılımcı ara…" aria-label="Oda veya katılımcı ara"></label><button id="filter" aria-label="Yalnızca bağlı odaları göster" aria-pressed="false" title="Yalnızca bağlı odaları göster" data-icon="filter"></button></div>
+      <details open><summary id="active">Aktif Odalar (0)</summary><div id="rooms"></div></details>
+      <details open><summary id="people">Katılımcılar (0)</summary><div id="members"></div></details>
+      <small>Her oda bir sahip ve bir misafir içindir. Bu sekmede en çok 8 oda açabilirsiniz. <a href="/peer-group" target="_blank" rel="noopener noreferrer">Çoklu misafir yönetimi</a></small>
+    </aside>
+    <article id="chat" tabindex="-1" aria-label="Oda mesajları">
+      <div class="spread chat-head"><div class="identity"><span data-icon="chat" class="orb"></span><div><h2 id="room-title">Bir oda seçin</h2><div id="subtitle" class="soft">Oda oluşturun veya özel bir davetle katılın.</div></div></div>
+        <div class="row"><button data-icon="phone" aria-label="Sesli arama" aria-describedby="limits" disabled></button><button data-icon="video" aria-label="Görüntülü arama" aria-describedby="limits" disabled></button><button data-icon="screen" aria-label="Ekran paylaşımı" aria-describedby="limits" disabled></button><button id="leave" data-icon="leave" aria-label="Odadan ayrıl" title="Odadan ayrıl" disabled></button></div>
+      </div>
+      <div id="pin" hidden><span data-icon="pin">Sabit mesaj · yerel</span><span id="pinned"></span><button id="unpin" data-icon="x" aria-label="Sabitlemeyi kaldır"></button></div>
+      <div id="invite" hidden>
+        <label for="code">Özel davet · Yalnızca güvendiğiniz kişiyle güvenli bir kanaldan paylaşın.</label>
+        <textarea id="code" readonly autocomplete="off" spellcheck="false" rows="3"></textarea>
+        <button id="copy" data-icon="copy">Kodu kopyala</button>
+      </div>
+      <div id="status" role="status" aria-live="polite"></div>
+      <div id="log" role="log" aria-label="Mesaj geçmişi" tabindex="0"></div>
+      <form id="composer" autocomplete="off">
+        <div class="row">
+          <button type="button" data-icon="add" disabled aria-label="Dosya gönderme" aria-describedby="limits"></button>
+          <button type="button" id="preview" data-icon="image" title="Bu cihazda önizle · gönderilmez" aria-label="Dosya veya görseli yalnızca cihazda önizle"></button>
+          <label class="write"><textarea id="message" rows="1" autocomplete="off" maxlength="4000" spellcheck="false" aria-label="Mesaj" placeholder="Mesaj yaz…" disabled></textarea></label>
+          <button type="button" data-icon="mic" disabled aria-label="Sesli mesaj" aria-describedby="limits"></button>
+          <button id="send" class="primary" data-icon="send" aria-label="Gönder" disabled></button>
+        </div>
+        <small id="limits" data-icon="lock">P2P metin · DM, ses, video, ekran ve dosya aktarımı desteklenmiyor. Önizleme yalnızca bu cihazda.</small>
+      </form>
+    </article>
+  </main>
+</div>
+<dialog id="setup" aria-labelledby="setup-title">
+  <form id="connect" autocomplete="off">
+    <div class="spread"><h2 id="setup-title"></h2><button type="button" id="cancel" data-icon="x" aria-label="Kapat"></button></div>
+    <label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required>
+    <label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" required maxlength="2048" placeholder="https://…" spellcheck="false">
+    <div id="owner-fields"><label for="token">Operatör kurulum anahtarı</label><input id="token" type="password" autocomplete="new-password" maxlength="43" spellcheck="false"></div>
+    <div id="guest-fields"><label for="guest-code">Özel davet kodu</label><textarea id="guest-code" maxlength="2048" autocapitalize="off" rows="4" autocomplete="off" spellcheck="false"></textarea></div>
+    <p>Sinyal adresini davetten bağımsız olarak doğrulayın. Kurulum anahtarını yalnızca güvendiğiniz operatörün adresinde kullanın. Mesajlar doğrudan şifreli eş bağlantısıyla iletilir. Sekmeyi kapatınca geçmiş silinir.</p>
+    <button class="primary" type="submit" id="start"></button>
+  </form>
+</dialog>
+<dialog id="local" aria-labelledby="preview-title">
+  <div class="spread"><h2 id="preview-title">Yerel önizleme</h2><button id="dismiss" data-icon="x" aria-label="Kapat"></button></div>
+  <p>Seçtiğiniz dosya yalnızca bu cihazda görüntülenir. Odaya gönderilmez.</p>
+  <label for="file">Dosya seç</label><small>PNG ve JPEG için 5 MB, düz metin ve JSON için ilk 4 KB. Diğer dosyalarda ad ve boyut görünür.</small><input type="file" id="file">
+  <p id="metadata" role="status"></p><pre id="snippet" tabindex="0" aria-label="Yerel metin önizlemesi" hidden></pre><canvas id="image" hidden aria-label="Yerel görsel önizlemesi"></canvas>
+</dialog>
+<noscript>Şifreli oda bağlantısı için JavaScript gereklidir.</noscript>
+</body></html>

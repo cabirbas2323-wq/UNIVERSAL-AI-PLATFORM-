@@ -184,6 +184,9 @@ app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), 
 // Source and compiled entry points both resolve the project-level dist folder.
 const peerCsp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string; page?: boolean }>>> = {
+  "/messages": { file: uiFile("messages.html"), mime: "text/html", page: true },
+  "/messages.css": { file: uiFile("messages.css"), mime: "text/css" },
+  "/messages.js": { file: uiFile("messages.js"), mime: "text/javascript" },
   "/peer-room": { file: uiFile("peer-room.html"), mime: "text/html", page: true },
   "/peer-room.css": { file: uiFile("peer-room.css"), mime: "text/css" },
   "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },
@@ -257,6 +260,8 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/workspaces/:workspaceId/room-overview",
       "POST /api/workspaces/:workspaceId/rooms",
       "GET /api/workspaces/:workspaceId/members",
+      "GET /api/rooms/:roomId/profile",
+      "PATCH /api/rooms/:roomId/profile",
       "GET /api/rooms/:roomId/members",
       "POST /api/rooms/:roomId/members",
       "DELETE /api/rooms/:roomId/members/:memberUserId",
@@ -508,6 +513,14 @@ app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => 
     roomId,
   });
   res.status(201).json({ room });
+});
+
+app.get("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store").json(store.getRoomProfile(param(req, "roomId"), actorFrom(req)));
+});
+
+app.patch("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store").json(store.updateRoomProfile(param(req, "roomId"), actorFrom(req), req.body));
 });
 
 app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {

@@ -413,3 +413,14 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
   #astra .glow .feed {display:flex;gap:.6em;flex-wrap:wrap;font-size:.84em}
   #astra .glow .feed .line {gap:.35em;border-left:1px solid var(--stroke);padding-left:.6em}
 }
+
+#rail #messages-link {display:flex;align-items:center;gap:.72em;font-weight:650;color:inherit;text-decoration:none;font-size:1.06em;padding:.85em .45em;border-radius:.65em}
+#rail #messages-link:hover {background:#4722aa;box-shadow:0 0 0 1px #bbabff}
+@media(min-width:961px){#rail #messages-link {font-size:clamp(13px,1.04vw,17px)}}
+@media(max-width:960px){
+  #astra #rail button,#rail #messages-link {display:flex;flex:1;flex-direction:column;gap:.25em;justify-content:center;font-size:clamp(11px,2.65vw,14px);padding:.55em .08em;text-align:center}
+  #rail #messages-link {flex:1.25}
+}
+.admin textarea {background:var(--surface);border-color:var(--stroke);color:var(--ink)}
+.admin button:disabled {opacity:.57}
+.room-description {white-space:pre-wrap;max-height:8em;overflow:auto;border-left:3px solid var(--accent);padding-left:.75em}

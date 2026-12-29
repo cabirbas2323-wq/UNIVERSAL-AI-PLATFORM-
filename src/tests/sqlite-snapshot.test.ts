@@ -47,7 +47,7 @@ test("verified snapshot captures committed live WAL, restores rooms/messages/act
     assert.ok(existsSync(source + "-wal"));
     const oldHash = digest(source);
     const result = createLocalSQLiteSnapshot(source, backup);
-    assert.equal(result.schemaVersion, 3);
+    assert.equal(result.schemaVersion, 4);
     assert.equal(result.integrity, "ok");
     assert.ok(result.bytes > 0);
     assert.equal(digest(source), oldHash, "source main-file bytes changed during read-only snapshot");
@@ -58,7 +58,7 @@ test("verified snapshot captures committed live WAL, restores rooms/messages/act
     assert.equal(policy.beginActionOnce(request).action.status, ActionStatus.RUNNING);
     store.createRoom(ws.workspaceId, "alice", "After backup", { roomId: "later_room" });
     const backupHash = digest(backup);
-    assert.deepEqual(validateLocalSQLiteSnapshot(backup), { schemaVersion: 3, integrity: "ok", foreignKeys: "ok" });
+    assert.deepEqual(validateLocalSQLiteSnapshot(backup), { schemaVersion: 4, integrity: "ok", foreignKeys: "ok" });
     restoreLocalSQLiteSnapshot(backup, restored);
     assert.equal(digest(backup), backupHash);
     const reopened = new SQLitePlatformStore(restored);
@@ -129,7 +129,7 @@ test("reject corrupt, unsupported-version, incomplete and unknown-schema databas
     assert.throws(() => validateLocalSQLiteSnapshot(corrupt), e =>
       e instanceof SQLiteSnapshotError && !e.message.includes("secret fixture"));
     for (const [name, mutation] of [
-      ["version", "UPDATE schema_migrations SET version=4 WHERE version=3"],
+      ["version", "UPDATE schema_migrations SET version=5 WHERE version=4"],
       ["missing", "DROP TABLE audit_events"],
       ["unknown", "CREATE TABLE unrelated_private_table(content TEXT)"],
     ]) {

@@ -14,10 +14,10 @@ const example = {
   resources: ["editing-brief"],
 };
 
-test("catalog supplies seven versioned, distinct room workflows and preserves software v1", () => {
+test("catalog supplies eight versioned, distinct room workflows and preserves software v1", () => {
   const templates = listRoomTemplates();
   assert.deepEqual(templates.map((item) => item.templateId), [
-    "software-development", "troubleshooting", "research", "video-editing", "design", "testing", "administration",
+    "software-development", "troubleshooting", "research", "video-editing", "design", "testing", "administration", "game-development",
   ]);
   for (const template of templates) {
     assert.ok(template.version >= 1);

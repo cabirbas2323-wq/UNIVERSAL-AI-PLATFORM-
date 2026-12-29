@@ -1,5 +1,7 @@
 # Universal AI Platform arayüzü
 
+Güncel v3 davranışı için [Oda düzenleme ve Oyun Geliştirme](ROOM_PROFILE_GAME_TR.md) belgesine bakın. Aşağıdaki bilgiler ilk iki teslimi anlatır.
+
 Tarayıcıda yerel sunucunun kök adresini açın. Ayarlar üzerinden kimlik yöntemini seçin ve alanları yükleyin. Geliştirme başlığı yalnız izole test içindir. Tema seçimi sayfada kalır. Ana ekran ve oda yönetimi varsayılan olarak koyu, Odalar açık görünür.
 
 - Ana oda API'deki çalışma alanıdır. Alt oda bu alandaki gerçek odadır. Ana ekrandaki sayılar seçili alanı ve son üç kayıt oluşturulma sırasını gösterir. Özet, oda başına en fazla on oturum içeren sayfalı API'yi kullanır. Eksik sayımlar alt sınırdır. Yenile kaynağı tekrar okur.

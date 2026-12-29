@@ -67,8 +67,8 @@ function schemaSignature(database: DatabaseSync): string {
 }
 
 const canonicalSignatures = new Map<number, string>();
-export const PLATFORM_SCHEMA_VERSION = 3 as const;
-export type PlatformSchemaVersion = 1 | 2 | typeof PLATFORM_SCHEMA_VERSION;
+export const PLATFORM_SCHEMA_VERSION = 4 as const;
+export type PlatformSchemaVersion = 1 | 2 | 3 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
 export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
@@ -79,6 +79,7 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
       createSchema(reference);
       if (version >= 2) migrateSchemaV1ToV2(reference);
       if (version >= 3) migrateSchemaV2ToV3(reference);
+      if (version >= 4) migrateSchemaV3ToV4(reference);
       canonicalSignature = schemaSignature(reference);
       canonicalSignatures.set(version, canonicalSignature);
     } finally {
@@ -89,10 +90,11 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
 }
 
 export function platformSchemaVersion(database: DatabaseSync): PlatformSchemaVersion | undefined {
-  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 3");
+  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 5");
   if (versions.length === 1 && versions[0].version === 1) return 1;
   if (versions.length === 2 && versions[0].version === 1 && versions[1].version === 2) return 2;
-  if (versions.length === 3 && versions[0].version === 1 && versions[1].version === 2 && versions[2].version === 3) return 3;
+  if (versions.length === 3 && versions.every((row, i) => row.version === i + 1)) return 3;
+  if (versions.length === 4 && versions.every((row, i) => row.version === i + 1)) return 4;
 }
 
 function initializeSchema(database: DatabaseSync): void {
@@ -112,7 +114,8 @@ function initializeSchema(database: DatabaseSync): void {
     }
     if (SCHEMA_TABLES.some(table => !existing.has(table)) ||
         (version >= 2 && !existing.has("template_instantiation_retries")) ||
-        (version >= 3 && !existing.has("handoff_execution_records"))) {
+        (version >= 3 && !existing.has("handoff_execution_records")) ||
+        (version >= 4 && !existing.has("room_profiles"))) {
       throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
     if (!matchesPlatformSchema(database, version)) {
@@ -126,12 +129,16 @@ function initializeSchema(database: DatabaseSync): void {
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
   `);
-  if (version === 3) return;
+  if (version === 4) {
+    recoverHandoffExecutionLedger(database, Date.now());
+    return;
+  }
   withTransaction(database, () => {
     if (version === undefined) createSchema(database);
     if (version === undefined || version === 1) migrateSchemaV1ToV2(database);
-    migrateSchemaV2ToV3(database);
-    if (!matchesPlatformSchema(database, 3)) throw new Error("Unexpected migrated SQLite schema.");
+    if (version === undefined || version <= 2) migrateSchemaV2ToV3(database);
+    migrateSchemaV3ToV4(database);
+    if (!matchesPlatformSchema(database)) throw new Error("Unexpected migrated SQLite schema.");
   });
 }
 
@@ -289,6 +296,18 @@ function migrateSchemaV2ToV3(database: DatabaseSync): void {
   `);
 }
 
+// Existing rooms have an implicit empty description at revision zero.
+function migrateSchemaV3ToV4(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE room_profiles (
+      room_id TEXT PRIMARY KEY NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      description TEXT NOT NULL CHECK (length(description) <= 1000),
+      revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision BETWEEN 1 AND 9007199254740991)
+    );
+    INSERT INTO schema_migrations(version, applied_at) VALUES (4, datetime('now'));
+  `);
+}
+
 function recoverHandoffExecutionLedger(database: DatabaseSync, now: number): void {
   withTransaction(database, () => {
     database.prepare("DELETE FROM handoff_execution_records WHERE expires_at <= ?").run(now);
@@ -297,7 +316,6 @@ function recoverHandoffExecutionLedger(database: DatabaseSync, now: number): voi
     database.prepare("UPDATE handoff_execution_records SET status='unverified' WHERE status IN ('reserved', 'running')").run();
   });
 }
-
 /** Read a bounded, validated receipt set; never recreate rooms on malformed data. */
 function readTemplateRetries(database: DatabaseSync): TemplateInstantiationRetry[] {
   const rows = queryRows<{
@@ -413,7 +431,9 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
       createdAt: row.created_at,
     }));
 
-  return { workspaces, workspaceMembers, rooms, roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
+  const roomProfiles = queryRows<{roomId: string; description: string; revision: number}>(database,
+    "SELECT room_id AS roomId, description, revision FROM room_profiles");
+  return { workspaces, workspaceMembers, rooms, roomProfiles, roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
 function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot): void {
@@ -440,6 +460,12 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
     for (const item of snapshot.rooms) {
       room.run(item.roomId, item.workspaceId, item.name, item.ownerUserId, item.templateId, item.createdAt);
     }
+
+    const profile = database.prepare(
+      "INSERT INTO room_profiles(room_id, description, revision) VALUES (?, ?, ?) " +
+      "ON CONFLICT(room_id) DO UPDATE SET description=excluded.description, revision=excluded.revision"
+    );
+    for (const item of snapshot.roomProfiles ?? []) profile.run(item.roomId, item.description, item.revision);
 
     const roomMember = database.prepare(
       "INSERT INTO room_members(room_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET role=excluded.role"
@@ -809,6 +835,19 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     options?: { templateId?: string | null; roomId?: string }
   ): Room {
     return this.commitMutation(() => super.createRoom(workspaceId, actorUserId, name, options));
+  }
+
+  override updateRoomProfile(roomId: string, actor: string, input: unknown) {
+    const before = this.exportSnapshot();
+    // Validation failures do not reset unrelated authorization fences.
+    const result = super.updateRoomProfile(roomId, actor, input);
+    try {
+      persistPlatformSnapshot(this.database, this.exportSnapshot());
+      return result;
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
   }
 
   override createRooms(inputs: RoomCreationInput[]): Room[] {

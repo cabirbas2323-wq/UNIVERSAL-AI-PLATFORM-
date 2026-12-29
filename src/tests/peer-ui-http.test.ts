@@ -157,3 +157,26 @@ test("served browser module graph is self-contained and initializes without any 
     }
   });
 });
+
+test("messaging page uses isolated peer headers and the existing controller in source and build", async () => {
+  for (const runtime of [source, compiled as typeof source]) await withServer(runtime, async (base, port) => {
+    const page = await fetch(base + "/messages");
+    checkHeaders(page,/text\/html/);
+    assert.equal(page.headers.get("content-security-policy"), (await fetch(base+"/peer-room")).headers.get("content-security-policy"));
+    assert.match(page.headers.get("permissions-policy") || "", /camera=\(\), microphone=\(\)/);
+    const html = await page.text();
+    assert.match(html,/type="module" src="\/messages.js"/);
+    assert.match(html,/id="send"[^>]*disabled/);
+    assert.doesNotMatch(html,/onclick=|<iframe|<script>/i);
+    const script=await fetch(base+"/messages.js");
+    checkHeaders(script,/javascript/);
+    checkHeaders(await fetch(base+"/messages.css"),/text\/css/);
+    const code=await script.text();
+    assert.match(code,/from "\/peer-sdk\/peer-room-controller.js"/);
+    assert.doesNotMatch(code,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    for(const path of ["/messages","/messages.js","/messages.css"]){
+      assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
+      assert.equal(await rawStatus(port,path+"?invite=blocked",{}),404);
+    }
+  });
+});

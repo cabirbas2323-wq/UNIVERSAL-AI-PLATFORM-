@@ -80,7 +80,14 @@ function templateRetryScope(workspaceId: string, actorUserId: string, idempotenc
   return JSON.stringify([actorUserId, workspaceId, idempotencyKey]);
 }
 
+export interface RoomProfile {
+  readonly roomId: string;
+  readonly description: string;
+  readonly revision: number;
+}
+
 export interface PlatformStoreSnapshot {
+  roomProfiles?: RoomProfile[];
   workspaces: Workspace[];
   workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
   rooms: Room[];
@@ -141,6 +148,7 @@ export class InMemoryPlatformStore {
   private readonly workspaces = new Map<string, Workspace>();
   private readonly workspaceMembers = new Map<string, Map<string, WorkspaceRole>>();
   private readonly rooms = new Map<string, Room>();
+  private readonly roomProfiles = new Map<string, RoomProfile>();
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
@@ -188,6 +196,7 @@ export class InMemoryPlatformStore {
             role,
           }))
       ),
+      roomProfiles: Array.from(this.roomProfiles.values(), item => ({ ...item })),
       rooms: Array.from(this.rooms.values()).map((item) => ({ ...item })),
       roomMembers: Array.from(this.roomMembers.entries()).flatMap(
         ([roomId, members]) =>
@@ -211,6 +220,7 @@ export class InMemoryPlatformStore {
     this.workspaces.clear();
     this.workspaceMembers.clear();
     this.rooms.clear();
+    this.roomProfiles.clear();
     this.roomMembers.clear();
     this.sessions.clear();
     this.messages.splice(0, this.messages.length);
@@ -226,6 +236,9 @@ export class InMemoryPlatformStore {
     }
     for (const item of snapshot.rooms) {
       this.rooms.set(item.roomId, { ...item });
+    }
+    for (const profile of snapshot.roomProfiles ?? []) {
+      this.roomProfiles.set(profile.roomId, { ...profile });
     }
     for (const item of snapshot.roomMembers) {
       const members = this.roomMembers.get(item.roomId) ?? new Map();
@@ -554,6 +567,46 @@ export class InMemoryPlatformStore {
     // Runtime policy/resume listeners never copy old grants to a new membership.
     for (const observer of this.removalObservers) observer(removal);
     return removal;
+  }
+
+  // Keep the strict Room wire projection unchanged for existing SDK consumers.
+  getRoomProfile(roomId: string, actor: string): RoomProfile & { name: string } {
+    const room = this.getRoom(roomId, actor);
+    const profile = this.roomProfiles.get(room.roomId);
+    return { roomId: room.roomId, name: room.name,
+      description: profile?.description ?? "", revision: profile?.revision ?? 0 };
+  }
+
+  updateRoomProfile(roomId: string, actor: string, input: unknown): RoomProfile & { name: string } {
+    const id = requiredText("room_id", roomId, 128);
+    const user = requiredText("actor_user_id", actor, 128);
+    this.requireRoomRole(id, user, new Set([RoomRole.OWNER]));
+    const room = this.rooms.get(id)!;
+    if (room.ownerUserId !== user) throw new AccessDeniedError("Oda sahibi gerekli.");
+    this.requireWorkspaceRole(room.workspaceId, user, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+    if (!input || typeof input !== "object" || Array.isArray(input) ||
+        Object.keys(input).length !== 3 || !["description", "expectedRevision", "name"].every(k => Object.hasOwn(input, k))) {
+      throw new ValidationError("Yalnızca ad, açıklama ve beklenen kayıt sürümü kabul edilir.");
+    }
+    const { name, description, expectedRevision } = input as Record<string, unknown>;
+    const cleanName = requiredText("name", name, 120);
+    if (typeof description !== "string" || description.length > 1000 ||
+        /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(cleanName) ||
+        /[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(cleanName + " " + description.replace(/[\r\n\t]/g,"")) ||
+        typeof expectedRevision !== "number" || !Number.isSafeInteger(expectedRevision) ||
+        expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) {
+      throw new ValidationError("Geçersiz oda metni veya kayıt sürümü.");
+    }
+    const previous = this.getRoomProfile(id, user);
+    if (previous.revision !== expectedRevision) {
+      throw new ConflictError("Oda değişti. Son sürümü yeniden açın.");
+    }
+    const cleanDescription = description.trim();
+    if (cleanName === previous.name && cleanDescription === previous.description) return previous;
+    const profile = { roomId: id, description: cleanDescription, revision: previous.revision + 1 };
+    this.rooms.set(id, { ...room, name: cleanName });
+    this.roomProfiles.set(id, profile);
+    return { ...profile, name: cleanName };
   }
 
   getRoom(roomId: string, requestedBy: string): Room {

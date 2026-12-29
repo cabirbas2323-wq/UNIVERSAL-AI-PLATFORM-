@@ -119,6 +119,35 @@ const TEMPLATES: readonly RoomTemplate[] = [
       { key: "review", name: "Status Review", purpose: "Review permitted status and prepare reports.", recommendedAgentRole: "reporter", capabilityHints: ["task.read", "report.prepare"] },
     ],
   },
+  {
+    templateId: "game-development",
+    version: 1,
+    name: "Oyun Geliştirme",
+    description: "Oyun mekaniği, tasarım, test ve hata düzeltme için dört alt oda. Yalnızca oda ve rol önerileri oluşturulur.",
+    requiredResources: [],
+    rooms: [
+      {
+        key: "gameplay", name: "Yazılım Odası", recommendedAgentRole: "gameplay-developer",
+        purpose: "Oyun döngüsünü ve hareket kurallarını tanımla. Onaylanmış değişiklikler için kabul ölçütleri yaz.",
+        capabilityHints: ["gameplay.design", "gameplay.implement"],
+      },
+      {
+        key: "game-design", name: "Tasarım Odası", recommendedAgentRole: "game-designer",
+        purpose: "Özgün bölüm yapısını, kontrolleri ve erişilebilir arayüz akışını tasarla.",
+        capabilityHints: ["level.design", "gameplay.balance"],
+      },
+      {
+        key: "playtest", name: "Test Odası", recommendedAgentRole: "playtester",
+        purpose: "Tekrarlanabilir oynanış senaryoları hazırla. Beklenen ve gözlenen sonuçları ayrı kaydet.",
+        capabilityHints: ["gameplay.test", "gameplay.inspect"],
+      },
+      {
+        key: "game-debug", name: "Hata Düzeltme Odası", recommendedAgentRole: "game-debugger",
+        purpose: "Bildirilmiş hataları yeniden oluşturma adımlarını yaz ve düzeltme sonrası denetimleri belirle.",
+        capabilityHints: ["gameplay.debug", "gameplay.replay"],
+      },
+    ],
+  },
 ];
 
 export function listRoomTemplates(): RoomTemplate[] {

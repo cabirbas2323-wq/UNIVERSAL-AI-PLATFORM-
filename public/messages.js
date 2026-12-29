@@ -1,0 +1,414 @@
+import { PeerRoomController } from "/peer-sdk/peer-room-controller.js";
+import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-browser-room.js";
+import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
+
+const $ = (id) => document.getElementById(id);
+const node = (tag, cls, ...parts) => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.append(...parts);
+  return el;
+};
+const paths = {
+  chat: "M5 4h14q3 0 3 3v9q0 3-3 3h-8l-5 4v-4H5q-3 0-3-3V7q0-3 3-3Z",
+  home: "M2 11 12 2l10 9m-3-2v12h-5v-7h-4v7H5V9",
+  rooms: "m2 8 10-6 10 6-10 5zM2 12l10 5 10-5M2 16l10 6 10-6",
+  settings:
+    "M10 2h4l1 3 2 1 3-.5 2 4-2 2v2l2 2-2 4-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5-2-4 2-2v-2l-2-2 2-4L7 6l2-1z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+  users: "M14 21H2v-3q0-5 6-5t6 5zM12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 3q7 4 0 8m1 3q5 0 5 6h-5",
+  screen: "M2 4h20v13H2zM12 17v4m-5 0h10",
+  add: "M12 4v16M4 12h16",
+  copy: "M8 8h13v13H8zM4 15H3V3h12v1",
+  search: "M16 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M14 15l7 7M6 8h6m-6 4h4",
+  send: "M2 3l20 9-20 9 3-9zM5 12h16",
+  user: "M17 7a5 5 0 1 1-10 0 5 5 0 1 1 10 0M3 22q0-8 9-8t9 8Z",
+  phone: "M4 3h5l2 5-3 2q2 5 6 6l2-3 5 2v5Q5 23 4 3Z",
+  video: "M3 5h12v14H3zM15 10l6-4v12l-6-4",
+  key: "M12 12a6 6 0 1 1-2-2M10 10l10-8 2 3-3 3-2-1-7 7",
+  lock: "M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
+  sun: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2",
+  moon: "M20 16A10 10 0 0 1 8 3a10 10 0 1 0 12 13Z",
+  filter: "M2 4h20l-8 9v7l-4 1v-8Z",
+  pin: "M7 3h10l-1 8 4 4H4l4-4zM12 15v7",
+  x: "M5 5l14 14M5 19 19 5",
+  leave: "M10 3H3v18h7M9 12h13m-6-6 6 6-6 6",
+  mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 12a7 7 0 0 0 14 0m-7 0v3",
+  image: "M3 3h18v18H3zM3 17l5-5 4 4 5-6 4 5M9 8h1",
+};
+function symbol(name) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "icon icon-" + name);
+  svg.setAttribute("aria-hidden", "true");
+  const shape = document.createElementNS(ns, "path");
+  shape.setAttribute("d", paths[name]);
+  svg.append(shape);
+  return svg;
+}
+
+for (const item of document.querySelectorAll("[data-icon]")) item.prepend(symbol(item.dataset.icon));
+$("theme").onclick = () => {
+  const light = document.body.classList.toggle("light");
+  $("theme").replaceChildren(symbol(light ? "moon" : "sun"), light ? "Koyu tema" : "Açık tema");
+};
+
+const rooms = new Set();
+let selected,
+  readyOnly = false,
+  owner = true;
+const roleLabel = (role) => (role === "owner" ? "Oda sahibi" : "Misafir");
+const stateLabel = (state) =>
+  ({ idle: "Oda açılmadı", connecting: "Onay bekleniyor", ready: "P2P bağlı", closed: "Oda kapandı" })[state];
+const isReady = (room) => room?.view?.state === "ready";
+const active = (room) => isReady(room) || room.view.state === "connecting";
+const participants = (room) =>
+  !room?.view.role ? [] : isReady(room) ? ["owner", "guest"] : [room.view.role];
+const avatar = (role) => node("span", "avatar " + role, role === "owner" ? "O" : "M");
+const searchText = (s) => s.normalize("NFC").toLocaleLowerCase("tr");
+function directory() {
+  const live = [...rooms].filter(active);
+  const online = live.filter(isReady);
+  $("signal").textContent = "Bağlı oda · " + online.length;
+  $("count").textContent = "Aktif oda · " + live.length;
+  $("active").textContent = "Aktif Odalar (" + live.length + ")";
+  const filter = searchText($("search").value.trim());
+  const focused = document.activeElement?.id;
+  const rows = [];
+  for (const room of rooms) {
+    if (readyOnly && !isReady(room)) continue;
+    if (!searchText([room.name, ...participants(room).map(roleLabel)].join(" ")).includes(filter)) continue;
+    const item = node(
+      "button",
+      "room",
+      node("span", "orb", symbol("chat")),
+      node(
+        "span",
+        "entry",
+        node("strong", "", room.name),
+        node("small", "", stateLabel(room.view.state) + " · " + participants(room).length + " kişi"),
+      ),
+    );
+    item.id = room.id;
+    item.setAttribute("aria-current", room === selected ? "true" : "false");
+    if (room.unread) item.append(node("span", "unread", String(room.unread)));
+    item.onclick = () => select(room);
+    rows.push(item);
+  }
+  $("rooms").replaceChildren(
+    ...(rows.length
+      ? rows
+      : [node("p", "soft", rooms.size ? "Eşleşen oda yok." : "Henüz bir oda açmadınız.")]),
+  );
+  if (focused?.startsWith("pair-")) $(focused)?.focus({ preventScroll: true });
+  const roles = participants(selected);
+  $("people").textContent = "Katılımcılar (" + roles.length + ")";
+  $("members").replaceChildren(
+    ...roles.map((role) =>
+      node(
+        "div",
+        "member",
+        avatar(role),
+        node(
+          "span",
+          "entry",
+          node("strong", "", roleLabel(role) + (role === selected.view.role ? " · Siz" : "")),
+          node("small", "", isReady(selected) ? "Şifreli bağlantı" : "Bağlantı bekleniyor"),
+        ),
+      ),
+    ),
+  );
+  $("total").replaceChildren(symbol("users"), roles.length + " kullanıcı");
+  $("connection").textContent = selected ? stateLabel(selected.view.state) : "P2P bekliyor";
+  $("connection").classList.toggle("online", isReady(selected));
+  $("join").disabled = $("create").disabled = rooms.size >= 8;
+  $("active").title = rooms.size >= 8 ? "Yeni oda için bir bağlantıyı kapatın." : "";
+}
+function select(room) {
+  selected = room;
+  if (room) room.unread = 0;
+  $("message").value = room?.draft || "";
+  draw();
+  if (room) {
+    $("chat").focus();
+    if (matchMedia("(max-width:760px)").matches) $("chat").scrollIntoView({ block: "start" });
+  }
+}
+function drawPin() {
+  $("pin").hidden = !selected?.pin;
+  $("pinned").textContent = selected?.pin || "";
+}
+function controls() {
+  const blocked = !isReady(selected) || selected.view.sending;
+  $("message").disabled = blocked;
+  $("send").disabled = blocked || !$("message").value.trim();
+}
+function draw() {
+  directory();
+  drawPin();
+  controls();
+  const view = selected?.view;
+  $("room-title").textContent = selected?.name || "Bir oda seçin";
+  $("subtitle").textContent = view?.role
+    ? participants(selected).length +
+      " katılımcı · " +
+      roleLabel(view.role) +
+      " olarak siz" +
+      (isReady(selected) ? " · Şifreli P2P" : "")
+    : "Oda oluşturun veya özel bir davetle katılın.";
+  $("status").textContent =
+    view?.error || (view?.state === "connecting" ? "Şifreli bağlantı onayı bekleniyor…" : "");
+  $("invite").hidden = !view?.invite;
+  if ($("code").value !== (view?.invite || "")) $("code").value = view?.invite || "";
+  $("leave").disabled = !selected;
+  const log = $("log");
+  const focus = document.activeElement;
+  const restore = focus?.classList.contains("pin-action") ? focus.id : null;
+  const nearEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 40;
+  const switched = log.dataset.room !== selected?.id;
+  log.dataset.room = selected?.id || "";
+  const transcript = view?.transcript || [];
+  // A send-state change should not re-announce the conversation to screen readers.
+  if (!switched && transcript.length && selected.rendered === selected.sequence) return;
+  if (selected) selected.rendered = selected.sequence;
+  const rows = transcript.map((m, i) => {
+    const mine = m.sender === view.role;
+    const button = node("button", "pin-action", symbol("pin"));
+    button.id = "pin-" + i;
+    button.setAttribute("aria-label", "Mesajı bu cihazda sabitle · " + (i + 1));
+    button.title = "Yalnızca bu cihazda sabitle";
+    const room = selected;
+    button.onclick = () => {
+      if (selected === room && isReady(room)) {
+        room.pin = m.text;
+        drawPin();
+      }
+    };
+    const meta = node(
+      "div",
+      "meta",
+      node("strong", "", mine ? "Siz" : roleLabel(m.sender)),
+      node("time", "", room.times[i] || ""),
+      button,
+    );
+    const content = node("div", "content", meta, node("div", "bubble", m.text));
+    return node("div", "post" + (mine ? " self" : ""), ...(mine ? [] : [avatar(m.sender)]), content);
+  });
+  if (!rows.length)
+    rows.push(
+      node(
+        "div",
+        "empty",
+        symbol("chat"),
+        node(
+          "strong",
+          "",
+          isReady(selected) ? "İlk mesajınızı yazın" : selected ? "Henüz mesaj yok" : "Özel bir oda açın",
+        ),
+        node(
+          "span",
+          "soft",
+          selected ? "Geçmiş bu sekmede tutulur." : "Yeni Oda veya Davet koduyla katıl seçeneğini kullanın.",
+        ),
+      ),
+    );
+  if (
+    !switched &&
+    transcript.length > 1 &&
+    log.children.length === transcript.length - 1 &&
+    !log.querySelector(".empty")
+  )
+    log.append(rows.at(-1));
+  else log.replaceChildren(...rows);
+  if (restore) $(restore)?.focus({ preventScroll: true });
+  if (switched || nearEnd || view?.sending) log.scrollTop = log.scrollHeight;
+}
+let serial = 0;
+function openDialog(asOwner) {
+  owner = asOwner;
+  $("connect").reset();
+  $("label").setCustomValidity("");
+  $("label").value = "Oda " + (serial + 1);
+  $("owner-fields").hidden = !owner;
+  $("guest-fields").hidden = owner;
+  $("token").required = owner;
+  $("guest-code").required = !owner;
+  $("setup-title").textContent = owner ? "Yeni Oda" : "Davet koduyla katıl";
+  $("start").textContent = owner ? "Oda oluştur" : "Katıl";
+  $("setup").showModal();
+  $("label").select();
+}
+$("create").onclick = () => openDialog(true);
+$("join").onclick = () => openDialog(false);
+$("label").oninput = () => $("label").setCustomValidity("");
+$("cancel").onclick = () => $("setup").close();
+$("setup").onclose = () => $("connect").reset();
+$("connect").onsubmit = (e) => {
+  e.preventDefault();
+  const name = $("label").value.trim();
+  if (rooms.size >= 8) return;
+  if (!name || [...rooms].some((item) => searchText(item.name) === searchText(name))) {
+    $("label").setCustomValidity("Bu sekmede kullanılmayan bir oda adı girin.");
+    $("label").reportValidity();
+    return;
+  }
+  const origin = $("origin").value;
+  const input = owner ? $("token").value : $("guest-code").value;
+  $("connect").reset();
+  $("setup").close();
+  const room = { id: "pair-" + ++serial, name, unread: 0, draft: "", pin: "", times: [], sequence: 0 };
+  room.controller = new PeerRoomController({
+    provider: (endpoint, provisionToken) => new HttpSignalingProvider({ endpoint, provisionToken }),
+    createOwner: createBrowserOwnerPeerRoom,
+    joinGuest: joinBrowserGuestPeerRoom,
+    render(view) {
+      const previous = room.view;
+      room.view = view;
+      if (!rooms.has(room)) return;
+      if (!view.role) {
+        room.draft = "";
+        room.pin = "";
+        room.times = [];
+        room.unread = 0;
+        if (selected === room) $("message").value = "";
+      } else if (
+        view.transcript.length &&
+        (previous.transcript.length !== view.transcript.length ||
+          view.transcript.at(-1)?.text !== previous.transcript.at(-1)?.text ||
+          view.transcript.at(-1)?.sender !== previous.transcript.at(-1)?.sender)
+      ) {
+        room.sequence++;
+        room.times.push(new Date().toLocaleTimeString("tr", { hour: "2-digit", minute: "2-digit" }));
+        room.times = room.times.slice(-view.transcript.length);
+        if (selected !== room && view.transcript.at(-1).sender !== view.role) room.unread++;
+      }
+      if (selected === room) draw();
+      else directory();
+    },
+  });
+  rooms.add(room);
+  $("search").value = "";
+  readyOnly = false;
+  $("filter").setAttribute("aria-pressed", "false");
+  select(room);
+  if (owner) void room.controller.create(origin, input);
+  else void room.controller.join(origin, input);
+};
+$("leave").onclick = () => {
+  if (!selected || !confirm("Bu odadan ayrılıp yerel mesaj geçmişini temizlemek istiyor musunuz?")) return;
+  const room = selected;
+  room.controller.close();
+  rooms.delete(room);
+  select(rooms.values().next().value);
+  $("create").focus();
+};
+$("message").oninput = () => {
+  if (selected) selected.draft = $("message").value;
+  controls();
+};
+$("message").onkeydown = (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    if (!$("send").disabled) $("composer").requestSubmit();
+  }
+};
+$("composer").onsubmit = async (e) => {
+  e.preventDefault();
+  const room = selected,
+    text = $("message").value;
+  if (!isReady(room) || room.view.sending || !text.trim()) return;
+  if ((await room.controller.send(text)) && room.draft === text) {
+    room.draft = "";
+    if (selected === room) $("message").value = "";
+  }
+  controls();
+  if (selected === room && !$("message").disabled) $("message").focus();
+};
+$("unpin").onclick = () => {
+  if (selected) selected.pin = "";
+  drawPin();
+  $("log").focus();
+};
+$("filter").onclick = () => {
+  readyOnly = !readyOnly;
+  $("filter").setAttribute("aria-pressed", String(readyOnly));
+  directory();
+};
+$("search").oninput = directory;
+$("mine").onclick = () => {
+  $("search").value = "";
+  readyOnly = false;
+  $("filter").setAttribute("aria-pressed", "false");
+  directory();
+};
+$("copy").onclick = async () => {
+  const invite = $("code").value;
+  if (!invite) return;
+  try {
+    await navigator.clipboard.writeText(invite);
+    if ($("code").value === invite) $("status").textContent = "Davet kopyalandı. Özel olarak paylaşın.";
+  } catch {
+    if ($("code").value === invite) {
+      $("code").select();
+      $("status").textContent = "Seçili kodu elle kopyalayın.";
+    }
+  }
+};
+$("preview").onclick = () => $("local").showModal();
+$("dismiss").onclick = () => $("local").close();
+let previewGeneration = 0;
+function clearPreview() {
+  previewGeneration++;
+  $("snippet").hidden = true;
+  $("snippet").textContent = "";
+  $("file").value = "";
+  $("image").width = 0;
+  $("image").hidden = true;
+  $("metadata").textContent = "";
+}
+$("local").onclose = clearPreview;
+$("file").onchange = async () => {
+  $("snippet").hidden = true;
+  $("snippet").textContent = "";
+  const generation = ++previewGeneration;
+  const file = $("file").files[0],
+    canvas = $("image");
+  canvas.hidden = true;
+  canvas.width = 0;
+  $("metadata").textContent = file ? file.name + " · " + file.size + " bayt" : "";
+  if (!file) return;
+  try {
+    if (["application/json", "text/plain", "text/markdown"].includes(file.type)) {
+      const content = await file.slice(0, 4096).text();
+      if (generation !== previewGeneration) return;
+      $("snippet").textContent = content;
+      $("snippet").hidden = false;
+      return;
+    }
+    if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 5000000) return;
+    const image = await createImageBitmap(file);
+    try {
+      if (generation !== previewGeneration) return;
+      const ratio = Math.min(1, 720 / image.width, 720 / image.height);
+      canvas.width = Math.max(1, Math.round(image.width * ratio));
+      canvas.height = Math.max(1, Math.round(image.height * ratio));
+      canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+      canvas.hidden = false;
+    } finally {
+      image.close();
+    }
+  } catch {
+    if (generation === previewGeneration) $("metadata").append(" · Görsel açılamadı.");
+  }
+};
+window.addEventListener("pagehide", () => {
+  for (const room of rooms) room.controller.close();
+  rooms.clear();
+  select(null);
+  $("connect").reset();
+  $("search").value = "";
+  clearPreview();
+  $("setup").close();
+  $("local").close();
+});
+draw();

@@ -28,7 +28,7 @@ const catalogChoice = () => catalog.find(item => item.versionId === $("catalog-t
 const templateTitles = new Map([
   ["software-development", "Yazılım geliştirme"], ["troubleshooting", "Sorun giderme"],
   ["research", "Araştırma"], ["video-editing", "Video düzenleme"], ["design", "Tasarım"],
-  ["testing", "Test"], ["administration", "Yönetim"],
+  ["testing", "Test"], ["administration", "Yönetim"], ["game-development", "Oyun geliştirme"],
 ]);
 const templateLabel = item => (templateTitles.get(item.templateId) || item.name) + " · " + item.versionId;
 
@@ -67,6 +67,10 @@ function fill(id, records, key, label, empty) {
   for (const item of records) select.add(new Option(label(item), item[key]));
   if (records.some(item => item[key] === old)) select.value = old;
 }
+function hasGameBatch(choice) {
+  return choice?.versionId === "game-development@1" &&
+    rooms.filter(room => room.templateId === choice.versionId && room.ownerUserId === actor).length >= choice.rooms.length;
+}
 function controls() {
   const dirty = dirtyIdentity();
   $("actor-input").hidden = mode() === "bearer";
@@ -93,7 +97,7 @@ function controls() {
   const workspaceReady = !busy && !pending && !dirty && Boolean(actor && $("workspace").value);
   $("catalog-load").disabled = !workspaceReady;
   $("catalog-template").disabled = !workspaceReady || !catalog.length;
-  $("catalog-create").disabled = !workspaceReady || !workspaceWrite || !catalogChoice();
+  $("catalog-create").disabled = !workspaceReady || !workspaceWrite || !catalogChoice() || hasGameBatch(catalogChoice());
   $("recommend-input").disabled = !workspaceReady;
   $("catalog-recommend").disabled = !workspaceReady;
   const roomReady = workspaceReady && rooms.some(item => item.roomId === $("room").value);
@@ -141,7 +145,9 @@ function clearRecommendation() {
 function showCatalogDetail() {
   const choice = catalogChoice();
   $("catalog-detail").textContent = choice ? [
-    templateLabel(choice), choice.description, "Gereken kaynak beyanları: " + (choice.requiredResources.join(", ") || "yok"),
+    templateLabel(choice), choice.description,
+    ...(hasGameBatch(choice) ? ["Bu alanda oyun geliştirme odalarınız zaten var. Odalar sayfasından açabilirsiniz."] : []),
+    "Gereken kaynak beyanları: " + (choice.requiredResources.join(", ") || "yok"),
     ...choice.rooms.map(room => room.name + " · " + room.recommendedAgentRole + "\n" + room.purpose + "\nYetenek ipuçları: " + room.capabilityHints.join(", ")),
     "Yetenek ipuçları erişim izni değildir.",
   ].join("\n\n") : "Şablon seçilmedi.";
@@ -623,8 +629,12 @@ on("catalog-create", () => run(async () => {
   requireWriteScope(workspaceRole());
   const choice = catalogChoice();
   if (!choice) throw new Error("Katalogdan geçerli bir sürüm seçin.");
-  const data = await api("POST", workspacePath() + "/room-templates/" + path(choice.versionId) + "/instantiate", {});
-  clearPrivate(); await loadRooms(data.rooms[0]?.roomId); output(data);
+  if (hasGameBatch(choice)) throw new Error("Oyun geliştirme odaları zaten oluşturuldu.");
+  // The API scopes receipts to actor and workspace. A lost response and a
+  // second tab therefore retry the same explicit game-template action.
+  const body = choice.versionId === "game-development@1" ? { idempotencyKey: "dashboard.game-development.v1" } : {};
+  const data = await api("POST", workspacePath() + "/room-templates/" + path(choice.versionId) + "/instantiate", body);
+  clearPrivate(); await loadRooms(data.rooms[0]?.roomId); showCatalogDetail(); output(data);
 }, "Seçili sürümün hazır odaları oluşturuldu; izin verilmedi."));
 $("recommend-input").addEventListener("input", clearRecommendationResult);
 on("catalog-recommend", () => run(showRecommendations, "Oda önerileri hazır."));
@@ -783,6 +793,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   const box = (cls, ...parts) => make("div", cls, ...parts);
   // Original UAP paths on a 24-unit grid. Only internal names reach this map.
   const paths = {
+    chat: "M5 4h14q3 0 3 3v9q0 3-3 3h-8l-5 4v-4H5q-3 0-3-3V7q0-3 3-3Z",
     home: "M2 11 12 2l10 9m-3-2v12h-5v-7h-4v7H5V9",
     rooms: "m2 8 10-6 10 6-10 5zM2 12l10 5 10-5M2 16l10 6 10-6",
     settings:
@@ -864,6 +875,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   for (const [id, key] of [
     ["home", "home"],
     ["rooms-page", "rooms"],
+    ["messages-link", "chat"],
     ["settings", "settings"],
   ])
     $(id).prepend(symbol(key));
@@ -893,7 +905,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         ? workspaceRole() === "owner"
         : mode === "move"
           ? canMove()
-          : roomRole() === "owner";
+          : roomRole() === "owner" && (mode !== "edit" || mayWrite(workspaceRole()));
     return btn(
       marked(iconKey, label),
       !busy && !pending && !dirtyIdentity() && permitted ? () => admin(mode) : null,
@@ -912,6 +924,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       members: "Alt oda üyeleri",
       grants: "İzinler ve erişim",
       move: "AI yapılandırmasını taşı",
+      edit: "Odayı düzenle",
     }[mode];
     const feedback = box("notice");
     feedback.setAttribute("role", "status");
@@ -952,7 +965,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         ? workspaceRole() === "owner"
         : mode === "move"
           ? source === selected() && canMove()
-          : roomRole() === "owner");
+          : roomRole() === "owner" && (mode !== "edit" || mayWrite(workspaceRole())));
     const field = (label, id, choices) => {
       const input = make(choices ? "select" : "input", "");
       input.id = "admin-" + id;
@@ -978,7 +991,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       feedback.textContent = "Sunucuda doğrulanıyor…";
       try {
         await mutate();
-        if (mode === "move") {
+        if (mode === "move" || mode === "edit") {
           modal.close();
           return;
         }
@@ -997,6 +1010,40 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     async function load(offset) {
       if (!current()) throw STALE;
       body.replaceChildren();
+      if (mode === "edit") {
+        const profile = await api("GET", root + "/profile");
+        if (!current() || profile.roomId !== $("room").value) throw STALE;
+        const name = field("Oda adı", "name");
+        name.maxLength = 120;
+        name.required = true;
+        name.value = profile.name;
+        const description = make("textarea", "");
+        description.id = "admin-description";
+        description.rows = 5;
+        description.maxLength = 1000;
+        description.value = profile.description;
+        const save = btn("Değişiklikleri kaydet", () => {
+          const change = { name: name.value.trim(), description: description.value.trim(), expectedRevision: profile.revision };
+          return submit("Oda bilgileri güncellensin mi? Yeni ad: " + change.name, async () => {
+            const updated = await api("PATCH", root + "/profile", change);
+            if (!current() || updated.roomId !== profile.roomId || updated.name !== change.name ||
+                updated.description !== change.description || updated.revision !== profile.revision + 1)
+              throw new Error("Sunucudan gelen kayıt sürümü doğrulanamadı.");
+          });
+        }, "primary");
+        const validate = () => {
+          save.disabled = !name.value.trim() ||
+            (name.value.trim() === profile.name && description.value.trim() === profile.description);
+        };
+        name.addEventListener("input", validate);
+        description.addEventListener("input", validate);
+        validate();
+        body.append(make("label", "", "Açıklama", description),
+          box("small", "Oda üyeleri bu metni görebilir. Hesap bilgisi veya anahtar eklemeyin. En fazla 1000 karakter."),
+          save);
+        name.focus();
+        return;
+      }
       if (mode === "move") {
         const targets = rooms.filter((r) => r.roomId !== $("room").value && mayWrite(r.selfRole));
         const destination = field(
@@ -1207,8 +1254,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     ["flask", "Test", "testing"],
     ["plan", "Proje Yönetimi", "administration"],
   ];
-  const kind = (r) =>
-    templates.find((t) => t[2] === r.templateId?.split("@")[0]) || ["rooms", "Özel oda"];
+  // Decorative hints for the default game room titles. A custom title retains
+  // the generic game icon, with no effect on template identity or permissions.
+  const gameArt = new Map([
+    ["Yazılım Odası", "code"], ["Tasarım Odası", "design"],
+    ["Test Odası", "flask"], ["Hata Düzeltme Odası", "bug"],
+  ]);
+  const kind = (r) => {
+    if (r.templateId === "game-development@1") return [gameArt.get(r.name) || "game", "Oyun Geliştirme"];
+    return templates.find((t) => t[2] === r.templateId?.split("@")[0]) || ["rooms", "Özel oda"];
+  };
   const go = (next, id) => {
     view = next;
     render();
@@ -1363,6 +1418,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const system = box("system");
     const activity = box("feed", room ? "Denetim kayıtları yükleniyor…" : "Oda seçilmedi");
     const stats = box("stack stats");
+    const description = box("room-description small");
+    description.hidden = true;
+    description.tabIndex = 0;
     const list = box("stack");
     const menu = () => {
       const d = make(
@@ -1371,7 +1429,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         make("summary", "", symbol("dots")),
         box(
           "popup",
-          btn(marked("edit", "Oda Düzenle")),
+          adminButton("edit", "Odayı düzenle", "edit"),
           action(marked("bot", "AI Ekle"), "start"),
           action(marked("stop", "AI Durdur"), "stop"),
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
@@ -1560,7 +1618,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         ...templates.map(([icon, label, key]) =>
           btn(
             box("", box("symbol visual-" + icon, symbol(icon)), label),
-            key === "game-development" || locked || !mayWrite(workspaceRole())
+            locked || !mayWrite(workspaceRole())
               ? null
               : async () => {
                   await run(loadCatalog, "Şablonu inceleyin ve oluşturmayı onaylayın.");
@@ -1575,8 +1633,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           ),
         ),
       );
-      shelf.children[5].append(box("small", "Katalogda yok"));
-      shelf.children[5].title = "Sunucu kataloğunda bulunmuyor";
+
       list.classList.add("subrooms");
       screen.append(
         line(
@@ -1768,6 +1825,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             panel(
               marked("shield", "Oda Özeti"),
               stats,
+              description,
               line("Tür", kind(room)[1]),
               line("Oda rolü", roleLabel(roomRole())),
               action("Bağlantılar · MCP", "mcp"),
@@ -1798,6 +1856,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     })().catch(() => {
       if (stamp === revision) totals.textContent = "Özet eksik";
     });
+    if (detail && room) {
+      api("GET", roomPath() + "/profile").then(profile => {
+        if (stamp !== revision || room.roomId !== profile.roomId) return;
+        description.hidden = !profile.description;
+        description.textContent = profile.description;
+      }).catch(() => {
+        if (stamp === revision) {
+          description.hidden = false;
+          description.textContent = "Açıklama alınamadı.";
+        }
+      });
+    }
     if (room && !home)
       api("GET", roomPath() + "/audit?limit=4")
         .then(({ events }) => {
@@ -1821,6 +1891,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   on("home", () => go("home"));
   on("rooms-page", () => go("rooms"));
   on("settings", () => go("settings"));
+  if (location.hash === "#rooms") view = "rooms";
+  if (location.hash === "#settings") view = "settings";
   new MutationObserver(() => render()).observe($("identity-detail"), { childList: true });
   render();
 }

@@ -80,7 +80,7 @@ test("dashboard shows versioned catalogue and declared recommendation, creates e
   assert.equal(get("workspace").value,workspace.workspaceId);
   assert.equal(get("catalog-load").disabled,false);
   await get("catalog-load").fire("click");
-  assert.equal(get("catalog-template").children.length,8);
+  assert.equal(get("catalog-template").children.length,9);
   assert.equal(get("catalog-template").value,"");
   assert.equal(get("catalog-create").disabled,true);
   assert.ok(get("catalog-template").children.some(option=>option.value==="video-editing@1"));
