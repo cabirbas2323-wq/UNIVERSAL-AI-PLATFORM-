@@ -113,6 +113,16 @@ test("browser-native room API completes signaling, encrypted Web Crypto handshak
   try {
     await Promise.all([owner.ready, guest.ready]);
     assert.equal(owner.state, "ready"); assert.equal(guest.state, "ready");
+    assert.equal(typeof owner.getSelectedIcePath,"function");
+    const stats=new Map<string,unknown>([
+      ["transport",{type:"transport",selectedCandidatePairId:"selected"}],
+      ["selected",{type:"candidate-pair",state:"succeeded",localCandidateId:"local",remoteCandidateId:"remote"}],
+      ["local",{type:"local-candidate",candidateType:"relay",relayProtocol:"tls",address:"never-expose.invalid"}],
+      ["remote",{type:"remote-candidate",candidateType:"host",address:"never-expose.invalid"}],
+    ]) as unknown as RTCStatsReport;
+    Object.assign(p.owner,{iceConnectionState:"connected" as RTCIceConnectionState,getStats:async()=>stats});
+    await Promise.resolve();
+    assert.deepEqual(await owner.getSelectedIcePath?.(),{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
     await owner.send("private result"); await guest.send("private response");
     await until(() => p.messages.length === 2);
     assert.deepEqual(p.messages.sort(), ["private response", "private result"].sort());

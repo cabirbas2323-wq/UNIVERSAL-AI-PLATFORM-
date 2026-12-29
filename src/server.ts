@@ -211,7 +211,7 @@ const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string;
 const peerModules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
-  "peer-owner-group.js", "peer-group-controller.js", "peer-sdk.js", "peer-ice-config.js",
+  "peer-owner-group.js", "peer-group-controller.js", "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js",
 ] as const;
 function servePeerAsset(route: string, file: string, mime: string, page = false): void {
   app.get(route, (req, res, next) => {

@@ -4,8 +4,9 @@ import {PeerGroupController} from "../collaboration/peer-group-controller.js";
 import {BrowserOwnerPeerGroup,type OwnerGroupOptions} from "../collaboration/peer-owner-group.js";
 import type {BrowserOwnerPeerRoom,BrowserRoomOptions} from "../collaboration/peer-browser-room.js";
 import type {SignalingProvider} from "../collaboration/signaling.js";
+import type {SelectedPeerIcePath} from "../collaboration/peer-ice-path.js";
 const origin="https://signal.example",token="uapg1_"+"A".repeat(43);
-function fixture(){
+function fixture(getPath:()=>Promise<SelectedPeerIcePath|null>=async()=>({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"})){
  const provision:string[]=[],entries:{opts:BrowserRoomOptions;ready:()=>void;sent:string[];close:()=>number;fail:()=>void}[]=[];
  let groupOptions:OwnerGroupOptions;
  const controller=new PeerGroupController({provider:(_origin,secret)=>{
@@ -20,13 +21,14 @@ function fixture(){
      let state:"connecting"|"ready"|"closed"="connecting",resolve:()=>void=()=>{},closed=0,fail=false;
      const ready=new Promise<void>(r=>resolve=r),sent:string[]=[];
      const room:BrowserOwnerPeerRoom={role:"owner",get state(){return state},ready,invite:{v:1,connectionId:String(entries.length+1).repeat(32),ticket:"T".repeat(43),invitation:"invite-secret-"+entries.length},signalingExpiresAt:9999,
-       send:async text=>{if(fail)throw Error("failure");sent.push(text);},close:async()=>{state="closed";closed++;}};
+       send:async text=>{if(fail)throw Error("failure");sent.push(text);},getSelectedIcePath:getPath,close:async()=>{state="closed";closed++;}};
      entries.push({opts,ready:()=>{state="ready";resolve();},sent,close:()=>closed,fail:()=>{fail=true;}});
      return room;
    }});
  }});
  return {controller,entries,provision,options:()=>groupOptions!};
 }
+async function until(condition:()=>boolean){for(let i=0;i<300;i++){if(condition())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail("condition timed out");}
 test("owner explicit invite holds a fixed HTTPS origin, provision used once and secrets removed on ready",async()=>{
  const f=fixture(),c=f.controller;
  assert.equal(await c.add("http://signal.example",token),null);
@@ -94,4 +96,20 @@ test("group host-only remains default; explicit temporary TLS TURN is local and 
  f.controller.close();
  const defaults=fixture();await defaults.controller.add(origin,token);
  assert.equal(defaults.options().roomOptions?.rtcConfig?.iceServers?.length,0);defaults.controller.close();
+});
+test("group rows show only each ready peer's sanitized selected path; a hung stats query does not block ready",async()=>{
+ const f=fixture(),c=f.controller;
+ await c.add(origin,token);f.entries[0].ready();
+ await until(()=>c.view.members[0]?.icePath==="relay-tls");
+ assert.equal(c.view.members[0].state,"ready");
+ assert.doesNotMatch(JSON.stringify({path:c.view.members[0].icePath}),/relay\.example|credential|candidate|address/);
+ c.close();
+ const never=new Promise<SelectedPeerIcePath|null>(()=>{});
+ const hung=fixture(()=>never),d=hung.controller;
+ await d.add(origin,token);hung.entries[0].ready();
+ await until(()=>d.view.members[0]?.state==="ready");
+ assert.equal(d.view.members[0].icePath,"unknown");
+ await new Promise(resolve=>setTimeout(resolve,1050));
+ assert.equal(d.view.members[0].state,"ready");assert.equal(d.view.members[0].icePath,"unknown");
+ d.close();
 });

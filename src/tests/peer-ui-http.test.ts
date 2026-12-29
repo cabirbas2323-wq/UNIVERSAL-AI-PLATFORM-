@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const modules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
-  "peer-sdk.js", "peer-ice-config.js", "peer-owner-group.js",
+  "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js", "peer-owner-group.js",
 ];
 const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
 const allModules = modules;
@@ -201,6 +201,10 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
     assert.match(groupCode,/controller\.add\(\$\("origin"\)\.value, token, ice\)/);
     assert.match(groupController,/httpSignalingGuidance\(error\)/);
+    assert.match(groupCode,/icePath\(m\.icePath\)/);
+    assert.match(groupController,/Promise\.race/);
+    assert.match(groupController,/1000/);
+    assert.match(await (await fetch(base+"/peer-sdk/peer-ice-path.js")).text(),/candidate-pair/);
     assert.doesNotMatch(groupCode,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
     assert.match(groupCode,/classList\.toggle\("online", ready\.length > 0\)/);
     assert.match(html,/id="origin-preference-form"/);
