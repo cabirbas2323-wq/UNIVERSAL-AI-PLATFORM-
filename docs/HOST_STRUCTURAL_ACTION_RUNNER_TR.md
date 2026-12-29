@@ -53,8 +53,8 @@ gerçek Chromium'un read-only CDP adaptöründen, callback öncesi/sonrası
 taze örneklerle gelir. Otomatik unit testler sahte eyleyici kullanmaya
 devam eder; bu isteğe bağlı smoke ayrı bir sentetik gerçek CDP kanıtıdır.
 
-Güvenilir yerel, sabit sürümlü araçlarla (Playwright 1.66.1, Chromium
-158.0.8127.0) depo kökünden çalıştırın:
+Güvenilir ve yerel olarak kurulu Playwright ile Chromium ikilisini kullanın;
+script çalıştırılan sürümleri rapora yazar. Depo kökünden çalıştırın:
 
 ~~~sh
 npm run build

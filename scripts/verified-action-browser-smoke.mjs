@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { isAbsolute } from "node:path";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { ChromiumCdpBrowserAdapter } from "../dist/adapters/chromium-cdp.js";
@@ -14,7 +14,7 @@ import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "../
 
 const module = process.env.PLAYWRIGHT_MODULE;
 const executablePath = process.env.CHROMIUM_EXECUTABLE_PATH;
-const versions = { playwright: "1.66.1", chromium: "158.0.8127.0" };
+let versions;
 const listen = async server => {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   return server.address().port;
@@ -34,10 +34,11 @@ let browser, server, reservation, report;
 let stage = "configuration";
 try {
   assert.ok(module && isAbsolute(module) && executablePath && isAbsolute(executablePath), "Trusted absolute paths required");
-  const moduleVersion = JSON.parse(await readFile(new URL("./package.json", pathToFileURL(module)), "utf8")).version;
-  assert.equal(moduleVersion, versions.playwright);
+  const moduleVersion = JSON.parse(await readFile(join(dirname(module), "package.json"), "utf8")).version;
   const version = execFileSync(executablePath, ["--version"], { timeout: 5_000, encoding: "utf8", maxBuffer: 16_384 }).trim();
-  assert.equal(version, "Chromium " + versions.chromium);
+  const versionMatch = version.match(/^Chromium ([0-9]+(?:\.[0-9]+){2,3})\b/);
+  assert.ok(versionMatch, "Chromium version could not be identified");
+  versions = { playwright: moduleVersion, chromium: versionMatch[1] };
   const { chromium } = await import(pathToFileURL(module).href);
 
   stage = "loopback_setup";

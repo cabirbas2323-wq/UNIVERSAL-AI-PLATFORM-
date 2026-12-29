@@ -30,7 +30,26 @@ export interface BrowserSdkPeerRoom extends BrowserPeerRoom {
   /** Sanitized current selected pair. Null when the browser reports no usable selection. */
   getSelectedIcePath(): Promise<SelectedPeerIcePath | null>;
 }
-export interface BrowserSdkOwnerPeerRoom extends BrowserOwnerPeerRoom, BrowserSdkPeerRoom {}
+export type BrowserGuestRecoveryState = "open" | "new-invite-required";
+export type BrowserOwnerRecoveryState = "open" | "required" | "recovering" | "invite-issued";
+export type BrowserPeerRecoveryErrorReason = "room-still-open" | "new-room-create-failed";
+export class BrowserPeerRecoveryError extends Error {
+  constructor(readonly reason: BrowserPeerRecoveryErrorReason) {
+    super(reason === "room-still-open" ? "Close the current peer room before recovery." : "A fresh peer room could not be created.");
+    this.name = "BrowserPeerRecoveryError";
+  }
+}
+export interface BrowserSdkGuestPeerRoom extends BrowserSdkPeerRoom {
+  /** A closed guest room cannot reuse its consumed invite; the owner must share a new one. */
+  readonly recoveryState: BrowserGuestRecoveryState;
+}
+export interface BrowserSdkOwnerPeerRoom extends BrowserOwnerPeerRoom, BrowserSdkPeerRoom {
+  /** Fresh owner room action, available only after this room has closed.
+   * The returned room has a new signaling capability and invitation. */
+  recover(options: BrowserPeerSdkOptions): Promise<BrowserSdkOwnerPeerRoom>;
+  /** Observable state of the explicit fresh-room recovery action. */
+  readonly recoveryState: BrowserOwnerRecoveryState;
+}
 
 function candidateKind(value: unknown): value is IceCandidateKind {
   return value === "host" || value === "srflx" || value === "prflx" || value === "relay";
@@ -110,7 +129,30 @@ function optionsForRoom(options: BrowserPeerSdkOptions) {
 export async function createBrowserOwnerPeerRoom(options: BrowserPeerSdkOptions): Promise<BrowserSdkOwnerPeerRoom> {
   const { supplied, icePath } = optionsForRoom(options);
   const room = await createOwnerRoom(supplied);
+  let recoveryState: "recovering" | "invite-issued" | undefined;
+  let recoveryPromise: Promise<BrowserSdkOwnerPeerRoom> | undefined;
+  const recover = (nextOptions: BrowserPeerSdkOptions): Promise<BrowserSdkOwnerPeerRoom> => {
+    if (recoveryPromise) return recoveryPromise;
+    if (room.state !== "closed") throw new BrowserPeerRecoveryError("room-still-open");
+    recoveryState = "recovering";
+    const pending = Promise.resolve().then(() => createBrowserOwnerPeerRoom(nextOptions)).then(
+      next => {
+        if (next.state === "closed") throw new BrowserPeerRecoveryError("new-room-create-failed");
+        recoveryState = "invite-issued";
+        return next;
+      },
+      () => { throw new BrowserPeerRecoveryError("new-room-create-failed"); },
+    ).catch(error => {
+      recoveryState = undefined; recoveryPromise = undefined;
+      if (error instanceof BrowserPeerRecoveryError) throw error;
+      throw new BrowserPeerRecoveryError("new-room-create-failed");
+    });
+    recoveryPromise = pending;
+    return pending;
+  };
   return { ...room, get state() { return room.state; },
+    get recoveryState() { return recoveryState ?? (room.state === "closed" ? "required" : "open"); },
+    recover,
     async getSelectedIcePath() {
       if (room.state !== "ready") return null;
       const path = await icePath();
@@ -118,10 +160,11 @@ export async function createBrowserOwnerPeerRoom(options: BrowserPeerSdkOptions)
     } };
 }
 
-export async function joinBrowserGuestPeerRoom(invitation: unknown, options: BrowserPeerSdkOptions): Promise<BrowserSdkPeerRoom> {
+export async function joinBrowserGuestPeerRoom(invitation: unknown, options: BrowserPeerSdkOptions): Promise<BrowserSdkGuestPeerRoom> {
   const { supplied, icePath } = optionsForRoom(options);
   const room = await joinGuestRoom(invitation, supplied);
   return { ...room, get state() { return room.state; },
+    get recoveryState() { return room.state === "closed" ? "new-invite-required" : "open"; },
     async getSelectedIcePath() {
       if (room.state !== "ready") return null;
       const path = await icePath();

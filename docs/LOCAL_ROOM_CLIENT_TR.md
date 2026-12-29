@@ -5,6 +5,7 @@
 İstemci yalnızca `http://127.0.0.1[:port]` veya `http://[::1][:port]` biçiminde doğrudan bir yerel dinleyiciye bağlanır. Kimliği açıkça seçin. Yerel bearer kipinde yalnızca `Authorization` başlığı, yalıtılmış geliştirme kipinde yalnızca `x-actor-user-id` gönderilir. Sunucu yetkiyi her istekte değerlendirir.
 
 ```ts
+import { randomUUID } from "node:crypto";
 import { LocalRoomClient } from "./dist/sdk/local-room-client.js";
 
 const token = process.env.UAP_LOCAL_ROOM_TOKEN;
@@ -58,15 +59,25 @@ const review = await rooms.recommendMcpTemplates("catalog_room", "registered_ser
 await rooms.setMessaging("sender_session", true);
 await peer.setMessaging("recipient_session", true);
 
+const selectedBody = "Onaylı medya listesini incele.";
 const task = await rooms.offerHandoff("sender_session", {
-  recipientSessionId: "recipient_session", body: "Onaylı medya listesini incele.", idempotencyKey: "media-review-1",
+  recipientSessionId: "recipient_session", body: selectedBody, idempotencyKey: "media-review-1",
 });
 
-// Alıcı, görevi inceleyip açıkça kabul ettikten sonra.
+// Alıcı oturum sahibi teklifi inceledikten ve ayrı olarak kabul ettikten sonra.
 await peer.decideHandoff("recipient_session", task.taskId, { decision: "accept" });
-// Sonuç hazır olduğunda.
-await peer.decideHandoff("recipient_session", task.taskId, { decision: "complete", result: "Liste incelendi." });
+// Bu ayrı çağrı, tam olarak seçilen içeriği alıcının ACP oturumuna gönderir.
+// Aynı UUID ile yinelenen istek yeni bir ACP prompt başlatmaz.
+const execution = await peer.runAcceptedHandoff("recipient_session", task.taskId, {
+  expectedBody: selectedBody,
+  clientRequestId: randomUUID(),
+});
+console.log(execution.taskId, execution.execution?.promptRunId, execution.result);
 ```
+
+Görev teklifi hiçbir ajanı çağırmaz. Alıcı oturum sahibi kabul verdikten sonra yalnızca ayrı `runAcceptedHandoff` çağrısı, `expectedBody` ile birebir doğrulanan metni alıcının ACP oturumuna gönderir. Sonuç aynı `taskId` altında `result`, `execution.clientRequestId`, `execution.promptRunId` ve sağlayıcı `stopReason` ile saklanır. Belirsiz/başarısız provider çağrısı `unverified` olur ve otomatik tekrar çalıştırılmaz. Uzun sonuç 4.000 karakterde sınırlandırılır ve `resultTruncated` ile işaretlenir.
+
+Devam eden işi alıcı sahibi `cancelHandoffExecution(sessionId, taskId)` ile iptal isteyebilir. Dönüşteki `verifiedCancelled: false` yalnız isteğin kuyruğa alındığını belirtir. Handoff ancak sağlayıcının prompt yanıtı `stopReason: "cancelled"` verirse `cancelled` olarak kaydedilir. Handoff veya izin iptali devam eden iş için ACP iptalini best-effort dener ve handoff sonucunu görünmez yapar; sağlayıcıya daha önce gönderilmiş içeriği geri alamaz. ACP stop çağrısı yerel sağlayıcı sürecinin kapanmasını bekler. Bu akış bir UAP planlayıcısı veya kullanıcı onayı olmadan prompt oluşturmaz.
 
 `setMessaging`, görev teklifi ve karar ayrı çağrılardır. İki taraf da mesajlaşmaya izin vermelidir. Kullanıcının erişimi ya da onayı eksikse `error.status === 403` durumunu ele alın. Revizyon değiştiğinde, karar mevcut durumla uyuşmadığında veya tekrar anahtarı çakıştığında `error.status === 409` durumunda güncel kaydı inceleyin. İstemci beklenmeyen yanıt alanlarını, istekle uyuşmayan dönüş kimliklerini ve bearer anahtarını yansıtan yanıtları reddeder. MCP öneri yanıtı oda ve sunucu kimliğini tekrar etmez. Kapsamı istek yolu ve sunucunun erişim denetimi belirler.
 

@@ -5,7 +5,7 @@ export const CAPABILITY = /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$
 export const RESOURCE = /^[a-z][a-z0-9-]{0,63}$/;
 export const MCP_SERVER = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const MCP_EVIDENCE_ID = /^mcp\.[0-9a-f]{64}$/;
-export const HANDOFF_STATES = ["offered", "accepted", "completed", "declined", "withdrawn"] as const;
+export const HANDOFF_STATES = ["offered", "accepted", "completed", "declined", "withdrawn", "cancelled", "unverified"] as const;
 export function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }

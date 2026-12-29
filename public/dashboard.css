@@ -48,3 +48,368 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 @media (forced-colors: active) {
   :focus-visible, pre:focus-visible { outline: 3px solid Highlight; outline-offset: 3px; }
 }
+
+/* Local platform shell */
+.shell {
+  --rail:clamp(155px,12.4vw,220px); --ink:#f6f6ff; --soft:#c1c9ed;
+  --stroke:#374377; --surface:#090e24ec; --card:#101633;
+  --accent:#c4aaff; color-scheme:dark;
+  background:radial-gradient(ellipse at 95% 110%,#321881,transparent 34%),#030518;
+  background-attachment:fixed; color:var(--ink);
+  max-width:none; padding:0; min-height:100vh; line-height:1.4;
+  font:clamp(13px,.95vw,16px)/1.4 system-ui,sans-serif;
+}
+.shell.light {
+  --ink:#0c0c24; --soft:#434365; --stroke:#bcb9f5; --surface:#ffffffb8;
+  --card:#f0efff; --accent:#5521c9; color-scheme:light;
+  background:linear-gradient(120deg,#fff,#eeebff 45%,#e0ddff);
+}
+.shell [hidden] { display:none!important }
+#astra *,#console-panel * {min-width:0; overflow-wrap:anywhere}
+#rail {
+  position:fixed; inset:0 auto 0 0; width:var(--rail); padding:1vw;
+  color:white; border-right:1px solid #383463; isolation:isolate; overflow:auto;
+  background:radial-gradient(circle at 10% 65%,#47229b,transparent 25%),linear-gradient(125deg,#050820,#0a0b29,#020519);
+}
+#rail:before,.hero:before,.banner:before {
+  content:""; position:absolute; z-index:-1; width:34vw; height:34vw; border-radius:50%;
+  top:60%; right:6%; transform:rotate(30deg);
+  background:radial-gradient(ellipse at 55% 5%,#7ce2ff,transparent 10%),
+    repeating-radial-gradient(ellipse at 50% 120%,transparent 0 16px,#989cff22 17px 18px),
+    linear-gradient(#3f82fa,#292675 10%,#0a0c34 29%,#030416);
+  box-shadow:0 -3px 5px #ddfaff,0 -6px 13px #5abbff,0 -15px 37px #723cff,0 -24px 75px #5122ea;
+}
+.brand {text-align:center; font-size:1.4em; font-weight:850; line-height:1.18; padding:0 0 1vw; margin-bottom:1vw; border-bottom:1px solid #27274e}
+.brand i,.brand i:before,.brand i:after {
+  display:block; width:3.3vw; height:3.3vw; margin:0 auto 1vw; border:2px solid #ada0ff;
+  border-radius:50%; box-shadow:0 0 10px #6827ff,inset 0 0 12px #3927ff;
+}
+.brand i {position:relative; transform:rotate(-24deg)}
+.brand i:before,.brand i:after {content:"";position:absolute; inset:20% -30%; height:54%;width:148%;border-color:#dcfaff}
+.brand i:after {transform:rotate(-33deg); border-color:#8373ff}
+#signals {position:absolute;bottom:3vh;left:6%;right:6%;background:#080d28de;border-radius:13px;border:1px solid #404985;padding:.8em}
+#signals div {padding:.6em 0;border-bottom:1px solid #353768}
+#signals div:first-child {color:#7fffc5}
+#stage,#console-panel {margin-left:var(--rail)}
+#bar,.line {display:flex; align-items:center; gap:.65em; justify-content:space-between; flex-wrap:wrap}
+#bar {padding:.55em 1.5em; border-bottom:1px solid var(--stroke); background:linear-gradient(105deg,#6851ff17,transparent)}
+#bar h1 {font-size:1.85em; margin:0}
+#screen {padding:1.15em; outline:none}
+#astra button,#astra .chip,#astra summary,#astra textarea,#astra select {
+  font:inherit; font-weight:600; padding:.63em .85em; border-radius:.64em;
+  margin:0; color:inherit; background:var(--card); border:1px solid var(--stroke);
+  min-height:2.7em; box-shadow:0 3px 6px #02031d17;
+}
+#astra .chip {border-radius:2em}
+#astra #rail button {display:block; width:100%; text-align:left; padding:.8em .6em; font-size:1.14em; background:transparent; border-color:transparent}
+#astra button:hover:enabled,#astra summary:hover,#astra button.chosen {border-color:#9c64ff;box-shadow:0 0 10px #8246ff66;background:#7956ed22}
+#astra button.primary,#astra #rail [aria-current=page],#astra summary {
+  background:linear-gradient(165deg,#9c51ff,#4c13e0 66%); color:white; border-color:#aa83ff;box-shadow:inset 0 0 8px #dec1ff55,0 0 13px #843aff66
+}
+#astra button:disabled {opacity:.68; cursor:not-allowed}
+#astra :focus-visible {outline:3px solid #00b6ff; outline-offset:2px}
+#astra .stack,.panel,.layout,.cards,.metrics,.shelf,.roomsLayout,.split,.manage,.subrooms {display:grid; gap:1em; align-content:start}
+#astra .layout {grid-template-columns:2.28fr 1fr}
+#astra .panel,.tile,.metrics>.line,.glow,.hero,.banner {
+  padding:1em; border:1px solid var(--stroke); background:var(--surface); border-radius:1em;
+  box-shadow:0 4px 12px #01022215;
+}
+#astra h2 {font-size:1.3em;margin:0}
+#astra .hero,.banner {
+  position:relative; isolation:isolate; overflow:hidden; color:white;
+  background:radial-gradient(ellipse at 16% 100%,#9129ff,transparent 32%),
+  radial-gradient(#918dff77 .65px,transparent 1px) 0 0/37px 31px,linear-gradient(155deg,#070321,#13134a,#0a0432);
+  border-color:#7041bc; --card:#101435de; --stroke:#6061a4;
+}
+.hero {display:flex; align-items:center; gap:2%; min-height:13vw}
+.hero:before,.banner:before {width:22vw;height:22vw;right:-8vw;top:35%;transform:rotate(-24deg)}
+.heroText {flex:1}
+#astra .hero h2 {font-size:2.39vw;letter-spacing:-.045em;text-shadow:0 0 15px #a882ff;margin-bottom:.3em}
+.heroText>.line {margin-top:2em;justify-content:start}
+.cards {grid-template-columns:repeat(4,1fr);gap:.65em}
+.tile {background:linear-gradient(133deg,#754aec10,var(--card)); padding:.85em}
+.glyph,.symbol {font-size:2.65em;line-height:1.1;color:var(--accent);filter:drop-shadow(0 2px 5px #724af65e)}
+.tile>.line {justify-content:start;margin-bottom:.55em}
+.tile strong {text-transform:capitalize;font-size:1.14em}
+.small {color:var(--soft);font-size:.91em}
+.online {color:#5fffc3;background:#00564655;padding:.25em .6em;border-radius:2em}
+.light .online {color:#005635;background:#afffcf}
+.metrics,.split,#astra .subrooms {grid-template-columns:1fr 1fr;gap:.65em}
+.metrics>.line {justify-content:start;background:linear-gradient(130deg,#9725fd22,var(--card));border-color:#9440bc}
+.metrics>.line:nth-child(2){border-color:#217fcc}.metrics>.line:nth-child(3){border-color:#04a383}.metrics>.line:last-child{border-color:#cd8521}
+.ring,.dial {display:grid;place-content:center;aspect-ratio:1;width:43%;border-radius:50%;background:linear-gradient(var(--card),var(--card)) padding-box,conic-gradient(#4ae2ff,#1ef0d0,#ca54ff,#4ae2ff) border-box;border:.5em solid transparent;font-size:1.55em;font-weight:800}
+.dial {width:22%;font-size:.82em;border-width:.28em}
+.system progress {width:100%;accent-color:#975aff;margin-top:1em}
+.roomrow {display:flex;align-items:center;gap:.35em}
+.roomrow button:first-child {flex:1;text-align:left}
+.roomrow .line {justify-content:start}
+.roomrow .line>:nth-child(2) {flex:1}
+.art {display:grid;place-content:center;width:3em;height:2.15em;font-size:1.85em;color:white;border:1px solid #697aff;border-radius:.42em;background:radial-gradient(ellipse at 65% 100%,#9536fa,transparent 60%),linear-gradient(140deg,#2a97ff,#100856 60%,#06072c)}
+.roomrow:nth-child(even) .art {background:linear-gradient(145deg,#550c92,#192c87,#00a5bf)}
+#astra .shelf {grid-template-columns:repeat(8,1fr);margin:.8em 0 1.2em;padding-bottom:1em;border-bottom:1px solid var(--stroke)}
+#astra .shelf button {background:linear-gradient(#9482ff33,var(--card));padding:.62em .2em}
+.roomsLayout {grid-template-columns:23% 1fr}
+#astra .glow {gap:.7em;box-shadow:0 0 16px #712eff6e;border-color:#8850fc;padding:.55em}
+#astra .banner {overflow:visible;padding:1em;background:radial-gradient(ellipse at 62% 100%,#313398,transparent 54%),linear-gradient(125deg,#040619,#154980 55%,#080723 85%)}
+.banner:before {display:none}
+.banner h2 {font-size:1.55em!important}
+.manage {grid-template-columns:19% 1fr 24%;font-size:.95em}
+.manage .panel,.manage .stack,.manage .line,.manage .banner {gap:.48em;padding:.55em}
+.manage .line {padding:0}
+.manage .art,.subrooms .art {width:1.75em;height:1.75em}
+.manage .roomrow .dots,.manage .roomrow .line>:last-child {display:none}
+#astra .manage button,#astra .dots {padding:.5em}
+#astra pre {margin:.5em 0;white-space:pre-wrap;color:var(--ink);background:var(--card);max-height:12em;min-height:6em;overflow:auto}
+.menu {position:relative}
+.menu summary {list-style:none;cursor:pointer}
+.popup {position:absolute;top:110%;right:0;z-index:5;display:grid;width:min(245px,76vw);padding:.6em;background:#0a0d29;border:1px solid #bd8cff;border-radius:1em;box-shadow:0 10px 25px #01011988}
+#astra .popup button {text-align:left;background:transparent;border:none}
+.popup .small {color:#c2c6ef}
+.danger {color:#ff8397!important}
+.theme {display:flex;align-items:center;gap:1em}
+#console-panel {padding:0 3vw 3em}
+#console-panel section,#console-panel :is(input,select,textarea,button,pre),#console-panel .peer-preview {background:var(--card);color:var(--ink);border-color:var(--stroke)}
+#console-panel :is(.hint,.eyebrow,footer,.peer-link) {color:var(--soft)}
+#console-panel #status {background:var(--surface);color:var(--ink)}
+@media(max-width:1250px){
+  .manage {grid-template-columns:24% 1fr}
+  .manage>.stack:last-child {grid-column:1/-1;grid-template-columns:1fr 1fr}
+  #astra .subrooms,.glow .layout {grid-template-columns:1fr}
+  .cards,.shelf {grid-template-columns:repeat(2,1fr)}
+  #astra .shelf {grid-template-columns:repeat(4,1fr)}
+}
+@media(max-width:960px){
+  .shell {--rail:0px}
+  #rail {position:static;width:100%;display:flex;align-items:center;gap:.35em;padding:.65em}
+  #rail:before,#signals,.brand {display:none}
+  #astra #rail button {text-align:center;font-size:1em;padding:.65em .2em}
+  #astra .layout,.roomsLayout,.manage,.manage>.stack:last-child {grid-template-columns:1fr}
+  #astra .hero h2 {font-size:3.8vw}
+  #screen {padding:.75em}
+  #bar {padding:.75em}
+  .manage>.stack:first-child {order:2}
+}
+@media(max-width:590px){
+  .split,#astra .shelf {grid-template-columns:1fr 1fr}
+  #astra .split {grid-template-columns:1fr}
+  #astra .hero h2 {font-size:5vw}
+  .heroText>.line {margin-top:1em}
+  #astra .panel {padding:.65em}
+  #astra .line {gap:.45em}
+  #astra .art {width:1.65em;height:1.65em}
+  #astra button {min-height:44px}
+  #astra .banner>.line {position:relative;padding-right:3.3em}
+  .menu {position:absolute;right:0;top:0}
+}
+@media(max-height:620px){#signals {display:none}}
+#astra .recent {gap:.5em}
+#astra .recent .roomrow button:first-child {padding:.38em .65em}
+#astra .stats .line {border-bottom:1px solid var(--stroke);padding-bottom:.4em}
+#astra .stats .line span:last-child {font-weight:650}
+#astra .system .stack {flex:1}
+#astra .hero {min-height:12vw;padding:.65em 1em}
+#astra .manage .stack {padding:0}
+#astra .manage .panel {padding:.8em}
+#astra .manage .roomrow .line>:nth-child(2) {flex-basis:55%}
+#astra .manage .banner>.line>div:nth-child(2),#astra .glow .banner>.line>div:nth-child(2) {flex:1}
+#astra textarea::placeholder {color:var(--soft)}
+#console-panel button:disabled {opacity:.65}
+#console-panel button:enabled:hover {border-color:var(--accent)}
+#console-panel #register-agent {border-color:var(--accent)}
+#astra .banner {background:radial-gradient(ellipse at 68% 100%,#1259a5,transparent 36%),linear-gradient(124deg,#070823 30%,#1c3660 55%,#060822 85%)}
+@media(max-width:960px){
+  #rail {position:relative}
+  #astra :focus,#console-panel :focus {scroll-margin-top:6em}
+}
+#astra .subrooms .roomrow .line {display:grid;grid-template-columns:auto 1fr}
+#astra .subrooms .roomrow .line>:last-child {grid-column:2;justify-self:start}
+#astra .subrooms .roomrow button:first-child {height:100%}
+#astra .manage .banner {padding:1em}
+#astra .manage .stack:first-child .panel:nth-child(2) button {text-align:left}
+/* The banner creates a stacking context. Keep the open menu above later tabs. */
+#astra .manage .banner:has(details[open]) {z-index:8}
+
+/* Vector system and compact room workspace */
+.icon {display:inline-block;vertical-align:middle;width:1.28em;height:1.28em;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;flex:none}
+.icon-dots {stroke-width:4}
+.marked,#astra #rail button {display:inline-flex;align-items:center;justify-content:center;gap:.55em}
+#astra #rail button {justify-content:flex-start;gap:.9em}
+#astra #rail button .icon {font-size:1.2em}
+#astra h2 .icon,#bar h1 .icon {color:var(--accent);filter:drop-shadow(0 1px 6px #8746ff55)}
+#astra .banner h2 .icon {color:white}
+#bar h1 {line-height:1.04}
+#bar h1 .marked {gap:.55em}
+#astra .chip {padding:.53em 1.2em}
+#bar .chip:first-child .icon {color:#42ed9f}
+.light #bar .chip:first-child .icon {color:#007e52}
+#astra .icon-codex {color:var(--ink)}
+#astra .banner .icon-codex {color:white}
+#astra .icon-claude {color:#ff782e;stroke-width:2.25}
+#astra .icon-gemini {color:#45c0ff;fill:currentColor;stroke-width:.8}
+.light #astra :not(.banner)>.tile .icon-claude,.light #astra .providers .icon-claude {color:#c64606}
+.light #astra .providers .icon-gemini {color:#126fd8}
+#astra .metrics>.line:nth-child(1) .icon {color:#db7aff}
+#astra .metrics>.line:nth-child(2) .icon {color:#20cfff}
+#astra .metrics>.line:nth-child(3) .icon {color:#16ecb3}
+#astra .metrics>.line:nth-child(4) .icon {color:#ffcd74}
+#astra .glyph {font-size:2.1em}
+#astra .glyph .icon {display:block}
+#astra .hero {padding:1.1em 1em 1.1em 24%;min-height:12.7vw}
+#astra .hero h2 {font-weight:900;letter-spacing:-.04em;font-size:2.36vw}
+.crest {height:103%;max-width:25%;position:absolute;bottom:0;left:0;filter:drop-shadow(0 0 9px #7d4fff)}
+.visor {filter:drop-shadow(0 0 4px #336bff)}
+.heroText>.line {margin-top:1.65em}
+.heroText {font-size:1.12em}
+#astra .heroText button {font-size:.85em;padding:.62em}
+.hero:after {content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(#aeccffcc 1px,transparent 1.5px) 0 0/83px 59px,radial-gradient(#b492ffaa .7px,transparent 1.1px) 11px 13px/53px 71px}
+#rail:before,.hero:before {background:radial-gradient(ellipse at 42% 1%,#afffff,transparent 8%),radial-gradient(ellipse at 25% 24%,#4c90cd66,transparent 10%),repeating-radial-gradient(ellipse at 50% 119%,transparent 0 13px,#989cff22 14px 15px),linear-gradient(#3f82fa,#292675 10%,#0a0c34 29%,#030416)}
+#astra .shelf {margin:.4em 0 .85em;gap:.9em;padding-bottom:.85em}
+#astra .shelf button {position:relative;line-height:1.15;font-weight:750;padding:.45em .16em .6em}
+#astra .shelf .icon {width:1.55em;height:1.35em;stroke-width:1.65;fill:#5d60f614}
+#astra .shelf .small {font-size:.8em}
+.symbol {color:#4120b5;filter:drop-shadow(0 3px 4px #6541ff55)}
+.visual-code {color:#0053c9}.visual-bug {color:#c91f4d}.visual-flask {color:#0076a6}.visual-design {color:#a21a82}.visual-plan {color:#4640ce}
+.shell:not(.light) .symbol {color:#aab9ff}
+#astra .art .icon {width:1.26em;height:1.26em;filter:drop-shadow(0 2px 3px #040426)}
+#astra .art {background:radial-gradient(ellipse at 60% 100%,#3c57e8,transparent 60%),linear-gradient(120deg,#229cef,#14125a 50%,#06062b);color:#cdefff}
+#astra .art.visual-game {background:linear-gradient(142deg,#8c5cfa,#301879 35%,#040622);color:#c9a8ff}
+#astra .art.visual-bug {background:linear-gradient(135deg,#ec4286,#350846 67%);color:#ffadbb}
+#astra .art.visual-rooms {background:linear-gradient(135deg,#3e129e,#342167 50%,#2478f9)}
+#astra .providers {display:flex;flex-wrap:wrap;gap:.4em;margin-top:.24em;font-size:1.05em}
+#astra .providers .marked {gap:.2em}
+#astra .providers .icon {font-size:1.05em}
+#astra .badge {background:#7581dc24;border:1px solid #787ab466;border-radius:2em;padding:.24em .72em}
+#astra .online.badge {color:#5fffc3;background:#00644b80;border-color:#01ca8d}
+.light #astra .online.badge {color:#005635;background:#afffcf}
+#astra .roomrow .dots {background:transparent;color:var(--ink);border-color:transparent;box-shadow:none}
+#astra .roomsLayout {grid-template-columns:24% 1fr;gap:.75em}
+#astra .roomsLayout>.panel {align-self:start;padding:.45em;background:transparent;border:none;box-shadow:none}
+#astra .roomsLayout>.panel button {padding:.88em .65em;box-shadow:0 4px 12px #251c9d24}
+#astra .roomsLayout>.panel button .line {justify-content:start;text-align:left}
+#astra .roomsLayout>.panel .art {height:2.8em;width:2.8em}
+#astra .roomsLayout>.panel button.chosen {box-shadow:0 0 0 2px #7c32fc,0 0 14px #7c32fc55}
+#astra .glow {padding:.4em;gap:.48em}
+#astra .glow .layout {grid-template-columns:2.15fr 1fr;gap:.55em}
+#astra .glow .panel {padding:.72em;gap:.6em}
+#astra .glow .panel h2 {font-size:1.12em}
+#astra .glow .banner {padding:.92em}
+#astra .glow .banner+.line {background:#080c23;padding:.4em;border-radius:.65em;color:white;--card:#111533;--stroke:#46487d}
+#astra .glow>.line {gap:.28em;padding:.5em}
+#astra .glow>.line button {font-size:.92em;padding:.45em .62em;min-height:2.35em}
+#astra .glow>.line+.panel {display:flex;align-items:center;flex-wrap:wrap}
+#astra .glow>.line+.panel .feed {flex:1}
+#astra .glow .layout .panel:first-child>.line button {background:linear-gradient(160deg,#953dfc,#4612de);color:white;padding:.32em .8em;min-height:2em}
+#astra .stats {gap:.45em;font-size:.93em}
+#astra .stats .line {gap:.3em;padding-bottom:.28em}
+.room-id {font-size:.85em;user-select:all}
+#astra .subrooms .roomrow {position:relative}
+#astra .subrooms .roomrow .dots {position:absolute;right:.3em;top:.35em;min-height:2.25em}
+#astra .subrooms .roomrow button:first-child {padding:.8em 2.7em .8em .7em}
+#astra .subrooms .roomrow .line {grid-template-columns:auto 1fr;gap:.35em .6em}
+#astra .subrooms .roomrow .line>.badge {justify-self:start}
+#astra .subrooms .roomrow .art {width:2em;height:2em}
+#astra .subrooms .roomrow .providers .marked {border-radius:.42em;padding:.2em .4em;background:var(--surface)}
+#astra .manage {grid-template-columns:19% 1fr 25%;gap:.78em}
+#astra .manage .panel h2 {font-size:1.13em}
+#astra .manage button {min-height:2.35em;font-size:.95em}
+#astra .manage .roomrow button {padding:.5em}
+#astra .manage .roomrow .art {width:1.7em;height:1.7em}
+#astra .manage .roomrow .providers {margin-top:0}
+#astra .manage .roomrow .line>:nth-child(2)>.small {font-size:.84em}
+#astra .manage .stack {gap:.7em}
+#astra .manage .panel {gap:.6em}
+#astra .manage .panel .panel {padding:.45em}
+#astra .manage .banner+.line {background:var(--surface);border:1px solid var(--stroke);border-radius:.7em;padding:.38em;gap:.3em}
+#astra .manage .banner+.line button {padding:.35em .5em;font-size:.9em}
+#astra .popup {width:min(220px,76vw);font-size:.99em;gap:.1em;padding:.48em;top:115%}
+#astra .popup button {min-height:2em;padding:.32em .46em}
+#astra .popup button:enabled:hover {background:#734bca66}
+#astra .popup .icon {font-size:.95em}
+#astra .popup .small {padding:.25em .6em;font-size:.82em}
+#astra .menu summary {min-height:2.35em;padding:.45em .7em}
+#astra .banner .popup {color:#fff}
+#astra .dial:nth-child(2) {filter:hue-rotate(65deg)}
+#astra .dial:nth-child(3) {filter:hue-rotate(-60deg)}
+#astra .dial:nth-child(4) {filter:hue-rotate(170deg)}
+#astra button:enabled:hover,#astra .roomrow .dots:hover:enabled,#astra #rail button:hover:enabled {box-shadow:0 0 0 2px #865bff,0 0 12px #733cff47}
+#astra :focus-visible,.admin :focus-visible {outline:3px solid #00cfff;outline-offset:2px;box-shadow:0 0 0 3px #111740}
+.admin {color:var(--ink);background:var(--card);border:1px solid var(--stroke);width:min(520px,94vw);border-radius:1.2em;padding:1.25em;overflow-wrap:anywhere;max-height:90dvh}
+.admin::backdrop {background:#01051db5;backdrop-filter:blur(4px)}
+.admin .stack {display:grid;gap:.66em}
+.admin :is(button,input,select){color:var(--ink);background:var(--surface);border-color:var(--stroke);min-width:0}
+.admin button:hover:enabled {border-color:var(--accent);background:var(--card)}
+.admin .notice {color:var(--accent);margin:.7em 0}
+.admin .primary {color:white;background:#5932ca}
+.admin .danger {color:var(--ink);border-color:#ed5468}
+@media(min-width:1251px) {
+  body[data-view=detail] {--rail:11vw;font-size:clamp(13px,.91vw,16px)}
+  body[data-view=detail] #screen {padding:.75em}
+  body[data-view=rooms] #screen {padding:.55em 1em}
+  body[data-view=home] #screen {padding:1em}
+  #astra .recent .roomrow .line>:nth-child(2) {display:grid;grid-template-columns:minmax(8em,1fr) 1fr}
+  #astra .recent .roomrow .small {display:contents}
+  #astra .recent .roomrow .providers {grid-column:2;grid-row:1/3;align-self:center}
+  #astra .recent .roomrow .art {width:3.7em;height:2em}
+}
+@media(max-width:1250px) {
+  #astra .manage {grid-template-columns:24% 1fr}
+  #astra .glow .layout {grid-template-columns:1fr}
+  #astra .subrooms {grid-template-columns:1fr 1fr}
+  #astra .hero {padding-left:25%}
+}
+@media(max-width:960px) {
+  #astra .roomsLayout,#astra .manage {grid-template-columns:1fr}
+  #astra #rail button {justify-content:center;gap:.45em}
+  #astra .hero h2 {font-size:3.2vw}
+  #astra .heroText {font-size:1em}
+  #astra .heroText>.line {margin-top:.8em}
+}
+@media(max-width:590px){
+  #astra .hero {padding:.85em}
+  #astra .hero h2 {font-size:5.1vw}
+  .crest {display:none}
+  #astra .subrooms {grid-template-columns:1fr}
+  #astra .manage .banner+.line button,#astra .manage button,#astra .popup button,#astra .glow>.line button,#astra .subrooms .roomrow .dots {min-height:44px}
+  #astra .glow .banner>.line {padding:0}
+  #astra .manage .banner>.line {position:relative}
+  #astra .banner .popup {max-height:60dvh;overflow:auto}
+  #astra .manage .banner>.line>div:nth-child(2) {flex-basis:50%}
+  #astra #rail button .icon {font-size:.95em}
+}
+@media(min-width:961px) {
+  body[data-view=detail] #astra #rail button {gap:.6em;padding-inline:.35em;font-size:1.05em}
+  #astra .glow .layout .panel {padding:.6em}
+  #astra .glow .roomrow button:first-child {padding-block:.65em}
+  #astra .glow .stack.stats {gap:.32em}
+}
+#astra .badge {font-size:.86em;font-weight:680}
+#astra .recent .roomrow .line>.badge {background:#5e68b044;border:1px solid #7d81a888;padding:.24em .85em;border-radius:2em}
+#astra .recent .roomrow .line>.online {background:#00644b80}
+#astra .dial {background:linear-gradient(var(--card),var(--card)) padding-box,conic-gradient(#4ae2ff,#8c74ff,#4ae2ff) border-box}
+.landscape {position:absolute;z-index:-1;inset:0 13% 0 auto;width:65%;height:100%;pointer-events:none}
+#astra .banner .line {text-shadow:0 1px 4px #04031a}
+#astra .banner .popup {text-shadow:none}
+#astra .banner .line button {background:#101433e8}
+@media(max-width:590px) {.landscape {opacity:.45;width:100%;right:0}}
+
+/* Allow the banner title its own row before its actions wrap. */
+@media(max-width:760px){
+  #astra .glow .banner>.line {display:grid;grid-template-columns:auto minmax(0,1fr);padding:0;gap:.75em}
+  #astra .glow .banner>.line>div:nth-child(2) {grid-column:2}
+  #astra .glow .banner>.line>button {grid-column:1/-1;min-height:44px}
+  #astra .glow .banner .art {width:2em}
+  #astra .glow .banner h2 {font-size:1.24em!important}
+  #astra .glow .banner .landscape {height:6em;width:100%;opacity:.4}
+  #astra .glow .banner .line button {background:#0c1031f2}
+  #astra .manage .banner>.line {display:grid;grid-template-columns:auto minmax(0,1fr);padding-right:3.5em}
+  #astra .manage .banner .menu {position:absolute;right:0;top:0}
+  #astra .manage .banner>.line {position:relative}
+  #astra .glow .banner .access-workspace {grid-row:2}
+  #astra .popup {max-height:60dvh;overflow:auto}
+  .admin .line {gap:.38em}
+  .admin .line>* {max-width:100%}
+}
+@media(min-width:1251px) {
+  #astra .glow .feed {display:flex;gap:.6em;flex-wrap:wrap;font-size:.84em}
+  #astra .glow .feed .line {gap:.35em;border-left:1px solid var(--stroke);padding-left:.6em}
+}

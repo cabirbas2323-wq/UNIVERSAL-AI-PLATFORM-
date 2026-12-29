@@ -771,3 +771,1056 @@ for (const [id, endpoint] of [["audit", "/audit"], ["grants", "/grants"], ["mcp"
   on(id, () => run(async () => output(await api("GET", roomPath() + endpoint))));
 }
 controls();
+
+// Keep the original controller as the sole authority for identity and actions.
+if (typeof document.querySelector === "function" && document.body && $("astra")) {
+  const make = (tag, cls, ...content) => {
+    const el = document.createElement(tag);
+    el.className = cls;
+    el.append(...content);
+    return el;
+  };
+  const box = (cls, ...parts) => make("div", cls, ...parts);
+  // Original UAP paths on a 24-unit grid. Only internal names reach this map.
+  const paths = {
+    home: "M2 11 12 2l10 9m-3-2v12h-5v-7h-4v7H5V9",
+    rooms: "m2 8 10-6 10 6-10 5zM2 12l10 5 10-5M2 16l10 6 10-6",
+    settings:
+      "M10 2h4l1 3 2 1 3-.5 2 4-2 2v2l2 2-2 4-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5-2-4 2-2v-2l-2-2 2-4L7 6l2-1z M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+    bot: "M12 3v4M9 3h6M5 7h14q2 0 2 3v8q0 2-2 2H5q-2 0-2-2v-8q0-3 2-3M1 12v4m22-4v4M8 12v2m8-2v2m-6 3h4",
+    users: "M14 21H2v-3q0-5 6-5t6 5zM12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 3q7 4 0 8m1 3q5 0 5 6h-5",
+    screen: "M2 4h20v13H2zM12 17v4m-5 0h10",
+    shield: "M12 2l9 3v6q0 7-9 11-9-4-9-11V5zM8 12l3 3 5-6",
+    task: "M20 11v10H3V4h12M8 11l4 4L22 3",
+    bolt: "M14 2 3 14h7L9 22l12-13h-8z",
+    info: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.5",
+    clock: "M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2",
+    add: "M12 4v16M4 12h16",
+    minus: "M4 12h16",
+    stop: "M5 5h14v14H5z",
+    refresh: "M20 8a9 9 0 1 0 0 8M20 3v6h-6",
+    edit: "M3 21l1-5L17 3l4 4L8 20zM14 6l4 4",
+    fork: "M6 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6v6m0 6a3 3 0 1 1 0-6 3 3 0 1 1 0 6M18 9a3 3 0 1 1 0-6 3 3 0 1 1 0 6q0 5-6 5H6",
+    folder: "M3 10V5h7l2 2h9v3M2 10h20l-2 10H4z",
+    trash: "M3 6h18M9 6V3h6v3m-10 0 1 15h12l1-15m-9 4v7m4-7v7",
+    copy: "M8 8h13v13H8zM4 15H3V3h12v1",
+    pulse: "M2 12h5l3-9 4 18 3-9h5",
+    plugin: "M3 4h6a3 3 0 1 1 6 0h5v6a3 3 0 1 1 0 6v5h-6a3 3 0 1 0-6 0H3v-6a3 3 0 1 0 0-6z",
+    code: "M3 4h18v14H3zM1 21h22M9 8l-3 3 3 3m6-6 3 3-3 3m-2-7-2 8",
+    bug: "M6 10q0-5 6-5t6 5v5a6 6 0 0 1-12 0zM7 10h10m-5 0v10M9 5 6 2m9 3 3-3M6 10 2 7m4 7H2m4 3-4 3m16-10 4-3m-4 7h4m-4 3 4 3",
+    search: "M16 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M14 15l7 7M6 8h6m-6 4h4",
+    video: "M2 8h20v13H2zM2 8l-1-4 20-3 1 4zM6 4l3 3m4-4 3 3m-6 6 5 3-5 3z",
+    design: "M12 3C0 2-3 20 11 21c6 0-1-6 6-5 5 1 6-5 4-7M5 13h1m1-5h1m3-2h1m0 8 6-11 3 2z",
+    game: "M6 5h12q3 0 4 10t-6 0H8q-7 10-6 0T6 5M5 10h5m-2.5-2.5v5M16 11h.5m2-3h.5",
+    flask: "M8 3h8m-6 0v7L3 20q0 1 2 1h14q2 0 2-1l-7-10V3M7 15h10m-6 3h1",
+    plan: "M8 5H4v17h16V5h-4M8 2h8v5H8zM7 11l2 2 3-3m2 2h3m-10 5h10",
+    codex: "M10 3 2 8v8l8 5M14 3l8 5v8l-8 5M9 9l-3 3 3 3m6-6 3 3-3 3m-2-7-2 8",
+    claude: "M12 2v20M2 12h20M5 5l14 14M5 19 19 5M8 3l8 18M3 8l18 8M3 16l18-8M8 21l8-18",
+    gemini: "M12 1Q13 11 23 12 13 13 12 23 11 13 1 12 11 11 12 1Z",
+    other: "M12 12C0-5-3 29 12 12S26 29 12 12Z",
+    dots: "M4 12h.3m7.6 0h.3m7.6 0h.3",
+    arrow: "M4 12h16m-7-7 7 7-7 7",
+    send: "M2 3l20 9-20 9 3-9zM5 12h16",
+  };
+  function symbol(name) {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("class", "icon icon-" + name);
+    svg.setAttribute("aria-hidden", "true");
+    const shape = document.createElementNS(ns, "path");
+    shape.setAttribute("d", paths[name]);
+    svg.append(shape);
+    return svg;
+  }
+  function marked(name, label) {
+    return make("span", "marked", symbol(name), label);
+  }
+  const providerName = (p) => ({ codex: "Codex", claude: "Claude", gemini: "Gemini" })[p] || p;
+  const providerTag = (p) =>
+    marked(["codex", "gemini", "claude"].includes(p) ? p : "other", providerName(p));
+  const auditLabels = new Map([
+    ["permission.granted", "İzin kuralı oluşturuldu"],
+    ["permission.revoked", "İzin kuralı geri alındı"],
+    ["room.member_removed", "Üye odadan çıkarıldı"],
+    ["action.started", "İşlem başladı"],
+    ["action.denied", "İşlem reddedildi"],
+    ["action.failed", "İşlem başarısız oldu"],
+    ["action.completed", "İşlem tamamlandı"],
+    ["action.succeeded", "İşlem başarılı"],
+  ]);
+  const sessionState = (status) =>
+    ({
+      created: "Kayıtlı",
+      ready: "Hazır",
+      busy: "Çalışıyor",
+      connecting: "Bağlanıyor",
+      failed: "Hata",
+      stopped: "Durduruldu",
+    })[status] || status;
+  function art(name) {
+    return box("art visual-" + name, symbol(name));
+  }
+  for (const [id, key] of [
+    ["home", "home"],
+    ["rooms-page", "rooms"],
+    ["settings", "settings"],
+  ])
+    $(id).prepend(symbol(key));
+  const title = (label) => make("h2", "", label);
+  const line = (...parts) =>
+    box("line", ...parts.map((part) => (typeof part === "string" ? make("span", "", part) : part)));
+  const panel = (name, ...parts) => box("panel", title(name), ...parts);
+  const btn = (label, fn, cls = "") => {
+    const b = make("button", cls, label);
+    b.type = "button";
+    if (fn) b.addEventListener("click", fn);
+    else {
+      b.disabled = true;
+      b.title = "Bu kapsamda kullanılamıyor";
+    }
+    return b;
+  };
+  // The browser's modal boundary makes the dashboard inert until this scope closes.
+  const canMove = () =>
+    selected()?.ownerUserId === actor &&
+    selected().status === "created" &&
+    mayWrite(roomRole()) &&
+    rooms.some((r) => r.roomId !== $("room").value && mayWrite(r.selfRole));
+  function adminButton(mode, label, iconKey) {
+    const permitted =
+      mode === "workspace"
+        ? workspaceRole() === "owner"
+        : mode === "move"
+          ? canMove()
+          : roomRole() === "owner";
+    return btn(
+      marked(iconKey, label),
+      !busy && !pending && !dirtyIdentity() && permitted ? () => admin(mode) : null,
+      "access-" + mode,
+    );
+  }
+  function admin(mode) {
+    const scope = scopeStamp(),
+      source = selected(),
+      workspace = mode === "workspace";
+    const root = workspace ? workspacePath() : roomPath();
+    const subject = workspace ? $("workspace") : $("room");
+    const caption = subject.selectedOptions[0].textContent;
+    const heading = {
+      workspace: "Ana oda üyeleri",
+      members: "Alt oda üyeleri",
+      grants: "İzinler ve erişim",
+      move: "AI yapılandırmasını taşı",
+    }[mode];
+    const feedback = box("notice");
+    feedback.setAttribute("role", "status");
+    const body = make("fieldset", "stack");
+    const modal = make(
+      "dialog",
+      "admin",
+      line(
+        title(heading),
+        btn("Kapat", () => modal.close(), "dismiss"),
+      ),
+      box("small", caption),
+      feedback,
+      body,
+    );
+    modal.setAttribute("aria-label", heading);
+    let writing = false,
+      changed = false;
+    modal.addEventListener("cancel", (e) => {
+      if (writing) e.preventDefault();
+    });
+    modal.addEventListener("close", () => {
+      modal.remove();
+      if (changed && scope === scopeStamp() && !dirtyIdentity()) {
+        $("refresh-scope").click();
+        $("screen").focus({ preventScroll: true });
+      }
+    });
+    document.body.append(modal);
+    modal.showModal();
+    const current = () =>
+      modal.open &&
+      !dirtyIdentity() &&
+      !busy &&
+      !pending &&
+      scope === scopeStamp() &&
+      (workspace
+        ? workspaceRole() === "owner"
+        : mode === "move"
+          ? source === selected() && canMove()
+          : roomRole() === "owner");
+    const field = (label, id, choices) => {
+      const input = make(choices ? "select" : "input", "");
+      input.id = "admin-" + id;
+      input.autocomplete = "off";
+      if (choices) for (const [v, n] of choices) input.add(new Option(n, v));
+      else input.maxLength = 128;
+      body.append(make("label", "", label, input));
+      return input;
+    };
+    function problem(error) {
+      if (modal.open)
+        feedback.textContent =
+          error === STALE
+            ? "Kapsam değişti. Pencereyi kapatın."
+            : "İşlem doğrulanamadı. " + error.message;
+    }
+    async function submit(description, mutate) {
+      if (writing || !current() || !window.confirm(caption + "\n" + description)) return;
+      writing = true;
+      changed = true;
+      body.disabled = true;
+      modal.querySelector(".dismiss").disabled = true;
+      feedback.textContent = "Sunucuda doğrulanıyor…";
+      try {
+        await mutate();
+        if (mode === "move") {
+          modal.close();
+          return;
+        }
+        if (!current()) throw STALE;
+        await load(0);
+        if (current()) feedback.textContent = "Değişiklik doğrulandı.";
+      } catch (error) {
+        problem(error);
+      } finally {
+        writing = false;
+        body.disabled = false;
+        modal.querySelector(".dismiss").disabled = false;
+      }
+    }
+    const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+    async function load(offset) {
+      if (!current()) throw STALE;
+      body.replaceChildren();
+      if (mode === "move") {
+        const targets = rooms.filter((r) => r.roomId !== $("room").value && mayWrite(r.selfRole));
+        const destination = field(
+          "Hedef alt oda",
+          "target",
+          targets.map((r) => [r.roomId, r.name]),
+        );
+        body.append(
+          box("", source.label + " · " + providerName(source.provider)),
+          box(
+            "small",
+            "Kaynak oturum durdurulur. Yeni kimlik oluşturulur. İzinler ve mesajlaşma onayı taşınmaz.",
+          ),
+          btn(
+            "Taşı",
+            () =>
+              submit(
+                source.label +
+                  " → " +
+                  destination.selectedOptions[0].textContent +
+                  " yapılandırması taşınsın mı?",
+                async () => {
+                  const result = await api("POST", sessionPath() + "/move", {
+                    destinationRoomId: destination.value,
+                  });
+                  if (
+                    result.session.roomId !== destination.value ||
+                    result.sourceSession.status !== "stopped"
+                  )
+                    throw new Error("Taşıma sonucu beklenenden farklı.");
+                },
+              ),
+            "primary",
+          ),
+        );
+        return;
+      }
+      if (mode === "grants") {
+        const { grants } = await api("GET", root + "/grants");
+        if (!current()) throw STALE;
+        const rules = grants.filter(
+          (g) => !g.revokedAt && (!g.expiresAt || Date.parse(g.expiresAt) > Date.now()),
+        );
+        body.append(title("Geçerli kurallar (" + rules.length + ")"));
+        for (const g of rules) {
+          const desc = [
+            g.principalType,
+            g.principalId,
+            g.resourceType,
+            g.resourceId,
+            g.operation,
+            g.effect === "allow" ? "İzin" : "Engel",
+            g.expiresAt || "Süresiz",
+          ].join(" · ");
+          body.append(
+            line(
+              box("small", desc),
+              btn("Geri al", () =>
+                submit(
+                  desc + "\nKural kaldırılsın mı? Engel kaldırma başka izinleri etkinleştirebilir.",
+                  async () => {
+                    const result = await api("DELETE", "/api/grants/" + path(g.grantId));
+                    if (!result.revoked) throw new Error("Kural kaldırılamadı.");
+                  },
+                ),
+              ),
+            ),
+          );
+        }
+        if (!sessions.length) {
+          body.append("Kural eklemek için bir oturum seçin.");
+          return;
+        }
+        body.append(title("Tek oturum için 15 dakikalık kural"));
+        const principal = field(
+          "Oturum",
+          "principal",
+          sessions.map((s) => [s.sessionId, s.label + " · " + s.sessionId]),
+        );
+        principal.value = source?.sessionId || sessions[0].sessionId;
+        const resource = field("Kaynak türü", "resource");
+        const resourceId = field("Kaynak kimliği", "resource-id");
+        const op = field("İşlem", "operation");
+        const effect = field("Etki", "effect", [
+          ["deny", "Engelle"],
+          ["allow", "İzin ver"],
+        ]);
+        body.append(
+          btn(
+            "Kural ekle",
+            () => {
+              const rule = {
+                principalType: "session",
+                principalId: principal.value,
+                resourceType: resource.value.trim(),
+                resourceId: resourceId.value.trim(),
+                operation: op.value.trim(),
+                effect: effect.value,
+                expiresAt: new Date(Date.now() + 900000).toISOString(),
+              };
+              if (
+                [rule.resourceType, rule.resourceId, rule.operation].some((v) => !v || v.includes("*"))
+              ) {
+                feedback.textContent =
+                  "Tüm alanları açık bir değerle doldurun. Joker karakter kullanılamaz.";
+                return;
+              }
+              submit(
+                [
+                  rule.principalId,
+                  rule.resourceType,
+                  rule.resourceId,
+                  rule.operation,
+                  effect.selectedOptions[0].textContent,
+                  "15 dakika",
+                ].join(" · "),
+                async () => {
+                  const { grant } = await api("POST", root + "/grants", rule);
+                  if (!grant.grantId || grant.roomId !== $("room").value)
+                    throw new Error("Kural doğrulanamadı.");
+                },
+              );
+            },
+            "primary",
+          ),
+        );
+        return;
+      }
+      const page = await api("GET", root + "/members?limit=10&offset=" + offset);
+      if (!current()) throw STALE;
+      body.append(
+        box(
+          "small",
+          workspace
+            ? "Ana oda üyeliği alt oda erişimi vermez."
+            : "Önce ana oda üyeliği gerekir. Görüntüleyiciye düşürmek veya üyeyi çıkarmak oturumları durdurabilir.",
+        ),
+      );
+      const member = field("Yerel kullanıcı kimliği", "member");
+      const role = field("Rol", "role", [
+        ["viewer", "Görüntüleyici"],
+        ["editor", "Düzenleyici"],
+      ]);
+      function change(remove) {
+        const id = member.value.trim(),
+          requested = role.value;
+        if (!idPattern.test(id) || id === actor) {
+          feedback.textContent = "Başka bir geçerli yerel kimlik girin.";
+          return;
+        }
+        const warning = remove
+          ? "Üyelik kaldırılıp oturumlar durdurulsun mu?"
+          : roleLabel(requested) +
+            " rolü verilsin mi?" +
+            (!workspace && requested === "viewer" ? " Oturumlar durdurulabilir." : "");
+        submit(id + " · " + warning, async () => {
+          if (remove) await api("DELETE", root + "/members/" + path(id));
+          else await api("POST", root + "/members", { memberUserId: id, role: requested });
+          const readback = await api("GET", root + "/members?actorId=" + path(id));
+          const observed = readback.members.find((m) => m.actorId === id)?.role;
+          if (observed !== (remove ? undefined : requested))
+            throw new Error("Üyelik değişikliği doğrulanamadı.");
+        });
+      }
+      body.append(
+        line(
+          btn("Rolü kaydet", () => change(false), "primary"),
+          ...(workspace ? [] : [btn("Üyeyi çıkar", () => change(true), "danger")]),
+        ),
+      );
+      for (const m of page.members)
+        body.append(
+          line(
+            m.actorId,
+            roleLabel(m.role),
+            btn(
+              "Seç",
+              m.role === "owner"
+                ? null
+                : () => {
+                    member.value = m.actorId;
+                    role.value = m.role;
+                    role.focus();
+                  },
+            ),
+          ),
+        );
+      body.append(
+        line(
+          btn("Önceki", offset ? () => load(offset - 10).catch(problem) : null),
+          btn("Sonraki", page.nextOffset !== null ? () => load(page.nextOffset).catch(problem) : null),
+        ),
+      );
+    }
+    load(0).catch(problem);
+  }
+  let view = "home",
+    theme = "auto",
+    revision = 0;
+  const active = (s) => ["ready", "busy"].includes(s.status);
+  const templates = [
+    ["code", "Yazılım Geliştirme", "software-development"],
+    ["bug", "Hata Düzeltme", "troubleshooting"],
+    ["search", "Araştırma", "research"],
+    ["video", "Video Düzenleme", "video-editing"],
+    ["design", "Tasarım", "design"],
+    ["game", "Oyun Geliştirme", "game-development"],
+    ["flask", "Test", "testing"],
+    ["plan", "Proje Yönetimi", "administration"],
+  ];
+  const kind = (r) =>
+    templates.find((t) => t[2] === r.templateId?.split("@")[0]) || ["rooms", "Özel oda"];
+  const go = (next, id) => {
+    view = next;
+    render();
+    const target = $(id || "screen");
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: id ? "center" : "start" });
+    if (!id) window.scrollTo(0, 0);
+  };
+  const open = (id) => () => go("settings", id);
+  const action = (label, id) =>
+    btn(label, $(id).matches(":disabled") ? null : open(id === "start" ? "provider" : id));
+  const choose = (id, value, next) => {
+    if (pending || busy || dirtyIdentity()) return;
+    $(id).value = value;
+    $(id).dispatchEvent(new Event("change"));
+    go(next);
+  };
+  const notes = new Map();
+  const register = btn("Yalnız yapılandırmayı ekle", () =>
+    run(async () => {
+      requireWriteScope(roomRole());
+      const created = await api("POST", roomPath() + "/sessions", {
+        provider: $("provider").value,
+        label: text("session-label"),
+      });
+      clearPrivate();
+      await loadSessions(created.session.sessionId);
+      $("session-label").value = "";
+    }, "AI yapılandırması eklendi. Süreç başlatılmadı."),
+  );
+  register.id = "register-agent";
+  $("start").before(
+    register,
+    box("hint", "Yapılandırma kaydı süreç başlatmaz. Aşağıdaki başlatma işlemi ayrı bir oturum açar."),
+  );
+  let identity = generation;
+  function render() {
+    const stamp = ++revision;
+    register.disabled = $("start").disabled;
+    if (identity !== generation) {
+      notes.clear();
+      identity = generation;
+    }
+    const connected = !dirtyIdentity();
+    const ws = connected && workspaces.find((w) => w.workspaceId === $("workspace").value);
+    const room = connected && rooms.find((r) => r.roomId === $("room").value);
+    const locked = busy || pending;
+    if (view === "detail" && !room) {
+      if (busy && connected) {
+        $("bar").replaceChildren();
+        $("screen").replaceChildren(box("notice", "Oda yetkileri yenileniyor…"));
+        return;
+      }
+      view = "rooms";
+    }
+    const detail = view === "detail",
+      home = view === "home",
+      settings = view === "settings";
+    $("astra").hidden = false;
+    document.body.dataset.view = view;
+    document.body.classList.toggle("shell", true);
+    document.body.classList.toggle("light", theme === "auto" ? view === "rooms" : theme === "light");
+    $("console-panel").hidden = !settings;
+    for (const [id, match] of [
+      ["home", home],
+      ["rooms-page", detail || view === "rooms"],
+      ["settings", settings],
+    ]) {
+      $(id).setAttribute("aria-current", match ? "page" : "false");
+    }
+    const state = connected && !busy ? "Kimlik doğrulandı" : busy ? "İşlem sürüyor" : "Bağlantı yok";
+    $("signals").replaceChildren(
+      box("", state),
+      box("", marked("fork", "P2P · ayrı sayfa")),
+      box("", marked("screen", "Yerel ortam")),
+      box("", marked("bolt", "BYO AI")),
+    );
+    const heading = detail
+      ? line(
+          btn("Odalar", () => go("rooms")),
+          "›",
+          ws.name,
+          "›",
+          room.name,
+        )
+      : box(
+          "",
+          make(
+            "h1",
+            "",
+            home
+              ? marked("home", "Ana Ekran")
+              : settings
+                ? marked("settings", "Ayarlar")
+                : marked("rooms", "Odalar"),
+          ),
+          home
+            ? "Platform genel durumu, AI bağlantıları ve çalışmalar."
+            : settings
+              ? "Yerel kimlik, ajanlar ve izinler"
+              : "Çalışma odalarını oluştur, yönet ve takip et.",
+        );
+    const totals = box("chip", connected ? workspaces.length + " ana oda" : "Yerel");
+    $("bar").replaceChildren(
+      heading,
+      line(
+        btn(marked("shield", state), open("auth-mode"), "chip"),
+        totals,
+        btn(marked("refresh", "Yenile"), connected && !locked ? () => $("refresh-scope").click() : null),
+      ),
+    );
+    const screen = $("screen");
+    screen.replaceChildren();
+    screen.setAttribute("role", settings ? "region" : "main");
+    screen.setAttribute(
+      "aria-label",
+      settings ? "Tema" : home ? "Ana Ekran" : detail ? "Oda yönetimi" : "Odalar",
+    );
+    if (settings) {
+      const picker = make("select", "");
+      for (const [key, name] of [
+        ["auto", "Referans renkleri"],
+        ["dark", "Siyah"],
+        ["light", "Beyaz"],
+      ])
+        picker.add(new Option(name, key));
+      picker.value = theme;
+      picker.onchange = () => {
+        theme = picker.value;
+        document.body.classList.toggle("light", theme === "light");
+      };
+      screen.append(
+        line(
+          make("label", "theme", "Tema · bu sayfa", picker),
+          btn(marked("rooms", "Seçili odaya dön"), room ? () => go("detail") : null),
+        ),
+      );
+      return;
+    }
+    if (!connected)
+      screen.append(
+        line(
+          "Kendi AI hesabınızla yerel çalışın.",
+          btn("Yerel kimliği seç", open("auth-mode"), "primary"),
+        ),
+      );
+    if (busy || $("status").textContent.startsWith("İşlem başarısız"))
+      screen.append(box("notice", $("status").textContent));
+    const grid = box("cards");
+    const recent = box("stack recent");
+    const summary = box("metrics");
+    const system = box("system");
+    const activity = box("feed", room ? "Denetim kayıtları yükleniyor…" : "Oda seçilmedi");
+    const stats = box("stack stats");
+    const list = box("stack");
+    const menu = () => {
+      const d = make(
+        "details",
+        "menu",
+        make("summary", "", symbol("dots")),
+        box(
+          "popup",
+          btn(marked("edit", "Oda Düzenle")),
+          action(marked("bot", "AI Ekle"), "start"),
+          action(marked("stop", "AI Durdur"), "stop"),
+          adminButton("move", "AI yapılandırmasını taşı", "arrow"),
+          btn(marked("minus", "AI Kaldır")),
+          action(marked("plugin", "Eklenti Kataloğu"), "mcp-catalog-load"),
+          btn(marked("add", "Eklenti Ekle")),
+          btn(marked("fork", "Fork / Repo Bağla")),
+          btn(marked("folder", "Kaynak Ekle")),
+          btn(marked("rooms", "Oda Türünü Değiştir")),
+          btn(marked("copy", "Kopyala")),
+          btn(marked("trash", "Odayı Sil"), null, "danger"),
+          box("small", "Soluk işlemler kullanılamıyor."),
+        ),
+      );
+      d.firstChild.setAttribute("aria-label", "Oda işlemleri");
+      d.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          d.open = false;
+          d.firstChild.focus();
+        }
+      });
+      d.addEventListener("focusout", (e) => {
+        if (!d.contains(e.relatedTarget)) d.open = false;
+      });
+      return d;
+    };
+    function populate(data) {
+      const items = rooms.map((r) => ({
+        ...r,
+        sessions: r === room ? sessions : null,
+        ...data.get(r.roomId),
+      }));
+      const all = items.flatMap((r) => r.sessions || []);
+      const running = all.filter(active);
+      const partial = items.some((r) => !r.sessions || r.sessionsTruncated);
+      const count = (n) => (partial ? "≥ " + n : String(n));
+      totals.replaceChildren(marked("bot", count(running.length) + " aktif AI"));
+      const providers = [...new Set(["codex", "claude", "gemini", ...all.map((s) => s.provider)])];
+      if (providers.length === 3) providers.push("Diğer AI");
+      grid.replaceChildren(
+        ...providers.map((p, i) => {
+          const matches = all.filter((s) => s.provider === p);
+          const live = matches.filter(active).length;
+          return box(
+            "tile",
+            line(
+              box("glyph", symbol(["codex", "claude", "gemini"][i] || "other")),
+              box(
+                "",
+                make("strong", "", providerName(p)),
+                box("small", count(matches.length) + " oturum"),
+              ),
+            ),
+            box(live ? "online" : "small", count(live) + " aktif · model bilgisi yok"),
+          );
+        }),
+      );
+      recent.replaceChildren();
+      list.replaceChildren();
+      if (!items.length)
+        list.append(box("small", ws ? "Henüz alt oda yok." : "Önce bir ana oda seçin."));
+      if (!items.length)
+        recent.append(
+          connected
+            ? btn(marked("add", "İlk odanızı oluşturun"), open(ws ? "room-name" : "workspace-name"))
+            : box("small", "Çalışmalarınızı görmek için yerel kimliğinizi seçin."),
+        );
+      const sorted = [...items].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+      for (const r of home ? sorted.slice(0, 3) : sorted) {
+        const [icon, type] = kind(r);
+        const ai = box(
+          "providers",
+          ...(r.sessions?.length
+            ? [...new Set(r.sessions.map((s) => s.provider))].map(providerTag)
+            : [r.sessions ? "Boş" : "Bilgi alınamadı"]),
+        );
+        const badge = box(
+          r.sessions?.some(active) ? "online badge" : "small badge",
+          r.sessions?.some(active)
+            ? "Aktif"
+            : { created: "Kayıtlı", stopped: "Durduruldu", failed: "Hata" }[r.sessions?.[0]?.status] ||
+                sessionState(r.sessions?.[0]?.status) ||
+                "Oturum yok",
+        );
+        const content = line(
+          art(icon),
+          box(
+            "",
+            make("strong", "", r.name),
+            box("small", type + " · " + roleLabel(r.selfRole), ai, r.sessionsTruncated ? " …" : ""),
+          ),
+          badge,
+        );
+        const jump = locked ? null : () => choose("room", r.roomId, "detail");
+        const b = btn(content, jump, r.roomId === room?.roomId ? "chosen" : "");
+        if (r.roomId === room?.roomId) b.setAttribute("aria-current", "true");
+        const dots = btn(symbol("dots"), jump, "dots");
+        dots.setAttribute("aria-label", r.name + " yönetimi");
+        (home ? recent : list).append(box("roomrow", b, dots));
+      }
+      const metrics = [
+        ["rooms", "Alt oda", items.length],
+        ["bot", "Çalışan AI", count(running.length)],
+        ["screen", "Oturum", count(all.length)],
+        ["bolt", "Sağlayıcı", count(new Set(all.map((s) => s.provider)).size)],
+      ];
+      summary.replaceChildren(
+        ...metrics.map(([i, k, n]) => line(box("glyph", symbol(i)), box("", title(String(n)), k))),
+      );
+      const meter = make("progress", "");
+      meter.max = all.length || 1;
+      meter.value = running.length;
+      meter.setAttribute("aria-label", "Aktif oturum oranı");
+      system.replaceChildren(
+        line(
+          box("ring", running.length + " / " + all.length),
+          box("stack", ...metrics.map(([, k, v]) => line(k, String(v)))),
+        ),
+        meter,
+        box("small", partial ? "Görünen oturumlar · eksik veri" : "Aktif / toplam oturum"),
+      );
+      stats.replaceChildren(
+        line("Ana oda", ws?.name || "—"),
+        line("Rol", roleLabel(workspaceRole())),
+        line("Alt odalar", String(items.length)),
+        line("Aktif AI", count(running.length)),
+        line("Seçili oda", room?.name || "—"),
+        room ? make("code", "room-id", room.roomId) : "",
+        ...(detail ? [] : [box("small", "CPU · RAM · Disk ölçümü yok")]),
+      );
+    }
+    populate(new Map());
+    const tasks = box("stack", $("handoff-status").textContent);
+    const refreshTasks = btn(
+      "Görevleri yenile",
+      $("handoff-refresh").matches(":disabled") ? null : () => $("handoff-refresh").click(),
+    );
+    if (home) {
+      screen.append(
+        box(
+          "layout",
+          box(
+            "stack",
+            box(
+              "hero",
+              $("crest").content.cloneNode(true),
+              box(
+                "heroText",
+                title("UNIVERSAL AI PLATFORM"),
+                "Çoklu AI　·　Oda yönetimi　·　Evrensel ortam farkındalığı",
+                line(
+                  btn(marked("rooms", "AI Odaları"), () => go("rooms")),
+                  btn(marked("screen", "Ortam Algısı"), open("context-adapter")),
+                  action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+                  btn(marked("shield", "Güvenlik"), open("auth-mode")),
+                ),
+              ),
+            ),
+            box(
+              "panel",
+              line(
+                title(marked("bot", "Bağlı Yapay Zekâlar · " + (ws?.name || "Alan seçilmedi"))),
+                action("Yönet", "session"),
+              ),
+              grid,
+            ),
+            box(
+              "panel",
+              line(
+                title(marked("clock", "Son Çalışmalar")),
+                btn("Tümünü gör", () => go("rooms")),
+              ),
+              recent,
+            ),
+          ),
+          box(
+            "stack",
+            panel(marked("info", "Özet"), summary),
+            panel(marked("rooms", "Genel Sistem"), system),
+          ),
+        ),
+      );
+    } else if (!detail) {
+      const shelf = box(
+        "shelf",
+        ...templates.map(([icon, label, key]) =>
+          btn(
+            box("", box("symbol visual-" + icon, symbol(icon)), label),
+            key === "game-development" || locked || !mayWrite(workspaceRole())
+              ? null
+              : async () => {
+                  await run(loadCatalog, "Şablonu inceleyin ve oluşturmayı onaylayın.");
+                  const choice = catalog.find((c) => c.templateId === key);
+                  if (choice) {
+                    $("catalog-template").value = choice.versionId;
+                    showCatalogDetail();
+                    controls();
+                    go("settings", "catalog-template");
+                  }
+                },
+          ),
+        ),
+      );
+      shelf.children[5].append(box("small", "Katalogda yok"));
+      shelf.children[5].title = "Sunucu kataloğunda bulunmuyor";
+      list.classList.add("subrooms");
+      screen.append(
+        line(
+          title(marked("plugin", "Hazır odalar")),
+          btn(
+            marked("add", "Oda oluştur"),
+            connected && !locked ? open("workspace-name") : null,
+            "primary",
+          ),
+        ),
+        shelf,
+        box(
+          "roomsLayout",
+          panel(
+            marked("rooms", "Odalarım (" + workspaces.length + ")"),
+            ...workspaces.map((w) =>
+              btn(
+                line(
+                  art(/oyun|game/i.test(w.name) ? "game" : "rooms"),
+                  box("", w.name, box("small", roleLabel(w.selfRole))),
+                ),
+                locked ? null : () => choose("workspace", w.workspaceId, "rooms"),
+                w === ws ? "chosen" : "",
+              ),
+            ),
+          ),
+          box(
+            "stack glow",
+            box(
+              "banner",
+              $("landscape").content.cloneNode(true),
+              line(
+                art(/oyun|game/i.test(ws?.name) ? "game" : "rooms"),
+                box("", title(ws?.name || "Ana oda seçin"), "Yerel çalışma alanı"),
+                adminButton("workspace", "Ana oda üyeleri", "users"),
+                btn(marked("settings", "Ayarlar"), open("workspace")),
+              ),
+            ),
+            line(
+              btn(marked("home", "Genel Bakış"), () => go("home")),
+              btn(
+                marked("rooms", "Alt Odalar"),
+                rooms.length ? () => list.querySelector("button")?.focus() : null,
+                "primary",
+              ),
+              action(marked("task", "Görevler"), "handoff-refresh"),
+              btn(marked("folder", "Kaynaklar")),
+              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              adminButton("members", "Üyeler", "users"),
+              adminButton("grants", "İzinler", "shield"),
+            ),
+            box(
+              "layout",
+              box(
+                "panel",
+                line(
+                  title(marked("rooms", "Odanın Alt Odaları")),
+                  action(marked("add", "Alt Oda Ekle"), "room-name"),
+                ),
+                list,
+              ),
+              panel(marked("info", "Oda Özeti"), stats),
+            ),
+            line(
+              title(marked("bolt", "Hızlı İşlemler")),
+              action(marked("bot", "AI Ekle"), "start"),
+              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              btn(marked("fork", "Fork Bağla")),
+              btn(marked("folder", "Dosya Ekle")),
+              btn(marked("fork", "Repo Bağla")),
+              btn(marked("folder", "Kaynak Ekle")),
+            ),
+            panel(marked("pulse", "Aktivite · " + (room?.name || "—")), activity),
+          ),
+        ),
+      );
+    } else {
+      const key = scopeStamp();
+      const note = make("textarea", "");
+      note.placeholder = "Bu sekmede geçici not…";
+      note.setAttribute("aria-label", "Geçici oda notu");
+      note.value = notes.get(key) || "";
+      note.oninput = () => notes.set(key, note.value);
+      const prompt = make("textarea", "");
+      prompt.placeholder = "Kendi AI’nıza bir görev veya değişiklik isteyin…";
+      prompt.setAttribute("aria-label", "AI istemi");
+      prompt.disabled = $("ask").disabled;
+      prompt.value = $("prompt").value;
+      prompt.oninput = () => {
+        $("prompt").value = prompt.value;
+      };
+      prompt.maxLength = $("prompt").maxLength;
+      const sessionTabs = sessions.map((s) =>
+        btn(
+          line(providerTag(s.provider), s.label),
+          locked ? null : () => choose("session", s.sessionId, "detail"),
+          s === selected() ? "chosen" : "",
+        ),
+      );
+      const send = btn(
+        marked("send", "Gönder"),
+        prompt.disabled ? null : () => $("ask").click(),
+        "primary",
+      );
+      const result = make("pre", "", $("response").textContent || "Yanıt beklenmiyor.");
+      result.tabIndex = 0;
+      const preview = make("pre", "", $("context-output").textContent);
+      preview.tabIndex = 0;
+      screen.append(
+        box(
+          "manage",
+          box(
+            "stack",
+            panel(marked("rooms", ws.name), action(marked("add", "Alt oda"), "room-name"), list),
+            panel(
+              marked("settings", "Oda Yönetimi"),
+              action(marked("bot", "AI ve ajan yönetimi"), "session"),
+              action(marked("task", "Görevler ve plan"), "handoff-refresh"),
+              btn(marked("folder", "Kaynaklar")),
+              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              adminButton("members", "Üyeler", "users"),
+              adminButton("grants", "İzinler ve erişim", "shield"),
+              btn(marked("settings", "Oda Ayarları"), open("room")),
+            ),
+          ),
+          box(
+            "stack",
+            box(
+              "banner",
+              $("landscape").content.cloneNode(true),
+              line(
+                art(kind(room)[0]),
+                box(
+                  "",
+                  title(room.name),
+                  sessions.length
+                    ? line(...sessions.map((s) => line(providerTag(s.provider), sessionState(s.status))))
+                    : "Boş",
+                ),
+                menu(),
+              ),
+            ),
+            line(
+              btn(marked("screen", "Çalışma Alanı"), () => go("detail"), "primary"),
+              action(marked("task", "Görevler"), "handoff-refresh"),
+              btn(marked("code", "Kod / Dosyalar")),
+              btn(marked("fork", "Git / Fork")),
+              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              action(marked("clock", "Geçmiş"), "audit"),
+            ),
+            panel(
+              marked("screen", "Canlı Çalışma"),
+              box(
+                "split",
+                box("tile", title("AI yanıtı / kod"), result),
+                box(
+                  "tile",
+                  title("Yapısal önizleme"),
+                  preview,
+                  action("Ortamı incele", "context-adapter"),
+                ),
+              ),
+            ),
+            box(
+              "split",
+              panel(marked("clock", "Yapılan İşlemler"), activity),
+              panel(
+                marked("task", "Görevler"),
+                tasks,
+                refreshTasks,
+                action(marked("add", "Görev Ekle"), "handoff-offer"),
+              ),
+            ),
+            panel(
+              marked("bot", "AI ile Canlı İletişim"),
+              line(...sessionTabs),
+              box("small", pending ? "İstem çalışıyor…" : $("prompt-status").textContent),
+              prompt,
+              line(
+                send,
+                action("İzinler", "permissions"),
+                action("İptal", "cancel-prompt"),
+                action("AI yönetimi", "provider"),
+              ),
+            ),
+          ),
+          box(
+            "stack",
+            panel(
+              marked("shield", "Oda Özeti"),
+              stats,
+              line("Tür", kind(room)[1]),
+              line("Oda rolü", roleLabel(roomRole())),
+              action("Bağlantılar · MCP", "mcp"),
+            ),
+            panel(
+              marked("pulse", "Performans ve kaynaklar"),
+              line(...["CPU", "RAM", "Disk", "GPU"].map((k) => box("dial", k + " —"))),
+            ),
+            panel(marked("folder", "Son Dosya Değişiklikleri"), "Dosya akışı bağlı değil."),
+            panel(marked("plan", "Notlar"), note),
+          ),
+        ),
+      );
+      for (const item of $("handoff-list").children)
+        tasks.append(box("small", item.firstChild.textContent));
+    }
+    if (!ws || busy) return;
+    (async () => {
+      const data = new Map();
+      let offset = 0;
+      while (offset !== null && stamp === revision) {
+        const page = await api("GET", workspacePath() + "/room-overview?offset=" + offset);
+        if (stamp !== revision) return;
+        for (const r of page.rooms) data.set(r.roomId, r);
+        offset = page.nextOffset;
+      }
+      if (stamp === revision) populate(data);
+    })().catch(() => {
+      if (stamp === revision) totals.textContent = "Özet eksik";
+    });
+    if (room && !home)
+      api("GET", roomPath() + "/audit?limit=4")
+        .then(({ events }) => {
+          if (stamp === revision)
+            activity.replaceChildren(
+              ...(events.length
+                ? events.map((e) => line(new Date(e.createdAt).toLocaleTimeString("tr"), auditLabels.get(e.eventType) || e.eventType))
+                : ["Henüz kayıt yok."]),
+            );
+        })
+        .catch(() => {
+          if (stamp === revision) activity.textContent = "Denetim verisi alınamadı.";
+        });
+  }
+  document.querySelector(".skip-link").addEventListener("click", (event) => {
+    if (view !== "settings") {
+      event.preventDefault();
+      $("screen").focus();
+    }
+  });
+  on("home", () => go("home"));
+  on("rooms-page", () => go("rooms"));
+  on("settings", () => go("settings"));
+  new MutationObserver(() => render()).observe($("identity-detail"), { childList: true });
+  render();
+}

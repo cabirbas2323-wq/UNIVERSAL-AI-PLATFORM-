@@ -7,7 +7,7 @@ import { createOwnerPeerRoom, joinGuestPeerRoom } from "../collaboration/peer-ro
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "../collaboration/peer-browser-room.js";
 
 import { createBrowserOwnerPeerRoom as createSdkOwner, joinBrowserGuestPeerRoom as joinSdkGuest,
-  readSelectedPeerIcePath } from "../collaboration/peer-sdk.js";
+  BrowserPeerRecoveryError, readSelectedPeerIcePath } from "../collaboration/peer-sdk.js";
 
 const crypto = webcrypto as unknown as Crypto;
 function sdp(type: "offer" | "answer"): SignalDescription {
@@ -89,6 +89,12 @@ function setup() {
     guestOptions: { ...options, rtcFactory: () => guest.rtc() },
   };
 }
+function linkedPair() {
+  const owner = new FakePeer(), guest = new FakePeer();
+  owner.peer = guest; guest.peer = owner;
+  owner.wire.peer = guest.wire; guest.wire.peer = owner.wire;
+  return { owner, guest };
+}
 async function until(condition: () => boolean) {
   for (let i = 0; i < 200; i++) {
     if (condition()) return;
@@ -149,6 +155,107 @@ test("browser room blocks known disconnection and closes on unhealed loss",async
  await assert.rejects(owner.send("not queued"));assert.deepEqual(p.messages,[]);
  await until(()=>owner.state==="closed"&&guest.state==="closed");assert.equal(p.owner.connectionState,"closed");
  }finally{await owner.close();await guest.close();}
+});
+
+test("closed owner exposes one fresh-room recovery; old invite is rejected and sibling room stays isolated", async () => {
+  const signaling = new InMemorySignalingProvider();
+  const ownerCapabilities = new Map<string, SignalingCapability>();
+  const createSignaling = signaling.create.bind(signaling);
+  signaling.create = async () => {
+    const created = await createSignaling(); ownerCapabilities.set(created.join.connectionId, created.owner); return created;
+  };
+  const pairA = linkedPair(), pairB = linkedPair();
+  const pairAborted = linkedPair(), pairRecovery = linkedPair();
+  const peers = [pairA.owner, pairB.owner, pairA.guest, pairB.guest, pairAborted.owner,
+    pairRecovery.owner, pairRecovery.guest];
+  const previousRtc = Object.getOwnPropertyDescriptor(globalThis, "RTCPeerConnection");
+  Object.defineProperty(globalThis, "RTCPeerConnection", { configurable: true, value: function() {
+    const peer = peers.shift(); assert.ok(peer, "unexpected additional RTC connection"); return peer.rtc();
+  } });
+  const messagesA: string[] = [], messagesB: string[] = [];
+  const options = (pair: ReturnType<typeof linkedPair>, messages: string[], side: "owner" | "guest") => ({
+    signaling, crypto, timeoutMs: 2_000, pollIntervalMs: 100,
+    onMessage: (message: { text: string }) => messages.push(message.text),
+  });
+  let ownerA: Awaited<ReturnType<typeof createSdkOwner>> | undefined;
+  let ownerB: Awaited<ReturnType<typeof createSdkOwner>> | undefined;
+  let guestA: Awaited<ReturnType<typeof joinSdkGuest>> | undefined;
+  let guestB: Awaited<ReturnType<typeof joinSdkGuest>> | undefined;
+  try {
+    ownerA = await createSdkOwner(options(pairA, messagesA, "owner"));
+    ownerB = await createSdkOwner(options(pairB, messagesB, "owner"));
+    guestA = await joinSdkGuest(ownerA.invite, options(pairA, messagesA, "guest"));
+    guestB = await joinSdkGuest(ownerB.invite, options(pairB, messagesB, "guest"));
+    await Promise.all([ownerA.ready, ownerB.ready, guestA.ready, guestB.ready]);
+    await ownerA!.send("room-a-owner"); await guestA!.send("room-a-guest");
+    await ownerB!.send("room-b-owner"); await guestB!.send("room-b-guest");
+    await until(() => messagesA.length === 2 && messagesB.length === 2);
+    assert.deepEqual(messagesA.sort(), ["room-a-owner", "room-a-guest"].sort());
+    assert.deepEqual(messagesB.sort(), ["room-b-owner", "room-b-guest"].sort());
+
+    await ownerA.close();
+    await until(() => guestA!.state === "closed");
+    assert.equal(ownerA.recoveryState, "required");
+    assert.equal(guestA.recoveryState, "new-invite-required");
+    await assert.rejects(ownerA.send("closed owner"));
+    await assert.rejects(guestA.send("closed guest"));
+    assert.equal(ownerB.state, "ready"); assert.equal(guestB.state, "ready");
+    await assert.rejects(signaling.join({ connectionId: ownerA.invite.connectionId, ticket: ownerA.invite.ticket }));
+    const oldOwnerCapability = ownerCapabilities.get(ownerA.invite.connectionId);
+    assert.ok(oldOwnerCapability);
+    await assert.rejects(signaling.poll(oldOwnerCapability));
+
+    // Abort a recovery after its new mailbox has been allocated but before the
+    // provider returns the capability. A late response must be closed and not
+    // become a usable invitation; a subsequent fresh recovery can still work.
+    const lateSignaling = new InMemorySignalingProvider();
+    const originalCreate = lateSignaling.create.bind(lateSignaling);
+    let resolveCreated!: () => void, releaseCreate!: () => void;
+    const createdSignal = new Promise<void>(resolve => { resolveCreated = resolve; });
+    const createGate = new Promise<void>(resolve => { releaseCreate = resolve; });
+    let lateRoom: Awaited<ReturnType<typeof lateSignaling.create>> | undefined;
+    lateSignaling.create = async () => {
+      const created = await originalCreate(); lateRoom = created; resolveCreated();
+      await createGate; return created;
+    };
+    const recoveryAbort = new AbortController();
+    const abortedRecovery = ownerA.recover({ ...options(pairAborted, messagesA, "owner"),
+      signaling: lateSignaling, signal: recoveryAbort.signal });
+    await createdSignal;
+    recoveryAbort.abort();
+    await assert.rejects(abortedRecovery, error => error instanceof BrowserPeerRecoveryError &&
+      error.reason === "new-room-create-failed");
+    assert.equal(ownerA.recoveryState, "required");
+    releaseCreate();
+    await delay(0);
+    assert.ok(lateRoom);
+    await assert.rejects(lateSignaling.join(lateRoom.join));
+    await assert.rejects(lateSignaling.poll(lateRoom.owner));
+
+    const freshOptions = options(pairRecovery, messagesA, "owner");
+    const [recovered, concurrent] = await Promise.all([ownerA.recover(freshOptions), ownerA.recover(freshOptions)]);
+    assert.equal(recovered, concurrent);
+    assert.equal(ownerA.recoveryState, "invite-issued");
+    assert.notEqual(recovered.invite.connectionId, ownerA.invite.connectionId);
+    assert.notEqual(recovered.invite.ticket, ownerA.invite.ticket);
+    assert.notEqual(recovered.invite.invitation, ownerA.invite.invitation);
+    assert.throws(() => ownerB!.recover(options(linkedPair(), [], "owner")), error =>
+      error instanceof BrowserPeerRecoveryError && error.reason === "room-still-open");
+    await assert.rejects(recovered.send("not ready yet"));
+
+    const guestRecovery = await joinSdkGuest(recovered.invite, options(pairRecovery, messagesA, "guest"));
+    try {
+      await Promise.all([recovered.ready, guestRecovery.ready]);
+      await recovered.send("fresh-room-only");
+      await ownerB!.send("sibling-still-live");
+      await until(() => messagesB.includes("sibling-still-live") && messagesA.includes("fresh-room-only"));
+      assert.equal(ownerB.state, "ready"); assert.equal(guestB.state, "ready");
+    } finally { await recovered.close(); await guestRecovery.close(); }
+  } finally {
+    await Promise.all([ownerA?.close(), ownerB?.close(), guestA?.close(), guestB?.close()]);
+    if (previousRtc) Object.defineProperty(globalThis, "RTCPeerConnection", previousRtc);
+    else Reflect.deleteProperty(globalThis, "RTCPeerConnection");
+  }
 });
 
 test("typed peer SDK uses fresh TURN policy while keeping credentials and text off signaling", async () => {

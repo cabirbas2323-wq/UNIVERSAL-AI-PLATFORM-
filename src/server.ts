@@ -17,6 +17,7 @@ import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
 import { registerStructuralContextRoutes } from "./environment/context-api.js";
 import { STRUCTURAL_ACTION_RESOURCE_TYPE } from "./environment/verified-action-runner.js";
 import {
+  ConflictError,
   NotFoundError,
   PlatformError,
   RoomRole,
@@ -85,7 +86,14 @@ export const policy =
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
 export const mcpManager = new McpPlatformManager(store);
-const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id));
+const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id), Date.now, task => {
+  const owner = store.getSessionInternal(task.recipientSessionId)?.ownerUserId;
+  const requestId = task.execution?.clientRequestId;
+  if (!owner || !requestId) return;
+  const active = acpManager.activePrompt(task.recipientSessionId, owner);
+  if (active?.clientRequestId !== requestId) return;
+  try { acpManager.cancelPrompt(task.recipientSessionId, owner, active.promptRunId); } catch {}
+});
 // Process-local cleanup receipts contain only the exact pre-removal session
 // IDs. Keep a bounded failure receipt until the owner explicitly retries.
 const pendingRoomRemovals = new Map<string,{ sessionIds: string[]; running?: Promise<boolean> }>();
@@ -263,6 +271,8 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/sessions/:sessionId/handoffs",
       "POST /api/sessions/:sessionId/handoffs",
       "POST /api/sessions/:sessionId/handoffs/:taskId/decision",
+      "POST /api/sessions/:sessionId/handoffs/:taskId/execute",
+      "POST /api/sessions/:sessionId/handoffs/:taskId/cancel-execution",
       "POST /api/rooms/:roomId/grants",
       "GET /api/rooms/:roomId/grants",
       "DELETE /api/grants/:grantId",
@@ -658,7 +668,7 @@ app.get("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
     return;
   }
   if (state !== undefined && (typeof state !== "string" ||
-    !["offered", "accepted", "completed", "declined", "withdrawn"].includes(state))) {
+    !["offered", "accepted", "completed", "declined", "withdrawn", "cancelled", "unverified"].includes(state))) {
     throw new ValidationError("Unknown handoff state.");
   }
   if (direction !== undefined && direction !== "sent" && direction !== "received") {
@@ -692,6 +702,51 @@ app.post("/api/sessions/:sessionId/handoffs/:taskId/decision", (req: Request, re
   const actor = actorFrom(req);
   const { decision, result } = req.body ?? {};
   res.json({ task: handoffs.decide(param(req, "sessionId"), actor, param(req, "taskId"), decision, result) });
+});
+
+app.post("/api/sessions/:sessionId/handoffs/:taskId/execute", async (req: Request, res: Response) => {
+  const sessionId = param(req, "sessionId");
+  const actor = actorFrom(req);
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+      Object.keys(req.body).some(key => key !== "expectedBody" && key !== "clientRequestId")) {
+    throw new ValidationError("Handoff execution accepts only selected content and its request ID.");
+  }
+  const { expectedBody, clientRequestId } = req.body ?? {};
+  const reserved = handoffs.beginExecution(sessionId, actor, param(req, "taskId"), expectedBody, clientRequestId);
+  if (!reserved.created) {
+    res.status(reserved.task.execution?.status === "running" ? 202 : 200).json({ task: reserved.task, started: false });
+    return;
+  }
+  try {
+    const pending = acpManager.prompt(sessionId, actor, expectedBody, clientRequestId);
+    const active = acpManager.activePrompt(sessionId, actor);
+    if (!active || active.clientRequestId !== clientRequestId) {
+      await pending;
+      throw new PlatformError("Handoff ACP execution could not be correlated.", 502);
+    }
+    handoffs.attachPromptRun(sessionId, actor, param(req, "taskId"), clientRequestId, active.promptRunId);
+    const outcome = await pending;
+    const task = handoffs.finishExecution(sessionId, actor, param(req, "taskId"), clientRequestId, outcome);
+    res.json({ task, started: true });
+  } catch {
+    handoffs.failExecution(sessionId, actor, param(req, "taskId"), clientRequestId);
+    throw new PlatformError("Handoff ACP execution outcome is unverified.", 502);
+  }
+});
+
+app.post("/api/sessions/:sessionId/handoffs/:taskId/cancel-execution", (req: Request, res: Response) => {
+  const sessionId = param(req, "sessionId");
+  const actor = actorFrom(req);
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body).length !== 0) {
+    throw new ValidationError("Handoff cancellation accepts an empty request body.");
+  }
+  const cancellation = handoffs.executionCancellationTarget(sessionId, actor, param(req, "taskId"));
+  const active = acpManager.activePrompt(sessionId, actor);
+  if (!active) throw new ConflictError("No matching active handoff execution.");
+  if (active.promptRunId !== cancellation.promptRunId || active.clientRequestId !== cancellation.clientRequestId) throw new ConflictError("No matching active handoff execution.");
+  const result = acpManager.cancelPrompt(sessionId, actor, cancellation.promptRunId);
+  handoffs.markExecutionCancellationRequested(sessionId, actor, param(req, "taskId"), cancellation.clientRequestId, cancellation.promptRunId);
+  res.status(202).json({ taskId: param(req, "taskId"), ...result });
 });
 
 app.get("/api/sessions/:sessionId/messages", (req: Request, res: Response) => {

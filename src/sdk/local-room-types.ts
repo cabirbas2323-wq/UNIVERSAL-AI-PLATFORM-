@@ -201,6 +201,14 @@ export interface HandoffTask {
   result?: string;
   state: HandoffState;
   expiresAt: number;
+  execution?: {
+    clientRequestId: string;
+    status: "running" | "completed" | "cancelled" | "unverified";
+    promptRunId?: string;
+    cancelRequested?: boolean;
+    stopReason?: string;
+    resultTruncated?: true;
+  };
 }
 
 export interface HandoffPage {
@@ -217,6 +225,18 @@ export interface HandoffOffer {
 export type HandoffDecision =
   | { decision: "accept" | "decline" | "withdraw"; result?: never }
   | { decision: "complete"; result: string };
+
+export interface HandoffRunInput {
+  expectedBody: string;
+  clientRequestId: string;
+}
+
+export interface HandoffExecutionCancellation {
+  taskId: string;
+  promptRunId: string;
+  cancelRequested: true;
+  verifiedCancelled: false;
+}
 
 export interface LocalWorkspaceSummary {
   workspaceId: string;

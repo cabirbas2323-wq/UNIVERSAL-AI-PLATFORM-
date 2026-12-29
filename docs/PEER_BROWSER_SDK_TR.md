@@ -129,6 +129,61 @@ Sinyalleşme posta kutusu emekli edildikten sonra sürekli veri akışı
 SDK varsayılan olarak ICE restart veya kesinti sonrası yeni relay
 denemesi başlatmaz.
 
+### Ağ kesintisi ve toparlanma davranışı
+
+Kurulmuş bir bağlantıda ICE veya peer durumu bağlantı dışına çıkarsa SDK
+`onTransportAvailability(false)` çağırır ve gönderimi durdurur; mesajları
+yerel kuyrukta tutmaz. Tarayıcı aynı WebRTC bağlantısını varsayılan 10 saniyelik
+`disconnectGraceMs` içinde yeniden kurarsa gönderim devam eder ve callback
+`true` ile çağrılır. Bu süre 1–60 saniye arasında ayarlanabilir. ICE `failed`
+veya peer `failed/closed` olursa SDK hemen kapatır; süre dolup bağlantı
+dönmezse de oda ve karşı uç kapatılır.
+
+Bu sınır, ICE restart değildir: v1 sinyalleşme posta kutusu tek teklif/yanıt
+değişiminden sonra emekli olur. Bu nedenle uygulama kapanmış odayı yeni bir oda
+oluşturarak toparlamalı, gerekirse geçerli TURN ayarını iki uçta da yeni ICE
+kurulumu sırasında vermeli ve yeni daveti yeniden özel kanaldan paylaşmalıdır.
+`direct-preferred` doğrudan ve verilen TURN adaylarına ilk bağlantı
+kurulumunda izin verir; `relay-only` TURN'ü zorunlu kılar. Var olan
+`host-only` veya direct bağlantının sonradan otomatik relay'e geçeceği garanti
+edilmez. Her yeni odanın daveti ve katılım bileti yenidir; eski tek kullanımlık
+daveti tekrar denemek reddedilir. Ayrı odaların mailbox ve yetkileri birbirine
+karışmaz.
+
+Örnek: `closed` durumundan sonra owner SDK'sının açık `recover()` eylemini
+çağırın. Eylem yeni bir oda/kapability/davet döndürür; yeni daveti seçilmiş
+misafire iletin. `recoveryState`, önce `required`, işlem sırasında `recovering`,
+başarılı olunca `invite-issued` değerini verir. Bu değer yeni invite üretildiğini
+gösterir; yeni peer kanalının `ready` olduğu anlamına gelmez. Misafir odası
+kapandığında `recoveryState` değeri `new-invite-required` olur; eski misafir
+daveti yeniden kullanamaz. Aynı owner üzerindeki eşzamanlı `recover()` çağrıları
+aynı yeni odayı alır; açık odada `BrowserPeerRecoveryError` nedeni
+`room-still-open` ile reddedilir. Yeni oda oluşturulamazsa neden
+`new-room-create-failed` olur ve güvenli yeni denemeye izin verilir. İptal
+sinyali yeni oda kurulurken gelirse kurulum başarısız sayılır; gecikmiş
+signaling capability alınırsa hemen kapatılır.
+
+```ts
+const room = await createBrowserOwnerPeerRoom({
+  signaling,
+  ice: { mode: "direct-preferred", relays: [relay] },
+  onMessage: ({ text, sender }) => displayPrivateMessage(text, sender),
+  onTransportAvailability: available => updateConnectionIndicator(available),
+});
+// onState "closed" olduğunda host/orkestrasyon recovery'yi başlatır.
+const freshRoom = await room.recover({
+  signaling,
+  ice: { mode: "direct-preferred", relays: [freshRelayCredentials] },
+  onMessage: ({ text, sender }) => displayPrivateMessage(text, sender),
+});
+sharePrivately(freshRoom.invite);
+```
+
+SDK kendiliğinden recovery başlatmaz veya davet yayınlamaz; callback yalnızca
+host'un açık eylemi tetiklemesi için uygundur. Recovery oda geçmişini, mesajları
+ve eski anahtarları taşımaz. Bu davranış uygulama seviyesinde otomatik
+yeniden katılma ya da veri kurtarma garantisi vermez.
+
 ### İzole Chromium ve TLS TURN deneyleri
 
 `npm run build` sonrasında, sadece loopback erişimli test ortamında

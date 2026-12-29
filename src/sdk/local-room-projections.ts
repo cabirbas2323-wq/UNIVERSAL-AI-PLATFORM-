@@ -58,11 +58,27 @@ export function isMove(value: unknown): value is SessionMove {
     !value.sourceSession.messagingEnabled && !value.session.messagingEnabled;
 }
 export function isTask(task: unknown): task is HandoffTask {
-  return only(task, "taskId", "roomId", "senderSessionId", "recipientSessionId", "body", "result", "state", "expiresAt") &&
+  const uuid = (value: unknown) => typeof value === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+  const execution = task !== null && typeof task === "object" && "execution" in task
+    ? (task as Record<string, unknown>).execution : undefined;
+  const validExecution = execution === undefined || (only(execution, "clientRequestId", "status", "promptRunId", "cancelRequested", "stopReason", "resultTruncated") &&
+    uuid(execution.clientRequestId) && choices(execution.status, ["running", "completed", "cancelled", "unverified"]) &&
+    (execution.promptRunId === undefined || uuid(execution.promptRunId)) &&
+    (execution.cancelRequested === undefined || typeof execution.cancelRequested === "boolean") &&
+    (execution.resultTruncated === undefined || execution.resultTruncated === true) &&
+    (execution.stopReason === undefined || (typeof execution.stopReason === "string" && execution.stopReason.length > 0 && execution.stopReason.length <= 256)));
+  return only(task, "taskId", "roomId", "senderSessionId", "recipientSessionId", "body", "result", "state", "expiresAt", "execution") &&
     strings(task, "taskId", "roomId", "senderSessionId", "recipientSessionId", "body") &&
     task.senderSessionId !== task.recipientSessionId &&
     choices(task.state, HANDOFF_STATES) && integer(task.expiresAt) &&
-    (task.state === "completed" ? typeof task.result === "string" : task.result === undefined);
+    validExecution &&
+    (task.state === "completed" ? typeof task.result === "string" : task.result === undefined) &&
+    (execution === undefined ||
+      (execution.status === "running" && task.state === "accepted" && typeof execution.promptRunId === "string") ||
+      (execution.status === "completed" && task.state === "completed" && typeof execution.promptRunId === "string" && typeof execution.stopReason === "string") ||
+      (execution.status === "cancelled" && task.state === "cancelled" && typeof execution.promptRunId === "string" && execution.stopReason === "cancelled") ||
+      (execution.status === "unverified" && task.state === "unverified"));
 }
 export function isHandoffPage(value: unknown): value is HandoffPage {
   return only(value, "tasks", "nextOffset") && (value.nextOffset === null || integer(value.nextOffset, 1, 256)) &&

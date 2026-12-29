@@ -9,6 +9,7 @@ import { ACPPlatformSessionManager, type ProviderCommand } from "../adapters/acp
 import { AccessDeniedError, RoomRole, SessionStatus, ValidationError, WorkspaceRole } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
 import { SQLitePlatformStore } from "../platform/sqlite.js";
+import { TaskHandoffQueue } from "../platform/task-handoff.js";
 
 const fakeAgentPath = fileURLToPath(
   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
@@ -122,6 +123,58 @@ test("ACP starts independent child processes, performs a prompt, streams events,
     for (const sessionId of manager.managedSessionIds("alice")) {
       await manager.stopSession(sessionId, "alice");
     }
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("owner-approved handoff reaches a real ACP stdio session only after acceptance and completes its lifecycle", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    store.addWorkspaceMember(room.workspaceId, "alice", "bob", WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
+    const sender = await manager.startSession({
+      roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Task sender",
+    });
+    const recipient = await manager.startSession({
+      roomId: room.roomId, actorUserId: "bob", provider: "gemini", label: "Task receiver",
+    });
+    store.setAgentMessaging(sender.session.sessionId, "alice", true);
+    store.setAgentMessaging(recipient.session.sessionId, "bob", true);
+
+    const queue = new TaskHandoffQueue(store, (id) => manager.assertNotStopping(id));
+    const body = "Review only the synthetic fixture and report its result.";
+    const offered = queue.offer(sender.session.sessionId, recipient.session.sessionId, "alice", body, "approved-review-1");
+    assert.equal(offered.created, true);
+    assert.equal(offered.task.state, "offered");
+    assert.equal(manager.activePrompt(recipient.session.sessionId, "bob"), null,
+      "offering a task must not invoke an agent");
+    assert.throws(() => queue.decide(recipient.session.sessionId, "alice", offered.task.taskId, "accept"), AccessDeniedError,
+      "the sender cannot approve on behalf of the recipient owner");
+    assert.equal(queue.decide(recipient.session.sessionId, "bob", offered.task.taskId, "accept").state, "accepted");
+
+    const response = await manager.prompt(recipient.session.sessionId, "bob", body);
+    assert.equal(response.response, `fake reply: ${body}`);
+    assert.equal(response.stopReason, "end_turn");
+    assert.equal(response.session.status, SessionStatus.READY);
+    const completed = queue.decide(recipient.session.sessionId, "bob", offered.task.taskId, "complete", response.response);
+    assert.equal(completed.state, "completed");
+    assert.equal(completed.result, `fake reply: ${body}`);
+
+    const cancelOffer = queue.offer(sender.session.sessionId, recipient.session.sessionId, "alice", "hold-cancel", "approved-review-2");
+    assert.equal(queue.decide(recipient.session.sessionId, "bob", cancelOffer.task.taskId, "accept").state, "accepted");
+    const pending = manager.prompt(recipient.session.sessionId, "bob", cancelOffer.task.body);
+    void pending.catch(() => {});
+    await waitUntil(() => manager.activePrompt(recipient.session.sessionId, "bob") !== null);
+    const active = manager.activePrompt(recipient.session.sessionId, "bob")!;
+    assert.equal(manager.cancelPrompt(recipient.session.sessionId, "bob", active.promptRunId).verifiedCancelled, false);
+    const cancelled = await pending;
+    assert.equal(cancelled.stopReason, "cancelled");
+    assert.equal(cancelled.session.status, SessionStatus.READY);
+    assert.equal(manager.activePrompt(recipient.session.sessionId, "bob"), null);
+    assert.equal((await manager.stopSession(recipient.session.sessionId, "bob")).status, SessionStatus.STOPPED);
+    assert.equal((await manager.stopSession(sender.session.sessionId, "alice")).status, SessionStatus.STOPPED);
+  } finally {
+    await manager.stopAll();
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
