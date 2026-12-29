@@ -56,7 +56,16 @@ async function api(method, url, body, options = {}) {
   }
 }
 function output(data) { $("output").textContent = JSON.stringify(data, null, 2); }
-function status(text) { $("status").textContent = text; }
+function syncShellStatus() {
+  const live = $("shell-live-status"), consolePanel = $("console-panel");
+  // The visible shell has its own persistent live region. Do not duplicate
+  // announcements in settings or announce behind an open modal.
+  if (!live || !consolePanel?.hidden ||
+    (typeof document.querySelector === "function" && document.querySelector("dialog[open]"))) return;
+  const text = $("status").textContent;
+  if (live.textContent !== text) live.textContent = text;
+}
+function status(text) { $("status").textContent = text; syncShellStatus(); }
 function text(id) {
   const value = $(id).value.trim();
   if (!value) throw new Error("Lütfen gerekli alanı doldurun.");
@@ -1137,6 +1146,22 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     }
     return b;
   };
+  // Preserve keyboard orientation when native dialogs close after the shell
+  // has replaced an opener. Never move focus out of another open dialog or
+  // away from an already-focused, visible control.
+  function restoreRoomFocus(candidate) {
+    if (document.querySelector("dialog[open]")) return;
+    const current = document.activeElement;
+    if (current && current !== document.body && current !== document.documentElement &&
+        current !== $("screen") && current.isConnected && current.getClientRects().length) return;
+    const target = candidate?.isConnected && candidate.getClientRects().length &&
+      !candidate.matches(":disabled") ? candidate : $("screen");
+    target.focus({ preventScroll: true });
+    if (target !== $("screen")) {
+      const bounds = target.getBoundingClientRect();
+      if (bounds.top < 0 || bounds.bottom > window.innerHeight) target.scrollIntoView({ block: "nearest" });
+    }
+  }
   // The browser's modal boundary makes the dashboard inert until this scope closes.
   const canMove = () =>
     selected()?.ownerUserId === actor &&
@@ -1160,6 +1185,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const scope = scopeStamp(),
       source = selected(),
       workspace = mode === "workspace";
+    const editMenuTrigger = mode === "edit" ? document.activeElement?.closest("details.menu")?.querySelector("summary") : null;
+    const openedView = view;
     const root = workspace ? workspacePath() : roomPath();
     const subject = workspace ? $("workspace") : $("room");
     const caption = subject.selectedOptions[0].textContent;
@@ -1175,7 +1202,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const body = make("fieldset", "stack");
     const modal = make(
       "dialog",
-      "admin",
+      mode === "edit" ? "admin room-edit-admin" : "admin",
       line(
         title(heading),
         btn("Kapat", () => modal.close(), "dismiss"),
@@ -1197,7 +1224,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       if (changed && scope === scopeStamp() && !dirtyIdentity()) {
         $("refresh-scope").click();
         $("screen").focus({ preventScroll: true });
+      } else if (editMenuTrigger && view === openedView && scope === scopeStamp() && !dirtyIdentity()) {
+        restoreRoomFocus(editMenuTrigger.isConnected ? editMenuTrigger : $("screen").querySelector("details.menu summary"));
       }
+      syncShellStatus();
     });
     document.body.append(modal);
     modal.showModal();
@@ -1609,7 +1639,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const validate = () => { submit.disabled = submitted || !input.value.trim() || input.value.trim().length > 120 || !canSubmit(); };
     input.addEventListener("input", validate);
     modal.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
-    modal.addEventListener("close", () => { modal.remove(); });
+    modal.addEventListener("close", () => { modal.remove(); syncShellStatus(); });
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const name = input.value.trim();
@@ -1670,6 +1700,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       Boolean($("workspace").value) && mayWrite(workspaceRole());
     if (!canCreate() || document.querySelector("dialog.room-template-create[open]")) return;
     const scope = scopeStamp(), startedGeneration = generation, workspaceId = $("workspace").value;
+    const openedView = view;
     const workspaceName = workspaces.find(item => item.workspaceId === workspaceId)?.name;
     const heading = "Hazır oda şablonu";
     const feedback = box("notice", "Sürümlü katalog yükleniyor…");
@@ -1680,9 +1711,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const modal = make("dialog", "admin room-template-create", title(heading),
       box("small", "Çalışma odası: " + (workspaceName || "—")), body, feedback, line(close, create));
     modal.setAttribute("aria-label", heading);
-    let writing = false, submitted = false, attemptKey;
+    let writing = false, submitted = false, attemptKey, navigating = false;
     modal.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
-    modal.addEventListener("close", () => modal.remove());
+    modal.addEventListener("close", () => {
+      modal.remove();
+      if (!navigating && view === openedView && scope === scopeStamp() && !dirtyIdentity()) {
+        const opener = Array.from($("screen").querySelectorAll("[data-room-template-id]"))
+          .find(button => button.dataset.roomTemplateId === templateId);
+        restoreRoomFocus(opener);
+      }
+      syncShellStatus();
+    });
     document.body.append(modal); modal.showModal(); close.focus();
     let loaded = false;
     await run(async () => { await loadCatalog(roomDialogDeadline()); loaded = true; }, "Şablon kataloğu yüklendi.");
@@ -1753,7 +1792,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }, "Hazır odalar oluşturuldu; ajan veya izin eklenmedi.");
       writing = false;
       if (!modal.open) return;
-      if (verified && !dirtyIdentity()) { modal.close(); go("rooms"); }
+      if (verified && !dirtyIdentity()) { navigating = true; modal.close(); go("rooms"); }
       else {
         feedback.textContent = "Oluşturma sonucu doğrulanamadı. Kapatıp Yenile'ye basın; tekrar oluşturma yapmayın.";
         if (startedGeneration === generation) status(feedback.textContent);
@@ -1956,6 +1995,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     document.body.classList.toggle("shell", true);
     document.body.classList.toggle("light", theme === "auto" ? view === "rooms" : theme === "light");
     $("console-panel").hidden = !settings;
+    document.querySelector(".skip-link").setAttribute("href", settings ? "#main-content" : "#screen");
+    const shellLive = $("shell-live-status"), liveMode = settings ? "off" : "polite";
+    if (shellLive.getAttribute("aria-live") !== liveMode) shellLive.setAttribute("aria-live", liveMode);
+    if (settings) { if (shellLive.textContent) shellLive.textContent = ""; }
+    else syncShellStatus();
     for (const [id, match] of [
       ["home", home],
       ["rooms-page", detail || view === "rooms"],
@@ -2086,6 +2130,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       return d;
     };
     function populate(data) {
+      const activeBefore = document.activeElement;
+      const focusedRoom = activeBefore && (list.contains(activeBefore) || recent.contains(activeBefore)) &&
+        activeBefore.dataset?.roomFocusId !== undefined
+        ? { id: activeBefore.dataset.roomFocusId, action: activeBefore.dataset.roomFocusAction }
+        : null;
       const items = rooms.map((r) => ({
         ...r,
         sessions: r === room ? sessions : null,
@@ -2120,12 +2169,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       list.replaceChildren();
       if (!items.length)
         list.append(box("small", ws ? "Henüz alt oda yok." : "Önce bir ana oda seçin."));
-      if (!items.length)
-        recent.append(
-          connected
-            ? btn(marked("add", "İlk odanızı oluşturun"), open(ws ? "room-name" : "workspace-name"))
-            : box("small", "Çalışmalarınızı görmek için yerel kimliğinizi seçin."),
-        );
+      if (!items.length) {
+        const first = connected
+          ? btn(marked("add", "İlk odanızı oluşturun"), open(ws ? "room-name" : "workspace-name"))
+          : box("small", "Çalışmalarınızı görmek için yerel kimliğinizi seçin.");
+        if (connected) {
+          first.dataset.roomFocusId = ws?.workspaceId || "";
+          first.dataset.roomFocusAction = "first";
+        }
+        recent.append(first);
+      }
       const sorted = [...items].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
       for (const r of home ? sorted.slice(0, 3) : sorted) {
         const [icon, type] = kind(r);
@@ -2157,7 +2210,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         if (r.roomId === room?.roomId) b.setAttribute("aria-current", "true");
         const dots = btn(symbol("dots"), jump, "dots");
         dots.setAttribute("aria-label", r.name + " yönetimi");
+        b.dataset.roomFocusId = dots.dataset.roomFocusId = r.roomId;
+        b.dataset.roomFocusAction = "open"; dots.dataset.roomFocusAction = "manage";
         (home ? recent : list).append(box("roomrow", b, dots));
+      }
+      if (focusedRoom && !activeBefore.isConnected) {
+        const replacement = Array.from((home ? recent : list).querySelectorAll("[data-room-focus-id]"))
+          .find(button => button.dataset.roomFocusId === focusedRoom.id &&
+            button.dataset.roomFocusAction === focusedRoom.action);
+        restoreRoomFocus(replacement);
       }
       const metrics = [
         ["rooms", "Alt oda", items.length],
@@ -2244,14 +2305,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     } else if (!detail) {
       const shelf = box(
         "shelf",
-        ...templates.map(([icon, label, key]) =>
-          btn(
+        ...templates.map(([icon, label, key]) => {
+          const button = btn(
             box("", box("symbol visual-" + icon, symbol(icon)), label),
             locked || !mayWrite(workspaceRole())
               ? null
               : () => templateDialog(key),
-          ),
-        ),
+          );
+          button.dataset.roomTemplateId = key;
+          return button;
+        }),
       );
 
       list.classList.add("subrooms");

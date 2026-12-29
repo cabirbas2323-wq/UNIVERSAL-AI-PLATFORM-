@@ -439,3 +439,41 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 .direct-handoffs .handoff-row button{margin:.25rem .35rem .1rem 0}
 .direct-handoffs textarea{display:block;width:100%;max-width:100%;box-sizing:border-box}
 .direct-handoffs .handoff-run-status{font-size:.84rem;line-height:1.45;overflow-wrap:anywhere}
+
+/* Room workflow accessibility: persistent screen-reader announcement and
+   distinct control boundaries/focus rings, not decoration/panel borders. */
+.shell-live-status {
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+  overflow:hidden;clip:rect(0,0,0,0);clip-path:inset(50%);
+  white-space:nowrap;border:0;
+}
+.shell {--room-control-stroke:#7586bd;--room-focus-ring:#00cfff;--room-focus-inner:#111740}
+.shell.light {--room-control-stroke:#7264ac;--room-focus-ring:#5220c9;--room-focus-inner:#fff}
+/* These reference-design surfaces stay dark even in the light theme. */
+.shell.light #rail,.shell.light #astra .hero,.shell.light #astra .banner,
+.shell.light #astra .glow .banner+.line,.shell.light #astra .popup {
+  --room-control-stroke:#7586bd;--room-focus-ring:#00cfff;--room-focus-inner:#111740;
+}
+#astra .shelf button:enabled,#astra .roomrow button:enabled:not(.chosen),
+#astra .roomsLayout>.panel button:enabled:not(.chosen),
+dialog:is(.room-create,.room-template-create,.room-edit-admin) :is(input,select,textarea):enabled,
+dialog:is(.room-create,.room-template-create,.room-edit-admin) button:enabled:not(.primary):not(.danger) {
+  border-color:var(--room-control-stroke);
+}
+#astra :focus-visible,dialog:is(.room-create,.room-template-create,.room-edit-admin) :focus-visible {
+  outline:3px solid var(--room-focus-ring);outline-offset:2px;
+  box-shadow:0 0 0 2px var(--room-focus-inner);
+}
+@media (forced-colors:active) {
+  #astra :focus-visible,dialog:is(.room-create,.room-template-create,.room-edit-admin) :focus-visible {
+    outline-color:Highlight;box-shadow:none;
+  }
+}
+/* Give the 3px keyboard outline room above labeled room controls, and
+   keep optional entry examples legible on the dark reference surface. */
+dialog:is(.room-create,.room-template-create,.room-edit-admin) label > :is(input:not([type="checkbox"]),select,textarea) {
+  margin-block-start:.45rem;
+}
+dialog:is(.room-create,.room-edit-admin) :is(input,textarea)::placeholder {
+  color:var(--soft);opacity:1;
+}

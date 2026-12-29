@@ -290,3 +290,24 @@ correlated cancellation do not issue a second durable write after rollback.
 This fence cannot guarantee persistence after abrupt process loss when the
 transaction failed; retry is required. Explicit provider stop semantics are
 unchanged, and previous external effects are not erased.
+
+
+### Shared provider shutdown attempt and explicit retry
+
+Startup failure cleanup, prompt failure cleanup, protocol-abort cleanup and
+explicit stop share one bounded in-flight process-close attempt per managed
+ACP client. Concurrent callers wait for that same actual close, rather than
+a separate shorter timer. The first permanent stop fence also rejects held
+RPC requests, whose cleanup then waits on that same bounded attempt; it does
+not wait for the original long prompt/startup RPC deadline or claim a
+provider-confirmed result after closing the response window. If termination
+is not confirmed, the session remains fenced and its live capacity reserved; a later explicit stop retry
+can escalate termination again. A retry after any previously unresolved
+stop/authority fence is cleanup-only and cannot mint a resume grant, including
+an owner retry of an earlier room-owner-forced stop. This does not guarantee
+containment of independently detached descendants or remote provider effects;
+Windows tree termination remains best effort, and confirmed local close is
+still required before reporting STOPPED. Each process-close deadline removes
+its own waiter immediately on timeout; confirmed child close drains every
+remaining waiter, so repeated uncertain cleanup attempts do not retain old
+close observers indefinitely.

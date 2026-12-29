@@ -555,3 +555,41 @@ test("an invalid CDP quad keeps the element and withholds its geometry", async (
   assert.equal(update.geometry?.[0].local2D, null);
   assert.ok(update.diagnoses[0].findings.some(finding => finding.code === "geometry_unavailable"));
 });
+
+test("rejects detectable accessibility semantic change between AX tree and box collection in same document", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.onBoxRead = () => {
+    const changed = structuredClone(axNodes);
+    changed[1].properties![0].value.value = true;
+    socket.nodes = changed;
+  };
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }),
+    /accessibility state changed during observation/);
+  assert.equal(socket.readyState, 3);
+});
+
+test("rejects replacement/disappearance of a selected accessibility identity during box collection", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.onBoxRead = () => { socket.nodes = axNodes.filter(node => node.nodeId !== "button"); };
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }),
+    /accessibility state changed during observation/);
+});
+
+test("AX reconciliation ignores omitted labels and raw values, but checks explicitly requested labels", async () => {
+  for (const includeLabels of [false, true]) {
+    const { adapter, socket } = makeAdapter();
+    socket.onBoxRead = () => {
+      const changed = structuredClone(axNodes);
+      changed[1].name.value = "Private changed label";
+      changed[2].properties![0].value.value = "Private changed input";
+      socket.nodes = changed;
+    };
+    if (includeLabels) await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner", includeLabels }),
+      /accessibility state changed during observation/);
+    else {
+      const observation = await adapter.observe({ environmentId: "tab-one", requestedBy: "owner" });
+      assert.equal(observation.elements.length, 2);
+      assert.doesNotMatch(JSON.stringify(observation), /Private changed|secret@example/);
+    }
+  }
+});

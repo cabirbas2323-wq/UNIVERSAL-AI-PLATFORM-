@@ -109,6 +109,30 @@ CDP `Page.getFrameTree` ile örneklemenin öncesinde ve sonrasında ana frame/lo
 
 Eleman kimlikleri yeni belgede yeniden üretilen opak `cdp:<sha256>` referanslarıdır; eski backend ID yeniden kullanılsa bile eski referans yeni belgeyle eşleşmez. AX `hidden`/`disabled` boolean değerleri bildirilmediyse `visible`/`enabled` null (bilinmiyor), true varsayılmaz.
 
+### Örnek içi AX/box tutarlılık kontrolü
+
+Yapısal gözlem CDP erişilebilirlik ağacını ve box model'lerini ayrı
+çağrılarda okur, bu nedenle tek atomik DOM snapshot değildir. Gerçek yerel
+fixture'da AX okumasından sonra buton disabled olup x konumu değiştiğinde
+eski adapter, yeni koordinatla eski enabled bilgisini döndürebiliyordu;
+üstelik Accessibility.nodesUpdated bildirimi alınmadı.
+
+Box model okumalarından sonra bir kez daha aynı bounded AX tree metodu
+çağrılır. Yalnız döndürülen seçili opak element kimlikleri, role,
+visible/enabled, izinli state alanları ve yalnız opt-in label ile seçim
+sayısı/kapsama bayrakları karşılaştırılır. Algılanan uyumsuzlukta 409
+retry döner ve karışık semantic/geometry örneği dışarı verilmez.
+Mevcut document/viewport kontrolleri korunur. Bu ek iç AX okuması yeni
+bir veri erişim yöntemi değildir; backend aynı AX tree alanlarını yeniden
+getirebilir, fakat ham label/value/metadata karşılaştırılmaz/aktarılmaz,
+label yalnız açık opt-in ile kontrol edilir.
+
+Bu bounded ikinci okuma geometriyi yeniden ölçmez; yalnız koordinatı
+değişen fakat AX semantiği aynı kalan element, çok hızlı move-and-return
+(ABA) ve son AX okumasından sonraki değişiklikler hâlâ mümkün. Gerçek
+atomiklik, sürekli izleme, OS focus/window visibility veya fiziksel DPI
+doğruluğu iddiası yok. Hızla değişen sayfalarda retry gerekebilir.
+
 ### Sınırlı olay örneklemesi
 Yalnız açık, yetkilendirilmiş ve read-only CDP örnek bağlantısı sırasında dört tanınmış Page/DOM/AX bildiriminin türü kaydedilir. Ham parametreler saklanmaz, 256 olay sınırı ve `eventsTruncated` vardır. WebSocket kapandığında toplama biter; uzun süreli event stream, iframe ve Windows kapsamı henüz yok.
 

@@ -90,7 +90,63 @@ seçeneğini kullanma (varsayılan yerel SQLite); önceki veri dosyalarını sil
 Ajanlar başlatılırsa OS hesabının yetkilerini taşıyabilir: yeni uygulama
 başlatıcısı bunları sandbox'lamaz.
 
-## 3. Tercih edilen yerel Bearer kimliği
+## 3. Kalıcı yerel sahip profili (yeni ve ayrı)
+
+Tek bir yerel sahip için elle JSON yazmadan yerel SQLite kullanabilirsin.
+Bu işlem kendi bilgisayarındaki güvenilir, yerel, özel dizinde yapılır.
+Kaynak kodundan **ayrı**, henüz bulunmayan bir profil dizini seç. Örneğin
+Windows PowerShell (Belgeler altındaki senkronize/ağ klasörleri yerine
+kendi yerel ve güvenilir kullanıcı dizinini seç):
+
+```powershell
+$profil = Join-Path $env:USERPROFILE "UAP-Local-Profile"
+node scripts/local-owner-profile.mjs --init "$profil"
+node scripts/launch-local.mjs --check --profile "$profil"
+node scripts/launch-local.mjs --profile "$profil"
+```
+
+Linux/macOS terminaline örnek (kendi yerel ve güvenilir HOME dizininde):
+
+```sh
+profil="$HOME/UAP-Local-Profile"
+node scripts/local-owner-profile.mjs --init "$profil"
+node scripts/launch-local.mjs --check --profile "$profil"
+node scripts/launch-local.mjs --profile "$profil"
+```
+
+- `--init` yalnız etkileşimli terminalde, yeni bir profil dizini yaratır.
+  Var olan dizini, eski kimliği, veritabanını veya dosyaları değiştirmez.
+  Tokenı yalnız bir defa gösterir; kendi güvenli yerel parola kasana kaydet.
+  Token geri gösterilmez, unutulan token için otomatik kurtarma/rotasyon yoktur.
+- Profilde yalnız `owner-auth.json` içerisinde tokenın SHA-256 özeti kayıtlıdır;
+  başlatıldığında aynı dizinde `workspace.sqlite` kullanılır. ACP/MCP yerel
+  çalışma kökü o profilin `workspaces` alt dizinidir. Veriler bu ayrı profilde
+  kalır, eski varsayılan UAP veritabanı otomatik taşınmaz veya açılmaz.
+- `--check` kimlik dosyasını ve başlatma gereksinimlerini okur, DB oluşturmaz.
+  Başlatırken URL'yi terminalden al; Yerel Bearer modunda kendi tokenını gir.
+  Sonraki açılışlarda sadece `--profile "$profil"` kullan. Aynı anda aynı profili
+  birden fazla süreçle açma.
+- Hazır `UAP_LOCAL_AUTH_JSON`, `UAP_DB_PATH`, `UAP_WORKSPACE_ROOT`,
+  `UAP_STORAGE`, `--memory`, `--dev` veya `--temporary-owner` ile birleştirme.
+  Güvensiz moda otomatik dönülmez.
+- Bu profil internet hesabı, Cloudflare kimliği, OS sandbox'ı, şifre kasası
+  veya aynı OS kullanıcısındaki kötü niyetli sürece karşı güvenlik değildir.
+  Dizin yerelliğini ve güvenilirliğini kendin doğrula; ağ diski, senkronize
+  klasör, paylaşılan/başkasının yazabildiği konum kullanma. POSIX'te 0700 dizin,
+  0600 kimlik dosyası doğrulanır; Windows ACL davranışı doğrulanmadı ve bu
+  önizleme fiziksel yerellik veya her türlü yarışa karşı kesin garanti vermez.
+  Kayıp token durumunda eski verileri silme; bağımsız yeni profil açabilirsin,
+  mevcut profile kurtarma ancak bilinçli ayrı yönetim süreci ile yapılmalıdır.
+
+Yerel doğrulama: POSIX PTY ve iki ayrı gerçek SQLite runtime açılışıyla
+ilk token oluşturma, ön kontrolün DB açmaması, 401/200 kimlik kontrolü,
+eşzamanlı ikinci yazıcının reddi, kalıcı çalışma alanı ve temiz kapanma sınandı.
+Ayrıca gerçek Chromium sentetik profille Bearer girişinde token alanının
+temizlenmesi, local/session storage'a yazılmaması, normal ana/alt oda
+oluşturma ve ayrı yeniden başlatmada iki kaydın tekrar görülmesi doğrulandı.
+Windows native, gerçek AI ve dış ağ bu senaryoda doğrulanmadı.
+
+### Alternatif: elle yapılandırılmış yerel Bearer kimliği
 
 [Yerel Bearer kimliği](LOCAL_BEARER_IDENTITY_TR.md) deneysel,
 aynı bilgisayardaki API için kimliği ayrı tutar. Sunucuya **ham token değil,
@@ -124,7 +180,7 @@ yerel istemciye güvenli biçimde aktar; örneğin kendin açıkça kullanmak
 istersen, **pano geçmişi ve eşitleme kapalıyken** `Set-Clipboard -Value $uapToken`
 ile geçici olarak kopyala. Pano kopyasını hemen kullanım sonrasında yerel
 olarak temizle; pano geçmişi açıksa geçmiş kopyaları da ayrıca temizlemek
-gerekebilir. Ekran görüntüsü veya ekran paylaşımı yapma. Başlatıcı token
+gerekebilir. Ekran görüntüsü veya ekran paylaşımı yapma. Bu elle yapılandırılmış başlatma yolu token
 üretmez, göstermez, saklamaz ve panoya yazmaz.
 
 ```powershell

@@ -95,6 +95,34 @@ Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, 
 
 Gerçek yerel Chromium + owner-only HTTP adapter discontinuity kontrolü `node scripts/context-scope-authority-chromium.mjs` ile çalıştırılır: bir önceki gerçek Chromium örneği sırasında gözlenen disable/re-enable, geç örneği reddeder (409), sonraki gözlem yeni baseline ve seçili buton geometrisiyle döner. Gerçek yerel Chromium giriş kontrolü `node scripts/context-event-continuity-chromium.mjs` ile çalışır (build edilmiş `dist` gerektirir); sistem Chromium'unda yalnız loopback fixture sayfasını açıp adapter ve `StructuralContextSession` üzerinden iki okuma yapar. Gerçek headless Godot V1/V2 entegrasyonları `node scripts/godot-state-smoke.mjs` ve `node scripts/godot-state-3d-smoke.mjs` ile denenir. Bunlar yerel sentetik fixture'lardır; gerçek kullanıcı tarayıcısı, Godot oyunu veya prod yetkisi kullanılmaz.
 
+### Gerçek Chromium seçili değişim ve olay kanıtı
+
+Build sonrasında yerel Chromium executable'ı açıkça belirterek
+`UAP_CONTEXT_WATCH_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/path/to/chromium node scripts/context-watch-chromium.mjs`
+çalıştırılabilir. Yalnızca izole test makinesinde sandbox devre dışı bırakılması zorunluysa
+`UAP_ISOLATED_CHROMIUM=1` ayrıca açıkça verilebilir; varsayılan sandbox açık. Fixture yalnız yeni disposable headless profil ve
+127.0.0.1 üzerindeki kendi iki butonlu sayfası kullanır. UAP observer read-only
+kalır; yalnız test controller kendi fixture sayfasını değiştirir.
+
+Bu test gerçek owner-only HTTP SDK watch ile seçili viewport ve eleman
+geometrisi değişimi, disabled durumu, display:none sonrası gözlenmeyen
+eleman, ilgisiz eleman değişiminin selected output'tan dışlanması, quiet
+checkpoint ve aynı-origin yeni belge sınırında refresh/stop davranışını
+kontrol eder. Ayrı bir fixture image yanıtı CDP gözlem bağlantısı açıkken
+serbest bırakılır; bu sayede gerçek Page.loadEventFired bildiriminden
+payload/ID çıkarmadan sample_only eventCount, gerçek typed HTTP context
+client üzerinden doğrulanır. Bir başka fixture anında viewport değişirse
+adapter karışık koordinat sonucu yerine 409 verir; HTTP API'de observation
+failure 502 ve sonra yeni baseline (sequence 1, delta null) beklenir.
+
+Tarayıcı sekmesi oda/OS penceresiyle aynı şey değildir. Headless fixture
+ikinci sekmeye geçerken görünürlük/focus değişimi garanti edilmez.
+Chromium adapter windowActive/windowVisible değerlerini bildiriyor veya
+event'leri sürekli takip ediyor varsayılmaz. Bu değerlerin yokluğu
+bilinmiyor anlamına gelir. Örnekler arası olaylar kaçabilir; zero count
+olay yokluğu, page_loaded sayısı ise kullanıcı eyleminin başarılı olduğu
+anlamına gelmez. No screenshot, external page or actual user's browser.
+
 Sentetik byte/latency karşılaştırması `node scripts/context-event-continuity-benchmark.mjs` ile yapılır: 512 adet 1 KiB payload taşıyan fixture olayı, 256 girişlik SDK projection tavanından geçirilir. Süre yalnız bu yerel ölçüm çağrısıdır, üretim SLA'sı değildir.
 
 

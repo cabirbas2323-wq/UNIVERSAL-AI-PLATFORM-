@@ -350,6 +350,76 @@ function safeStateAttributes(properties: Map<string, unknown>): Record<string, s
   return attributes;
 }
 
+function selectAccessibility(accessibility: Record<string, unknown>, targetId: string, documentIdentity: string) {
+  if (!Array.isArray(accessibility.nodes)) {
+    throw new PlatformError("Chrome returned invalid accessibility tree metadata.", 502);
+  }
+  const rawNodes = accessibility.nodes;
+  const axNodes = rawNodes.slice(0, MAX_AX_NODES).filter(isRecord) as AccessibilityNode[];
+  const axIds = new Set(axNodes.map(node => node.nodeId));
+  const treeIncomplete = axNodes.length !== rawNodes.length || axNodes.some(node =>
+    node.childIds !== undefined &&
+    (!Array.isArray(node.childIds) || node.childIds.some(id => typeof id !== "string" || !axIds.has(id))));
+  const interactive = axNodes
+    .filter(node => node.ignored !== true)
+    .flatMap(node => {
+      const role = normalizeRole(node.role?.value);
+      if (!role) return [];
+      const backend = node.backendDOMNodeId;
+      const backendId = typeof backend === "number" && Number.isSafeInteger(backend) && backend > 0
+        ? backend : undefined;
+      const key = backendId !== undefined ? ["backend", String(backendId)] :
+        typeof node.nodeId === "string" && node.nodeId.trim() && node.nodeId.length <= 512
+          ? ["ax", node.nodeId] : null;
+      // Scope references to the document because backend IDs may be reused after navigation.
+      const elementId = key && "cdp:" + createHash("sha256").update(JSON.stringify([
+        targetId, documentIdentity, ...key,
+      ])).digest("hex");
+      return [{ node, role, backendId, elementId }];
+    });
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { elementId } of interactive) {
+    if (elementId === null) continue;
+    if (seen.has(elementId)) duplicates.add(elementId);
+    seen.add(elementId);
+  }
+  const identified = interactive.filter(
+    (item): item is typeof item & { elementId: string } => item.elementId !== null && !duplicates.has(item.elementId)
+  );
+  const selectedNodes = identified.slice(0, MAX_INTERACTIVE_ELEMENTS);
+  return { selectedNodes, rawNodeCount: rawNodes.length, totalInteractiveNodes: interactive.length, treeIncomplete,
+    elementsTruncated: selectedNodes.length !== interactive.length };
+}
+function projectedSemantics(node: AccessibilityNode, role: string, includeLabels: boolean) {
+  const properties = propertyMap(node);
+  return {
+    role,
+    visible: typeof properties.get("hidden") === "boolean" ? properties.get("hidden") === false : null,
+    enabled: typeof properties.get("disabled") === "boolean" ? properties.get("disabled") === false : null,
+    attributes: safeStateAttributes(properties),
+    ...(includeLabels && typeof node.name?.value === "string" && node.name.value.trim()
+      ? { label: node.name.value.trim().slice(0, MAX_LABEL_LENGTH) } : {}),
+  };
+}
+function sameSelectedSemantics(
+  before: ReturnType<typeof selectAccessibility>,
+  after: ReturnType<typeof selectAccessibility>,
+  includeLabels: boolean,
+): boolean {
+  if (before.selectedNodes.length !== after.selectedNodes.length ||
+      before.totalInteractiveNodes !== after.totalInteractiveNodes ||
+      before.treeIncomplete !== after.treeIncomplete ||
+      before.elementsTruncated !== after.elementsTruncated) return false;
+  const byId = new Map(after.selectedNodes.map(item => [item.elementId, item]));
+  return before.selectedNodes.every(item => {
+    const next = byId.get(item.elementId);
+    return next !== undefined &&
+      JSON.stringify(projectedSemantics(item.node, item.role, includeLabels)) ===
+      JSON.stringify(projectedSemantics(next.node, next.role, includeLabels));
+  });
+}
+
 function defaultSocketFactory(url: string): CdpSocket {
   if (typeof globalThis.WebSocket !== "function") {
     throw new PlatformError("This Node.js runtime does not provide a WebSocket client.", 503);
@@ -625,47 +695,11 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       let visualViewportIdentity:string|null=null;
       try{visualViewportIdentity=viewportIdentity(visualViewport(layout));}catch{/* structural observation remains valid without visual readiness */}
 
-      if (!Array.isArray(accessibility.nodes)) {
-        throw new PlatformError("Chrome returned invalid accessibility tree metadata.", 502);
-      }
-      const rawNodes = accessibility.nodes;
-      const axNodes = rawNodes.slice(0, MAX_AX_NODES).filter(isRecord) as AccessibilityNode[];
-      const axIds = new Set(axNodes.map(node => node.nodeId));
-      const treeIncomplete = axNodes.length !== rawNodes.length || axNodes.some(node =>
-        node.childIds !== undefined &&
-        (!Array.isArray(node.childIds) || node.childIds.some(id => typeof id !== "string" || !axIds.has(id))));
-      const interactive = axNodes
-        .filter(node => node.ignored !== true)
-        .flatMap(node => {
-          const role = normalizeRole(node.role?.value);
-          if (!role) return [];
-          const backend = node.backendDOMNodeId;
-          const backendId = typeof backend === "number" && Number.isSafeInteger(backend) && backend > 0
-            ? backend : undefined;
-          const key = backendId !== undefined ? ["backend", String(backendId)] :
-            typeof node.nodeId === "string" && node.nodeId.trim() && node.nodeId.length <= 512
-              ? ["ax", node.nodeId] : null;
-          // Scope references to the document because backend IDs may be reused after navigation.
-          const elementId = key && "cdp:" + createHash("sha256").update(JSON.stringify([
-            selected.id, documentBefore.identity, ...key,
-          ])).digest("hex");
-          return [{ node, role, backendId, elementId }];
-        });
-      const seen = new Set<string>();
-      const duplicates = new Set<string>();
-      for (const { elementId } of interactive) {
-        if (elementId === null) continue;
-        if (seen.has(elementId)) duplicates.add(elementId);
-        seen.add(elementId);
-      }
-      const identified = interactive.filter(
-        (item): item is typeof item & { elementId: string } => item.elementId !== null && !duplicates.has(item.elementId)
-      );
-      const selectedNodes = identified.slice(0, MAX_INTERACTIVE_ELEMENTS);
+      const initialAccessibility = selectAccessibility(accessibility, selected.id, documentBefore.identity);
+      const selectedNodes = initialAccessibility.selectedNodes;
 
       const elements = await Promise.all(
         selectedNodes.map(async ({ node, role, backendId, elementId }): Promise<ElementSnapshot> => {
-          const properties = propertyMap(node);
           let bounds: Rect | null = null;
           if (backendId !== undefined) {
             try {
@@ -682,22 +716,19 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
 
           const snapshot: ElementSnapshot = {
             elementId,
-            role,
             bounds,
             frameId: "viewport:" + selected.id,
-            visible: typeof properties.get("hidden") === "boolean" ? properties.get("hidden") === false : null,
-            enabled: typeof properties.get("disabled") === "boolean" ? properties.get("disabled") === false : null,
-            attributes: safeStateAttributes(properties),
-            ...(request.includeLabels === true &&
-            typeof node.name?.value === "string" &&
-            node.name.value.trim()
-              ? { label: node.name.value.trim().slice(0, MAX_LABEL_LENGTH) }
-              : {}),
+            ...projectedSemantics(node, role, request.includeLabels === true),
           };
           return snapshot;
         })
       );
 
+      // AX state and DOM box models are separate CDP reads. One bounded
+      // second AX read detects selected semantic/identity churn even when no
+      // notification was emitted. This does not make the sample atomic.
+      const finalAccessibility = selectAccessibility(await connection.send("Accessibility.getFullAXTree", { depth: 20 }),
+        selected.id, documentBefore.identity);
       const viewportAfter = structuralViewport(await connection.send("Page.getLayoutMetrics"));
       const documentAfter = documentBoundary(await connection.send("Page.getFrameTree"));
       if (documentAfter.identity !== documentBefore.identity || documentAfter.origin !== documentBefore.origin) {
@@ -705,6 +736,9 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       }
       if (JSON.stringify(viewportAfter) !== JSON.stringify(viewport)) {
         throw new PlatformError("Chrome viewport changed during observation; retry.", 409);
+      }
+      if (!sameSelectedSemantics(initialAccessibility, finalAccessibility, request.includeLabels === true)) {
+        throw new PlatformError("Chrome accessibility state changed during observation; retry.", 409);
       }
       const eventSample = connection.getEventSample();
       const capturedAt = new Date().toISOString();
@@ -755,10 +789,10 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
           cookiesAndStorageCollected: false,
           pageTextCollected: false,
           screenshotsCollected: false,
-          totalAccessibilityNodes: rawNodes.length,
-          totalInteractiveNodes: interactive.length,
-          elementsTruncated: selectedNodes.length !== interactive.length,
-          accessibilityTreeTruncated: treeIncomplete,
+          totalAccessibilityNodes: initialAccessibility.rawNodeCount,
+          totalInteractiveNodes: initialAccessibility.totalInteractiveNodes,
+          elementsTruncated: initialAccessibility.elementsTruncated,
+          accessibilityTreeTruncated: initialAccessibility.treeIncomplete,
         },
       };
     } finally {

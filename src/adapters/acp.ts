@@ -310,11 +310,14 @@ class AcpStdioClient {
   private readonly pending = new Map<RpcId, JsonRpcPendingRequest>();
   private readonly providerRequests = new Set<RpcId>();
   private readonly exitPromise: Promise<void>;
-  private readonly closePromise: Promise<void>;
+  // Timed-out observers detach immediately instead of remaining as reactions
+  // on a never-yet-resolved shared close promise across repeated stop retries.
+  private readonly closeWaiters = new Set<() => void>();
   private nextRequestId = 1;
   private closed = false;
   private processClosed = false;
   private stopping = false;
+  private stopAttempt: Promise<void> | null = null;
   private terminationPromise: Promise<void> | null = null;
   private stdoutBuffer = "";
 
@@ -343,12 +346,11 @@ class AcpStdioClient {
     child.stderr.on("data", () => undefined);
     child.stdin.on("error", (error) => this.failPending(error));
     child.on("error", (error) => this.failPending(error));
-    this.closePromise = new Promise((resolveClose) => {
-      child.once("close", () => {
-        this.processClosed = true;
-        this.handlers.onClose();
-        resolveClose();
-      });
+    child.once("close", () => {
+      this.processClosed = true;
+      this.handlers.onClose();
+      for (const notify of this.closeWaiters) notify();
+      this.closeWaiters.clear();
     });
     this.exitPromise = new Promise((resolveExit) => {
       child.once("exit", (code, signal) => {
@@ -445,15 +447,32 @@ class AcpStdioClient {
 
   async stop(sessionId?: string): Promise<void> {
     if (this.processClosed) return;
-    if (this.stopping) {
-      if (!await this.waitForProcessClose(5_000)) {
-        throw new PlatformError("ACP child process is still shutting down.", 504);
-      }
-      return;
+    // All shutdown paths (explicit stop, startup/prompt failure and protocol
+    // abort) share the actual bounded process-close attempt. A shorter private
+    // timer must not report a failure while an escalation is still underway.
+    if (this.stopAttempt) return this.stopAttempt;
+    // Send cancellation once, before stopping permanently fences all RPCs.
+    if (!this.stopping) {
+      if (sessionId && !this.closed) this.cancel(sessionId);
+      this.stopping = true;
+      // No subsequent stdout can establish a result past this fence. Reject
+      // held requests now; their manager cleanup shares the real bounded stop
+      // attempt below rather than waiting out a separate long RPC timeout.
+      this.failPending(new Error("ACP process is stopping."));
     }
-    // Send cancellation before setting stopping, which disables notifications.
-    if (sessionId && !this.closed) this.cancel(sessionId);
-    this.stopping = true;
+    const attempt = this.terminateProcess();
+    this.stopAttempt = attempt;
+    try {
+      await attempt;
+    } finally {
+      // A failed attempt leaves stopping true, not a live/reusable client.
+      // An explicit later cleanup retry must actually retry termination after
+      // a transient failure, rather than only wait on the old failed attempt.
+      if (this.stopAttempt === attempt) this.stopAttempt = null;
+    }
+  }
+
+  private async terminateProcess(): Promise<void> {
     const endInput = () => {
       if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) this.child.stdin.end();
     };
@@ -509,11 +528,14 @@ class AcpStdioClient {
   private async waitForProcessClose(timeoutMs: number): Promise<boolean> {
     if (this.processClosed) return true;
     return new Promise<boolean>((resolveClose) => {
-      const timer = setTimeout(() => resolveClose(false), timeoutMs);
-      this.closePromise.then(() => {
+      const notify = () => finish(true);
+      const finish = (closed: boolean) => {
         clearTimeout(timer);
-        resolveClose(true);
-      });
+        this.closeWaiters.delete(notify);
+        resolveClose(closed);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      this.closeWaiters.add(notify);
     });
   }
 
@@ -1148,8 +1170,12 @@ export class ACPPlatformSessionManager {
     }
     const ongoing = this.stopRequests.get(id);
     if (ongoing) return ongoing;
+    // A pre-existing stop fence indicates an earlier uncertain shutdown or
+    // authority withdrawal. Its retry is cleanup only, even if the session
+    // owner now retries a previous room-owner-forced stop.
+    const eligibleOwnerStop = requestedByOwner && !this.stopping.has(id);
     this.stopping.add(id);
-    const task = this.stopAuthorized(id, current, requestedByOwner);
+    const task = this.stopAuthorized(id, current, eligibleOwnerStop);
     this.stopRequests.set(id, task);
     try {
       const stopped = await task;
@@ -1163,7 +1189,7 @@ export class ACPPlatformSessionManager {
     }
   }
 
-  private async stopAuthorized(sessionId: string, current: AgentSession, requestedByOwner: boolean): Promise<AgentSession> {
+  private async stopAuthorized(sessionId: string, current: AgentSession, eligibleOwnerStop: boolean): Promise<AgentSession> {
     // The synchronous stop fence is already set. Close the permission
     // window before attempting any storage operation that may fail.
     const managed = this.managed.get(sessionId);
@@ -1185,7 +1211,7 @@ export class ACPPlatformSessionManager {
 
     let resumeCandidate: Omit<ResumeGrant, "authority"> | undefined;
     if (managed) {
-      const canResume = !messagingWriteFailed && requestedByOwner && managed.canLoadSession && !managed.busy &&
+      const canResume = !messagingWriteFailed && eligibleOwnerStop && managed.canLoadSession && !managed.busy &&
         current.status === SessionStatus.READY && !this.shuttingDown && this.canOperate(sessionId);
       let stopAuthority: string | undefined;
       // Optional resume bookkeeping cannot make required process cleanup fail.

@@ -7,6 +7,13 @@ let heldPrompt = null;
 let sessionId = "";
 const completionPermissionOutcomes = [];
 
+// Synthetic adversarial shutdown fixture: stay alive after stdin EOF and
+// ignore a graceful POSIX termination signal until a real force kill.
+if (process.argv.includes("--stubborn-stop") && process.platform !== "win32") {
+  setInterval(() => undefined, 1_000);
+  process.on("SIGTERM", () => undefined);
+}
+
 function send(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`);
 }
