@@ -8,6 +8,7 @@ import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "../collabo
 
 import { createBrowserOwnerPeerRoom as createSdkOwner, joinBrowserGuestPeerRoom as joinSdkGuest,
   BrowserPeerRecoveryError, readSelectedPeerIcePath } from "../collaboration/peer-sdk.js";
+import { PeerRoomController } from "../collaboration/peer-room-controller.js";
 
 const crypto = webcrypto as unknown as Crypto;
 function sdp(type: "offer" | "answer"): SignalDescription {
@@ -321,6 +322,28 @@ test("typed peer SDK uses opt-in STUN/TURN while keeping endpoint details, crede
   } finally {
     if (old) Object.defineProperty(globalThis, "RTCPeerConnection", old);
     else Reflect.deleteProperty(globalThis, "RTCPeerConnection");
+  }
+});
+
+test("main pair controller wired to the peer SDK wrapper applies relay-only to its actual RTC factory",async()=>{
+  const {owner,signaling}=setup();
+  const configs:RTCIceServer[][]=[];
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"RTCPeerConnection");
+  Object.defineProperty(globalThis,"RTCPeerConnection",{configurable:true,value:function(config:RTCConfiguration){
+    configs.push(config.iceServers??[]);assert.equal(config.iceTransportPolicy,"relay");return owner.rtc();
+  }});
+  const controller=new PeerRoomController({provider:()=>signaling,createOwner:createSdkOwner,joinGuest:joinSdkGuest,render:()=>{}});
+  try{
+    const relay={url:"turns:relay.example.invalid:5349?transport=tcp",username:"temp-user",credential:"temp-pass",expiresAt:Date.now()+20_000};
+    const pending=controller.create("https://signal.example.test","uapg1_"+Buffer.alloc(32,3).toString("base64url"),{mode:"relay-only",relays:[relay]});
+    await delay(0);
+    assert.equal(configs.length,1);
+    assert.deepEqual(configs[0].map(server=>server.urls),[relay.url]);
+    assert.equal(controller.view.state,"connecting");
+    controller.close();await pending;
+  }finally{
+    controller.close();
+    if(previous)Object.defineProperty(globalThis,"RTCPeerConnection",previous);else Reflect.deleteProperty(globalThis,"RTCPeerConnection");
   }
 });
 

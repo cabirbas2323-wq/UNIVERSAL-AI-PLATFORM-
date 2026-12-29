@@ -4,6 +4,7 @@ import type {BrowserOwnerPeerGroup,OwnerGroupOptions,OwnerGroupMember,GroupSendR
 import type {SignalingProvider} from "./signaling.js";
 import {peerRtcConfig,type PeerIcePolicy} from "./peer-ice-config.js";
 import {validCreateGrantToken} from "./http-signaling-protocol.js";
+import {httpSignalingGuidance} from "./http-signaling.js";
 const MAX=8, MAX_TEXT=4000, MAX_ROWS=100, MAX_CHARS=100_000, MAX_INVITE=2048;
 type Group=Pick<BrowserOwnerPeerGroup,"list"|"invite"|"send"|"remove"|"close">;
 type Row=Readonly<{memberId:string;sender:"owner"|"guest";text:string}>;
@@ -96,7 +97,7 @@ export class PeerGroupController {
       if(code.length>MAX_INVITE){await group.remove(memberId);throw Error("Invite too long");}
       if(group.list().some(m=>m.memberId===memberId&&m.state==="connecting"))this.#invites.set(memberId,code);
       return memberId;
-    }catch{if(this.#live(generation,group))this.#error=ERROR;return null;}
+    }catch(error){if(this.#live(generation,group))this.#error=httpSignalingGuidance(error)??ERROR;return null;}
     finally{clear();if(this.#live(generation,group)){this.#clearToken=undefined;this.#pendingId=null;this.#render();}}
   }
   /** Never infer recipients from message content; the owner must select them. */

@@ -34,6 +34,7 @@ Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflar
 | Belirti | Güvenli kontrol |
 | --- | --- |
 | Owner oda açamıyor | Origin tam HTTPS mi? `uapg1_…` kodu süresi dolmadan, daha önce kullanılmadan mı girildi? 5 dk dolduysa operatörden yeni grant alın. Operator secret'ını kullanıcı formuna yazmayın. |
+| Create grant 403/429/503 alıyor | Ekran yalnız HTTP sınıfına göre güvenli yönlendirme verir; sunucu hata gövdesi/secret gösterilmez. 403'te grant ve deployed Worker/origin uyumunu, 429'da rate limit'i, 503'te Worker yapılandırmasını yetkili operatörle doğrulayın. |
 | Misafir “origin eşleşmiyor” alıyor | Davet içindeki origin ile yazılan origin aynı olmalı. Daveti başka origin'e yönlendirmeyin. |
 | Host-only'de aday yok / bağlanmıyor | Bu mod yalnız host adaylarını kullanır. İki uç aynı LAN'da olmalı; değilse operatörce izin verilmiş, STUN ve/veya kısa ömürlü TLS TURN'i her uçta açıkça yapılandırın. |
 | TURN alanları reddediliyor | `turns:host[:port]?transport=tcp` girin. Kullanıcı/parola yazdırılabilir ASCII ve expiresAt en fazla bir saatliktir; UI bir deneme için 15 dk sınır koyar. Credential ve gerçek URL içeren ekran görüntüsü paylaşmayın. |

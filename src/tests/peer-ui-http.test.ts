@@ -4,6 +4,7 @@ import { request } from "node:http";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { validDistinctCreateGrants } from "../collaboration/http-signaling-protocol.js";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 const modules = [
@@ -184,6 +185,9 @@ test("messaging page uses isolated peer headers and the existing controller in s
     checkHeaders(await fetch(base+"/messages.css"),/text\/css/);
     const code=await script.text();
     assert.match(code,/from "\/peer-sdk\/peer-room-controller.js"/);
+    assert.match(code,/from "\/peer-sdk\/peer-sdk.js"/);
+    assert.doesNotMatch(code,/from "\/peer-sdk\/peer-browser-room.js"/);
+    assert.match(code,/createOwner: createBrowserOwnerPeerRoom/);
     assert.match(code,/uap\.messaging\.trusted-origin\.v1/);
     assert.match(code,/localStorage\.setItem\(TRUSTED_ORIGIN_KEY, normalized\)/);
     assert.doesNotMatch(code,/sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
@@ -193,8 +197,10 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const groupScript=await fetch(base+"/messages-group.js");
     checkHeaders(groupScript,/javascript/);
     const groupCode=await groupScript.text();
+    const groupController=await (await fetch(base+"/peer-sdk/peer-group-controller.js")).text();
     assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
     assert.match(groupCode,/controller\.add\(\$\("origin"\)\.value, token, ice\)/);
+    assert.match(groupController,/httpSignalingGuidance\(error\)/);
     assert.doesNotMatch(groupCode,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
     assert.match(groupCode,/classList\.toggle\("online", ready\.length > 0\)/);
     assert.match(html,/id="origin-preference-form"/);
@@ -209,6 +215,8 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.match(code,/room\.controller\.join\(origin, input, ice\)/);
     assert.match(code,/selectedIcePathSummary\(path\)/);
     assert.match(code,/selectedIceSummary\(view\)/);
+    const controllerCode=await (await fetch(base+"/peer-sdk/peer-room-controller.js")).text();
+    assert.match(controllerCode,/httpSignalingGuidance\(error\)/);
     assert.match(await (await fetch(base+"/messages.css")).text(),/white-space:\s*nowrap/);
     for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
@@ -234,12 +242,23 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     const code=await script.text();
     assert.doesNotMatch(code,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
     assert.match(code,/from "\/peer-sdk\/peer-ice-config\.js"/);
+    assert.match(code,/from "\/peer-sdk\/http-signaling-protocol\.js"/);
     assert.match(code,/rtcConfig = peerRtcConfig\(readIcePolicy\(\)\)/);
     assert.match(code,/provision\(id, tokens\[index\]\)/);
+    assert.match(code,/validDistinctCreateGrants\(tokens\)/);
+    assert.match(code,/httpSignalingGuidance\(error\)/);
     checkHeaders(await fetch(base+"/trio.css"),/text\/css/);
     for(const path of ["/messages-trio","/trio.js","/trio.css"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
       assert.equal(await rawStatus(port,path+"?invite=blocked",{}),404);
     }
   });
+});
+
+test("trio create requires two distinct scoped grants before either room is provisioned",()=>{
+  const a="uapg1_"+Buffer.alloc(32,1).toString("base64url"), b="uapg1_"+Buffer.alloc(32,2).toString("base64url");
+  assert.equal(validDistinctCreateGrants([a,b]),true);
+  assert.equal(validDistinctCreateGrants([a,a]),false);
+  assert.equal(validDistinctCreateGrants([a,"operator-secret"]),false);
+  assert.equal(validDistinctCreateGrants([a,b,b]),false);
 });

@@ -177,6 +177,13 @@ function validateGrantState(raw: CreateGrantState | undefined, minute: number): 
   }
   return raw;
 }
+function pruneGrantState(state: CreateGrantState, now: number): CreateGrantState {
+  const expired = state.grants.filter(grant => grant.expiresAt <= now);
+  state.grants = state.grants.filter(grant => grant.expiresAt > now);
+  for (const grant of expired) state.audit.push({ action: "expired", hash: grant.hash, at: now });
+  state.audit = state.audit.filter(item => item.at + GRANT_AUDIT_RETENTION_MS > now).slice(-HARD_GRANT_AUDIT_CAP);
+  return state;
+}
 function currentMinute(now: number): number { return Math.floor(now / 60_000); }
 function checkedTime(clock: () => number): number {
   const now = clock();
@@ -220,11 +227,7 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
           if (raw !== undefined) await tx.delete(KEY);
         } else if (raw !== undefined) await tx.put(KEY, state);
         const grantsRaw = await tx.get<CreateGrantState>(GRANTS_KEY);
-        const grantsState = validateGrantState(grantsRaw, currentMinute(now));
-        const expired = grantsState.grants.filter(grant => grant.expiresAt <= now);
-        grantsState.grants = grantsState.grants.filter(grant => grant.expiresAt > now);
-        for (const grant of expired) grantsState.audit.push({ action: "expired", hash: grant.hash, at: now });
-        grantsState.audit = grantsState.audit.filter(item => item.at + GRANT_AUDIT_RETENTION_MS > now).slice(-HARD_GRANT_AUDIT_CAP);
+        const grantsState = pruneGrantState(validateGrantState(grantsRaw, currentMinute(now)), now);
         if (grantsState.grants.length === 0 && grantsState.audit.length === 0 && grantsState.issueMinute < currentMinute(now)) {
           if (grantsRaw !== undefined) await tx.delete(GRANTS_KEY);
         } else if (grantsRaw !== undefined) await tx.put(GRANTS_KEY, grantsState);
@@ -296,8 +299,7 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
             const time = checkedTime(clock), expiry = time + GRANT_TTL_MS;
             await armBeforeWrite(expiry);
             return storage.transaction(async tx => {
-              const state = validateGrantState(await tx.get<CreateGrantState>(GRANTS_KEY), currentMinute(time));
-              state.grants = state.grants.filter(grant => grant.expiresAt > time);
+              const state = pruneGrantState(validateGrantState(await tx.get<CreateGrantState>(GRANTS_KEY), currentMinute(time)), time);
               if (state.grants.length >= HARD_GRANT_CAP || state.grants.some(grant => grant.hash === grantHash)) deny(429);
               const minute = currentMinute(time);
               if (state.issueMinute !== minute) { state.issueMinute = minute; state.issueCount = 0; }
@@ -317,7 +319,7 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
           const grantHash = await hash(body.grant);
           await serial(() => storage.transaction(async tx => {
             const time = checkedTime(clock);
-            const state = validateGrantState(await tx.get<CreateGrantState>(GRANTS_KEY), currentMinute(time));
+            const state = pruneGrantState(validateGrantState(await tx.get<CreateGrantState>(GRANTS_KEY), currentMinute(time)), time);
             const wasPresent = state.grants.some(grant => equalHash(grantHash, grant.hash));
             state.grants = state.grants.filter(grant => !equalHash(grantHash, grant.hash));
             if (wasPresent) state.audit.push({ action: "revoked", hash: grantHash, at: time });

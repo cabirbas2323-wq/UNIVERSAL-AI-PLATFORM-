@@ -6,6 +6,7 @@ import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "
 import type { PrivateRoomInvite } from "../collaboration/peer-room.js";
 import type { SignalingProvider } from "../collaboration/signaling.js";
 import type { PeerIcePolicy } from "../collaboration/peer-ice-config.js";
+import { HttpSignalingStatusError, httpSignalingGuidance } from "../collaboration/http-signaling.js";
 
 const token = "uapg1_" + "A".repeat(43);
 const invite: PrivateRoomInvite = { v: 1, connectionId: "a".repeat(32), ticket: "B".repeat(43), invitation: "private-invite-test" };
@@ -60,6 +61,46 @@ function setup(overrides: Partial<PeerRoomDependencies> = {}) {
   return { controller, views, providers, get ownerOptions() { return ownerOptions; }, get guestOptions() { return guestOptions; },
     get ownerRoom() { return ownerRoom; }, get guestRoom() { return guestRoom; } };
 }
+test("create status guidance is bounded and the controller explains a rejected grant without reflecting response text", async () => {
+  const rejected = new HttpSignalingStatusError("create", 403);
+  const guidance = httpSignalingGuidance(rejected);
+  assert.match(guidance ?? "", /güncel Worker sürümünü/);
+  assert.equal(httpSignalingGuidance(new HttpSignalingStatusError("join",403)), null);
+  const p = setup({provider:(_origin, secret)=>({ ...provider(), create:async()=>{
+    if(secret)throw new HttpSignalingStatusError("create",403);
+    return provider().create();
+  }})});
+  await p.controller.create(url, token);
+  assert.equal(p.controller.view.error, guidance);
+});
+test("selected ICE stats cannot block the ready state and a late result after close is discarded", async () => {
+  const result=deferred<unknown>();
+  let roomRef!:FakeRoom & {getSelectedIcePath:()=>Promise<unknown>};
+  const p=setup({createOwner:async options=>{
+    roomRef=Object.assign(new FakeRoom("owner"),{getSelectedIcePath:()=>result.promise});
+    await options.signaling.create();return roomRef as BrowserOwnerPeerRoom;
+  }});
+  const pending=p.controller.create(url,token);await delay(0);roomRef.markReady();
+  await Promise.race([pending,delay(100).then(()=>{throw new Error("RTC stats blocked room readiness");})]);
+  assert.equal(p.controller.view.state,"ready");
+  p.controller.close();
+  result.resolve({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
+  await delay(0);
+  assert.equal(p.controller.view.state,"closed");
+  assert.equal(p.controller.view.icePath,null);
+});
+test("a hung optional selected-path stats query times out without changing readiness",async()=>{
+  let roomRef!:FakeRoom & {getSelectedIcePath:()=>Promise<unknown>};
+  const p=setup({createOwner:async options=>{
+    roomRef=Object.assign(new FakeRoom("owner"),{getSelectedIcePath:()=>new Promise(()=>{})});
+    await options.signaling.create();return roomRef as BrowserOwnerPeerRoom;
+  }});
+  const pending=p.controller.create(url,token);await delay(0);roomRef.markReady();await pending;
+  await delay(1_050);
+  assert.equal(p.controller.view.state,"ready");
+  assert.equal(p.controller.view.icePath,null);
+  p.controller.close();
+});
 test("UI keeps the host-only ICE default and forwards explicit temporary TURN policy only to the local SDK", async () => {
   const p = setup(), relay = {url:"turns:relay.example:5349?transport=tcp",username:"ephemeral-user",
     credential:"ephemeral-secret",expiresAt:Date.now()+10*60_000};
@@ -81,6 +122,7 @@ test("UI reports only sanitized selected ICE path after readiness and clears it 
     room.getSelectedIcePath=async()=>({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls",address:"203.0.113.77",url:"turns:private"});
     await options.signaling.create();return room as BrowserOwnerPeerRoom;}});
   const pending=p.controller.create(url,token);await delay(0);roomRef.markReady();await pending;
+  await delay(0);
   assert.deepEqual(p.controller.view.icePath,{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
   p.controller.close();assert.equal(p.controller.view.icePath,null);
 });

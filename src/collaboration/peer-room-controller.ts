@@ -6,6 +6,7 @@ import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "
 import { peerRtcConfig, type PeerIcePolicy } from "./peer-ice-config.js";
 import { validCreateGrantToken } from "./http-signaling-protocol.js";
 import type { SelectedPeerIcePath } from "./peer-sdk.js";
+import { httpSignalingGuidance } from "./http-signaling.js";
 
 type UiRoomOptions = BrowserRoomOptions & { readonly ice?: PeerIcePolicy };
 
@@ -131,6 +132,18 @@ export class PeerRoomController {
       },
     };
   }
+  #observeIcePath(generation: number, room: BrowserPeerRoom, getPath: () => Promise<SelectedPeerIcePath | null>): void {
+    const timedOut = Symbol("ice-stats-timeout");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<typeof timedOut>(resolve => {
+      timer = setTimeout(() => resolve(timedOut), 1_000);
+    });
+    void Promise.race([Promise.resolve().then(() => getPath.call(room)), timeout]).then(path => {
+      if (path === timedOut || !this.#live(generation) || this.#room !== room || this.#state !== "ready") return;
+      this.#icePath = safeIcePath(path);
+      this.#render();
+    }).catch(() => {}).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+  }
   async #adopt(generation: number, pending: Promise<BrowserPeerRoom>, origin: string): Promise<void> {
     try {
       const room = await pending;
@@ -147,13 +160,10 @@ export class PeerRoomController {
       if (!this.#live(generation)) { await room.close(); return; }
       if (room.state !== "ready") { this.#retire("closed", this.#connectionHelp()); return; }
       const getPath = (room as BrowserPeerRoom & {getSelectedIcePath?:()=>Promise<SelectedPeerIcePath|null>}).getSelectedIcePath;
-      if (typeof getPath === "function") {
-        try { this.#icePath = safeIcePath(await getPath.call(room)); } catch { this.#icePath = null; }
-      }
-      if (!this.#live(generation)) { await room.close(); return; }
       this.#state = "ready"; this.#invite = ""; this.#error = ""; this.#render();
-    } catch {
-      if (this.#live(generation)) this.#retire("closed", this.#connectionHelp());
+      if (typeof getPath === "function") this.#observeIcePath(generation, room, getPath);
+    } catch (error) {
+      if (this.#live(generation)) this.#retire("closed", httpSignalingGuidance(error) ?? this.#connectionHelp());
     }
   }
   async create(origin: string, token: string, ice?: PeerIcePolicy): Promise<void> {

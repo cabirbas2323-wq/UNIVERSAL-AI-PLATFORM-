@@ -19,6 +19,23 @@ export interface HttpSignalingOptions {
   now?: () => number;
 }
 function fail(): never { throw new Error("HTTP signaling request rejected or unavailable."); }
+export class HttpSignalingStatusError extends Error {
+  constructor(readonly route: SignalingRoute, readonly status: number) {
+    super("HTTP signaling endpoint rejected the request.");
+    this.name = "HttpSignalingStatusError";
+  }
+}
+/** User guidance derived only from the route/status; never reflect server text or credentials. */
+export function httpSignalingGuidance(error: unknown): string | null {
+  if (!(error instanceof HttpSignalingStatusError)) return null;
+  if (error.route === "create" && error.status === 403)
+    return "Oda açma kodu reddedildi. Kod kullanılmış, süresi dolmuş veya iptal edilmiş olabilir; güncel Worker sürümünü ve güvenilir origin'i operatörle doğrulayın.";
+  if (error.route === "create" && error.status === 429)
+    return "Oda açma sınırı doldu. Biraz bekleyin veya operatörden yardım alın.";
+  if (error.route === "create" && error.status === 503)
+    return "Sinyal servisi oda açmaya hazır değil. Worker yapılandırmasını operatörle doğrulayın.";
+  return null;
+}
 function validCapability(value: unknown): value is SignalingCapability {
   return exactKeys(value, ["connectionId", "token"]) &&
     validConnectionId(value.connectionId) && validCapabilityToken(value.token);
@@ -59,10 +76,12 @@ export class HttpSignalingProvider implements SignalingProvider {
       });
       if (response.status !== expectedStatus || response.redirected || (response.url && response.url !== url)) {
         await response.body?.cancel();
+        if (!response.redirected && (!response.url || response.url === url) && response.status >= 400)
+          throw new HttpSignalingStatusError(route, response.status);
         return fail();
       }
       return await readBoundedJson(response);
-    } catch { return fail(); }
+    } catch (error) { if (error instanceof HttpSignalingStatusError) throw error; return fail(); }
   }
   async create() {
     if (this.#provisionToken === undefined) return fail();

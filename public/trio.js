@@ -8,8 +8,9 @@ import {
   prepareOwnerNegotiation,
   joinGuestNegotiation,
 } from "/peer-sdk/peer-negotiation.js";
-import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
+import { HttpSignalingProvider, httpSignalingGuidance } from "/peer-sdk/http-signaling.js";
 import { peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
+import { validDistinctCreateGrants } from "/peer-sdk/http-signaling-protocol.js";
 const $ = (id) => document.getElementById(id);
 const slots = ["slot1", "slot2"];
 const name = (id) =>
@@ -324,16 +325,16 @@ async function provision(member, suppliedToken) {
   l.status = "invited";
   draw();
 }
-function invalid() {
+function invalid(error) {
   if (started) fail();
-  else $("feedback").textContent = "Adres, anahtar veya davet doğrulanamadı.";
+  else $("feedback").textContent = httpSignalingGuidance(error) || "Adres, anahtar veya davet doğrulanamadı.";
 }
 $("create").onclick = async () => {
   try {
     origin = address();
     const tokens = [$("token1").value, $("token2").value];
     $("token1").value = $("token2").value = $("join-code").value = "";
-    check(tokens.every(token => /^uapg1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(token)));
+    check(validDistinctCreateGrants(tokens));
     rtcConfig = peerRtcConfig(readIcePolicy());
     for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
     if (
@@ -352,8 +353,8 @@ $("create").onclick = async () => {
     await Promise.all(work);
     live();
     $("codes").hidden = false;
-  } catch {
-    invalid();
+  } catch (error) {
+    invalid(error);
   }
 };
 $("join").onclick = async () => {
@@ -403,8 +404,8 @@ $("join").onclick = async () => {
       { connectionId: pair, ticket },
       options(new HttpSignalingProvider({ endpoint: origin }), l),
     );
-  } catch {
-    invalid();
+  } catch (error) {
+    invalid(error);
   }
 };
 $("accept").onclick = () => {

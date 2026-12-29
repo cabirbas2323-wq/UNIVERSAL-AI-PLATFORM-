@@ -1,5 +1,5 @@
 import { PeerRoomController, selectedIcePathSummary } from "/peer-sdk/peer-room-controller.js";
-import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-browser-room.js";
+import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-sdk.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
 const $ = (id) => document.getElementById(id);

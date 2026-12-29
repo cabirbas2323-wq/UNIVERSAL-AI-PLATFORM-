@@ -17,6 +17,11 @@ export function validCapabilityToken(value: unknown): value is string {
 export function validCreateGrantToken(value: unknown): value is string {
   return typeof value === "string" && /^uapg1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
 }
+/** Trio owns two independent signaling rooms, so each owner create needs a distinct bearer grant. */
+export function validDistinctCreateGrants(value: unknown): value is readonly [string, string] {
+  return Array.isArray(value) && value.length === 2 && validCreateGrantToken(value[0]) &&
+    validCreateGrantToken(value[1]) && value[0] !== value[1];
+}
 export function exactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&
     Object.keys(value).length === keys.length && keys.every(k => Object.hasOwn(value, k));

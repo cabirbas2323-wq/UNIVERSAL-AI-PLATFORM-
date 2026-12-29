@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { createPeerInvitation } from "../collaboration/peer-messages.js";
 import worker, { createSignalingHandler, SignalMailboxDurableObject,
   type AtomicSignalingStorage, type SignalingTransaction } from "../collaboration/cloudflare-signaling.js";
-import { HttpSignalingProvider } from "../collaboration/http-signaling.js";
+import { HttpSignalingProvider, HttpSignalingStatusError } from "../collaboration/http-signaling.js";
 import { cleanHttpSignal, MAX_SIGNALING_JSON_BYTES, SIGNALING_BASE_PATH } from "../collaboration/http-signaling-protocol.js";
 import type { SignalDescription } from "../collaboration/signaling.js";
 
@@ -156,6 +156,11 @@ test("operator-issued room grant is hashed, short-lived, one-use and atomically 
   await assert.rejects(providers[0].create());
   assert.equal((await makeClient(a, operator, () => now).provider.create()).owner.connectionId.length, 32);
 });
+test("HTTP provider exposes only scoped create status metadata for safe local guidance", async () => {
+  const handler=createSignalingHandler({storage:new FakeAtomicStorage(),operatorToken:operator});
+  const stale=makeClient(handler,"uapg1_"+invalidToken).provider;
+  await assert.rejects(stale.create(),error=>error instanceof HttpSignalingStatusError&&error.route==="create"&&error.status===403);
+});
 test("operator can revoke a scoped grant and expired grants fail closed and clean up", async () => {
   let now = 2_000_000;
   const storage = new FakeAtomicStorage();
@@ -170,6 +175,38 @@ test("operator can revoke a scoped grant and expired grants fail closed and clea
   assert.doesNotMatch(storage.inspect(), new RegExp(expiring.grant));
   assert.doesNotMatch(storage.inspect(), new RegExp(issued.grant));
   assert.deepEqual((storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string}>}).audit.map(item=>item.action),["issued","revoked","issued","expired"]);
+});
+test("issuing a grant before its missed alarm records expiry, prunes retention and bounds audit to 256",async()=>{
+  let now=4_000_000;
+  const storage=new FakeAtomicStorage();
+  const handler=createSignalingHandler({storage,operatorToken:operator,now:()=>now});
+  const old=await (await handler.fetch(request("grant",operator,{}))).json() as {grant:string;expiresAt:number};
+  now=old.expiresAt;
+  const renewed=await handler.fetch(request("grant",operator,{}));
+  assert.equal(renewed.status,201);
+  const state=storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string;hash:string;at:number}>};
+  assert.deepEqual(state.audit.map(item=>item.action),["issued","expired","issued"]);
+  assert.equal(state.audit[1].at,now);
+  assert.equal(state.audit[1].hash.length,64);
+  await handler.alarm();
+  const afterAlarm=storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string}>};
+  assert.deepEqual(afterAlarm.audit.map(item=>item.action),["issued","expired","issued"]);
+  assert.ok(storage.alarmTime!>now);
+
+  const crowded=Array.from({length:256},(_,index)=>({action:"consumed" as const,
+    hash:index.toString(16).padStart(64,"0"),at:now-10_000}));
+  storage.data.set("signaling-create-grants-v1",{schemaVersion:1,grants:[],issueMinute:Math.floor(now/60_000),issueCount:0,audit:crowded});
+  await handler.fetch(request("grant",operator,{}));
+  const capped=storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string;hash:string;at:number}>};
+  assert.equal(capped.audit.length,256);
+  assert.equal(capped.audit[0].hash,crowded[1].hash);
+  assert.equal(capped.audit.at(-1)?.action,"issued");
+
+  now+=24*60*60_000+1;
+  await handler.fetch(request("grant",operator,{}));
+  const retained=storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string;hash:string;at:number}>};
+  assert.deepEqual(retained.audit.map(item=>item.action),["expired","issued"]);
+  assert.ok(retained.audit.every(item=>item.at>=now));
 });
 test("grant issue budget is durable and old direct operator create remains compatible", async () => {
   let now = 3_000_000;
