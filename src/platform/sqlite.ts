@@ -29,6 +29,8 @@ import type {
   BeginActionResult,
 } from "./security.js";
 import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handoff-execution-ledger.js";
+import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, validateRoomRepositoryRecords, type RoomRepositoryLink,
+  type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
 type SqlRow = Record<string, unknown>;
 
@@ -67,8 +69,8 @@ function schemaSignature(database: DatabaseSync): string {
 }
 
 const canonicalSignatures = new Map<number, string>();
-export const PLATFORM_SCHEMA_VERSION = 4 as const;
-export type PlatformSchemaVersion = 1 | 2 | 3 | typeof PLATFORM_SCHEMA_VERSION;
+export const PLATFORM_SCHEMA_VERSION = 5 as const;
+export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
 export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
@@ -80,6 +82,7 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
       if (version >= 2) migrateSchemaV1ToV2(reference);
       if (version >= 3) migrateSchemaV2ToV3(reference);
       if (version >= 4) migrateSchemaV3ToV4(reference);
+      if (version >= 5) migrateSchemaV4ToV5(reference);
       canonicalSignature = schemaSignature(reference);
       canonicalSignatures.set(version, canonicalSignature);
     } finally {
@@ -90,11 +93,9 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
 }
 
 export function platformSchemaVersion(database: DatabaseSync): PlatformSchemaVersion | undefined {
-  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 5");
-  if (versions.length === 1 && versions[0].version === 1) return 1;
-  if (versions.length === 2 && versions[0].version === 1 && versions[1].version === 2) return 2;
-  if (versions.length === 3 && versions.every((row, i) => row.version === i + 1)) return 3;
-  if (versions.length === 4 && versions.every((row, i) => row.version === i + 1)) return 4;
+  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 6");
+  if (versions.length>=1 && versions.length<=PLATFORM_SCHEMA_VERSION && versions.every((row,i)=>row.version===i+1))
+    return versions.length as PlatformSchemaVersion;
 }
 
 function initializeSchema(database: DatabaseSync): void {
@@ -115,12 +116,16 @@ function initializeSchema(database: DatabaseSync): void {
     if (SCHEMA_TABLES.some(table => !existing.has(table)) ||
         (version >= 2 && !existing.has("template_instantiation_retries")) ||
         (version >= 3 && !existing.has("handoff_execution_records")) ||
-        (version >= 4 && !existing.has("room_profiles"))) {
+        (version >= 4 && !existing.has("room_profiles")) ||
+        (version >= 5 && !existing.has("room_repository_links"))) {
       throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
     if (!matchesPlatformSchema(database, version)) {
       throw new Error("Unexpected SQLite schema objects. Preserve the database for recovery.");
     }
+    // Reject malformed catalog data before journal changes or startup recovery
+    // mutates unrelated existing rows. Backups can use the same read-only check.
+    if(version>=5)validateRoomRepositoryCatalog(database);
   }
   database.exec(`
     PRAGMA trusted_schema = OFF;
@@ -129,7 +134,7 @@ function initializeSchema(database: DatabaseSync): void {
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
   `);
-  if (version === 4) {
+  if (version === PLATFORM_SCHEMA_VERSION) {
     recoverHandoffExecutionLedger(database, Date.now());
     return;
   }
@@ -137,7 +142,8 @@ function initializeSchema(database: DatabaseSync): void {
     if (version === undefined) createSchema(database);
     if (version === undefined || version === 1) migrateSchemaV1ToV2(database);
     if (version === undefined || version <= 2) migrateSchemaV2ToV3(database);
-    migrateSchemaV3ToV4(database);
+    if (version === undefined || version <= 3) migrateSchemaV3ToV4(database);
+    if (version === undefined || version <= 4) migrateSchemaV4ToV5(database);
     if (!matchesPlatformSchema(database)) throw new Error("Unexpected migrated SQLite schema.");
   });
 }
@@ -308,6 +314,43 @@ function migrateSchemaV3ToV4(database: DatabaseSync): void {
   `);
 }
 
+/** Additive metadata-only room repository catalog. Prior schema signatures
+ * and data are unchanged; no repository contents or credentials are stored. */
+function migrateSchemaV4ToV5(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE room_repository_links (
+      link_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(link_id)='text' AND length(link_id)=36),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      url TEXT NOT NULL CHECK (typeof(url)='text' AND length(url) BETWEEN 22 AND 159
+        AND substr(url,1,19)='https://github.com/' AND url=lower(url)
+        AND url NOT GLOB '*[^a-z0-9:/._-]*' AND length(url)-length(replace(url,'/',''))=4
+        AND instr(substr(url,20),'/') BETWEEN 2 AND 40
+        AND length(substr(url,20))-instr(substr(url,20),'/') BETWEEN 1 AND 100
+        AND substr(url,-4)!='.git'),
+      kind TEXT NOT NULL CHECK (kind IN ('repo','fork')),
+      created_at TEXT NOT NULL CHECK (typeof(created_at)='text' AND length(created_at)=24),
+      UNIQUE(room_id,url)
+    );
+    INSERT INTO schema_migrations(version, applied_at) VALUES (5, datetime('now'));
+  `);
+}
+
+function readRoomRepositoryCatalog(database: DatabaseSync): RoomRepositoryLink[] {
+  const rows = queryRows<{linkId:string;roomId:string;url:string;kind:unknown;createdAt:string;roomExists:number}>(database,`SELECT
+    CASE WHEN typeof(link_id)='text' AND length(link_id)=36 THEN link_id END AS linkId,
+    CASE WHEN typeof(room_id)='text' AND length(room_id)<=128 THEN room_id END AS roomId,
+    CASE WHEN typeof(url)='text' AND length(url)<=159 THEN url END AS url,
+    CASE WHEN typeof(kind)='text' AND length(kind)<=4 THEN kind END AS kind,
+    CASE WHEN typeof(created_at)='text' AND length(created_at)=24 THEN created_at END AS createdAt,
+    EXISTS(SELECT 1 FROM rooms WHERE rooms.room_id=room_repository_links.room_id) AS roomExists
+    FROM room_repository_links LIMIT ${GLOBAL_REPOSITORY_LIMIT+1}`);
+  if(rows.length>GLOBAL_REPOSITORY_LIMIT||rows.some(row=>row.roomExists!==1))throw new Error("Invalid room repository catalog metadata.");
+  return validateRoomRepositoryRecords(rows.map(({roomExists:_,...row})=>({...row,verified:false})),new Set(rows.map(row=>row.roomId)));
+}
+
+/** Read-only row validation for v5 snapshot/reopen workflows, no raw output. */
+export function validateRoomRepositoryCatalog(database: DatabaseSync): void { readRoomRepositoryCatalog(database); }
+
 function recoverHandoffExecutionLedger(database: DatabaseSync, now: number): void {
   withTransaction(database, () => {
     database.prepare("DELETE FROM handoff_execution_records WHERE expires_at <= ?").run(now);
@@ -433,7 +476,7 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
 
   const roomProfiles = queryRows<{roomId: string; description: string; revision: number}>(database,
     "SELECT room_id AS roomId, description, revision FROM room_profiles");
-  return { workspaces, workspaceMembers, rooms, roomProfiles, roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
+  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
 /** Caller must already own the membership/authority transaction. */
@@ -859,6 +902,38 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
       this.restoreSnapshot(before);
       throw error;
     }
+  }
+
+  override addRoomRepository(roomId: string, actorUserId: string, input: unknown): RoomRepositoryAddResult {
+    const result=this.prepareRoomRepositoryAdd(roomId,actorUserId,input);
+    if(!result.created)return result;
+    const link=result.link;
+    try {
+      withTransaction(this.database,()=>{
+        this.database.prepare("INSERT INTO room_repository_links(link_id,room_id,url,kind,created_at) VALUES (?,?,?,?,?)")
+          .run(link.linkId,link.roomId,link.url,link.kind,link.createdAt);
+        const saved=this.database.prepare("SELECT room_id,url,kind,created_at FROM room_repository_links WHERE link_id=?").get(link.linkId);
+        const count=this.database.prepare("SELECT count(*) AS n FROM room_repository_links").get();
+        const roomCount=this.database.prepare("SELECT count(*) AS n FROM room_repository_links WHERE room_id=?").get(link.roomId);
+        if(saved?.room_id!==link.roomId||saved.url!==link.url||saved.kind!==link.kind||saved.created_at!==link.createdAt||
+          typeof count?.n!=="number"||count.n>GLOBAL_REPOSITORY_LIMIT||typeof roomCount?.n!=="number"||roomCount.n>ROOM_REPOSITORY_LIMIT)
+          throw new Error("Repository metadata readback did not match.");
+      });
+    } catch { throw new PlatformError("Repository link could not be saved; refresh and retry.",503); }
+    return this.applyRoomRepositoryAdd(result);
+  }
+
+  override removeRoomRepository(roomId: string, actorUserId: string, rawLinkId: unknown): RoomRepositoryRemoveResult {
+    const result=this.prepareRoomRepositoryRemove(roomId,actorUserId,rawLinkId);
+    if(!result.removed)return result;
+    try {
+      withTransaction(this.database,()=>{
+        const removed=this.database.prepare("DELETE FROM room_repository_links WHERE room_id=? AND link_id=?").run(roomId.trim(),result.linkId);
+        if(Number(removed.changes)!==1||this.database.prepare("SELECT link_id FROM room_repository_links WHERE room_id=? AND link_id=?").get(roomId.trim(),result.linkId)!==undefined)
+          throw new Error("Repository metadata removal could not be confirmed.");
+      });
+    } catch { throw new PlatformError("Repository link could not be removed; refresh and retry.",503); }
+    return this.applyRoomRepositoryRemove(result);
   }
 
   override createRooms(inputs: RoomCreationInput[]): Room[] {

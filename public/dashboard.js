@@ -1586,6 +1586,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   };
   const mcpAction = label => btn(label, mcpScope() && globalThis.UapMcpRoomAdmin
     ? () => globalThis.UapMcpRoomAdmin.open({ api, scope: mcpScope }) : null);
+  const repositoryScope = () => {
+    const selectedScope=mcpScope(), workspaceAccess=workspaceRole();
+    return selectedScope && workspaceAccess ? {...selectedScope,workspaceRole:workspaceAccess} : null;
+  };
+  const repositoryAction = (label,initialKind="repo",ownerOnly=false) => {
+    const current=repositoryScope(), canManage=current?.role==="owner"&&mayWrite(current.workspaceRole);
+    return btn(label, current && (!ownerOnly||canManage) && globalThis.UapRoomRepositories
+      ? () => globalThis.UapRoomRepositories.open({api,scope:repositoryScope,initialKind,
+          containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))}) : null);
+  };
+
   const choose = (id, value, next) => {
     if (pending || busy || dirtyIdentity()) return;
     $(id).value = value;
@@ -2109,7 +2120,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           btn(marked("minus", "AI Kaldır")),
           mcpAction(marked("plugin", "Eklenti Kataloğu")),
           btn(marked("add", "Eklenti Ekle")),
-          btn(marked("fork", "Fork / Repo Bağla")),
+          repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
           btn(marked("folder", "Kaynak Ekle")),
           btn(marked("rooms", "Oda Türünü Değiştir")),
           btn(marked("copy", "Kopyala")),
@@ -2363,7 +2374,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 "primary",
               ),
               action(marked("task", "Görevler"), "handoff-refresh"),
-              btn(marked("folder", "Kaynaklar")),
+              repositoryAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler", "shield"),
@@ -2384,9 +2395,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               title(marked("bolt", "Hızlı İşlemler")),
               addAgent(),
               mcpAction(marked("plugin", "Eklentiler")),
-              btn(marked("fork", "Fork Bağla")),
+              repositoryAction(marked("fork", "Fork Bağla"),"fork",true),
               btn(marked("folder", "Dosya Ekle")),
-              btn(marked("fork", "Repo Bağla")),
+              repositoryAction(marked("fork", "Repo Bağla"),"repo",true),
               btn(marked("folder", "Kaynak Ekle")),
             ),
             panel(marked("pulse", "Aktivite · " + (room?.name || "—")), activity),
@@ -2435,7 +2446,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               marked("settings", "Oda Yönetimi"),
               action(marked("bot", "AI ve ajan yönetimi"), "session"),
               action(marked("task", "Görevler ve plan"), "handoff-refresh"),
-              btn(marked("folder", "Kaynaklar")),
+              repositoryAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler ve erişim", "shield"),
@@ -2463,7 +2474,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               btn(marked("screen", "Çalışma Alanı"), () => go("detail"), "primary"),
               action(marked("task", "Görevler"), "handoff-refresh"),
               btn(marked("code", "Kod / Dosyalar")),
-              btn(marked("fork", "Git / Fork")),
+              repositoryAction(marked("fork", "Git / Fork")),
               mcpAction(marked("plugin", "Eklentiler")),
               action(marked("clock", "Geçmiş"), "audit"),
             ),

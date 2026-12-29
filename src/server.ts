@@ -189,6 +189,7 @@ const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, impo
 app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
 app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
 app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
+app.get("/ui/room-repositories.js", (_req, res) => res.sendFile(uiFile("room-repositories.js"), { cacheControl: false }));
 
 // Standalone message-only peer prototype. The runtime serves only this exact
 // browser-safe module closure, never a directory or arbitrary dist path.
@@ -279,6 +280,9 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/workspaces/:workspaceId/members",
       "GET /api/rooms/:roomId/profile",
       "PATCH /api/rooms/:roomId/profile",
+      "GET /api/rooms/:roomId/repositories",
+      "POST /api/rooms/:roomId/repositories",
+      "DELETE /api/rooms/:roomId/repositories/:linkId",
       "GET /api/rooms/:roomId/members",
       "POST /api/rooms/:roomId/members",
       "DELETE /api/rooms/:roomId/members/:memberUserId",
@@ -540,6 +544,26 @@ app.get("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
 
 app.patch("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store").json(store.updateRoomProfile(param(req, "roomId"), actorFrom(req), req.body));
+});
+
+// Explicit room-shared repository metadata only. No GitHub access or grants.
+app.get("/api/rooms/:roomId/repositories", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (Object.keys(req.query).length) throw new ValidationError("Repository catalog accepts no query parameters.");
+  res.json({links:store.listRoomRepositories(param(req,"roomId"),actorFrom(req))});
+});
+app.post("/api/rooms/:roomId/repositories", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (Object.keys(req.query).length) throw new ValidationError("Repository catalog accepts no query parameters.");
+  const result=store.addRoomRepository(param(req,"roomId"),actorFrom(req),req.body);
+  res.status(result.created?201:200).json(result);
+});
+app.delete("/api/rooms/:roomId/repositories/:linkId", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (Object.keys(req.query).length || (req.body!==undefined &&
+      (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length)))
+    throw new ValidationError("Repository removal accepts only the exact link id.");
+  res.json(store.removeRoomRepository(param(req,"roomId"),actorFrom(req),param(req,"linkId")));
 });
 
 app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {

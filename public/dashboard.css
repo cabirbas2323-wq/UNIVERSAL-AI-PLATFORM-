@@ -488,3 +488,16 @@ dialog:is(.room-create,.room-edit-admin) :is(input,textarea)::placeholder {
   .rail-decoration {display:none}
   #signals {position:static;margin-top:1em}
 }
+
+/* Deliberate room-shared repository metadata; no external navigation. */
+.admin.room-repository-admin {width:min(650px,94vw)}
+.room-repository-admin .repository-link-row {
+ display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:.7em;padding:.65em;
+ border:1px solid var(--room-control-stroke,var(--stroke));border-radius:.65em;background:var(--surface)
+}
+.room-repository-admin .repository-url {overflow-wrap:anywhere;word-break:break-word;user-select:all}
+.room-repository-admin :is(input,select):enabled {border-color:var(--room-control-stroke,var(--stroke))}
+.room-repository-admin :focus-visible {outline:3px solid var(--room-focus-ring,#00cfff);outline-offset:2px}
+.room-repository-admin label > :is(input,select) {margin-top:.45em}
+@media(max-width:590px){.room-repository-admin .repository-link-row {grid-template-columns:1fr}}
+@media(forced-colors:active){.room-repository-admin :focus-visible{outline:3px solid Highlight}}

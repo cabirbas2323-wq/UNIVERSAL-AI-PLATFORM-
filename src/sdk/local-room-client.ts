@@ -25,6 +25,13 @@ export type {
 import { LocalRoomClientError } from "./local-room-errors.js";
 export { LocalRoomClientError } from "./local-room-errors.js";
 import { LocalRoomTransport } from "./local-room-transport.js";
+import type { RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList, RoomRepositoryAddResult,
+  RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";
+import type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
+export type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
+import { repositoryInput, validRepositoryId, isRoomRepositoryList, isRoomRepositoryAdd, isRoomRepositoryRemove,
+  projectRepositoryLink, sameRepositoryLink, parseRepositoryWire } from "./local-room-repository-guards.js";
+
 import { TOOL_ID, CAPABILITY, RESOURCE, MCP_SERVER, HANDOFF_STATES, localId, only, texts, integer, choices, identifiers, boundedText } from "./local-room-validation.js";
 import { DECISION_STATES, isCatalog, isInstantiation, isOverview, isSession, isMove, isTask, isHandoffPage, isAuditWindow, summarizeAudit, isMetadataRecommendation, isMcpRecommendation } from "./local-room-projections.js";
 import type { WireAuditEvent } from "./local-room-projections.js";
@@ -138,6 +145,69 @@ export class LocalRoomClient {
     }catch{/* No implicit retry of a committed removal. */}
     return {roomId,actorId,observedRole,status:cleanupUnverified?"cleanup_unverified":
       verified&&observedRole===null?"verified":"membership_unverified"};
+  }
+
+  #repositoryPath(roomId:string):string {
+    if(typeof roomId!=="string"||roomId.trim()!==roomId||this.#transport.containsCredential(roomId))
+      throw new LocalRoomClientError("input");
+    return `/api/rooms/${localId(roomId)}/repositories`;
+  }
+
+  /** Explicit declared room metadata; no GitHub access or credentials. */
+  async listRoomRepositories(roomId:string):Promise<RoomRepositoryLink[]> {
+    const path=this.#repositoryPath(roomId);
+    const reply=await this.#transport.call(path,
+      (value):value is RoomRepositoryList=>isRoomRepositoryList(value,roomId)&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseRepositoryWire);
+    return reply.links.map(projectRepositoryLink);
+  }
+
+  /** One mutation and one independent local readback. Never auto-retry a write. */
+  async addRoomRepository(roomId:string,input:RoomRepositoryInput):Promise<LocalRoomRepositoryAddReceipt> {
+    const path=this.#repositoryPath(roomId),selected=repositoryInput(input);
+    if(this.#transport.containsCredential(selected.url))throw new LocalRoomClientError("input");
+    const unknown:LocalRoomRepositoryAddReceipt={roomId,status:"unknown",link:null,created:null};
+    let reply:RoomRepositoryAddResult;
+    try{
+      reply=await this.#transport.call(path,(value,status):value is RoomRepositoryAddResult=>
+        isRoomRepositoryAdd(value,roomId,selected,status)&&!this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"POST",undefined,[200,201],parseRepositoryWire);
+    }catch(error){
+      if(error instanceof LocalRoomClientError && error.code==="http" && error.status!==undefined &&
+        [400,401,403,404,409,429].includes(error.status))throw error;
+      // The mutation could already have committed, even with a broken response.
+      return unknown;
+    }
+    try{
+      const current=await this.listRoomRepositories(roomId);
+      if(current.some(link=>sameRepositoryLink(link,reply.link))){
+        return {roomId,status:"verified",link:projectRepositoryLink(reply.link),created:reply.created};
+      }
+    }catch{/* A successful-looking receipt is not a verified catalog update. */}
+    return unknown;
+  }
+
+  async removeRoomRepository(roomId:string,linkId:string):Promise<LocalRoomRepositoryRemoveReceipt> {
+    const path=this.#repositoryPath(roomId);
+    if(!validRepositoryId(linkId))throw new LocalRoomClientError("input");
+    const unknown:LocalRoomRepositoryRemoveReceipt={roomId,linkId,status:"unknown",removed:null};
+    let reply:RoomRepositoryRemoveResult;
+    try{
+      reply=await this.#transport.call(path+"/"+linkId,
+        (value):value is RoomRepositoryRemoveResult=>isRoomRepositoryRemove(value,linkId),
+        undefined,"DELETE",undefined,200,parseRepositoryWire);
+    }catch(error){
+      if(error instanceof LocalRoomClientError && error.code==="http" && error.status!==undefined &&
+        [400,401,403,404,409,429].includes(error.status))throw error;
+      return unknown;
+    }
+    try{
+      const current=await this.listRoomRepositories(roomId);
+      if(!current.some(link=>link.linkId===linkId)){
+        return {roomId,linkId,status:"verified",removed:reply.removed};
+      }
+    }catch{/* Never replay a potentially committed deletion. */}
+    return unknown;
   }
 
   async listWorkspaces(): Promise<LocalWorkspaceSummary[]> {

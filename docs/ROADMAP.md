@@ -61,6 +61,7 @@ different from a real user's account, computer, external game or network.
 - [x] Room-scoped local stdio MCP registry and owner-only registration/removal. Bounded legacy initialization, tools/list pagination, tools/call, notifications/tools/list_changed invalidation and refresh; tests use fake MCP subprocesses.
 - [x] Separate MCP execution from discovery: exact per-session/per-tool grants, separate explicit allow/deny, expiry/revocation and action/audit records. Tool results alone remain unverified.
 - [x] Local opt-in same-room agent messages and human/AI-initiated task handoff with two-party consent, explicit recipient acceptance/completion, sender withdrawal and bounded process-local retry receipts. Handoff limits are 256 tasks / 256 retry markers, 64 per originating owner and 128 per room in each set; no eviction of existing proof. No remote task/result storage.
+- [x] Explicit room-shared repository/fork URL metadata, owner-only mutations and readback, local SQLite v5, no GitHub network/access or verified fork claim.
 - [ ] Full room resource bindings (repositories, files, apps, environments) and plugin manifest provenance, actual capability discovery, install/uninstall, permission lifecycle and independent security validation.
 - [ ] Remote MCP Streamable HTTP/OAuth/credential lifecycle, 2026-07-28 stateless discovery/subscriptions, resources/prompts and optional sampling/elicitation.
 - [ ] Opt-in selected real third-party MCP servers and their actual host credentials.

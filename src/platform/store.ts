@@ -22,6 +22,8 @@ import {
 
 import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipPage,
   type LocalMembershipQuery, type LocalMembershipScope, type LocalMembershipRole } from "./membership-contract.js";
+import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, parseRoomRepositoryInput, roomRepositoryLinkId,
+  validateRoomRepositoryRecords, type RoomRepositoryLink, type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
 export interface RoomCreationInput {
   workspaceId: string;
@@ -88,6 +90,7 @@ export interface RoomProfile {
 
 export interface PlatformStoreSnapshot {
   roomProfiles?: RoomProfile[];
+  roomRepositories?: RoomRepositoryLink[];
   workspaces: Workspace[];
   workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
   rooms: Room[];
@@ -149,6 +152,7 @@ export class InMemoryPlatformStore {
   private readonly workspaceMembers = new Map<string, Map<string, WorkspaceRole>>();
   private readonly rooms = new Map<string, Room>();
   private readonly roomProfiles = new Map<string, RoomProfile>();
+  private readonly roomRepositories = new Map<string, RoomRepositoryLink>();
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
@@ -200,6 +204,7 @@ export class InMemoryPlatformStore {
           }))
       ),
       roomProfiles: Array.from(this.roomProfiles.values(), item => ({ ...item })),
+      roomRepositories: Array.from(this.roomRepositories.values(), item => ({ ...item })),
       rooms: Array.from(this.rooms.values()).map((item) => ({ ...item })),
       roomMembers: Array.from(this.roomMembers.entries()).flatMap(
         ([roomId, members]) =>
@@ -216,6 +221,7 @@ export class InMemoryPlatformStore {
   }
 
   restoreSnapshot(snapshot: PlatformStoreSnapshot): void {
+    const repositories = validateRoomRepositoryRecords(snapshot.roomRepositories === undefined ? [] : snapshot.roomRepositories, new Set(snapshot.rooms.map(room=>room.roomId)));
     this.authorityGeneration = randomUUID();
     this.roomRoleEpochs.clear();
     this.sessionActivityEpochs.clear();
@@ -224,6 +230,7 @@ export class InMemoryPlatformStore {
     this.workspaceMembers.clear();
     this.rooms.clear();
     this.roomProfiles.clear();
+    this.roomRepositories.clear();
     this.roomMembers.clear();
     this.sessions.clear();
     this.messages.splice(0, this.messages.length);
@@ -243,6 +250,7 @@ export class InMemoryPlatformStore {
     for (const profile of snapshot.roomProfiles ?? []) {
       this.roomProfiles.set(profile.roomId, { ...profile });
     }
+    for (const link of repositories) this.roomRepositories.set(link.linkId, link);
     for (const item of snapshot.roomMembers) {
       const members = this.roomMembers.get(item.roomId) ?? new Map();
       members.set(item.userId, item.role);
@@ -610,6 +618,61 @@ export class InMemoryPlatformStore {
     this.rooms.set(id, { ...room, name: cleanName });
     this.roomProfiles.set(id, profile);
     return { ...profile, name: cleanName };
+  }
+
+  /** Deliberately shared metadata: no private account or repository access. */
+  listRoomRepositories(roomId: string, actorUserId: string): RoomRepositoryLink[] {
+    const room = this.getRoom(roomId, actorUserId);
+    return [...this.roomRepositories.values()].filter(link=>link.roomId===room.roomId)
+      .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.linkId.localeCompare(b.linkId))
+      .map(link=>({...link}));
+  }
+
+  private requireRepositoryOwner(roomId: string, actorUserId: string): Room {
+    const actor=requiredText("actor_user_id",actorUserId,128),room=this.getRoom(roomId,actor);
+    this.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER]));
+    if (room.ownerUserId!==actor) throw new AccessDeniedError("Room owner is required to modify repository links.");
+    this.requireWorkspaceRole(room.workspaceId,actor,new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]));
+    return room;
+  }
+
+  protected prepareRoomRepositoryAdd(roomId: string, actorUserId: string, input: unknown): RoomRepositoryAddResult {
+    const room=this.requireRepositoryOwner(roomId,actorUserId);
+    const {url,kind}=parseRoomRepositoryInput(input);
+    const links=[...this.roomRepositories.values()].filter(link=>link.roomId===room.roomId);
+    const existing=links.find(link=>link.url===url);
+    if(existing){
+      if(existing.kind!==kind)throw new ConflictError("This repository link already has a different declared kind.");
+      return {link:{...existing},created:false};
+    }
+    if(links.length>=ROOM_REPOSITORY_LIMIT||this.roomRepositories.size>=GLOBAL_REPOSITORY_LIMIT)
+      throw new PlatformError("Room repository link capacity is full.",429);
+    const link:RoomRepositoryLink={linkId:randomUUID(),roomId:room.roomId,url,kind,createdAt:nowIso(),verified:false};
+    return {link,created:true};
+  }
+
+  protected applyRoomRepositoryAdd(result: RoomRepositoryAddResult): RoomRepositoryAddResult {
+    if(result.created)this.roomRepositories.set(result.link.linkId,{...result.link});
+    return {link:{...result.link},created:result.created};
+  }
+
+  addRoomRepository(roomId: string, actorUserId: string, input: unknown): RoomRepositoryAddResult {
+    return this.applyRoomRepositoryAdd(this.prepareRoomRepositoryAdd(roomId,actorUserId,input));
+  }
+
+  protected prepareRoomRepositoryRemove(roomId: string, actorUserId: string, rawLinkId: unknown): RoomRepositoryRemoveResult {
+    const room=this.requireRepositoryOwner(roomId,actorUserId),linkId=roomRepositoryLinkId(rawLinkId);
+    // Other-room link IDs intentionally behave exactly like absent/stale IDs.
+    return {linkId,removed:this.roomRepositories.get(linkId)?.roomId===room.roomId};
+  }
+
+  protected applyRoomRepositoryRemove(result: RoomRepositoryRemoveResult): RoomRepositoryRemoveResult {
+    if(result.removed)this.roomRepositories.delete(result.linkId);
+    return {...result};
+  }
+
+  removeRoomRepository(roomId: string, actorUserId: string, linkId: unknown): RoomRepositoryRemoveResult {
+    return this.applyRoomRepositoryRemove(this.prepareRoomRepositoryRemove(roomId,actorUserId,linkId));
   }
 
   getRoom(roomId: string, requestedBy: string): Room {

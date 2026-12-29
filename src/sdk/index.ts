@@ -13,3 +13,6 @@ export { createAcpProviderPreflight } from "../platform/acp-provider-preflight.j
 export type { AcpPreflightProviderId, AcpPreflightPlatform, AcpCandidateMetadata, AcpCandidateStatus,
   AcpPreflightRequest, AcpPreflightCandidate, AcpProviderPreflightHost,
   AcpProviderPreflightResult, AcpProviderPreflight } from "../platform/acp-provider-preflight.js";
+
+export type { RoomRepositoryKind, RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList,
+  RoomRepositoryAddResult, RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";

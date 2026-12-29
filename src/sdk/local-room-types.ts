@@ -274,3 +274,11 @@ export type LocalRoomSessionSummary = Omit<LocalAcpSession, "label"> & {
   readonly ownedBySelf: boolean;
   readonly label?: string;
 };
+
+/** Verification refers only to the immediate local metadata readback, not GitHub. */
+export type LocalRoomRepositoryAddReceipt =
+  | { readonly roomId:string; readonly status:"verified"; readonly link:import("../platform/room-repository-contract.js").RoomRepositoryLink; readonly created:boolean }
+  | { readonly roomId:string; readonly status:"unknown"; readonly link:null; readonly created:null };
+export type LocalRoomRepositoryRemoveReceipt =
+  | { readonly roomId:string; readonly linkId:string; readonly status:"verified"; readonly removed:boolean }
+  | { readonly roomId:string; readonly linkId:string; readonly status:"unknown"; readonly removed:null };
