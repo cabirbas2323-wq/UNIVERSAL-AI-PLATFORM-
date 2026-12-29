@@ -86,6 +86,9 @@ export interface ObservationRequest {
   /** Include the current browser tab title only when explicitly requested. */
   readonly includePageTitle?: boolean;
   readonly sinceEventId?: string | null;
+  /** Optional bounded opaque IDs for host structural geometry collection.
+   * Adapters may ignore this hint; it never grants access or permits a raw selector. */
+  readonly geometryTargetIds?: readonly string[];
 }
 
 export interface ReadOnlyEnvironmentAdapter {

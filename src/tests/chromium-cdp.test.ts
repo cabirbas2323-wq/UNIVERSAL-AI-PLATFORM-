@@ -1,3 +1,4 @@
+import { verifyStructuralAction } from "../environment/action-verification.js";
 import { StructuralContextSession } from "../environment/context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -592,4 +593,103 @@ test("AX reconciliation ignores omitted labels and raw values, but checks explic
       assert.doesNotMatch(JSON.stringify(observation), /Private changed|secret@example/);
     }
   }
+});
+
+test("layout-only movement with stable AX/viewport withholds just the unstable rectangle and cannot verify movement", async () => {
+  const request = {environmentId:"tab-one",requestedBy:"owner"};
+  const before = await makeAdapter().adapter.observe(request);
+  const {adapter,socket} = makeAdapter();
+  const targetId = before.elements[0].elementId;
+  const unchangedId = before.elements[1].elementId;
+  let targetReads = 0;
+  socket.onBoxRead = () => {
+    const backendId = socket.calls.at(-1)?.params.backendNodeId;
+    const moved = backendId === 2 && ++targetReads === 1;
+    socket.border = moved ? [100,20,200,20,200,60,100,60] : [10,20,110,20,110,60,10,60];
+  };
+  const after = await adapter.observe(request);
+  assert.equal(after.elements[0].elementId,targetId);
+  assert.equal(after.elements[1].elementId,unchangedId);
+  assert.equal(after.elements[0].bounds,null);
+  assert.deepEqual(after.elements[1].bounds,before.elements[1].bounds);
+  assert.equal(after.elements[0].visible,before.elements[0].visible);
+  assert.equal(after.metadata.geometryCoverage,"bounded_or_unknown");
+  assert.equal(after.metadata.geometryUnstableCount,1);
+  assert.equal(after.metadata.geometryReconciledCount,1);
+  assert.equal(after.metadata.geometryWithheldCount,1);
+  assert.equal(socket.calls.filter(c=>c.method==="DOM.getBoxModel").length,4);
+  const context = new StructuralContextSession({adapterId:before.adapterId,environmentId:before.environmentId});
+  context.accept(before);
+  const update = context.accept(after,[targetId],[targetId]);
+  assert.equal(update.geometry?.[0].presence,"observed");
+  assert.equal(update.geometry?.[0].local2D,null);
+  assert.equal(update.diagnoses[0].findings.find(f=>f.code==="geometry_unavailable")?.geometryIssue,"bounds_unreported");
+  assert.equal(update.diagnoses[0].findings.some(f=>f.code==="outside_frame"),false);
+
+  const stamp = (sample:typeof before,time:number) => {
+    const capturedAt = new Date(time).toISOString();
+    return {...sample,capturedAt,evidence:sample.evidence.map(e=>({...e,capturedAt}))};
+  };
+  const t = Date.parse("2026-01-01T00:00:00Z");
+  // This deterministic verification window isolates geometry from wall-clock
+  // timing: movement could have looked successful from the first box alone.
+  const verified = verifyStructuralAction(stamp(before,t),stamp(after,t+3),
+    {kind:"position_changed",elementId:targetId,minDistance:5},
+    {actionId:"synthetic",startedAtMs:t+1,completedAtMs:t+2,verifiedAtMs:t+3});
+  assert.equal(verified.status,"unverified");
+  assert.equal(verified.reason,"geometry_unavailable");
+  assert.equal(verified.evidenceRef,null);
+});
+
+test("broad geometry preserves its 120-node ceiling; selected hints bound reads and leave unrelated semantics intact", async () => {
+  const request = {environmentId:"tab-one",requestedBy:"owner"};
+  const manyNodes = Array.from({length:120},(_,i)=>({
+    ...axNodes[1],nodeId:"node-"+i,backendDOMNodeId:100+i,
+  }));
+  const broad = makeAdapter(); broad.socket.nodes=manyNodes;
+  const full = await broad.adapter.observe(request);
+  assert.equal(full.elements.length,120);
+  assert.equal(full.elements.filter(e=>e.bounds!==null).length,120);
+  assert.equal(full.metadata.geometryReconciledCount,120);
+  assert.equal(full.metadata.geometryWithheldCount,0);
+  assert.equal(full.metadata.geometryCoverage,"all_selected_reported");
+  assert.equal(broad.socket.calls.filter(c=>c.method==="DOM.getBoxModel").length,240);
+
+  const last = full.elements.at(-1)!;
+  const selected = makeAdapter(); selected.socket.nodes=manyNodes;
+  const one = await selected.adapter.observe({...request,geometryTargetIds:[last.elementId,"unknown-id"]});
+  assert.equal(one.elements.length,120);
+  assert.equal(one.elements.filter(e=>e.bounds!==null).length,1);
+  assert.deepEqual(one.elements.at(-1),last);
+  assert.equal(one.metadata.geometryCoverage,"bounded_or_unknown");
+  assert.equal(one.metadata.geometryWithheldCount,119);
+  assert.deepEqual(selected.socket.calls.filter(c=>c.method==="DOM.getBoxModel").map(c=>c.params.backendNodeId),[219,219]);
+
+  const bounded = makeAdapter(); bounded.socket.nodes=manyNodes;
+  await bounded.adapter.observe({...request,geometryTargetIds:full.elements.slice(0,64).map(e=>e.elementId)});
+  assert.equal(bounded.socket.calls.filter(c=>c.method==="DOM.getBoxModel").length,128);
+
+  const empty=makeAdapter(); empty.socket.nodes=manyNodes;
+  const semantic=await empty.adapter.observe({...request,geometryTargetIds:[]});
+  assert.equal(semantic.elements.length,120);
+  assert.ok(semantic.elements.every(e=>e.bounds===null));
+  assert.equal(empty.socket.calls.filter(c=>c.method==="DOM.getBoxModel").length,0);
+  const bad=makeAdapter();
+  await assert.rejects(bad.adapter.observe({...request,geometryTargetIds:full.elements.slice(0,65).map(e=>e.elementId)}),/Invalid bounded geometry/);
+  assert.equal(bad.fetchCount(),0);
+});
+
+test("a first invalid box is not probed again; a box that disappears on reconciliation remains unknown", async () => {
+  const {adapter,socket}=makeAdapter();
+  let buttonReads=0;
+  socket.onBoxRead=()=>{
+    const id=socket.calls.at(-1)?.params.backendNodeId;
+    socket.border=id===2 && ++buttonReads===1 ? [10,20,110,20,110,60,10,60] : [];
+  };
+  const observation=await adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
+  assert.equal(observation.elements.length,2);
+  assert.ok(observation.elements.every(e=>e.bounds===null));
+  assert.equal(observation.metadata.geometryUnstableCount,1);
+  assert.equal(observation.metadata.geometryWithheldCount,2);
+  assert.deepEqual(socket.calls.filter(c=>c.method==="DOM.getBoxModel").map(c=>c.params.backendNodeId),[2,3,2]);
 });

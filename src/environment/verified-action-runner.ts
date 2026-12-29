@@ -205,6 +205,7 @@ export async function runVerifiedStructuralAction(
   const request: ObservationRequest = Object.freeze({
     environmentId: target.environmentId, requestedBy: action.requestedByUserId,
     includeLabels: false, includePageTitle: false, includeVisualEvidence: false,
+    ...(target.expectation.kind === "position_changed" ? { geometryTargetIds: Object.freeze([target.expectation.elementId]) } : {}),
   });
   try {
     ensureActive();
