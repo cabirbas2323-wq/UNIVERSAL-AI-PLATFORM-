@@ -278,6 +278,12 @@ export interface LocalRoomSummary {
   selfRole: RoomRole;
 }
 
+/** Readback-verified result of one explicit blank-room clone request. */
+export type LocalEmptyRoomCloneReceipt =
+  | { readonly status: "verified"; readonly operationId: string; readonly sourceRoomId: string;
+      readonly room: LocalRoomSummary & { readonly ownerUserId: string } }
+  | { readonly status: "unverified"; readonly operationId: string; readonly sourceRoomId: string; readonly room: null };
+
 export interface LocalSessionConfiguration extends Omit<LocalAcpSession, "status"> {
   status: SessionStatus.CREATED;
 }

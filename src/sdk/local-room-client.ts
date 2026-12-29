@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { types as utilTypes } from "node:util";
 import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipScope, type LocalMembershipQuery,
   type LocalMembershipPage, type LocalAssignableRole, type LocalMembershipRole,
@@ -15,14 +15,14 @@ import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
-  LocalPluginManifestPreview,
+  LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
   LocalAcpEvent, LocalAcpPermission, LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalActionState, LocalAuditCategory,
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
-  InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery,
+  InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery, LocalEmptyRoomCloneReceipt,
   HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
 } from "./local-room-types.js";
 export type { LocalPluginManifestPreview } from "./local-room-types.js";
@@ -279,6 +279,72 @@ export class LocalRoomClient {
       { name: name.trim() }, "POST", undefined, 201);
     return { roomId: room.roomId, workspaceId: room.workspaceId, name: room.name, templateId: null,
       selfRole: RoomRole.OWNER };
+  }
+
+  /** Create one blank room from an explicitly selected room. The caller must
+   * own that room and have workspace write authority. This sends one POST and
+   * resolves uncertain replies only by an authorized exact-ID room readback. */
+  async cloneEmptyRoom(workspaceId: string, sourceRoomId: string, name: string,
+    options: { operationId?: string } = {}): Promise<LocalEmptyRoomCloneReceipt> {
+    const sourceId = localId(sourceRoomId);
+    localId(workspaceId);
+    if (workspaceId !== workspaceId.trim() || sourceRoomId !== sourceRoomId.trim() ||
+        !setupText(name, 120) || /[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(name.trim()) ||
+        [workspaceId, sourceRoomId, name].some(value => this.#transport.containsCredential(value)) ||
+        !options || utilTypes.isProxy(options) || Object.getPrototypeOf(options) !== Object.prototype ||
+        Reflect.ownKeys(options).some(key => key !== "operationId") ||
+        (Object.hasOwn(options, "operationId") && !Object.hasOwn(Object.getOwnPropertyDescriptor(options, "operationId") ?? {}, "value"))) {
+      throw new LocalRoomClientError("input");
+    }
+    const operationId = options.operationId === undefined ? `room_${randomUUID().replaceAll("-", "")}` : options.operationId;
+    if (typeof operationId !== "string" || !/^room_[a-f0-9]{32}$/.test(operationId)) {
+      throw new LocalRoomClientError("input");
+    }
+    const actorId = await this.#setupActor();
+    const workspaces = await this.listWorkspaces();
+    const workspaceRow = workspaces.find((entry) => entry.workspaceId === workspaceId.trim());
+    const rooms = await this.listRooms(workspaceId);
+    const source = rooms.find((entry) => entry.roomId === sourceRoomId.trim());
+    if (!workspaceRow || ![WorkspaceRole.OWNER, WorkspaceRole.EDITOR].includes(workspaceRow.selfRole) ||
+        !source || source.selfRole !== RoomRole.OWNER) throw new LocalRoomClientError("http", 403);
+    // A pre-existing ID is not evidence that this operation created a room.
+    // An explicit retry is rejected before sending another write.
+    if (rooms.some((entry) => entry.roomId === operationId)) throw new LocalRoomClientError("http", 409);
+    const catalog = await this.listTemplates();
+    if (await this.#setupActor() !== actorId) throw new LocalRoomClientError("response");
+    const expectedTemplate = source.templateId && catalog.some((template) =>
+      `${template.templateId}@${template.version}` === source.templateId) ? source.templateId : null;
+    const path = `/api/rooms/${sourceId}/clone-empty`;
+    const unknown: LocalEmptyRoomCloneReceipt = { status: "unverified", operationId, sourceRoomId: sourceRoomId.trim(), room: null };
+    try {
+      await this.#transport.call(path,
+        (value): value is { operationId: string; room: Room } => only(value, "operationId", "room") &&
+          Object.keys(value).length === 2 && value.operationId === operationId && isRoom(value.room) &&
+          value.room.roomId === operationId && value.room.workspaceId === workspaceId.trim() &&
+          value.room.ownerUserId === actorId && value.room.name === name.trim() && value.room.templateId === expectedTemplate,
+        { operationId, name: name.trim() }, "POST", undefined, 201);
+    } catch (error) {
+      if (error instanceof LocalRoomClientError && error.code === "http" && error.status !== undefined &&
+          [400, 401, 403, 404, 409, 429].includes(error.status)) throw error;
+      // Any other failure may follow a committed create. Never resend.
+    }
+    try {
+      const [currentWorkspaces, currentRooms] = await Promise.all([
+        this.listWorkspaces(), this.listRooms(workspaceId),
+      ]);
+      const currentWorkspace = currentWorkspaces.find((entry) => entry.workspaceId === workspaceId.trim());
+      const currentSource = currentRooms.find((entry) => entry.roomId === sourceRoomId.trim());
+      const matches = currentRooms.filter((entry) => entry.roomId === operationId);
+      const room = matches.length === 1 ? matches[0] : undefined;
+      if (await this.#setupActor() !== actorId || !currentWorkspace || currentWorkspace.selfRole !== workspaceRow.selfRole ||
+          ![WorkspaceRole.OWNER, WorkspaceRole.EDITOR].includes(currentWorkspace.selfRole) ||
+          !currentSource || currentSource.selfRole !== RoomRole.OWNER || !room || room.workspaceId !== workspaceId.trim() ||
+          room.name !== name.trim() || room.selfRole !== RoomRole.OWNER ||
+          room.templateId !== expectedTemplate) return unknown;
+      return { status: "verified", operationId, sourceRoomId: sourceRoomId.trim(), room: { ...room, ownerUserId: actorId } };
+    } catch {
+      return unknown;
+    }
   }
 
   async listRoomSessions(roomId: string): Promise<LocalRoomSessionSummary[]> {

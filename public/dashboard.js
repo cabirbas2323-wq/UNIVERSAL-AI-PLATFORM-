@@ -1739,7 +1739,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       form);
     modal.setAttribute("aria-label", "Boş oda şablonu olarak kopyala");
     form.append(make("label", "", "Yeni oda adı", input), hint,
-      make("label", "", "Yalnızca oda türünü kopyalayıp boş ve bağımsız oda oluşturacağımı onaylıyorum.", consent),
+      make("label", "clone-consent", consent, make("span", "", "Yalnızca oda türünü kopyalayıp boş ve bağımsız oda oluşturacağımı onaylıyorum.")),
       feedback, line(close, submit));
 
     let writing = false, submitted = false, postSent = false, invalidated = false, closed = false, controller = null;

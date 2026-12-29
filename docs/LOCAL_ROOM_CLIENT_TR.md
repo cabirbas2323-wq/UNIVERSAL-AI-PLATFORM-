@@ -242,3 +242,16 @@ ve izni yeniden inceleyin.
 `await rooms.removeRoomMember(roomId, actorId)` yalnız odanın sahibi tarafından seçilmiş yerel oda üyesi için açık bir DELETE isteğidir. Çalışma alanı üyeliğini, hesabı, başka odaları veya önceden paylaşılmış özel geçmişi silmez; oda sahibi kendini kaldıramaz. SQLite v2'de üyelik satırının silinmesi, hedef oturumların mesaj onayının geri alınması ve o oda/üye ile eski oturumlarına ait mevcut eylem izinlerinin iptali aynı transaction içindedir. Henüz çalıştırılmamış CREATED yapılandırmaları da aynı committe terminal STOPPED yapılır; süreç temizliği öncesinde runtime çökse bile eski kimlik yeniden başlatılamaz. Canlı süreçlerin durumu yalnız doğrulanmış runtime kapanışıyla tamamlanır. Geçici kaldırıp yeniden ekleme, eski izinleri, handoff verisini, bekleyen eylem sonucunu veya ACP resume yetkisini canlandırmaz.
 
 Gerçek üyelik silmesinde oda sahibinin erişebildiği `room.member_removed` denetim olayı aynı transaction içinde kaydedilir. Yalnız seçili yerel üye kimliği, işlemi yapan aktör ve zaman vardır; tekrar temizlik veya rollback yeni silme olayı oluşturmaz, olay süreç temizliğinin doğrulandığını iddia etmez. Runtime yalnız eski hedef oturumları durdurur. `verified` sonucu yerel üyeliğin yokluğunun ve runtime durdurma işlemlerinin doğrulandığını belirtir. `cleanup_unverified` sonucunda üyelik kaldırılmış olabilir fakat süreç kapatması doğrulanmamıştır; sahibi aynı üyeyi açıkça kaldırmayı tekrar isteyebilir (otomatik retry yok). Bekleyen yerel cleanup süresince yeniden ekleme engellenir. Yeniden eklenen kullanıcı yeni görev için ayrı olarak izin alır. Eski özel mesaj geçmişi yalnız eski oturum sahibince okunmaya devam eder; daha önce paylaşılan verilerin geri alınması, dış eylemlerin geri çevrilmesi, çöken runtime tarafından yetim bırakılmış harici süreçlerin veya Cloudflare/P2P üyeliğinin silinmesi garanti edilmez.
+
+### Boş oda şablonu kopyalama
+
+`cloneEmptyRoom(workspaceId, sourceRoomId, name, { operationId? })` seçilen kaynak odayı ve çalışma alanını açıkça ister. İstemci önce çalışma alanı yazma rolünü, kaynak oda sahipliğini ve kaynak türünün katalogdaki sürümlü kimliğini okur. Sunucu yetkiyi yeniden denetler. İşlem kimliği verilmezse istemci `room_` önekli UUID kimliği üretir; verilirse yalnız tam biçim `room_<32 küçük hex karakter>` kabul edilir.
+
+Önceden kullanılmış işlem/oda kimliği yeni kopya sayılmaz ve açık 409 verir. Tek POST yapılır. Herhangi bir belirsiz yanıt sonrası aynı isteği yeniden göndermek yerine, aynı kimlik için yalnız yetkili çalışma alanı oda listesi okunur. Başarı ancak yeni oda kimliği/işlem kimliği, kaynak çalışma alanı, istemci sahibi, ad ve katalogda doğrulanan tür tam eşleşirse ve kaynak/workspace yetkisi hâlâ geçerliyse bildirilir. Eşleşme veya güncel yetki doğrulanamazsa `{ status: "unverified", room: null }` döner. Açık HTTP yetki/istek reddi `LocalRoomClientError` olarak iletilir.
+
+Bu akış yalnız boş oda oluşturur. Oturum, hesap, profil/talimat, repo, eklenti, üye, izin veya diğer oda verileri istemciye taşınmaz. Başlatıcı, scheduler veya oda koordinatörü değildir.
+
+```ts
+const clone = await rooms.cloneEmptyRoom("ws_selected", "room_selected", "Yeni boş oda");
+if (clone.status === "verified") console.log(clone.room.roomId);
+```

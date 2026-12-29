@@ -529,3 +529,8 @@ dialog:is(.room-create,.room-edit-admin) :is(input,textarea)::placeholder {
 .room-bulk-stop button.bulk-stop-danger:enabled:hover {color:#fff;background:#801630}
 
 .room-bulk-stop button.bulk-stop-danger:disabled {border-color:var(--room-control-stroke,var(--stroke));color:var(--soft)}
+
+/* Clone consent is one clear, keyboard-focusable choice with a large label target. */
+.admin.room-clone .clone-consent {display:flex;align-items:flex-start;gap:.65em;padding:.6em;min-height:44px;margin:0;border:1px solid var(--stroke);border-radius:.6em;background:var(--surface);cursor:pointer;box-sizing:border-box}
+.admin.room-clone .clone-consent input[type=checkbox] {width:1.2em;height:1.2em;min-height:0;flex:none;margin:.2em 0 0;accent-color:#6941db}
+.admin.room-clone .clone-consent span {min-width:0;overflow-wrap:anywhere}
