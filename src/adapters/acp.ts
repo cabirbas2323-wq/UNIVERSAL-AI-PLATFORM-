@@ -201,6 +201,22 @@ function startupFailureMessage(providerId: string, error: unknown): string {
   return `${provider} ACP başlatması doğrulanmadı. CLI/ACP kurulumunu, sürüm uyumunu, yerel oturum açma durumunu ve izinleri kontrol edin. Bağlantı hazır olarak işaretlenmedi.`;
 }
 
+/** Existing-session HTTP startup may expose these fixed installation/login
+ * categories only. Never forward arbitrary spawn, upstream or storage errors. */
+export function publicExistingAcpStartupDiagnostic(error: unknown): string | undefined {
+  if (!(error instanceof PlatformError) || error.statusCode !== 503) return undefined;
+  for (const providerId of ["codex", "claude", "gemini"]) {
+    for (const classified of [
+      { code: "UAP_MISSING_PROVIDER_COMMAND" }, { code: "EACCES" },
+      new Error("ACP provider authorization was rejected."),
+    ]) {
+      const fixed = startupFailureMessage(providerId, classified);
+      if (error.message === fixed) return fixed;
+    }
+  }
+  return undefined;
+}
+
 class MissingWindowsProviderCommandError extends Error {
   readonly code = "UAP_MISSING_PROVIDER_COMMAND";
 }

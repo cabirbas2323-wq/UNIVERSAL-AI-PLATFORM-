@@ -534,3 +534,143 @@ dialog:is(.room-create,.room-edit-admin) :is(input,textarea)::placeholder {
 .admin.room-clone .clone-consent {display:flex;align-items:flex-start;gap:.65em;padding:.6em;min-height:44px;margin:0;border:1px solid var(--stroke);border-radius:.6em;background:var(--surface);cursor:pointer;box-sizing:border-box}
 .admin.room-clone .clone-consent input[type=checkbox] {width:1.2em;height:1.2em;min-height:0;flex:none;margin:.2em 0 0;accent-color:#6941db}
 .admin.room-clone .clone-consent span {min-width:0;overflow-wrap:anywhere}
+
+/* General settings only. The dashboard and room surfaces keep their own palette. */
+body.shell[data-view=settings] {
+  --ink:#f2f4f1;--soft:#b9c5bf;--stroke:#394440;--surface:#202724;--card:#19201d;
+  --accent:#92e3bd;--tint:#233f33;--edge:#687a71;--base:#131816;--key:#a4edc9;
+  --focus:#f4c477;--room-control-stroke:var(--edge);--room-focus-ring:var(--focus);
+  --room-focus-inner:var(--base);
+  background:var(--base);color:var(--ink);font-size:clamp(15px,1vw,17px);
+}
+body.shell.light[data-view=settings] {
+  --ink:#192720;--soft:#475b50;--stroke:#cdd8d0;--surface:#fff;--card:#f5f8f5;
+  --accent:#095d40;--tint:#dcf3e6;--edge:#71847b;--base:#f1f3ee;--key:#126649;
+  --focus:#944306;
+}
+body[data-view=settings] #astra #rail {
+  --room-focus-ring:var(--focus);--room-focus-inner:var(--base);
+  background:var(--card);color:var(--ink);border-color:var(--stroke);
+}
+body[data-view=settings] #rail :is(.rail-decoration,.brand i), body[data-view=settings] #rail::before {display:none}
+body[data-view=settings] #rail .brand {
+  text-align:left;font-size:1.12em;letter-spacing:.055em;padding:.9em .5em 1.45em;
+  border-color:var(--stroke);color:var(--ink)
+}
+body[data-view=settings] #rail .brand:before {
+  content:"";display:block;width:2em;height:.35em;background:var(--accent);border-radius:.2em;margin-bottom:.8em
+}
+body[data-view=settings] #astra #rail :is(button,#messages-link) {color:var(--soft);box-shadow:none}
+body[data-view=settings] #astra #rail :is(button,#messages-link):hover,
+body[data-view=settings] #astra #rail [aria-current=page] {
+  color:var(--accent);background:var(--tint);border-color:transparent;box-shadow:none
+}
+body[data-view=settings] #rail #signals {background:var(--surface);border-color:var(--stroke)}
+body[data-view=settings] #rail #signals div {border-color:var(--stroke);color:var(--soft)}
+body[data-view=settings] #rail #signals div:last-child{border:0}
+body[data-view=settings] :is(#bar,#screen,#main-content) {width:min(100%,74rem);margin-inline:auto;padding:0 1.65rem}
+body[data-view=settings] #bar {
+  background:none;border:0;padding-block:1.8rem 1.35rem;color:var(--soft);
+}
+body[data-view=settings] #bar h1 {color:var(--ink);letter-spacing:-.03em;margin-bottom:.18em}
+body[data-view=settings] #bar h1 svg{color:var(--accent);font-size:.88em}
+body[data-view=settings] #astra #bar :is(.chip,button) {background:var(--surface);border-color:var(--stroke);color:var(--ink);font-size:.9em}
+body[data-view=settings] #astra #bar button:hover:enabled {box-shadow:none;border-color:var(--accent);background:var(--tint)}
+body[data-view=settings] #screen {padding-bottom:1.25rem}
+body[data-view=settings] .pref-appearance {
+  display:grid;grid-template-columns:auto 1fr minmax(12em,22%);align-items:center;gap:1.35em;
+  background:var(--surface);padding:1.35em 1.5em;border:1px solid var(--stroke);border-radius:1em
+}
+body[data-view=settings] .pref-appearance h2 {margin:0;font-size:1.2em}
+body[data-view=settings] .pref-appearance p {margin:.28em 0;color:var(--soft);font-size:.94em}
+body[data-view=settings] .pref-save {color:var(--accent);font-size:.88em}
+body[data-view=settings] .pref-preview {
+  width:7em;height:4.6em;display:grid;grid-template-columns:25% 1fr;gap:.4em;
+  padding:.5em;background:var(--base);border:1px solid var(--edge);border-radius:.6em
+}
+body[data-view=settings] .pref-preview div {background:var(--stroke);border-radius:.2em}
+body[data-view=settings] .pref-preview div:first-child {grid-row:span 2;background:var(--key)}
+body[data-view=settings] .pref-preview div:last-child{width:68%}
+body[data-view=settings] #astra .theme {display:grid;gap:.38em;margin:0;font-size:.94em}
+body[data-view=settings] #astra .theme select {background:var(--card);border-color:var(--edge);color:var(--ink);cursor:pointer}
+body[data-view=settings] #console-panel {padding:0 0 4rem}
+body[data-view=settings] #main-content {display:grid;align-items:start;grid-template-columns:15.5em minmax(0,1fr);gap:1.5rem}
+#console-panel #pref-index {position:sticky;top:1rem;max-height:calc(100dvh - 2rem);overflow:auto;padding:.4em .45em}
+#pref-index label {margin:0 0 .6em}
+#pref-results {display:grid;gap:.18em;margin-top:.9em}
+#console-panel #pref-results button {
+  text-align:left;display:flex;justify-content:start;background:transparent;border:1px solid transparent;
+  padding:.74em .68em;margin:0;font-weight:550;color:var(--soft);width:100%;border-radius:.6em
+}
+#console-panel #pref-results button:is(:hover,[aria-current=location]) {color:var(--accent);background:var(--tint)}
+#console-panel #pref-results button[aria-current=location]{font-weight:750;border-inline-start:3px solid currentColor}
+#pref-match {color:var(--soft);font-size:.9em}
+#pref-match:empty {display:none}
+#console-panel .pref-body>section {margin:0 0 1rem;padding:1.35em 1.5em;background:var(--surface);border-radius:1em}
+#console-panel .pref-body h2 {display:flex;align-items:center;gap:.65em;margin:0 0 .55em;font-size:1.16em;scroll-margin-block:6rem}
+#console-panel .pref-body h2 .icon {color:var(--accent);font-size:1.15em}
+#console-panel .pref-body .hint {margin:.45em 0 .7em;line-height:1.53}
+#console-panel .pref-body .hint:last-child {margin-bottom:0}
+#console-panel #status {margin:0 0 .85rem;padding:.65em 1em;border-inline-start:3px solid var(--accent);background:var(--tint);color:var(--ink);font-size:.92em}
+#console-panel #status[data-error=true] {background:#51271e;color:#ffdfcd;border-color:#ffae86}
+.light #console-panel #status[data-error=true]{background:#fff0e3;color:#782408;border-color:#af3a0f}
+#console-panel .pref-pair {display:grid;grid-template-columns:1fr 1fr;gap:1em;margin:.5em 0 .9em}
+#console-panel label {font-size:.92em;margin:.45em 0 .32em}
+#console-panel :is(input,select,textarea,button){border-color:var(--edge);min-height:2.75rem;border-radius:.6em}
+#console-panel :is(input,textarea)::placeholder {color:var(--soft)}
+#console-panel :is(input,select,textarea):disabled {opacity:1;color:var(--soft);border-color:var(--stroke)}
+#console-panel button:disabled {opacity:1;color:var(--soft);border-color:var(--stroke);background:transparent;border-style:dashed}
+#console-panel button:hover:enabled {background:var(--tint);color:var(--ink)}
+#console-panel #connect:enabled {background:var(--key);color:var(--base);border-color:var(--key);padding-inline:1.35em}
+#console-panel #connect:hover:enabled {background:var(--accent)}
+#console-panel #identity-detail.verified {color:var(--accent);font-weight:650}
+#console-panel #identity-detail {margin-block:.55rem}
+#console-panel details {border-top:1px solid var(--stroke);margin-top:.85rem}
+#console-panel summary {font-weight:650;color:var(--accent);padding:.9em 0 .1em;cursor:pointer}
+#console-panel .catalog-panel {border-color:var(--stroke)}
+#console-panel .peer-preview{padding:0;margin:.7em 0 0;border:0;display:grid;grid-template-columns:1fr 1fr;gap:.6em;background:none}
+#console-panel .peer-link {display:flex;align-items:center;justify-content:space-between;gap:.6em;padding:.85em 1em;border:1px solid var(--stroke);background:var(--card);border-radius:.65em;text-decoration:none;font-size:.92em;color:var(--ink);font-weight:600}
+#console-panel .peer-link .icon {color:var(--accent);flex:none;transform:rotate(-45deg)}
+#console-panel .peer-link:hover {border-color:var(--accent);background:var(--tint)}
+#peer-preview-hint {grid-column:1/-1;color:var(--soft);font-size:.9em}
+#console-panel :is(#prompt-status,#cancel-status) {color:var(--ink);background:var(--tint)}
+#console-panel pre {border:1px solid var(--stroke);font-size:.92em}
+body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
+  outline:3px solid var(--focus)!important;outline-offset:3px!important;box-shadow:none!important;scroll-margin-block:6rem
+}
+@media(max-width:1100px){
+  body[data-view=settings] #main-content {grid-template-columns:13.5em minmax(0,1fr);gap:.85rem}
+}
+@media(max-width:860px){
+  body[data-view=settings] #main-content {grid-template-columns:1fr}
+  #console-panel #pref-index {position:static;overflow:visible;max-height:none}
+  #pref-results {display:flex;overflow:auto;gap:.4em;margin:.4em -.3em 0;padding:.35em}
+  #console-panel #pref-results button {width:auto;white-space:nowrap;flex:none;border-color:var(--stroke)}
+  body[data-view=settings] .pref-appearance {grid-template-columns:1fr 12em}
+  body[data-view=settings] .pref-preview {display:none}
+}
+@media(max-width:600px){
+  body[data-view=settings] :is(#bar,#screen,#main-content){padding-inline:.85rem}
+  body[data-view=settings] #bar {padding-block:.9rem}
+  body[data-view=settings] #bar .line {gap:.35rem}
+  body[data-view=settings] #bar .line>span.chip{display:none}
+  body[data-view=settings] .pref-appearance,#console-panel .pref-pair,#console-panel .peer-preview {grid-template-columns:1fr;gap:.55em}
+  body[data-view=settings] .pref-appearance,#console-panel .pref-body>section{padding:1rem}
+  body[data-view=settings] #screen {padding-bottom:.45em}
+  #console-panel .row>button {flex:auto}
+}
+@media(forced-colors:active){
+  body[data-view=settings] :is(#console-panel,#astra) :focus-visible {outline-color:Highlight!important}
+  #console-panel #pref-results button[aria-current=location] {border-color:Highlight}
+}
+@media(min-width:861px) and (min-height:650px) {
+  #console-panel #status {position:sticky;top:.35rem;z-index:2;max-height:4.5em;overflow:auto}
+}
+@media(max-width:860px) {
+  #pref-results {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.4rem}
+  #console-panel #pref-results button {white-space:normal;line-height:1.25;padding:.5em;font-size:.92em}
+  #console-panel #pref-results .marked {text-align:left;justify-content:flex-start}
+}
+@media(max-width:370px) {
+  #pref-results .icon {display:none}
+}

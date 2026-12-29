@@ -24,6 +24,6 @@ export function decodeRpcEnvelope(line:string):RpcEnvelope {
   if(!record(error)||typeof error.code!=="number"||!Number.isSafeInteger(error.code)||typeof error.message!=="string")return invalid();
   // Error messages/data may contain secrets. Keep only a bounded, coarse
   // authentication hint; never return provider text or error data.
-  const authenticationRejected = /\b(?:unauthori[sz]ed|forbidden|not authenticated|not logged in|authentication (?:required|failed)|login required|sign[ -]?in required|credentials? required|api key required|401|403)\b/i.test(error.message.slice(0, 1024));
+  const authenticationRejected = /\b(?:unauthori[sz]ed|forbidden|not authenticated|not logged in|authentication (?:required|failed)|login required|sign[ -]?in required|credentials? required|api key required|401|403|(?:invalid|expired|missing|revoked) (?:api[ _-]key|(?:access|auth(?:entication)?|refresh|bearer|session)[ _-]token|credentials?)|(?:api[ _-]key|(?:access|auth(?:entication)?|refresh|bearer|session)[ _-]token|credentials?) (?:(?:is|has) )?(?:invalid|expired|missing|revoked)|please (?:log in|sign in|authenticate))\b/i.test(error.message.slice(0, 1024));
   return {kind:"error",id:parsed.id as RpcId,code:error.code,authenticationRejected};
 }

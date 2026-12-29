@@ -1,6 +1,8 @@
 /** Deterministic CLI state-machine test: no provider, network, profile write or child process. */
 import assert from "node:assert/strict";
-import { runSetupGuide, setupChildSucceeded } from "./local-setup-guide.mjs";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { runSetupGuide, setupChildSucceeded, setupFailureMessage } from "./local-setup-guide.mjs";
 
 async function scenario(answers, { isTTY = true, executeResult = true } = {}) {
   const queue = [...answers], calls = [], output = { text: "", write(value) { this.text += value; } };
@@ -9,6 +11,14 @@ async function scenario(answers, { isTTY = true, executeResult = true } = {}) {
   return { result, calls, output: output.text };
 }
 await assert.rejects(runSetupGuide({ input: {}, output: { write() {} }, isTTY: false, choose: async () => { throw new Error("must not prompt"); } }), /yalnız etkileşimli terminalde/);
+assert.equal(setupFailureMessage(new Error("Node.js 22.13+ ve açık geçerli çağrı gerekli.")), "Node.js 22.13+ ve açık geçerli çağrı gerekli.");
+assert.equal(setupFailureMessage(new Error("Etkileşimli terminal gerekli.")), "Etkileşimli terminal gerekli.");
+assert.equal(setupFailureMessage(new Error("Açık mutlak yerel profil yolu gerekli.")), "Açık mutlak yerel profil yolu gerekli.");
+assert.equal(setupFailureMessage(new Error("Seçim geçersiz; hiçbir işlem başlatılmadı.")), "Seçim geçersiz; hiçbir işlem başlatılmadı.");
+assert.equal(setupFailureMessage(new Error("private path or other unexpected detail")), "Sihirbaz beklenmeyen bir hatayla durdu. Güvenlik kontrollerini atlamayın; yeniden denemeden önce son aşamayı kontrol edin.");
+const entry = spawnSync(process.execPath, [fileURLToPath(new URL("./local-setup-guide.mjs", import.meta.url))], { encoding: "utf8" });
+assert.equal(entry.status, 1);
+assert.match(entry.stderr, /Etkileşimli terminal gerekli\./, "actual CLI entry keeps its actionable TTY diagnosis");
 const cancel = await scenario(["q"]); assert.equal(cancel.result, "cancelled"); assert.deepEqual(cancel.calls, []);
 const demo = await scenario(["1"]); assert.equal(demo.result, "launched_demo"); assert.equal(demo.calls.length, 2);
 assert.deepEqual(demo.calls.map(call => call.args), [["--check", "--temporary-owner"], ["--temporary-owner"]]);

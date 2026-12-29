@@ -65,7 +65,7 @@ function syncShellStatus() {
   const text = $("status").textContent;
   if (live.textContent !== text) live.textContent = text;
 }
-function status(text) { $("status").textContent = text; syncShellStatus(); }
+function status(text) { $("status").textContent = text; $("status").setAttribute?.("data-error", String(/başarısız|doğrulanamadı|geçersiz/i.test(text))); syncShellStatus(); }
 function text(id) {
   const value = $(id).value.trim();
   if (!value) throw new Error("Lütfen gerekli alanı doldurun.");
@@ -1565,6 +1565,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     view = next;
     render();
     const target = $(id || "screen");
+    if (next === "settings" && !id) {
+      search.value = "";
+      chapter = "identity-title";
+      findSettings();
+    }
     target.focus({ preventScroll: true });
     target.scrollIntoView({ block: id ? "center" : "start" });
     if (!id) window.scrollTo(0, 0);
@@ -1976,6 +1981,23 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     });
   }
   const setupProviders = new Set(["codex", "claude", "gemini"]);
+  const providerSetupHints = new Map([
+    ["codex", "Gerekli yerel komut: codex-acp. Resmî ACP köprüsünü kurup kendi Codex hesabınızı yapılandırın."],
+    ["claude", "Gerekli yerel komut: claude-agent-acp. Resmî ACP köprüsünü kurup kendi Claude hesabınızı yapılandırın."],
+    ["gemini", "Gerekli yerel komut: gemini --acp. Gemini CLI'ı kurup kendi hesabınızla giriş yapın."],
+  ]);
+  // Only fixed, sanitized startup categories from our local server may survive
+  // the unknown-outcome fence. Never display arbitrary provider text here.
+  function safeConfiguredStartHint(provider, error) {
+    if (!setupProviders.has(provider) || !(error instanceof Error)) return "";
+    const name = providerName(provider);
+    const known = new Map([
+      [`503: ${name} ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.`, `${name}: Yerel CLI/ACP komutu bulunamadı. Kurulumunu ve PATH ayarını kontrol edin.`],
+      [`503: ${name} ACP komutu için yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`, `${name}: Yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`],
+      [`503: ${name} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`, `${name}: Sağlayıcı yerel oturum açma veya erişim yetkisini doğrulamadı. Kendi CLI'ınızda giriş ve yetkiyi kontrol edin.`],
+    ]);
+    return known.get(error.message) || "";
+  }
   const uncertainStarts = new Map();
   const mayRegisterAgent = () => !busy && !pending && !dirtyIdentity() &&
     Boolean($("room").value) && mayWrite(roomRole());
@@ -2000,6 +2022,12 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const hint = box("small", "Yalnız yerel AI yapılandırması eklenir. Süreç, hesap bağlantısı, araç izni veya ajanlar arası mesajlaşma başlatılmaz. Başlatmak için kayıtlı AI'yı ayrıca seçin.");
     hint.id = "agent-setup-hint";
     label.setAttribute("aria-describedby", hint.id);
+    const providerHint = box("small");
+    providerHint.id = "agent-provider-setup-hint";
+    providerHint.setAttribute("aria-live", "polite");
+    provider.setAttribute("aria-describedby", providerHint.id);
+    const updateProviderHint = () => { providerHint.textContent = (providerSetupHints.get(provider.value) || "") + " UAP bu adımda kurulum veya hesap doğrulaması yapmaz; gizli anahtarınızı buraya girmeyin."; };
+    provider.addEventListener("change", updateProviderHint); updateProviderHint();
     const feedback = box("notice"); feedback.setAttribute("role", "status");
     feedback.setAttribute("aria-live", "polite");
     const form = make("form", "stack");
@@ -2009,7 +2037,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       box("small", "Alt oda: " + roomName), form);
     modal.setAttribute("aria-label", "AI ekle");
     modal.setAttribute("aria-describedby", hint.id);
-    form.append(make("label", "", "AI sağlayıcısı", provider), make("label", "", "Oturum etiketi", label),
+    form.append(make("label", "", "AI sağlayıcısı", provider), providerHint, make("label", "", "Oturum etiketi", label),
       hint, feedback, line(close, save));
     let writing = false, submitted = false;
     const current = () => modal.open && scope === scopeStamp() && owner === actor && mayRegisterAgent();
@@ -2056,11 +2084,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const candidate = selected(), before = scopeStamp();
     if (!window.confirm(candidate.label + " · " + providerName(candidate.provider) +
         "\nKendi bilgisayarınızdaki yerel sağlayıcı süreci başlatılsın mı? Sunucu operatör yetkisini ayrıca kontrol eder.")) return;
-    let verified = false;
+    let verified = false, startHint = "";
     await run(async () => {
       // Provider negotiation is not a short metadata request; use a distinct bound.
-      const { session } = await api("POST", "/api/acp/sessions/" + path(candidate.sessionId) + "/start", {},
-        { signal: AbortSignal.timeout(120_000) });
+      let reply;
+      try {
+        reply = await api("POST", "/api/acp/sessions/" + path(candidate.sessionId) + "/start", {},
+          { signal: AbortSignal.timeout(120_000) });
+      } catch (error) {
+        if (error === STALE) throw error;
+        startHint = safeConfiguredStartHint(candidate.provider, error);
+        throw new Error(startHint || "Yerel sağlayıcı başlatma sonucu doğrulanamadı.");
+      }
+      const { session } = reply;
       const same = record => record?.sessionId === candidate.sessionId && record.roomId === candidate.roomId &&
         record.ownerUserId === candidate.ownerUserId && record.provider === candidate.provider &&
         record.status === "ready" && record.messagingEnabled === false;
@@ -2071,7 +2107,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     }, "Kayıtlı AI hazır; aynı oturum kimliği doğrulandı.");
     if (!verified && scopeStamp() === before && !dirtyIdentity()) {
       uncertainStarts.set(candidate.sessionId, scopeRefreshRevision);
-      status("İşlem doğrulanamadı: yerel sağlayıcı durumunu ve kayıtları Yenile ile kontrol edin; yeniden başlatmayın.");
+      status("İşlem doğrulanamadı: " + (startHint ? startHint + " " : "") + "Yerel sağlayıcı durumunu ve kayıtları Yenile ile kontrol edin; yeniden başlatmayın.");
       controls();
     }
   }
@@ -2332,6 +2368,147 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     register,
     box("hint", "Yapılandırma kaydı süreç başlatmaz. Aşağıdaki başlatma işlemi ayrı bir oturum açar."),
   );
+  // Keep presentation preferences isolated from identity, API results and room data.
+  const palettes = new Map([["auto","Ekrana göre"],["light","Açık"],["dark","Koyu"]]);
+  let themeVersion = 0;
+  function preference(write) {
+    return new Promise((resolve,reject) => {
+      const request = indexedDB.open("uap-appearance", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("preferences");
+      request.onerror = request.onblocked = () => reject(new Error("Tarayıcı depolaması kullanılamıyor."));
+      request.onsuccess = () => {
+        const db = request.result;
+        try {
+          const tx = db.transaction("preferences", write ? "readwrite" : "readonly");
+          const store = tx.objectStore("preferences");
+          const op = write && palettes.has(write) ? store.put(write, "theme") : store.get("theme");
+          tx.oncomplete = () => resolve(op.result);
+          tx.onabort = () => reject(tx.error);
+        } catch (err) { reject(err); }
+        finally { db.close(); }
+      };
+    });
+  }
+  const picker = make("select", "");
+  picker.id = "theme-choice";
+  picker.setAttribute("aria-describedby","theme-help theme-notice");
+  for (const [value,label] of palettes) picker.add(new Option(label,value));
+  const saved = make("span","pref-save");
+  saved.id = "theme-notice";
+  saved.setAttribute("role","status");
+  function applyPalette(notice) {
+    document.body.classList.toggle("light", theme === "auto" ? view === "rooms" : theme === "light");
+    picker.value = theme;
+    saved.textContent = notice;
+  }
+  preference().then(value => {
+    if (!themeVersion && palettes.has(value)) {
+      theme = value;
+      applyPalette("Bu tarayıcıda kayıtlı");
+    }
+  }).catch(() => {
+    if (!themeVersion) applyPalette("Tema bu sekmede geçerli.");
+  });
+  picker.onchange = async () => {
+    if (!palettes.has(picker.value)) return;
+    theme = picker.value;
+    const version = ++themeVersion;
+    applyPalette("Kaydediliyor…");
+    try {
+      await preference(theme);
+      if (themeVersion === version) applyPalette("Bu tarayıcıda kaydedildi");
+    } catch {
+      if (themeVersion === version) applyPalette("Kaydedilemedi. Bu sekmede geçerli.");
+    }
+  };
+  const help = make("p","", "Ekrana göre seçeneğinde Odalar açık, diğer ekranlar koyu görünür.");
+  help.id = "theme-help";
+  const preview = box("pref-preview",box(""),box(""),box(""));
+  preview.setAttribute("aria-hidden","true");
+  const appearance = box("pref-appearance",preview,box("",title("Görünüm"),help,saved),
+    make("label","theme","Tema · bu sayfa",picker));
+  const chapters = [
+    ["theme-choice","Görünüm","design","tema renk açık koyu karanlık ekran"],
+    ["identity-title","Yerel bağlantı","users","hesap kullanıcı profil kimlik bearer token anahtar giriş"],
+    ["peer-title","Cihazlar ve paylaşım","chat","ağ p2p dosya konuk mesajlaşma oda kodu"],
+    ["workspace-title","Alan ve oda","rooms","çalışma şablon katalog öneri yetki"],
+    ["sessions-title","AI oturumları","bot","ajan bağlantı sağlayıcı gemini codex claude görev mesaj acp"],
+    ["prompt-title","İstemler ve izinler","shield","izin onay iptal prompt yanıt güvenlik"],
+    ["inspection-title","Durum ve denetim","pulse","api kayıt yetki mcp sunucu adaptör sağlık"],
+    ["context-title","Ortam ve gizlilik","screen","yapısal gözlem bağlam veri erişim"],
+  ];
+  for (const [id,,icon] of chapters.slice(1)) {
+    const heading = $(id);
+    heading.tabIndex = -1;
+    heading.prepend(symbol(icon));
+  }
+  for (const link of document.querySelectorAll("#console-panel .peer-link")) {
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.append(symbol("arrow"));
+  }
+  const search = $("pref-search");
+  const normalize = text => text.toLocaleLowerCase("tr").normalize("NFD").replace(/[\u0300-\u036f]/g,"").replaceAll("ı","i");
+  let chapter = "identity-title";
+  function highlightChapter(id) {
+    chapter = id;
+    for (const b of $("pref-results").children) {
+      b.setAttribute("aria-current", b.dataset.jump === chapter ? "location" : "false");
+    }
+  }
+  function jump(id) {
+    const dest = $(id);
+    highlightChapter(id);
+    dest.focus({preventScroll:true});
+    dest.scrollIntoView({block:id === "theme-choice" ? "center" : "start"});
+  }
+  function findSettings() {
+    const words = normalize(search.value.trim()).split(/\s+/);
+    const items = chapters.filter(([,name,,tags])=>words.every(w=>normalize(name+" "+tags).includes(w)));
+    $("pref-results").replaceChildren(...items.map(([id,name,icon])=>{
+      const b = btn(marked(icon,name),()=>jump(id));
+      b.dataset.jump = id;
+      b.setAttribute("aria-current",id === chapter ? "location" : "false");
+      return b;
+    }));
+    $("pref-match").textContent = search.value.trim() ? (items.length ? items.length+" bölüm bulundu." : "Eşleşme yok. Başka bir sözcük deneyin.") : "";
+  }
+  picker.onfocus = () => highlightChapter("theme-choice");
+  search.oninput = findSettings;
+  search.onkeydown = event => {
+    if (event.isComposing) return;
+    if (event.key === "Enter") { event.preventDefault(); $("pref-results").firstElementChild?.click(); }
+    if (event.key === "Escape") { search.value=""; findSettings(); }
+  };
+  findSettings();
+  $("main-content").addEventListener("focusin", event=>{
+    const current=event.target.closest("section")?.getAttribute("aria-labelledby");
+    if (current && current !== chapter) {
+      highlightChapter(current);
+    }
+  });
+  function syncPreferences(connected,ws,room) {
+    $("auth-help").textContent = mode() === "bearer" ?
+      "Terminaldeki 43 karakterlik anahtarı kullanın. Anahtar tarayıcıya kaydedilmez." :
+      "Yalnızca yerel denemeler içindir. Kullanıcı adı kimliğinizi doğrulamaz. Terminalden anahtar aldıysanız Yerel Bearer seçin.";
+    for(const [id,available] of [["navigation",connected],["session-controls",room],["prompt-fields",selected()],["context-controls",connected]]) {
+      $(id).hidden=!available;
+      $(id).closest("section").querySelector(".pref-need").hidden=Boolean(available);
+    }
+    $("catalog-title").parentNode.hidden=!ws;
+    $("identity-detail").classList.toggle("verified",connected && !busy);
+    $("disconnect").hidden=$("disconnect").disabled;
+
+  }
+  // Ask before dispatch, leaving the original authorization checks in place.
+  for (const [id,question] of [
+    ["start","Bu bilgisayarda kendi hesabınızla yeni bir AI süreci başlatılsın mı?"],
+    ["resume","Sağlayıcı oturumunuz yeniden başlatılsın mı?"],
+    ["stop","Seçili AI durdurulsun mu? Devam eden işlem kesilebilir."],
+    ["consent","Seçili oturumun aynı odadaki mesajlaşma izni değiştirilsin mi?"],
+  ]) $(id).addEventListener("click",event=>{
+    if (view==="settings" && !window.confirm(question)) event.stopImmediatePropagation();
+  },true);
   let identity = generation;
   function render() {
     const stamp = ++revision;
@@ -2359,6 +2536,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       settings = view === "settings";
     $("astra").hidden = false;
     document.body.dataset.view = view;
+    if (settings) syncPreferences(connected,ws,room);
     document.body.classList.toggle("shell", true);
     document.body.classList.toggle("light", theme === "auto" ? view === "rooms" : theme === "light");
     $("console-panel").hidden = !settings;
@@ -2403,7 +2581,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           home
             ? "Platform genel durumu, AI bağlantıları ve çalışmalar."
             : settings
-              ? "Yerel kimlik, ajanlar ve izinler"
+              ? "Görünüm, yerel bağlantı ve erişim tercihleri"
               : "Çalışma odalarını oluştur, yönet ve takip et.",
         );
     const totals = box("chip", connected ? workspaces.length + " ana oda" : "Yerel");
@@ -2416,38 +2594,21 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       ),
     );
     const screen = $("screen");
-    screen.replaceChildren();
     screen.setAttribute("role", settings ? "region" : "main");
-    screen.setAttribute(
-      "aria-label",
-      settings ? "Tema" : home ? "Ana Ekran" : detail ? "Oda yönetimi" : "Odalar",
-    );
+    screen.setAttribute("aria-label", settings ? "Tema" : home ? "Ana Ekran" : detail ? "Oda yönetimi" : "Odalar");
     if (settings) {
-      const picker = make("select", "");
-      for (const [key, name] of [
-        ["auto", "Referans renkleri"],
-        ["dark", "Siyah"],
-        ["light", "Beyaz"],
-      ])
-        picker.add(new Option(name, key));
-      picker.value = theme;
-      picker.onchange = () => {
-        theme = picker.value;
-        document.body.classList.toggle("light", theme === "light");
-      };
-      screen.append(
-        line(
-          make("label", "theme", "Tema · bu sayfa", picker),
-          btn(marked("rooms", "Seçili odaya dön"), room ? () => go("detail") : null),
-        ),
-      );
+      if (!connected) $("bar").lastElementChild.replaceChildren(btn(marked("users","Yerel bağlantı"), open("auth-mode"), "chip"));
+      if (screen.firstChild !== appearance) screen.replaceChildren(appearance);
+      if (room) $("bar").lastElementChild.append(btn(marked("rooms","Seçili odaya dön"),()=>go("detail")));
       return;
     }
+    screen.replaceChildren();
     if (!connected)
       screen.append(
-        line(
-          "Kendi AI hesabınızla yerel çalışın.",
-          btn("Yerel kimliği seç", open("auth-mode"), "primary"),
+        box("notice",
+          line("Odaları ve AI oturumlarını kullanmak için önce bu bilgisayardaki yerel bağlantıyı kurun.",
+            btn("Yerel bağlantıyı kur", open("auth-mode"), "primary")),
+          box("small", "Kurulum sihirbazından bir yerel anahtar aldıysanız Ayarlar'da Yerel Bearer yöntemini seçin. Bu adım AI hesabınıza giriş yapmaz."),
         ),
       );
     if (busy || $("status").textContent.startsWith("İşlem başarısız") || $("status").textContent.startsWith("İşlem doğrulanamadı"))
@@ -2539,9 +2700,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       if (!items.length)
         list.append(box("small", ws ? "Henüz alt oda yok." : "Önce bir ana oda seçin."));
       if (!items.length) {
+        const canAddChild = ws && mayWrite(workspaceRole());
         const first = connected
-          ? btn(marked("add", "İlk odanızı oluşturun"), open(ws ? "room-name" : "workspace-name"))
-          : box("small", "Çalışmalarınızı görmek için yerel kimliğinizi seçin.");
+          ? btn(marked("add", canAddChild ? "İlk alt odanızı oluşturun" : "İlk çalışma odanızı oluşturun"),
+              locked ? null : () => createRoomDialog(canAddChild ? "room" : "workspace"))
+          : box("small", "Çalışmalarınızı görmek için önce yerel bağlantıyı kurun.");
         if (connected) {
           first.dataset.roomFocusId = ws?.workspaceId || "";
           first.dataset.roomFocusAction = "first";
@@ -2696,6 +2859,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             "primary",
           ),
         ),
+        ...(connected && !mayWrite(workspaceRole()) ? [box("small", ws
+          ? "Hazır odalar eklemek için bu çalışma alanında düzenleme yetkisi gerekir. Kendi çalışma odanızı oluşturabilirsiniz."
+          : "Hazır odaları eklemeden önce Oda oluştur ile bir çalışma alanı oluşturun veya Odalarım'dan birini seçin.")] : []),
         shelf,
         box(
           "roomsLayout",

@@ -99,6 +99,16 @@ seçeneğini kullanma (varsayılan yerel SQLite); önceki veri dosyalarını sil
 Ajanlar başlatılırsa OS hesabının yetkilerini taşıyabilir: yeni uygulama
 başlatıcısı bunları sandbox'lamaz.
 
+### İlk çalışma alanınızı açın
+
+Yerel bağlantı doğrulandıktan sonra **Ana Ekran → İlk çalışma odanızı oluşturun**
+ile yalnız çalışma alanının adını yazın. Ana ekrana dönüp **İlk alt odanızı
+oluşturun** ile bir çalışma odası ekleyin. Bu işlemler AI hesabı açmaz, AI
+başlatmaz, P2P daveti veya araç izni oluşturmaz. Hazır oda şablonları için
+seçili çalışma alanında düzenleme yetkisi gerekir. AI bağlamak isterseniz
+alt odanın üç noktalı menüsünden **AI Ekle**'yi seçin: yapılandırma kaydı
+ve kendi kurulu sağlayıcınızı başlatma ayrı işlemlerdir.
+
 ## 3. Kalıcı yerel sahip profili (yeni ve ayrı)
 
 Tek bir yerel sahip için elle JSON yazmadan yerel SQLite kullanabilirsin.

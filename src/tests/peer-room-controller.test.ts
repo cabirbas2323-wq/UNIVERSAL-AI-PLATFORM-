@@ -65,7 +65,7 @@ test("create status guidance is bounded and the controller explains a rejected g
   const rejected = new HttpSignalingStatusError("create", 403);
   const guidance = httpSignalingGuidance(rejected);
   assert.match(guidance ?? "", /güncel Worker sürümünü/);
-  assert.equal(httpSignalingGuidance(new HttpSignalingStatusError("join",403)), null);
+  assert.match(httpSignalingGuidance(new HttpSignalingStatusError("join",403)) ?? "", /yeni bir davet isteyin/);
   const p = setup({provider:(_origin, secret)=>({ ...provider(), create:async()=>{
     if(secret)throw new HttpSignalingStatusError("create",403);
     return provider().create();
@@ -234,4 +234,20 @@ test("failure reports stay generic even when provider error contains secret", as
   assert.equal(JSON.stringify(p.views).includes(token), false);
   assert.match(p.controller.view.error,/relay-only modunda doğrudan bağlantıya geçiş yoktur/);
   assert.doesNotMatch(JSON.stringify(p.controller.view),/secret-user|fixture-turn-secret|relay\.example/);
+});
+test("a rejected one-use guest invitation gives recovery guidance instead of ICE troubleshooting", async () => {
+  const rejected = new HttpSignalingStatusError("join", 403);
+  const p = setup({
+    provider: () => ({ ...provider(), join: async () => { throw rejected; } }),
+    joinGuest: async (code, options) => {
+      assert.deepEqual(code, invite);
+      await options.signaling.join({ connectionId: invite.connectionId, ticket: invite.ticket });
+      return new FakeRoom("guest");
+    },
+  });
+  await p.controller.join(url, wrappedInvite);
+  assert.equal(p.controller.view.state, "closed");
+  assert.match(p.controller.view.error, /Davet kullanılmış/);
+  assert.match(p.controller.view.error, /yeni bir davet isteyin/);
+  assert.doesNotMatch(p.controller.view.error, /TURN|aynı yerel ağ/);
 });

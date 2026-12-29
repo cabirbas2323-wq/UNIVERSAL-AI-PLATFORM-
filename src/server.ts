@@ -2,7 +2,7 @@ import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membershi
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import express, { NextFunction, Request, Response } from "express";
-import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
+import { ACPPlatformSessionManager, listProviderCommands, publicExistingAcpStartupDiagnostic } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
 import { TouchpointDesktopAdapter } from "./adapters/touchpoint-desktop.js";
 import { McpPlatformManager, McpToolExecutionError, type McpServerInput } from "./adapters/mcp-stdio.js";
@@ -1430,10 +1430,10 @@ app.post("/api/acp/sessions/:sessionId/start", async (req: Request, res: Respons
   } catch (error) {
     const localized = acpAuthorizationError(error);
     if (localized !== error) throw localized;
-    // This surface only exposes configuration state, never private command,
-    // working directory, upstream ID or spawn diagnostics.
+    // Only the fixed provider install/login categories may be shown here.
+    // Never reveal private command, path, upstream ID or raw spawn diagnostics.
     if (error instanceof PlatformError && error.statusCode === 503) {
-      throw new PlatformError("Mevcut ACP yapılandırması başlatılamadı. Oturum durumunu ve yerel sağlayıcı kurulumunu kontrol edin; özel tanılar gösterilmedi.", 503);
+      throw new PlatformError(publicExistingAcpStartupDiagnostic(error) ?? "Mevcut ACP yapılandırması başlatılamadı. Oturum durumunu ve yerel sağlayıcı kurulumunu kontrol edin; özel tanılar gösterilmedi.", 503);
     }
     throw error;
   }

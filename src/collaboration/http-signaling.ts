@@ -34,6 +34,8 @@ export function httpSignalingGuidance(error: unknown): string | null {
     return "Oda açma sınırı doldu. Biraz bekleyin veya operatörden yardım alın.";
   if (error.route === "create" && error.status === 503)
     return "Sinyal servisi oda açmaya hazır değil. Worker yapılandırmasını operatörle doğrulayın.";
+  if (error.route === "join" && error.status === 403)
+    return "Davet kullanılmış, süresi dolmuş veya oda sahibi odayı kapatmış olabilir. Oda sahibinden yeni bir davet isteyin. Eski kodla otomatik tekrar denenmedi.";
   return null;
 }
 function validCapability(value: unknown): value is SignalingCapability {

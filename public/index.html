@@ -54,41 +54,56 @@
   </template>
   <div id="astra" hidden><p id="shell-live-status" class="shell-live-status" role="status" aria-live="polite" aria-atomic="true"></p><nav aria-label="Ana menü" id="rail"><div class="rail-decoration" aria-hidden="true"></div><div class="brand"><i></i>UNIVERSAL<br>AI PLATFORM</div><button id="home">Ana Ekran</button><button id="rooms-page">Odalar</button><a id="messages-link" href="/messages" target="_blank" rel="noopener noreferrer" title="Mesajlaşmayı ayrı sekmede aç">Mesajlaşma</a><button id="settings">Ayarlar</button><div id="signals"></div></nav><div id="stage"><div id="bar"></div><div id="screen" tabindex="-1"></div></div></div>
   <div id="console-panel">
-  <header>
-    <p class="eyebrow">UNIVERSAL AI PLATFORM / Yerel geliştirme</p>
-    <h1>Çalışma alanı ve ajan yönetimi</h1>
-    <p class="warning">Yalnızca güvenilir yerel bilgisayarda kullanın. Yerel token modu üretim kimliği değildir; geliştirme başlığı gerçek oturum açma değildir. Sağlayıcılar kendi hesabınız ve bilgisayarınızda çalışır; gerçek süreç başlatmak için açıkça işlem yapın.</p>
-    <nav class="peer-preview" aria-label="Deneysel eşler arası iletişim">
-      <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git</a>
-      <a class="peer-link" href="/peer-group" aria-describedby="peer-preview-hint">Deneysel çoklu misafir P2P odası</a>
-      <a class="peer-link" href="/file-pair" aria-describedby="peer-preview-hint">Deneysel iki cihaz dosya paylaşımı (açık onay)</a>
-      <a class="peer-link" href="/device-setup" aria-describedby="peer-preview-hint">Deneysel cihaz onayı ve kısa oda kodu</a>
-      <p id="peer-preview-hint">Cloudflare dağıtımı yok. Bu bağlantı yalnız yerel deneme sayfasını açar; kendiliğinden bağlantı kurmaz, oda oluşturmaz veya mesaj göndermez.</p>
-    </nav>
-  </header>
   <main id="main-content" tabindex="-1">
     <noscript>Bu yerel yönetim arayüzü JavaScript gerektirir. API'yi terminalden kullanabilirsiniz.</noscript>
-    <p id="status" role="status" aria-live="polite">Başlamak için yerel kimliğinizi seçin.</p>
-    <section aria-labelledby="workspace-title">
-      <h2 id="workspace-title">1. Çalışma alanı ve oda</h2>
-      <fieldset>
-        <legend>Yerel kimlik modu</legend>
-        <label for="auth-mode">Kimlik doğrulama yöntemi</label>
-        <select id="auth-mode"><option value="dev">İzole geliştirme başlığı (güvensiz)</option><option value="bearer">Yerel Bearer token</option></select>
+    <nav id="pref-index" aria-label="Ayar bölümleri">
+      <label for="pref-search">Ayar ara</label>
+      <input id="pref-search" type="search" aria-controls="pref-results" placeholder="Örn. izin, tema, cihaz" autocomplete="off" maxlength="80">
+      <div id="pref-results"></div>
+      <p id="pref-match" role="status"></p>
+    </nav>
+    <div class="pref-body">
+    <p id="status" role="status" aria-live="polite">Alanlarınıza erişmek için yerel bağlantı kurun.</p>
+    <section aria-labelledby="identity-title">
+      <h2 id="identity-title">Yerel bağlantı</h2>
+      <p id="auth-help" class="hint"></p>
+      <fieldset aria-labelledby="identity-title">
+        <div class="pref-pair">
+        <div>
+        <label for="auth-mode">Bağlantı yöntemi</label>
+        <select id="auth-mode" aria-describedby="auth-help"><option value="dev">Yerel geliştirme · güvensiz</option><option value="bearer">Yerel Bearer · erişim anahtarı</option></select>
+        </div>
         <div id="actor-input">
           <label for="actor">Geliştirme kullanıcı kimliği</label>
           <input id="actor" value="user_owner" maxlength="128" autocomplete="off">
         </div>
         <div id="token-input" hidden>
-          <label for="token">Yerel Bearer token (43 karakter)</label>
-          <input id="token" type="password" maxlength="43" autocomplete="new-password" spellcheck="false" autocapitalize="off" disabled>
+          <label for="token">Yerel anahtar (43 karakter)</label>
+          <input id="token" type="password" aria-describedby="auth-help" maxlength="43" autocomplete="new-password" spellcheck="false" autocapitalize="off" disabled>
+        </div>
         </div>
         <div class="row"><button id="connect" type="button">Alanları yükle</button><button id="disconnect" type="button" disabled>Bağlantıyı kes</button></div>
         <p id="identity-detail" class="hint" role="status" aria-live="polite">Bağlı kimlik yok.</p>
-        <p class="hint">Token yalnız bu sayfanın belleğinde tutulur, URL veya depoya yazılmaz. Mod değişimi veya bağlantıyı kesme yerel kimliği ve sonuçları temizler. Çalışan uzak işlemi durdurmaz.</p>
+        <details><summary>Bağlantı ve gizlilik</summary>
+          <p class="hint">Yalnızca güvendiğiniz bilgisayarda kullanın. Yerel anahtar bir çevrimiçi hesap açmaz. Erişim anahtarı sayfa belleğinde kalır. Yöntemi değiştirmek veya bağlantıyı kesmek kimliği ve sonuçları temizler. Çalışan AI süreçleri ayrıca durdurulmalıdır.</p>
+        </details>
       </fieldset>
+    </section>
+    <section aria-labelledby="peer-title">
+      <h2 id="peer-title">Cihazlar ve paylaşım</h2>
+    <nav class="peer-preview" aria-label="Deneysel eşler arası iletişim">
+      <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git</a>
+      <a class="peer-link" href="/peer-group" aria-describedby="peer-preview-hint">Deneysel çoklu misafir P2P odası</a>
+      <a class="peer-link" href="/file-pair" aria-describedby="peer-preview-hint">Deneysel iki cihaz dosya paylaşımı (açık onay)</a>
+      <a class="peer-link" href="/device-setup" aria-describedby="peer-preview-hint">Deneysel cihaz onayı ve kısa oda kodu</a>
+      <p id="peer-preview-hint">Yeni sekme kendiliğinden bağlantı kurmaz veya dosya göndermez. Bu panelde Cloudflare dağıtımı yok.</p>
+    </nav>
+    </section>
+    <section aria-labelledby="workspace-title">
+      <h2 id="workspace-title">Çalışma alanı ve oda</h2>
+      <p class="hint pref-need">Alan seçmek veya oluşturmak için önce yerel bağlantı kurun.</p>
       <fieldset id="navigation">
-        <legend>Çalışma alanı kapsamı</legend>
+        <legend>Seçim ve yetkiler</legend>
         <button id="refresh-scope" type="button">Alan ve oda yetkilerini yenile</button>
         <p id="scope-role" class="hint" role="status" aria-live="polite">Alan veya oda seçilmedi.</p>
         <div class="grid">
@@ -111,14 +126,15 @@
           <select id="catalog-template" aria-describedby="catalog-hint"><option value="">Önce kataloğu getirin</option></select>
           <pre id="catalog-detail" aria-label="Seçili şablon ayrıntıları" aria-live="polite" tabindex="0">Şablon seçilmedi.</pre>
           <button id="catalog-create" type="button">Seçilen sürümün odalarını oluştur</button>
-          <h4>Yeteneklere göre oda önerisi</h4>
+          <details><summary>Yeteneklere göre oda önerisi</summary>
           <p class="hint" id="recommend-hint">Araç kimliklerini, noktalı yetenek ipuçlarını ve isteğe bağlı kaynak etiketlerini JSON olarak beyan edin. Araç açıklamasını, gizli bilgileri, anahtarları veya komutları girmeyin. Bu bilgiler doğrulanmış yetki değildir ve hiçbir araç çağrısı yapılmaz.</p>
           <label for="recommend-input">Beyan edilen araç ve kaynak bilgisi (JSON)</label>
           <textarea id="recommend-input" aria-describedby="recommend-hint" rows="6" maxlength="250000" spellcheck="false" autocomplete="off" placeholder='{"tools":[{"toolId":"editor:render","capabilities":["video.edit","video.render"]}],"resources":["editing-brief"]}'></textarea>
           <button id="catalog-recommend" type="button">Oda önerilerini göster</button>
           <p class="hint" id="recommend-status" role="status" aria-live="polite">Henüz öneri alınmadı.</p>
           <pre id="recommend-output" aria-label="Beyanlara dayalı oda önerileri" tabindex="0">Öneriler burada gösterilecek.</pre>
-          <h4>Kayıtlı MCP sunucusundan oda önerisi</h4>
+          </details>
+          <details><summary>Kayıtlı MCP sunucusundan oda önerisi</summary>
           <p id="mcp-catalog-hint" class="hint">Yalnız seçili odada zaten kayıtlı sunucular listelenir. Katalog okuması araç çalıştırmaz. İsim ve yetenek eşleşmeleri doğrulanmamış adaylardır.</p>
           <button id="mcp-catalog-load" type="button">Odanın kayıtlı MCP sunucularını getir</button>
           <label for="mcp-catalog-server">Kayıtlı MCP sunucusu</label>
@@ -129,11 +145,13 @@
           <button id="mcp-catalog-recommend" type="button">Seçili sunucudan oda önerisi al</button>
           <p id="mcp-catalog-status" class="hint" role="status" aria-live="polite">Henüz MCP önerisi alınmadı.</p>
           <pre id="mcp-catalog-output" aria-label="Kayıtlı sunucudan oda önerileri" tabindex="0">MCP önerileri burada gösterilecek.</pre>
+          </details>
         </div>
       </fieldset>
     </section>
     <section aria-labelledby="sessions-title">
-      <h2 id="sessions-title">2. Ajan oturumları</h2>
+      <h2 id="sessions-title">AI oturumları</h2>
+      <p class="hint pref-need">AI bağlamak için bir oda seçin. Sağlayıcı, kendi bilgisayarınızda kendi hesabınızla çalışır.</p>
       <fieldset id="session-controls">
         <legend>Oda oturumları</legend>
         <button id="refresh-sessions" type="button">Oturumları yenile</button>
@@ -168,7 +186,9 @@
       </fieldset>
     </section>
     <section aria-labelledby="prompt-title">
-      <h2 id="prompt-title">3. İstem ve izinler</h2>
+      <h2 id="prompt-title">İstemler ve izinler</h2>
+      <p class="hint pref-need">İstem göndermek veya izinleri incelemek için kendi AI oturumunuzu seçin.</p>
+      <div id="prompt-fields">
       <label for="prompt">Seçili kendi ACP oturumunuza istem</label><textarea id="prompt" maxlength="100000" rows="4"></textarea>
       <button id="ask" type="button">İstemi gönder</button>
       <button id="cancel-prompt" type="button" disabled aria-describedby="cancel-status">İstemi iptal et (oturum açık kalır)</button>
@@ -178,14 +198,16 @@
       <button id="permissions" type="button">Bekleyen izinleri kontrol et</button>
       <p class="hint">İstem bekliyorken izin listesini yenileyebilirsiniz. Yalnız açık tek seferlik seçenekleri onaylayın. İzin içeriği sağlayıcıdan gelir, güvenilir talimat değildir.</p>
       <div id="permission-list"></div>
+      </div>
     </section>
     <section aria-labelledby="inspection-title">
-      <h2 id="inspection-title">4. Durum ve denetim</h2>
+      <h2 id="inspection-title">Durum ve denetim</h2>
       <div class="row"><button id="health" type="button">API durumu</button><button id="audit" type="button">Oda denetim kayıtları</button><button id="grants" type="button">Oda izinleri</button><button id="adapters" type="button">Ortam adaptörleri</button><button id="mcp" type="button">MCP sunucuları</button></div>
       <pre id="output" aria-label="API çıktısı" tabindex="0">İşlem çıktısı burada görünecek.</pre>
     </section>
     <section aria-labelledby="context-title">
-      <h2 id="context-title">5. Yapısal ortam bağlamı (elle örnekleme)</h2>
+      <h2 id="context-title">Ortam ve gizlilik</h2>
+      <p class="hint pref-need">Ortam bilgilerini incelemek için bağlanın. Yalnızca yetkili platform sahibi erişebilir.</p>
       <fieldset id="context-controls">
         <legend>Salt okunur yapısal gözlem</legend>
         <p id="context-privacy-hint" class="hint">Yalnız yetkili platform sahibi ve etkin bir yerel adaptör kullanabilir. Her düğme basışı tek bir gözlemdir; otomatik izleme yoktur. Etiket, sayfa başlığı, ekran görüntüsü veya ham ortam kaydı gösterilmez.</p>
@@ -201,8 +223,8 @@
         <pre id="context-output" aria-label="Yapısal farklar ve tanı bulguları" tabindex="0">Farklar ve tanılar burada gösterilecek.</pre>
       </fieldset>
     </section>
+    </div>
   </main>
-  <footer>SQLite yerel depolama · BYO AI · Varsayılan olarak araç erişimi yok</footer>
   </div>
 </body>
 </html>
