@@ -16,7 +16,7 @@ export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3
   const operator=randomBytes(32).toString("base64url");
   const origin="https://uap-fixture.invalid";
   const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-  const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
+  const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","device-enrollment.js","device-provisioning-proof.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
   const worker=new Miniflare({
     host:"127.0.0.1",port:0,telemetry:{enabled:false},enableDevRegistry:false,logRequests:false,cf:false,
     workers:[{config:{

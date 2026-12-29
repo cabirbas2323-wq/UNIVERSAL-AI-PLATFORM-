@@ -119,3 +119,23 @@ export async function verifyDeviceGrantProof(input:Readonly<{
     }finally{sig.fill(0);}
   }catch{return false;}
 }
+
+function requestBytes(target:string,id:string,issuedAt:number):Uint8Array<ArrayBuffer> {
+  if(!origin(target)||!deviceId(id)||!Number.isSafeInteger(issuedAt)||issuedAt<0)return fail();
+  return encoder.encode(JSON.stringify(["uap-device-challenge-request-v1","create-grant",target,id,issuedAt]));
+}
+export async function signDeviceChallengeRequest(key:CryptoKey,target:string,id:string,issuedAt=Date.now()):Promise<string>{
+  if(key.type!=="private"||key.extractable||key.algorithm.name!=="ECDSA"||
+    (key.algorithm as EcKeyAlgorithm).namedCurve!=="P-256"||!key.usages.includes("sign"))return fail();
+  const bytes=requestBytes(target,id,issuedAt);
+  return encode(new Uint8Array(await crypto.subtle.sign({name:"ECDSA",hash:"SHA-256"},key,bytes)));
+}
+export async function verifyDeviceChallengeRequest(identity:DevicePublicIdentity,target:string,id:string,
+  issuedAt:number,signature:string):Promise<boolean>{
+  try {
+    const bytes=requestBytes(target,id,issuedAt), sig=decode(signature,64,64);
+    const enrolled=await publicKey(identity.spki);
+    return enrolled.identity.fingerprint===identity.fingerprint &&
+      await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},enrolled.key,sig,bytes);
+  } catch {return false;}
+}

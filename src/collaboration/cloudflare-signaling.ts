@@ -7,6 +7,10 @@ import {
   SIGNALING_TTL_MS, routeFrom, isAllowedTransport, exactKeys, validCapabilityToken,
   validCreateGrantToken, validConnectionId, cleanHttpSignal, readBoundedJson, WireError,
 } from "./http-signaling-protocol.js";
+import { inspectDevicePublicIdentity, makeDeviceGrantChallenge, verifyDeviceChallengeRequest,
+  verifyDeviceGrantProof } from "./device-provisioning-proof.js";
+import { APPROVAL_MS, DEVICE_CAP, DEVICE_KEY, approved, checkBudget, checkChallenge, checkRequest,
+  deviceRoute, devicesAt, type Devices } from "./device-enrollment.js";
 import type { DataChannelDescription } from "./peer-sdp.js";
 
 export interface SignalingTransaction {
@@ -49,6 +53,8 @@ export interface SignalingHandlerOptions {
   storage: AtomicSignalingStorage;
   /** Trusted operator-provisioned random 32-byte base64url secret. */
   operatorToken?: string;
+  devicePilot?: boolean;
+  deviceOrigin?: string;
   /** Exactly one explicit Origin; never "*", no credentials. */
   allowedOrigin?: string;
   /** Tests only: deployed worker always requires HTTPS. */
@@ -184,6 +190,17 @@ function pruneGrantState(state: CreateGrantState, now: number): CreateGrantState
   state.audit = state.audit.filter(item => item.at + GRANT_AUDIT_RETENTION_MS > now).slice(-HARD_GRANT_AUDIT_CAP);
   return state;
 }
+function issueGrant(state: CreateGrantState, hash: string, expiry: number, now: number, limit: number) {
+  const minute = currentMinute(now);
+  if (state.issueMinute > minute || state.grants.length >= HARD_GRANT_CAP ||
+      state.grants.some(g => g.hash === hash)) deny(429);
+  if (state.issueMinute !== minute) { state.issueMinute = minute; state.issueCount = 0; }
+  if (state.issueCount >= limit) deny(429);
+  state.issueCount++;
+  state.grants.push({ hash, expiresAt: expiry });
+  state.audit.push({ action: "issued", hash, at: now });
+  state.audit = state.audit.slice(-HARD_GRANT_AUDIT_CAP);
+}
 function currentMinute(now: number): number { return Math.floor(now / 60_000); }
 function checkedTime(clock: () => number): number {
   const now = clock();
@@ -235,6 +252,16 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
         if (raw !== undefined && state.createMinute === currentMinute(now)) times.push((state.createMinute + 1) * 60_000);
         if (grantsRaw !== undefined && grantsState.issueMinute === currentMinute(now)) times.push((grantsState.issueMinute + 1) * 60_000);
         for (const event of grantsState.audit) times.push(event.at + GRANT_AUDIT_RETENTION_MS);
+        const registry = await tx.get<Devices>(DEVICE_KEY);
+        if (registry !== undefined) {
+          const current = devicesAt(registry, now);
+          for (const d of current.devices) {
+            times.push(d.approvedAt + APPROVAL_MS);
+            if (d.pending) times.push(d.pending.expiresAt);
+          }
+          if (current.devices.length) await tx.put(DEVICE_KEY, current);
+          else await tx.delete(DEVICE_KEY);
+        }
         return times.length ? Math.min(...times) : null;
       });
       if (next === null) await storage.deleteAlarm();
@@ -259,7 +286,8 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
         const url = new URL(request.url);
         if (!isAllowedTransport(url, options.allowLoopbackHttp === true)) deny();
         if (request.headers.has("upgrade")) deny(405);
-        const route = routeFrom(url);
+        const pilot = deviceRoute(url, options.devicePilot === true, options.deviceOrigin);
+        const route = pilot ?? routeFrom(url);
         if (!route) deny(404);
         if (request.method === "OPTIONS") {
           if (!origin || request.headers.get("access-control-request-method") !== "POST") deny();
@@ -272,7 +300,10 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
         // Cheap syntax rejection before admission: no body read, crypto or
         // storage on missing/malformed bearer. A syntactically valid bogus
         // bearer still consumes its lane budget to limit expensive work.
-        const auth = readAuth(request);
+        const signed = pilot === "device-challenge" || pilot === "device-grant";
+        const auth = signed ? /^Bearer uapd1_([A-Za-z0-9_-]{86})$/.exec(request.headers.get("authorization") ?? "")?.[1]
+          : readAuth(request);
+        if (!auth) deny();
         // Separate bounded close admission keeps ordinary polling/create flood
         // from monopolizing all admission slots. FIFO storage remains shared;
         // an attacker flooding close itself or hung storage can still deny it.
@@ -288,6 +319,103 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
           regularParallel++; requestCount++; admitted = "regular";
         }
         const body = await readBoundedJson(request);
+        if (pilot) {
+          const target = url.origin;
+          if (!signed && !equalHash(await hash(auth), await hash(configured))) deny();
+          if (pilot === "enroll-device") {
+            if (!exactKeys(body, ["spki", "fingerprint"])) deny(400);
+            const identity = await inspectDevicePublicIdentity(body.spki).catch(() => deny());
+            if (identity.fingerprint !== body.fingerprint) deny();
+            const deviceId = randomId(), revision = randomId();
+            await serial(async () => {
+              await armBeforeWrite(checkedTime(clock) + APPROVAL_MS);
+              await storage.transaction(async tx => {
+                const raw = await tx.get<Devices>(DEVICE_KEY);
+                const approvedAt = checkedTime(clock), state = devicesAt(raw, approvedAt);
+                if (state.devices.length >= DEVICE_CAP) deny(429);
+                if (state.devices.some(d => d.fingerprint === identity.fingerprint)) deny();
+                state.devices.push({ ...identity, deviceId, revision, approvedAt, origin: target,
+                  lastRequest: null, pending: null, issued: [] });
+                await tx.put(DEVICE_KEY, devicesAt(state, approvedAt));
+              });
+            });
+            return response({ deviceId }, 201, origin);
+          }
+          if (typeof body !== "object" || !body || !("deviceId" in body) || !validConnectionId(body.deviceId)) deny();
+          const id = body.deviceId;
+          if (pilot === "revoke-device") {
+            if (!exactKeys(body, ["deviceId"])) deny(400);
+            await serial(() => storage.transaction(async tx => {
+              const raw = await tx.get<Devices>(DEVICE_KEY), grants = await tx.get<CreateGrantState>(GRANTS_KEY);
+              const time = checkedTime(clock), state = devicesAt(raw, time);
+              const device = approved(state, id, target);
+              const hashes = new Set(device.issued.map(item => item.hash));
+              const ledger = pruneGrantState(validateGrantState(grants, currentMinute(time)), time);
+              for (const g of ledger.grants) {
+                if (hashes.has(g.hash)) ledger.audit.push({ action: "revoked", hash: g.hash, at: time });
+              }
+              ledger.audit = ledger.audit.slice(-HARD_GRANT_AUDIT_CAP);
+              ledger.grants = ledger.grants.filter(g => !hashes.has(g.hash));
+              state.devices = state.devices.filter(d => d.deviceId !== id);
+              if (grants) await tx.put(GRANTS_KEY, ledger);
+              if (state.devices.length) await tx.put(DEVICE_KEY, state);
+              else await tx.delete(DEVICE_KEY);
+            }));
+            return response({ ok: true }, 200, origin);
+          }
+          // Detached snapshot only. No key import, signature verification or randomness in a retryable callback.
+          const snapshot = await storage.transaction(async tx => {
+            const state = devicesAt(await tx.get<Devices>(DEVICE_KEY), checkedTime(clock));
+            return approved(state, id, target);
+          });
+          if (pilot === "device-challenge") {
+            if (!exactKeys(body, ["deviceId","issuedAt"])) deny();
+            const at = (body as Record<string, unknown>).issuedAt;
+            checkRequest(snapshot, at, checkedTime(clock));
+            if (!await verifyDeviceChallengeRequest(snapshot, target, id, at, auth)) deny();
+            const challenge = await serial(async () => {
+              const ch = makeDeviceGrantChallenge(target, id, checkedTime(clock));
+              await armBeforeWrite(ch.expiresAt);
+              return storage.transaction(async tx => {
+                const raw = await tx.get<Devices>(DEVICE_KEY);
+                const time = checkedTime(clock), state = devicesAt(raw, time);
+                const d = approved(state, id, target, snapshot);
+                checkRequest(d, at, time);
+                checkBudget(d, time);
+                if (ch.expiresAt > d.approvedAt + APPROVAL_MS || ch.expiresAt <= time) deny();
+                d.lastRequest = at;
+                d.pending = ch;
+                await tx.put(DEVICE_KEY, devicesAt(state, time));
+                return ch;
+              });
+            });
+            return response(challenge, 201, origin);
+          }
+          checkChallenge(snapshot, body);
+          if (!await verifyDeviceGrantProof({ challenge: body, signature: auth, enrolledSpki: snapshot.spki,
+              enrolledFingerprint: snapshot.fingerprint, expectedOrigin: target, expectedDeviceId: id, now: checkedTime(clock) })) deny();
+          const grant = randomGrantToken(), grantHash = await hash(grant);
+          const expiresAt = await serial(async () => {
+            const expiry = Math.min(checkedTime(clock) + GRANT_TTL_MS, snapshot.approvedAt + APPROVAL_MS);
+            await armBeforeWrite(expiry);
+            return storage.transaction(async tx => {
+              const raw = await tx.get<Devices>(DEVICE_KEY), grants = await tx.get<CreateGrantState>(GRANTS_KEY);
+              const time = checkedTime(clock), state = devicesAt(raw, time);
+              const d = approved(state, id, target, snapshot);
+              checkChallenge(d, body);
+              checkBudget(d, time);
+              if (expiry <= time || expiry > time + GRANT_TTL_MS) deny();
+              const ledger = pruneGrantState(validateGrantState(grants, currentMinute(time)), time);
+              issueGrant(ledger, grantHash, expiry, time, grantLimit);
+              d.pending = null;
+              d.issued.push({hash: grantHash, at: time});
+              await tx.put(GRANTS_KEY, ledger);
+              await tx.put(DEVICE_KEY, devicesAt(state, time));
+              return expiry;
+            });
+          });
+          return response({ grant, expiresAt }, 201, origin);
+        }
         const expected = route === "create" || route === "grant" ? [] : route === "revoke-grant" ? ["grant"] :
           route === "publish" ? ["connectionId", "description"] : ["connectionId"];
         if (!exactKeys(body, expected)) deny(400);
@@ -300,14 +428,7 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
             await armBeforeWrite(expiry);
             return storage.transaction(async tx => {
               const state = pruneGrantState(validateGrantState(await tx.get<CreateGrantState>(GRANTS_KEY), currentMinute(time)), time);
-              if (state.grants.length >= HARD_GRANT_CAP || state.grants.some(grant => grant.hash === grantHash)) deny(429);
-              const minute = currentMinute(time);
-              if (state.issueMinute !== minute) { state.issueMinute = minute; state.issueCount = 0; }
-              if (state.issueCount >= grantLimit) deny(429);
-              state.issueCount++;
-              state.grants.push({ hash: grantHash, expiresAt: expiry });
-              state.audit.push({ action: "issued", hash: grantHash, at: time });
-              state.audit = state.audit.slice(-HARD_GRANT_AUDIT_CAP);
+              issueGrant(state, grantHash, expiry, time, grantLimit);
               await tx.put(GRANTS_KEY, state);
               return expiry;
             });
@@ -447,6 +568,8 @@ interface CloudflareSqliteStorage extends SignalingTransaction {
 }
 export interface CloudflareSignalingEnv {
   SIGNALING_OPERATOR_TOKEN?: string;
+  SIGNALING_DEVICE_PILOT?: string;
+  SIGNALING_DEVICE_ORIGIN?: string;
   SIGNALING_ALLOWED_ORIGIN?: string;
   SIGNAL_LIMIT?: { limit(input: { key: string }): Promise<{ success: boolean }> };
   SIGNALING_MAILBOX?: {
@@ -466,6 +589,8 @@ export class SignalMailboxDurableObject {
         deleteAlarm: () => s.deleteAlarm(),
       },
       operatorToken: env.SIGNALING_OPERATOR_TOKEN,
+      devicePilot: env.SIGNALING_DEVICE_PILOT === "staging" && !!env.SIGNAL_LIMIT,
+      deviceOrigin: env.SIGNALING_DEVICE_ORIGIN,
       allowedOrigin: env.SIGNALING_ALLOWED_ORIGIN,
     });
   }
@@ -481,12 +606,13 @@ export default {
     try {
       const url = new URL(request.url);
       if (!isAllowedTransport(url, false)) deny();
-      const route = routeFrom(url);
+      const pilot = deviceRoute(url, env.SIGNALING_DEVICE_PILOT === "staging" && !!env.SIGNAL_LIMIT, env.SIGNALING_DEVICE_ORIGIN);
+      const route = pilot ?? routeFrom(url);
       if (!route) deny(404);
       if (request.headers.has("upgrade")) deny(405);
       if (request.method !== "POST" && request.method !== "OPTIONS") deny(405);
       if (!validCapabilityToken(env.SIGNALING_OPERATOR_TOKEN) || !env.SIGNALING_MAILBOX) deny(503);
-      if (env.SIGNAL_LIMIT && request.method === "POST" && ["grant", "revoke-grant", "create", "join"].includes(route)) {
+      if (env.SIGNAL_LIMIT && request.method === "POST" && (pilot || ["grant", "revoke-grant", "create", "join"].includes(route))) {
         const incoming = request.headers.get("origin");
         if (incoming !== null) {
           if (incoming !== acceptedOrigin(env.SIGNALING_ALLOWED_ORIGIN)) deny();

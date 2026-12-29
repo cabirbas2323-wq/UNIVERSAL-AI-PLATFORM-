@@ -71,7 +71,8 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
   color:white; border-right:1px solid #383463; isolation:isolate; overflow:auto;
   background:radial-gradient(circle at 10% 65%,#47229b,transparent 25%),linear-gradient(125deg,#050820,#0a0b29,#020519);
 }
-#rail:before,.hero:before,.banner:before {
+.rail-decoration {position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:-1}
+.rail-decoration:before,.hero:before,.banner:before {
   content:""; position:absolute; z-index:-1; width:34vw; height:34vw; border-radius:50%;
   top:60%; right:6%; transform:rotate(30deg);
   background:radial-gradient(ellipse at 55% 5%,#7ce2ff,transparent 10%),
@@ -181,7 +182,7 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 @media(max-width:960px){
   .shell {--rail:0px}
   #rail {position:static;width:100%;display:flex;align-items:center;gap:.35em;padding:.65em}
-  #rail:before,#signals,.brand {display:none}
+  .rail-decoration,#signals,.brand {display:none}
   #astra #rail button {text-align:center;font-size:1em;padding:.65em .2em}
   #astra .layout,.roomsLayout,.manage,.manage>.stack:last-child {grid-template-columns:1fr}
   #astra .hero h2 {font-size:3.8vw}
@@ -476,4 +477,14 @@ dialog:is(.room-create,.room-template-create,.room-edit-admin) label > :is(input
 }
 dialog:is(.room-create,.room-edit-admin) :is(input,textarea)::placeholder {
   color:var(--soft);opacity:1;
+}
+
+/* Decorative planet paint must not turn a fitting fixed desktop rail into
+ * an independent scroll container. Keep the reference brand visible; very
+ * short desktop windows retain actual navigation scrolling without fake
+ * decoration overflow. Mobile already uses its own compact navigation. */
+@media (min-width:961px) and (max-height:699px) {
+  #rail {overflow-x:hidden;overflow-y:auto}
+  .rail-decoration {display:none}
+  #signals {position:static;margin-top:1em}
 }

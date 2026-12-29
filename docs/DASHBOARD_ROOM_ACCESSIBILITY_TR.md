@@ -78,3 +78,20 @@ Fiziksel ekran okuyucuyla sesli deneyim, gerçek Windows veya dokunmatik
 cihaz, tarayıcı dışı masaüstü, bütün sayfalarda tüm erişilebilirlik
 kriterleri doğrulanmış değildir. Bu rapor WCAG uyumluluk sertifikası
 veya genel erişilebilirlik garantisi değildir.
+
+### Masaüstü sol menü kaydırma düzeltmesi (29 Aralık)
+
+Gerçek headless Chromium'da sentetik oda seçildiğinde 1280×900 görünümde
+dekoratif gezegen, sabit rayın 900 px yüksekliğini 1055 px sanal kaydırma
+alanına çıkardı. Ray 155 px kaymıştı; marka üst sınırı -142 px olduğundan
+logo ve uygulama adı tamamen görünmüyordu. Dekorasyon artık kendi kırpılmış,
+etkileşimsiz katmanında; gerçek ray gerektiğinde hâlâ kaydırılabilir.
+Aynı gerçek fixture'da ray ölçüsü 900/900 px, scrollTop 0, marka üst sınırı
+12.8 px ve görünür. 1024×500'de marka görünür, menü kaydırması gereksiz;
+1024×230'da gerçek Tab ile Ayarlar'a odaklanınca ray gerçekten 74 px
+kaydırılır. 390×844 mobil menü erişilir. Bunlar sentetik yerel sayfada
+ölçülen geometri ve klavye davranışıdır; tüm ekran/OS kombinasyonu veya
+WCAG uyumluluğu garantisi değildir. Görsel referanstaki logo, gezegen,
+mor vurgu ve durum kartı masaüstünde korunur.
+
+`UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=... CHROMIUM_EXECUTABLE_PATH=... node scripts/dashboard-rail-viewport-smoke.mjs`

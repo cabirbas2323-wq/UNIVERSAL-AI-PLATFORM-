@@ -146,6 +146,11 @@ temizlenmesi, local/session storage'a yazılmaması, normal ana/alt oda
 oluşturma ve ayrı yeniden başlatmada iki kaydın tekrar görülmesi doğrulandı.
 Windows native, gerçek AI ve dış ağ bu senaryoda doğrulanmadı.
 
+Ayrı DB yedeği ve yeni profil içine güvenli, üstüne yazmayan geri yükleme
+için [yerel profil yedekleme kılavuzuna](SQLITE_SNAPSHOT_TR.md) bak.
+Yedek bearer tokenı veya çalışma dosyalarını içermez; ancak DB'deki özel
+mesajları içerebileceği için yalnız kendi güvenilir yerel konumunda tut.
+
 ### Alternatif: elle yapılandırılmış yerel Bearer kimliği
 
 [Yerel Bearer kimliği](LOCAL_BEARER_IDENTITY_TR.md) deneysel,

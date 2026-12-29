@@ -24,3 +24,13 @@ test("approved challenge rejects cross-origin, wrong ID, extension or getters be
   }
   assert.equal(got, false);
 });
+
+test("device challenge request requires exact local scope and a fresh explicit timestamp before storage",async()=>{
+  const vault=createBrowserDeviceProofVault();
+  const now=Date.now();
+  for(const issuedAt of [now-30_000,now+1000,-1,NaN,Infinity,1.5]){
+    await assert.rejects(vault.signChallengeRequest(origin,fingerprint,id,issuedAt),/invalid or unavailable/);
+  }
+  await assert.rejects(vault.signChallengeRequest(origin,fingerprint,id,Date.now()),/invalid or unavailable/);
+  await assert.rejects(vault.signChallengeRequest("http://fixture.invalid",fingerprint,id,Date.now()),/invalid or unavailable/);
+});

@@ -31,13 +31,14 @@ class FakeAtomicStorage implements AtomicSignalingStorage {
   alarmTime: number | null = null;
   transactions = 0;
   failAlarm = false;
+  failKey = "";
   transaction<T>(work: (tx: SignalingTransaction) => Promise<T>): Promise<T> {
     const run = this.tail.then(async () => {
       this.transactions++;
       const draft = structuredClone(this.data);
       const result = await work({
         async get<T>(key: string) { return structuredClone(draft.get(key)) as T | undefined; },
-        async put(key, value) { draft.set(key, structuredClone(value)); },
+        put: async (key, value) => { if (key === this.failKey) throw new Error("private failure"); draft.set(key, structuredClone(value)); },
         async delete(key) { return draft.delete(key); },
       });
       this.data = draft;
@@ -570,4 +571,198 @@ test("Worker limits grant, revoke, create and join per client before forwarding,
   }
   assert.deepEqual(keys, ["192.0.2.1", "192.0.2.1", "192.0.2.1", "192.0.2.1"]);
   assert.deepEqual(forwarded, [new URL(base + "/close").pathname]);
+});
+
+import { generateDeviceProofIdentity, signDeviceChallengeRequest, signDeviceGrantProof,
+  type DeviceGrantChallenge } from "../collaboration/device-provisioning-proof.js";
+import { APPROVAL_MS, DEVICE_KEY } from "../collaboration/device-enrollment.js";
+
+function pilotFixture(limit = 8) {
+  const storage = new FakeAtomicStorage();
+  let time = 60_001;
+  const start = () => createSignalingHandler({ storage, operatorToken: operator, allowedOrigin: origin,
+    devicePilot: true, deviceOrigin: origin, now: () => time, maxGrantsPerMinute: limit });
+  let handler = start();
+  const call = (route: string, token: string, body: unknown = {}) => handler.fetch(request(route, token, body));
+  async function enroll() {
+    const {identity, privateKey} = await generateDeviceProofIdentity();
+    const result = await call("enroll-device", operator, identity);
+    assert.equal(result.status, 201);
+    const {deviceId} = await result.json() as {deviceId: string};
+    async function signed(issuedAt = time) {
+      const token = "uapd1_" + await signDeviceChallengeRequest(privateKey, origin, deviceId, issuedAt);
+      return () => call("device-challenge", token, {deviceId, issuedAt});
+    }
+    async function proof() {
+      const challenge = await (await signed())();
+      assert.equal(challenge.status, 201);
+      const body = await challenge.json() as DeviceGrantChallenge;
+      const auth = "uapd1_" + await signDeviceGrantProof(privateKey, body, origin, deviceId, time);
+      return {body, auth, submit: () => call("device-grant", auth, body)};
+    }
+    return {deviceId, identity, privateKey, signed, proof, revoke: () => call("revoke-device", operator, {deviceId})};
+  }
+  return {storage, call, enroll, start, tick: (n = 1) => time += n, restart: () => handler = start()};
+}
+
+test("device pilot requires explicit flag, target, edge admission and operator approval", async () => {
+  const f = pilotFixture(), keys = await generateDeviceProofIdentity();
+  const off = createSignalingHandler({storage: f.storage, operatorToken: operator, deviceOrigin: origin});
+  for (const route of ["enroll-device", "revoke-device", "device-challenge", "device-grant"]) {
+    assert.equal((await off.fetch(request(route,operator,{}))).status,404);
+    const env = {SIGNALING_OPERATOR_TOKEN:operator, SIGNALING_DEVICE_ORIGIN:origin,
+      SIGNALING_DEVICE_PILOT:"staging", SIGNALING_MAILBOX:{idFromName:()=>1,get:()=>f.start()}};
+    assert.equal((await worker.fetch(request(route,operator,{}),env)).status,404);
+    assert.equal((await worker.fetch(request(route,operator,{}),{...env,SIGNAL_LIMIT:{limit:async()=>({success:false})}})).status,429);
+  }
+  assert.equal(f.storage.transactions,0);
+  assert.equal((await f.call("enroll-device",invalidToken,keys.identity)).status,403);
+  const curve = await crypto.subtle.generateKey({name:"ECDSA",namedCurve:"P-384"},false,["sign","verify"]);
+  const other = Buffer.from(await crypto.subtle.exportKey("spki",curve.publicKey)).toString("base64url");
+  for (const spki of [other, keys.identity.spki+"=", "bad"]) {
+    assert.equal((await f.call("enroll-device",operator,{...keys.identity,spki})).status,403);
+  }
+  assert.equal((await f.call("enroll-device",operator,{...keys.identity,fingerprint:"0".repeat(64)})).status,403);
+  const d = await f.enroll();
+  assert.equal((await f.call("enroll-device",operator,d.identity)).status,403);
+  assert.equal((await f.call("revoke-device",invalidToken,{deviceId:d.deviceId})).status,403);
+  for(let i=1;i<8;i++) await f.enroll();
+  assert.equal((await f.call("enroll-device",operator,keys.identity)).status,429);
+});
+
+test("signed device request and exact proof survive restart, deny tampering, race and replay",async()=>{
+  const f = pilotFixture(), d = await f.enroll(), other = await generateDeviceProofIdentity();
+  const at = f.tick(), fields = {deviceId:d.deviceId,issuedAt:at};
+  for (const [key,target] of [[other.privateKey,origin],[d.privateKey,"https://wrong.test"]] as const) {
+    const auth = "uapd1_"+await signDeviceChallengeRequest(key,target,d.deviceId,at);
+    assert.equal((await f.call("device-challenge",auth,fields)).status,403);
+  }
+  assert.equal((await f.call("device-challenge",operator,fields)).status,403);
+  const replay = await d.signed();
+  const p = await d.proof();
+  f.tick();
+  assert.equal((await (await d.signed())()).status,403);
+  f.restart();
+  for (const delta of [{expiresAt:p.body.expiresAt+1},{nonce:operator},{origin:"https://wrong.test"},
+      {deviceId:"a".repeat(32)},{action:"create"},{extra:"redacted"}]) {
+    assert.equal((await f.call("device-grant",p.auth,{...p.body,...delta})).status,403);
+  }
+  const wrong = "uapd1_"+await signDeviceGrantProof(other.privateKey,p.body,origin,d.deviceId,f.tick());
+  assert.equal((await f.call("device-grant",wrong,p.body)).status,403);
+  f.storage.failKey = DEVICE_KEY;
+  const failed = await p.submit();
+  assert.equal(failed.status,503);
+  assert.doesNotMatch(await failed.text(),/private/);
+  assert.equal(f.storage.data.has("signaling-create-grants-v1"),false);
+  f.storage.failKey = "";
+  const pair = await Promise.all([p.submit(),f.start().fetch(request("device-grant",p.auth,p.body))]);
+  assert.deepEqual(pair.map(r=>r.status).sort(),[201,403]);
+  const {grant} = await pair.find(r=>r.ok)!.json() as {grant:string};
+  assert.equal((await replay()).status,403);
+  assert.equal((await p.submit()).status,403);
+  for(const secret of [grant,operator,p.auth,p.body.nonce]) assert.ok(!f.storage.inspect().includes(secret));
+  const rooms = await Promise.all([f.call("create",grant),f.call("create",grant)]);
+  assert.deepEqual(rooms.map(r=>r.status).sort(),[201,403]);
+});
+
+test("revoke retires only its pending proof and unused grants, preserving legacy v1 and active room",async()=>{
+  const f = pilotFixture();
+  const legacy = createSignalingHandler({storage:f.storage,operatorToken:operator,now:()=>60_001});
+  const old = await (await legacy.fetch(request("grant",operator,{}))).json() as {grant:string};
+  const a = await f.enroll(), b = await f.enroll();
+  const issue = async(d:typeof a) => {
+    f.tick();
+    const result = await (await d.proof()).submit();
+    assert.equal(result.status,201);
+    return (await result.json() as {grant:string}).grant;
+  };
+  const used = await issue(a);
+  const room = await (await f.call("create",used)).json() as {join:{ticket:string;connectionId:string}};
+  const unused = await issue(a), separate = await issue(b);
+  f.tick(60_000);
+  const pending = await a.proof();
+  f.storage.failKey = DEVICE_KEY;
+  const before = f.storage.inspect();
+  assert.equal((await a.revoke()).status,503);
+  assert.equal(f.storage.inspect(),before);
+  f.storage.failKey = "";
+  assert.equal((await a.revoke()).status,200);
+  f.restart();
+  assert.equal((await pending.submit()).status,403);
+  assert.equal((await f.call("create",unused)).status,403);
+  assert.equal((await f.call("join",room.join.ticket,{connectionId:room.join.connectionId})).status,200);
+  for(const grant of [old.grant,separate]) assert.equal((await f.call("create",grant)).status,201);
+});
+
+test("device and shared grant budgets persist across restart, alarm prunes nonce and approval",async()=>{
+  const f = pilotFixture(2), a = await f.enroll();
+  f.tick(30_000);
+  assert.equal((await f.call("grant",operator)).status,201);
+  assert.equal((await (await a.proof()).submit()).status,201);
+  f.tick();
+  const second = await a.proof();
+  assert.equal((await second.submit()).status,429);
+  f.tick(30_000);
+  f.restart();
+  assert.equal((await second.submit()).status,201);
+  assert.equal((await (await a.signed())()).status,429);
+  f.tick(60_000);
+  const stale = await a.signed();
+  const proof = await a.proof();
+  f.tick(-1);
+  assert.ok(!(await proof.submit()).ok);
+  f.tick(60_001);
+  assert.equal((await proof.submit()).status,403);
+  await f.start().alarm();
+  assert.ok(!f.storage.inspect().includes(proof.body.nonce));
+  assert.equal((await stale()).status,403);
+  f.tick(APPROVAL_MS);
+  await f.start().alarm();
+  assert.equal(f.storage.data.has(DEVICE_KEY),false);
+  f.storage.data.set(DEVICE_KEY,{schemaVersion:2,devices:[]});
+  assert.equal((await f.call("enroll-device",operator,a.identity)).status,503);
+});
+
+test("device grant rechecks approval revision after snapshot and before issuing",async()=>{
+  const f = pilotFixture(), d = await f.enroll(), p = await d.proof();
+  const original = f.storage.transaction.bind(f.storage);
+  let first = true;
+  f.storage.transaction = async work => {
+    const result = await original(work);
+    if (first) {
+      first = false;
+      const registry = f.storage.data.get(DEVICE_KEY) as {devices:Array<{revision:string}>};
+      registry.devices[0].revision = "e".repeat(32);
+    }
+    return result;
+  };
+  assert.equal((await p.submit()).status,403);
+  assert.equal(f.storage.data.has("signaling-create-grants-v1"),false);
+});
+
+test("rolling hourly quota and daily approval cap survive ledger pruning",async()=>{
+  const f = pilotFixture(), d = await f.enroll();
+  for(let hour=0;hour<4;hour++){
+    for(let i=0;i<6;i++){
+      if(i) f.tick(60_000);
+      assert.equal((await (await d.proof()).submit()).status,201);
+    }
+    f.tick(60_000);
+    f.restart();
+    await f.start().alarm();
+    assert.equal((await (await d.signed())()).status,429);
+    f.tick(54*60_000);
+  }
+  assert.equal((await (await d.signed())()).status,429);
+});
+
+test("device grant cannot outlive approval even when the alarm is late",async()=>{
+  const f = pilotFixture(), d = await f.enroll();
+  const end = f.tick(APPROVAL_MS-60_000)+60_000;
+  const issued = await (await d.proof()).submit();
+  assert.equal(issued.status,201);
+  const {grant,expiresAt} = await issued.json() as {grant:string;expiresAt:number};
+  assert.equal(expiresAt,end);
+  f.tick(60_000);
+  assert.equal((await f.call("create",grant)).status,403);
 });

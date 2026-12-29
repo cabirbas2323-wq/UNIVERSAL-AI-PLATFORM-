@@ -5,7 +5,7 @@
  * it). Binding a local device ID is not enrollment/authorization, and local
  * forget is not remote revocation. No automatic scan, network or grant. */
 import {
-  generateDeviceProofIdentity, signDeviceGrantProof,
+  generateDeviceProofIdentity, signDeviceGrantProof, signDeviceChallengeRequest,
   type DeviceGrantChallenge, type DevicePublicIdentity,
 } from "./device-provisioning-proof.js";
 
@@ -25,6 +25,7 @@ export interface BrowserDeviceProofVault {
   read(origin: string): Promise<BrowserDeviceProofMetadata | null>;
   bind(origin: string, expectedFingerprint: string, approvedDeviceId: string): Promise<BrowserDeviceProofMetadata>;
   sign(origin: string, expectedFingerprint: string, approvedDeviceId: string, approvedChallenge: unknown): Promise<string>;
+  signChallengeRequest(origin: string, expectedFingerprint: string, approvedDeviceId: string, issuedAt: number): Promise<string>;
   forget(origin: string, expectedFingerprint: string): Promise<boolean>;
 }
 
@@ -52,6 +53,10 @@ function requireFingerprint(value: unknown): asserts value is string {
 }
 function requireDeviceId(value: unknown): asserts value is string {
   if (typeof value !== "string" || !/^[a-f0-9]{32}$/.test(value)) fail();
+}
+function requireFreshRequestTime(issuedAt: unknown): asserts issuedAt is number {
+  const now=Date.now();
+  if(typeof issuedAt!=="number"||!Number.isSafeInteger(issuedAt)||issuedAt<0||issuedAt>now||now-issuedAt>=30_000)fail();
 }
 function copyChallenge(input: unknown): DeviceGrantChallenge {
   try {
@@ -227,6 +232,27 @@ export function createBrowserDeviceProofVault(): BrowserDeviceProofVault {
         check(token);
         if (!after || after.generation !== before.generation || after.fingerprint !== expectedFingerprint ||
             after.deviceId !== approvedDeviceId || challenge.expiresAt <= Date.now()) fail();
+        return signature;
+      } finally { active.delete(token); }
+    },
+    async signChallengeRequest(origin, expectedFingerprint, approvedDeviceId, issuedAt) {
+      requireOrigin(origin); requireFingerprint(expectedFingerprint); requireDeviceId(approvedDeviceId);
+      // The caller explicitly supplies the same timestamp sent to the Worker.
+      // Nothing here issues a challenge, enrolls a device, or contacts a network.
+      requireFreshRequestTime(issuedAt);
+      const token = start(origin, expectedFingerprint);
+      try {
+        const before = await readRecord(origin);
+        check(token);
+        if (!before || before.fingerprint !== expectedFingerprint || before.deviceId !== approvedDeviceId) fail();
+        requireFreshRequestTime(issuedAt);
+        const signature = await signDeviceChallengeRequest(before.privateKey, origin, approvedDeviceId, issuedAt);
+        check(token);
+        const after = await readRecord(origin);
+        check(token);
+        if (!after || after.generation !== before.generation || after.fingerprint !== expectedFingerprint ||
+            after.deviceId !== approvedDeviceId) fail();
+        requireFreshRequestTime(issuedAt);
         return signature;
       } finally { active.delete(token); }
     },
