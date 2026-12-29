@@ -52,7 +52,7 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
     const resolver = acpManager as unknown as { profileForProvider(provider: string): ProviderCommand };
     const fixtureProfile = t.mock.method(resolver, "profileForProvider", (provider: string): ProviderCommand => {
       if (provider.trim().toLowerCase() !== "gemini") throw new ValidationError("No mock profile for requested provider.");
-      return { providerId: "gemini", executable: process.execPath, args: [fixture], installHint: "fixture" };
+      return { providerId: "gemini", executable: process.execPath, args: [fixture, "--load-session"], installHint: "fixture" };
     });
     const server = createServer(app);
     const baseUrl = await listen(server);
@@ -97,7 +97,73 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
         throw error;
       });
       const id = started.sessionId;
+      const providerCallsBeforeBulk = fixtureProfile.mock.callCount();
       assert.deepEqual(started, { sessionId: id, roomId: room.roomId, provider: "gemini", label: "Fake ACP", status: "ready" });
+      const selectedConfig = store.createAgentSession(room.roomId, editor, "gemini", "Selected configuration");
+      const sibling = store.createAgentSession(room.roomId, editor, "gemini", "Unaffected sibling");
+      const bulk = await ownerClient.stopSelectedAcpSessions(room.roomId, [selectedConfig.sessionId], true);
+      assert.deepEqual(bulk, { roomId: room.roomId, results: [{ sessionId: selectedConfig.sessionId, outcome: "stopped" }] });
+      assert.equal(fixtureProfile.mock.callCount(), providerCallsBeforeBulk, "bulk stop must never start a provider");
+      assert.equal(store.getAgentSession(sibling.sessionId, editor).status, "created");
+      assert.equal(store.getAgentSession(id, editor).status, "ready");
+      const denied = await another.stopSelectedAcpSessions(room.roomId, [sibling.sessionId], true);
+      assert.deepEqual(denied.results, [{ sessionId: sibling.sessionId, outcome: "denied" }]);
+      const foreign = store.createAgentSession(hidden.roomId, owner, "gemini", "Other room");
+      const wrongRoom = await ownerClient.stopSelectedAcpSessions(room.roomId, [foreign.sessionId], true);
+      assert.deepEqual(wrongRoom.results, [{ sessionId: foreign.sessionId, outcome: "denied" }]);
+      assert.equal(store.getAgentSession(foreign.sessionId, owner).status, "created");
+      const bulkLive = await client.startAcpSession(room.roomId, "gemini", "Permanent bulk live");
+      const stoppedLive = await client.stopSelectedAcpSessions(room.roomId, [bulkLive.sessionId], true);
+      assert.deepEqual(stoppedLive.results, [{ sessionId: bulkLive.sessionId, outcome: "stopped" }]);
+      assert.equal(acpManager.canResume(store.getSessionInternal(bulkLive.sessionId)!, editor), false);
+      await assert.rejects(acpManager.startSession({ roomId: room.roomId, actorUserId: editor, provider: "gemini",
+        label: "No bulk resume", resumeFromSessionId: bulkLive.sessionId }), { statusCode: 409 });
+      const priorResume = await client.startAcpSession(room.roomId, "gemini", "Room owner revoke");
+      const graceful = await client.stopAcpSession(priorResume.sessionId);
+      assert.equal(acpManager.canResume(store.getSessionInternal(priorResume.sessionId)!, editor), true);
+      const revokedPrior = await ownerClient.stopSelectedAcpSessions(room.roomId, [priorResume.sessionId], true);
+      assert.deepEqual(revokedPrior.results, [{ sessionId: priorResume.sessionId, outcome: "already_stopped" }]);
+      assert.equal(acpManager.canResume(store.getSessionInternal(graceful.sessionId)!, editor), false);
+      await assert.rejects(acpManager.startSession({ roomId: room.roomId, actorUserId: editor, provider: "gemini",
+        label: "No forced resume", resumeFromSessionId: priorResume.sessionId }), { statusCode: 409 });
+      await assert.rejects(ownerClient.stopSelectedAcpSessions(room.roomId, [id, id], true), { code: "input" });
+      await assert.rejects(ownerClient.stopSelectedAcpSessions(room.roomId, [" " + id], true), { code: "input" });
+      await assert.rejects(ownerClient.stopSelectedAcpSessions(room.roomId, [id + " "], true), { code: "input" });
+      await assert.rejects(ownerClient.stopSelectedAcpSessions(room.roomId, Array.from({length:51},(_,i)=>`unknown-${i}`), true), { code: "input" });
+      const retryTarget = store.createAgentSession(room.roomId, editor, "gemini", "Retry target");
+      const nextTarget = store.createAgentSession(room.roomId, editor, "gemini", "Next target");
+      const stopSession = acpManager.stopSession.bind(acpManager);
+      const stopCalls: string[] = [];
+      let failOnce = true;
+      let revokeAfterFirst: string | undefined;
+      t.mock.method(acpManager, "stopSession", async (sessionId: string, actorId: string, options?: { permanent?: boolean }) => {
+        stopCalls.push(sessionId);
+        if (sessionId === retryTarget.sessionId && failOnce) { failOnce = false; throw new Error("synthetic stop uncertainty"); }
+        const stopped = await stopSession(sessionId, actorId, options);
+        if (sessionId === revokeAfterFirst) {
+          revokeAfterFirst = undefined;
+          store.removeRoomMember(room.roomId, owner, editor);
+        }
+        return stopped;
+      });
+      const partial = await ownerClient.stopSelectedAcpSessions(room.roomId, [retryTarget.sessionId, nextTarget.sessionId], true);
+      assert.deepEqual(partial.results, [
+        { sessionId: retryTarget.sessionId, outcome: "unverified" },
+        { sessionId: nextTarget.sessionId, outcome: "stopped" },
+      ]);
+      assert.deepEqual((await ownerClient.stopSelectedAcpSessions(room.roomId, [retryTarget.sessionId], true)).results,
+        [{ sessionId: retryTarget.sessionId, outcome: "stopped" }]);
+      const concurrentTargets = [
+        store.createAgentSession(room.roomId, editor, "gemini", "Concurrent A"),
+        store.createAgentSession(room.roomId, editor, "gemini", "Concurrent B"),
+      ];
+      const concurrentStops = await Promise.all(concurrentTargets.map(target =>
+        ownerClient.stopSelectedAcpSessions(room.roomId, [target.sessionId], true)));
+      assert.ok(concurrentStops.every(receipt => receipt.results[0]?.outcome === "stopped"));
+      const fifty = Array.from({length:50},(_,i)=>store.createAgentSession(room.roomId, editor, "gemini", `Cap ${i}`).sessionId);
+      const capped = await ownerClient.stopSelectedAcpSessions(room.roomId, fifty, true);
+      assert.equal(capped.results.length, 50);
+      assert.ok(capped.results.every(result => result.outcome === "stopped"));
       assert.equal(await client.activeAcpPrompt(id), null);
       await assert.rejects(another.activeAcpPrompt(id), { code: "http", status: 403 });
       await assert.rejects(ownerClient.listAcpEvents(id), { code: "http", status: 403 });
@@ -232,6 +298,25 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
       await assert.rejects(client.decideAcpPermission(revoked.sessionId, oldPermission.permissionId, selected),{code:"conflict",status:409});
       await client.cancelAcpPrompt(revoked.sessionId,revokedRun.promptRunId);
       await assert.rejects(revokedPrompt,{code:"http",status:502});
+      const concurrentLive = await client.startAcpSession(room.roomId, "gemini", "Concurrent bulk stop");
+      const concurrentReceipts = await Promise.all([
+        ownerClient.stopSelectedAcpSessions(room.roomId, [concurrentLive.sessionId], true),
+        ownerClient.stopSelectedAcpSessions(room.roomId, [concurrentLive.sessionId], true),
+      ]);
+      assert.ok(concurrentReceipts.every(receipt => ["stopped", "already_stopped"].includes(receipt.results[0]!.outcome)));
+      assert.equal(store.getAgentSession(concurrentLive.sessionId, editor).status, "stopped");
+
+      const revokedFirst = store.createAgentSession(room.roomId, editor, "gemini", "Revoked first");
+      const revokedNext = store.createAgentSession(room.roomId, editor, "gemini", "Revoked next");
+      const callsBeforeRevocation = stopCalls.length;
+      revokeAfterFirst = revokedFirst.sessionId;
+      const revokedReceipt = await client.stopSelectedAcpSessions(room.roomId, [revokedFirst.sessionId, revokedNext.sessionId], true);
+      assert.deepEqual(revokedReceipt.results, [
+        { sessionId: revokedFirst.sessionId, outcome: "stopped" },
+        { sessionId: revokedNext.sessionId, outcome: "denied" },
+      ]);
+      assert.deepEqual(stopCalls.slice(callsBeforeRevocation), [revokedFirst.sessionId]);
+      store.addRoomMember(room.roomId, owner, editor, RoomRole.EDITOR);
       assert.deepEqual(acpManager.managedSessionIds(editor), []);
     } finally {
       try { await acpManager.stopAll(); } finally { await close(server); }

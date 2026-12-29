@@ -1,5 +1,7 @@
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 import { prepareOwnerNegotiation, joinGuestNegotiation } from "/peer-sdk/peer-negotiation.js";
+import { peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
+import { readConnectedPeerIcePath } from "/peer-sdk/peer-ice-path.js";
 import { createBrowserPeerInvitation, BrowserPeerHandshake } from "/peer-sdk/peer-webcrypto.js";
 import { FileCapabilityNegotiatorV4 } from "/peer-sdk/peer-file-share-contract.js";
 import { ExperimentalFileSenderV4 } from "/peer-sdk/peer-file-sender.js";
@@ -10,9 +12,104 @@ const setup = $("setup");
 const roles = [...setup.querySelectorAll('[name="role"]')];
 let peer = Object.freeze({ role: "owner", pair: "", state: "idle" });
 let ownerHandle, guestHandle, pendingAbort, dataChannel, cryptoChannel, wire, membership, capability;
-let sender, receiver, currentOffer, receivedBytes, ownerInvitation, generation = 0;
+let sender, receiver, currentOffer, receivedBytes, ownerInvitation, abortHandshake, generation = 0;
 let transferBusy = false, closed = false, objectUrl, wireTimer, receiveChain = Promise.resolve();
 const receiveWaiters = [], pendingFrames = [], pendingPackets = [];
+const turnFields = ["turn-url", "turn-user", "turn-secret", "turn-expiry"];
+let turnExpiresAt = null, turnTimer, pathTimer, observedPeer, unwatchPath, pathRevision = 0, transportAvailable = true;
+
+function pathStatus(value = "Ölçülen ağ yolu: doğrulanmadı.") { $("ice-path").textContent = value; }
+function clearTurnFields() {
+  for (const id of turnFields) $(id).value = "";
+  $("turn-consent").checked = false;
+}
+function setIceFields() {
+  const enabled = $("ice-mode").value !== "host-only", locked = peer.state !== "idle";
+  $("ice-server-fields").hidden = !enabled;
+  for (const id of [...turnFields, "turn-consent"]) {
+    $(id).required = enabled;
+    $(id).disabled = !enabled || locked;
+  }
+}
+function captureUtcExpiry(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) throw new Error("Temporary TURN expiry required.");
+  const time = Date.parse(value), expected = value.length === 20 ? value.slice(0,-1) + ".000Z" : value;
+  if (!Number.isSafeInteger(time) || new Date(time).toISOString() !== expected) throw new Error("Invalid TURN expiry.");
+  return time;
+}
+function captureIceConfig() {
+  const mode = $("ice-mode").value;
+  try {
+    if (mode === "host-only") return { config: peerRtcConfig(), expiresAt: null };
+    if ((mode !== "direct-preferred" && mode !== "relay-only") || !$("turn-consent").checked) throw new Error("Explicit temporary TURN consent required.");
+    const now = Date.now(), expiresAt = captureUtcExpiry($("turn-expiry").value);
+    const url = $("turn-url").value, username = $("turn-user").value, credential = $("turn-secret").value;
+    // UAP create/master/capability-shaped credentials are not temporary
+    // TURN credentials. No automatic account/server credential reuse.
+    const uapCredential = /^(?:uapg1_)?[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+    if ([username, credential].some(v => uapCredential.test(v) || v.startsWith("uapg1_") || v.startsWith("uapd1_"))) throw new Error("Do not enter UAP credentials.");
+    return { config: peerRtcConfig({ mode, relays: [{url,username,credential,expiresAt}] },now), expiresAt };
+  } finally { clearTurnFields(); }
+}
+/** Native RTCPeerConnection copies its configuration at construction.
+ * Drop the JS references immediately; the browser retains what ICE needs
+ * until that connection is closed. Neither description nor invitation
+ * is constructed from this configuration object. */
+function forgetIceConfig(config) {
+  if (!config) return;
+  for (const server of config.iceServers ?? []) {
+    server.urls = []; delete server.username; delete server.credential;
+  }
+  config.iceServers = [];
+}
+function checkTurnLifetime() {
+  if (turnExpiresAt !== null && Date.now() >= turnExpiresAt) {
+    closePair("Yerel geçici TURN süresi doldu; dosya eşi kapandı.");
+    return false;
+  }
+  return !closed;
+}
+function resetIce() {
+  clearTimeout(turnTimer); turnTimer = undefined; turnExpiresAt = null;
+  clearTimeout(pathTimer); pathTimer = undefined;
+  pathRevision++; unwatchPath?.(); unwatchPath = undefined; observedPeer = undefined;
+  transportAvailable = true; clearTurnFields(); $("ice-mode").value = "host-only";
+  pathStatus();
+}
+function refreshIcePath() {
+  clearTimeout(pathTimer); pathTimer = undefined;
+  const pc = observedPeer, run = generation, revision = ++pathRevision;
+  pathStatus();
+  if (closed || !checkTurnLifetime() || !transportAvailable || peer.state !== "ready" || !pc) return;
+  const current = () => !closed && run === generation && revision === pathRevision &&
+    pc === observedPeer && checkTurnLifetime() && transportAvailable && peer.state === "ready";
+  const measure = async attempt => {
+    if (!current()) return;
+    const path = await readConnectedPeerIcePath(pc).catch(() => null);
+    if (!current()) return;
+    if (path?.kind === "direct") pathStatus("Ölçülen ağ yolu: doğrudan bağlantı.");
+    else if (path?.kind === "relay") pathStatus(path.localRelayProtocol === "tls"
+      ? "Ölçülen ağ yolu: TURN rölesi · yerel TLS doğrulandı."
+      : "Ölçülen ağ yolu: TURN rölesi · yerel TLS bilgisi doğrulanamadı.");
+    else {
+      pathStatus();
+      // A newly connected browser can publish its selected candidate stats
+      // slightly later than the data channel event. Bounded local re-read
+      // only (three samples, no signaling/reconnect or inferred path).
+      if (attempt < 3) pathTimer = setTimeout(() => { pathTimer = undefined; void measure(attempt + 1); }, 250);
+    }
+  };
+  void measure(1);
+}
+function watchIcePath(pc, run) {
+  if (closed || run !== generation || !checkTurnLifetime()) return;
+  unwatchPath?.(); observedPeer = pc;
+  const changed = () => { if (run === generation && pc === observedPeer && !closed) refreshIcePath(); };
+  pc.addEventListener("connectionstatechange", changed);
+  pc.addEventListener("iceconnectionstatechange", changed);
+  unwatchPath = () => { pc.removeEventListener("connectionstatechange",changed);pc.removeEventListener("iceconnectionstatechange",changed); };
+  refreshIcePath();
+}
 
 function setPeer(state, pair = peer.pair, role = peer.role) {
   peer = Object.freeze({ role, pair, state });
@@ -22,7 +119,7 @@ function pairStatus(value) { $("pair-status").textContent = value; }
 function transferStatus(value) { $("transfer-status").textContent = value; }
 function showError() {
   $("error").hidden = false;
-  $("error").textContent = "Bağlantı kurulamadı veya işlem reddedildi. Daveti, HTTPS sinyal origin'ini ve tek kullanımlık oda kodunu denetleyin.";
+  $("error").textContent = "Bağlantı kurulamadı veya işlem reddedildi. Daveti, HTTPS sinyal origin'ini, tek kullanımlık oda kodunu ve seçtiğiniz geçici TLS TURN ayarını/süresini denetleyin.";
 }
 function clearError() { $("error").hidden = true; $("error").textContent = ""; }
 function randomNonce() {
@@ -41,10 +138,10 @@ function setRoleFields() {
   $("connect").textContent = owner ? "Yeni dosya eşi aç" : "Dosya davetine katıl";
 }
 function lockSetup(locked) {
-  for (const field of setup.querySelectorAll("input, textarea, button")) field.disabled = locked;
+  for (const field of setup.querySelectorAll("input, textarea, select, button")) field.disabled = locked;
 }
 function write(envelope) {
-  if (closed || dataChannel?.readyState !== "open" || dataChannel.bufferedAmount > 65536) {
+  if (!checkTurnLifetime() || !transportAvailable || dataChannel?.readyState !== "open" || dataChannel.bufferedAmount > 65536) {
     throw new Error("File pair transport unavailable.");
   }
   const encoded = JSON.stringify(envelope);
@@ -58,8 +155,13 @@ function dispatchWaiter(value) {
   else if (pendingPackets.length < 2) pendingPackets.push(value);
   else throw new Error("Too many pending file packets.");
 }
+function assertRun(run) {
+  if (run !== generation || closed || !checkTurnLifetime()) throw new Error("Stale or expired file pair.");
+}
 async function dispatchFrame(frame) {
-  const body = await wire.receive(frame);
+  const selected = wire, run = generation;
+  const body = await selected.receive(frame);
+  if (run !== generation || closed || selected !== wire || !checkTurnLifetime()) return;
   dispatchWaiter(body);
 }
 function connectionEnded(run) {
@@ -67,8 +169,7 @@ function connectionEnded(run) {
   if (peer.state === "connecting") {
     const controller = pendingAbort;
     pendingAbort = undefined;
-    controller?.abort();
-    return;
+    if (controller) { controller.abort(); return; }
   }
   closePair("Bağlantı sona erdi; karşı cihazın alım sonucu bilinmiyor.");
 }
@@ -90,13 +191,20 @@ function attachChannel(channel, invitation, role, pairId, run) {
   let resolveReady, rejectReady;
   const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
   const handshakeTimer = setTimeout(() => rejectReady(new Error("Handshake timed out.")), 20000);
+  const cancelHandshake = () => {
+    clearTimeout(handshakeTimer); handshake.abort();
+    rejectReady(new Error("Handshake closed."));
+  };
+  abortHandshake = cancelHandshake;
   const startHello = () => {
     if (helloStarted) return helloSent;
     if (closed || run !== generation) return Promise.reject(new Error("Stale pair."));
     helloStarted = true;
     helloSent = (async () => {
       try {
-        write({ type: "hello", value: await handshake.hello() });
+        const hello = await handshake.hello();
+        assertRun(run);
+        write({ type: "hello", value: hello });
         return true;
       } catch {
         rejectReady(new Error("Handshake unavailable."));
@@ -116,7 +224,7 @@ function attachChannel(channel, invitation, role, pairId, run) {
   }, { once: true });
   channel.addEventListener("message", event => {
     receiveChain = receiveChain.then(async () => {
-      if (closed || run !== generation) return;
+      if (closed || run !== generation || !checkTurnLifetime()) return;
       const raw = event.data;
       if (typeof raw !== "string" || raw.length > 34000) throw new Error("Invalid peer frame.");
       const envelope = JSON.parse(raw);
@@ -126,7 +234,10 @@ function attachChannel(channel, invitation, role, pairId, run) {
         if (envelope.type !== "hello") throw new Error("Expected peer hello.");
         if (!helloStarted) await startHello();
         if (!await helloSent) throw new Error("Local hello failed.");
-        cryptoChannel = await handshake.complete(envelope.value, Date.now());
+        const completed = await handshake.complete(envelope.value, Date.now());
+        if (run !== generation || closed || !checkTurnLifetime()) { completed.close(); return; }
+        cryptoChannel = completed;
+        if (abortHandshake === cancelHandshake) abortHandshake = undefined;
         clearTimeout(handshakeTimer);
         resolveReady();
         return;
@@ -144,8 +255,9 @@ function attachChannel(channel, invitation, role, pairId, run) {
   });
   if (channel.readyState === "open") void startHello();
   ready.then(() => {
-    if (closed || run !== generation) return;
+    if (closed || run !== generation || !checkTurnLifetime()) return;
     setPeer("ready", pairId, role);
+    refreshIcePath();
     pairStatus("Yeni doğrulanmış dosya eşi hazır. Mevcut mesaj oturumları bu eşe bağlı değil.");
     $("enable").disabled = false;
     $("close").disabled = false;
@@ -155,6 +267,9 @@ function attachChannel(channel, invitation, role, pairId, run) {
 
 let ownerConnectionId = "";
 function wipeTransient() {
+  resetIce();
+  abortHandshake?.(); abortHandshake = undefined;
+  cryptoChannel?.close(); transferBusy = false;
   clearTimeout(wireTimer);
   wireTimer = undefined;
   membership?.abort();
@@ -179,6 +294,7 @@ function wipeTransient() {
   if (objectUrl) URL.revokeObjectURL(objectUrl);
   objectUrl = undefined;
   $("offer-card").hidden = true;
+  for (const id of ["offer-name","offer-mime","offer-size","offer-hash"]) $(id).textContent = "";
   $("download").hidden = true;
   $("download").disabled = false; // A later fresh pair gets its own one-time download.
   $("enable").disabled = true;
@@ -212,75 +328,88 @@ function closePair(reason = "Dosya eşi kapandı; karşı cihazın alım sonucu 
   $("origin").value = "";
   lockSetup(false);
   setRoleFields();
+  setIceFields();
   $("close").disabled = true;
 }
 function activateFileMode() {
-  if (peer.state !== "ready" || !cryptoChannel || wire) throw new Error("Fresh authenticated pair unavailable.");
+  if (!checkTurnLifetime() || !transportAvailable || peer.state !== "ready" || !cryptoChannel || wire) throw new Error("Fresh authenticated pair unavailable.");
   membership = new AbortController();
   wire = cryptoChannel.experimentalFile({ pair: peer.pair, expires: Date.now() + 120000,
     membership: membership.signal }, true);
   capability = new FileCapabilityNegotiatorV4(peer.pair, peer.role);
   wireTimer = setTimeout(() => closePair("İki dakikalık aktarım süresi doldu; karşı cihazın durumu bilinmiyor."), 120000);
 }
-async function drainPendingFrames() {
+async function drainPendingFrames(run) {
   for (const frame of pendingFrames.splice(0)) {
-    if (closed || !wire) return;
+    assertRun(run);
+    if (!wire) return;
     await dispatchFrame(frame);
   }
 }
-async function send(body) { write({ type: "frame", value: await wire.send(body) }); }
-async function receive() {
-  if (pendingPackets.length) return pendingPackets.shift();
-  return await new Promise((resolve, reject) => receiveWaiters.push({ resolve, reject }));
+async function send(body, run) {
+  assertRun(run);
+  const selected = wire, value = await selected.send(body);
+  assertRun(run);
+  if (selected !== wire) throw new Error("Stale file wire.");
+  write({ type: "frame", value });
 }
-async function beginSender() {
+async function receive(run) {
+  assertRun(run);
+  const value = pendingPackets.length ? pendingPackets.shift() :
+    await new Promise((resolve, reject) => receiveWaiters.push({ resolve, reject }));
+  assertRun(run);
+  return value;
+}
+async function beginSender(run) {
   const file = $("file").files?.[0];
   if (!file || file.size < 1 || file.size > 1048576) throw new Error("Select one file from 1 byte through 1 MiB.");
   const packet = capability.offer(nextNonce(), Date.now());
-  await send(packet);
+  await send(packet, run); assertRun(run);
   transferStatus("Alıcının dosya eşine onayı bekleniyor.");
-  const answer = await receive();
+  const answer = await receive(run); assertRun(run);
   const confirm = capability.confirm(answer, Date.now());
   if (!confirm) throw new Error("Receiver declined file mode.");
-  await send(confirm);
+  await send(confirm, run); assertRun(run);
   if (!capability.ready) throw new Error("File mode not ready.");
   sender = new ExperimentalFileSenderV4(capability, membership.signal);
   const bytes = new Uint8Array(await file.arrayBuffer());
-  $("file").value = "";
   try {
+    assertRun(run);
+    $("file").value = "";
     if (membership.signal.aborted) throw new Error("Pair revoked.");
-    currentOffer = await sender.prepare({ bytes, name: file.name.normalize("NFC"),
+    const prepared = await sender.prepare({ bytes, name: file.name.normalize("NFC"),
       mediaType: file.type || "application/octet-stream" }, true);
+    assertRun(run); currentOffer = prepared;
   } finally { bytes.fill(0); }
-  await send(currentOffer);
+  await send(currentOffer, run); assertRun(run);
   transferStatus("Dosya teklifi gönderildi; alıcının ayrı onayı bekleniyor.");
-  const decision = await receive();
+  const decision = await receive(run); assertRun(run);
   if (decision.kind !== "file-decision" || decision.transferId !== currentOffer.transferId) {
     throw new Error("Offer decision mismatch.");
   }
   sender.accept(decision.transferId, decision.accepted);
   if (!decision.accepted) { transferStatus("Alıcı dosya teklifini reddetti."); return; }
   for (let index = 0; index < currentOffer.chunks; index++) {
-    await send(sender.nextChunk());
-    const ack = await receive();
+    await send(sender.nextChunk(), run); assertRun(run);
+    const ack = await receive(run); assertRun(run);
     if (ack.kind !== "file-ack") throw new Error("Missing authenticated ACK.");
     sender.acknowledge(ack.transferId, ack.index);
     transferStatus(`${index + 1}/${currentOffer.chunks} parça gönderildi ve onaylandı.`);
   }
-  const result = await receive();
+  const result = await receive(run); assertRun(run);
   if (result.kind !== "file-result") throw new Error("Missing digest result.");
   sender.confirmDigest(result.transferId, result.sha256);
   transferStatus("Alıcı SHA-256 özetini doğruladı. İndirme, alıcının ayrıca başlatacağı bir işlemdir.");
 }
-async function beginReceiver() {
-  const packet = await receive();
+async function beginReceiver(run) {
+  const packet = await receive(run); assertRun(run);
   if (packet.kind !== "file-capability") throw new Error("Expected file capability offer.");
   const answer = capability.answer(packet, true, nextNonce(), Date.now());
-  await send(answer);
-  const confirm = await receive();
+  await send(answer, run); assertRun(run);
+  const confirm = await receive(run); assertRun(run);
   capability.finish(confirm, Date.now());
   if (!capability.ready) throw new Error("File mode not ready.");
-  const offer = await receive();
+  const offer = await receive(run); assertRun(run);
   if (offer.kind !== "file-offer") throw new Error("Expected file offer.");
   currentOffer = offer;
   $("offer-name").textContent = offer.name;
@@ -291,7 +420,8 @@ async function beginReceiver() {
   pairStatus("Teklif gösterildi. Dosya bilgilerini inceleyip kabul veya ret seçin.");
 }
 async function acceptOffer(accepted) {
-  if (transferBusy || !currentOffer) return;
+  if (!checkTurnLifetime() || !transportAvailable || transferBusy || !currentOffer) return;
+  const run = generation;
   transferBusy = true;
   $("accept").disabled = true;
   $("reject").disabled = true;
@@ -299,33 +429,40 @@ async function acceptOffer(accepted) {
     const offer = currentOffer;
     receiver = new ExperimentalFileReceiverV4();
     receiver.accept(offer, accepted);
-    await send({ kind: "file-decision", v: 4, transferId: offer.transferId, accepted });
+    await send({ kind: "file-decision", v: 4, transferId: offer.transferId, accepted }, run); assertRun(run);
     $("offer-card").hidden = true;
     if (!accepted) { transferStatus("Teklif reddedildi; dosya verisi alınmadı."); return; }
     for (let index = 0; index < offer.chunks; index++) {
-      const chunk = await receive();
+      const chunk = await receive(run); assertRun(run);
       receiver.receive(chunk);
-      await send({ kind: "file-ack", v: 4, transferId: chunk.transferId, index: chunk.index });
+      await send({ kind: "file-ack", v: 4, transferId: chunk.transferId, index: chunk.index }, run); assertRun(run);
       transferStatus(`${index + 1}/${offer.chunks} parça alındı; özet kontrol ediliyor.`);
     }
     await receiver.finish(offer.transferId);
+    assertRun(run);
     receivedBytes = receiver.take(offer.transferId);
-    await send({ kind: "file-result", v: 4, transferId: offer.transferId, sha256: offer.sha256 });
+    await send({ kind: "file-result", v: 4, transferId: offer.transferId, sha256: offer.sha256 }, run); assertRun(run);
     $("download").hidden = false;
     transferStatus("SHA-256 doğrulandı. Kaydetmek için bir kez indir düğmesine basın; bu sayfa dosyayı açmaz.");
   } catch {
-    transferStatus("Aktarım durdu veya doğrulanamadı. Eşi kapatıp yeni davet oluşturun.");
-    closePair("Aktarım başarısız; karşı cihazın durumu bilinmiyor.");
-  } finally { transferBusy = false; }
+    if (run === generation && !closed) {
+      transferStatus("Aktarım durdu veya doğrulanamadı. Eşi kapatıp yeni davet oluşturun.");
+      closePair("Aktarım başarısız; karşı cihazın durumu bilinmiyor.");
+    }
+  } finally { if (run === generation) transferBusy = false; }
 }
 
 setup.addEventListener("change", event => {
   if (event.target.matches('[name="role"]') && peer.state === "idle") {
+    clearTurnFields();
     setPeer("idle", "", event.target.value);
     setRoleFields();
   }
 });
-setRoleFields();
+$("ice-mode").addEventListener("change", () => {
+  if (peer.state === "idle") { clearTurnFields(); setIceFields(); pathStatus(); }
+});
+setRoleFields(); setIceFields();
 setup.addEventListener("submit", async event => {
   event.preventDefault();
   if (peer.state !== "idle") return;
@@ -336,13 +473,37 @@ setup.addEventListener("submit", async event => {
   const origin = $("origin").value.trim();
   setPeer("connecting", "", role);
   lockSetup(true);
+  $("close").disabled = false;
   pendingAbort = new AbortController();
   const signal = pendingAbort.signal;
+  let pendingRtcConfig;
   try {
     const url = new URL(origin);
     if (url.protocol !== "https:" || url.origin !== origin || url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
       throw new Error("HTTPS origin required.");
     }
+    const selected = captureIceConfig();
+    pendingRtcConfig = selected.config;
+    turnExpiresAt = selected.expiresAt;
+    if (turnExpiresAt !== null) {
+      const remaining = turnExpiresAt - Date.now();
+      if (remaining <= 0) throw new Error("TURN expiry elapsed.");
+      turnTimer = setTimeout(() => {
+        if (run === generation && !closed) closePair("Yerel geçici TURN süresi doldu; dosya eşi kapandı.");
+      }, remaining);
+    }
+    const rtcOptions = {
+      rtcConfig: pendingRtcConfig,
+      rtcFactory: config => {
+        try {
+          if (run !== generation || signal.aborted || !checkTurnLifetime()) throw new Error("Pair unavailable.");
+          return new RTCPeerConnection(config);
+        } finally { forgetIceConfig(config); forgetIceConfig(pendingRtcConfig); pendingRtcConfig = undefined; }
+      },
+      onTransportAvailability: available => {
+        if (run === generation && !closed) { transportAvailable = available; refreshIcePath(); }
+      },
+    };
     status("Yeni sinyal eşi kuruluyor; sinyal servisine dosya verisi gönderilmiyor.");
     if (role === "owner") {
       let token = $("provision").value;
@@ -366,6 +527,7 @@ setup.addEventListener("submit", async event => {
       };
       const room = await prepareOwnerNegotiation({
         signaling: scopedProvider,
+        ...rtcOptions,
         signal,
         onChannel: (channel, context) => {
           if (run !== generation || closed || (peer.pair && context.connectionId !== peer.pair)) {
@@ -390,8 +552,9 @@ setup.addEventListener("submit", async event => {
         v: 1, origin, invite: { v: 1, ...room.join, invitation: ownerInvitation },
       });
       $("invite-section").hidden = false;
-      await room.ready;
-      if (run !== generation || closed || signal.aborted) { await room.close(); return; }
+      const endpoint = await room.ready;
+      if (run !== generation || closed || signal.aborted || !checkTurnLifetime()) { await room.close(); return; }
+      watchIcePath(endpoint.connection, run);
       pendingAbort = undefined;
       $("owner-invite").value = "";
       $("invite-section").hidden = true;
@@ -411,6 +574,7 @@ setup.addEventListener("submit", async event => {
       } finally { rawInvite = ""; }
       const room = await joinGuestNegotiation({ connectionId: invite.connectionId, ticket: invite.ticket }, {
         signaling: new HttpSignalingProvider({ endpoint: origin }),
+        ...rtcOptions,
         signal,
         onChannel: (channel, context) => {
           if (run !== generation || closed || context.connectionId !== invite.connectionId) {
@@ -426,11 +590,11 @@ setup.addEventListener("submit", async event => {
       });
       if (run !== generation || closed || signal.aborted) { await room.close(); return; }
       guestHandle = room;
-      await room.ready;
-      if (run !== generation || closed || signal.aborted) { await room.close(); return; }
+      watchIcePath(room.connection, run);
+      if (run !== generation || closed || signal.aborted || !checkTurnLifetime()) { await room.close(); return; }
       pendingAbort = undefined;
     }
-    if (run === generation && !closed) status("Diğer kişinin bağlantısı bekleniyor.");
+    if (run === generation && !closed && peer.state === "connecting") status("Diğer kişinin bağlantısı bekleniyor.");
   } catch {
     if (run === generation && !closed) {
       pendingAbort?.abort();
@@ -450,29 +614,34 @@ setup.addEventListener("submit", async event => {
       $("file").value = "";
       showError();
       status("Bağlantı kurulamadı.");
-      setRoleFields();
+      setRoleFields(); setIceFields();
+      $("close").disabled = true;
     }
-  }
+  } finally { forgetIceConfig(pendingRtcConfig); }
 });
 
 $("enable").addEventListener("click", async () => {
-  if (transferBusy) return;
+  if (!checkTurnLifetime() || !transportAvailable || transferBusy) return;
+  refreshIcePath();
+  const run = generation;
   transferBusy = true;
   $("enable").disabled = true;
   try {
     activateFileMode();
-    await drainPendingFrames();
-    if (peer.role === "owner") await beginSender();
-    else await beginReceiver();
+    await drainPendingFrames(run); assertRun(run);
+    if (peer.role === "owner") await beginSender(run);
+    else await beginReceiver(run);
   } catch {
-    transferStatus("Dosya aktarımı adımı başarısız. Eşi kapatıp yeni davet oluşturun.");
-    closePair("Dosya aktarımı başarısız; karşı cihazın durumu bilinmiyor.");
-  } finally { transferBusy = false; }
+    if (run === generation && !closed) {
+      transferStatus("Dosya aktarımı adımı başarısız. Eşi kapatıp yeni davet oluşturun.");
+      closePair("Dosya aktarımı başarısız; karşı cihazın durumu bilinmiyor.");
+    }
+  } finally { if (run === generation) transferBusy = false; }
 });
 $("accept").addEventListener("click", () => { void acceptOffer(true); });
 $("reject").addEventListener("click", () => { void acceptOffer(false); });
 $("download").addEventListener("click", () => {
-  if (!receivedBytes || !currentOffer) return;
+  if (!checkTurnLifetime() || !receivedBytes || !currentOffer) return;
   try {
     objectUrl = URL.createObjectURL(new Blob([receivedBytes], { type: "application/octet-stream" }));
     const link = document.createElement("a");
@@ -485,7 +654,8 @@ $("download").addEventListener("click", () => {
     receiver?.close();
     $("download").disabled = true;
     transferStatus("İndirme bir kez istendi. Bu sayfa dosyayı açmadı.");
-    setTimeout(() => { if (objectUrl) URL.revokeObjectURL(objectUrl); objectUrl = undefined; }, 30000);
+    const usedUrl = objectUrl;
+    setTimeout(() => { URL.revokeObjectURL(usedUrl); if (objectUrl === usedUrl) objectUrl = undefined; }, 30000);
   } catch { closePair("İndirme başarısız; karşı cihazın durumu bilinmiyor."); }
 });
 $("close").addEventListener("click", () => closePair("Yerel kapatma istendi; karşı cihazın alım sonucu bilinmiyor."));

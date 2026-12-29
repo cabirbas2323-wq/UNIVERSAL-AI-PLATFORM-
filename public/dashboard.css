@@ -501,3 +501,20 @@ dialog:is(.room-create,.room-edit-admin) :is(input,textarea)::placeholder {
 .room-repository-admin label > :is(input,select) {margin-top:.45em}
 @media(max-width:590px){.room-repository-admin .repository-link-row {grid-template-columns:1fr}}
 @media(forced-colors:active){.room-repository-admin :focus-visible{outline:3px solid Highlight}}
+
+/* Permanent selected-session stop: explicit checkbox rows and confirmation. */
+.admin.room-bulk-stop {width:min(620px,94vw);box-sizing:border-box}
+.room-bulk-stop-choices {min-width:0;max-height:min(42dvh,24rem);overflow:auto;padding:.7rem;border:1px solid var(--room-control-stroke,var(--stroke));border-radius:.6rem}
+.room-bulk-stop .bulk-stop-choice,.room-bulk-stop .bulk-stop-confirm {
+ display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:.65em;padding:.65em;
+ border:1px solid var(--room-control-stroke,var(--stroke));border-radius:.6em;background:var(--surface);overflow-wrap:anywhere
+}
+.room-bulk-stop :is(.bulk-stop-choice,.bulk-stop-confirm) input {width:1.15em;height:1.15em;margin:.15em 0 0;accent-color:#6941db}
+.room-bulk-stop .bulk-stop-result {padding:.65em;border:1px solid var(--room-control-stroke,var(--stroke));border-radius:.6em;overflow-wrap:anywhere}
+.room-bulk-stop :focus-visible {outline:3px solid var(--room-focus-ring,#00cfff);outline-offset:2px}
+.room-bulk-stop .line {flex-wrap:wrap}
+@media (forced-colors:active){.room-bulk-stop :focus-visible{outline:3px solid Highlight;box-shadow:none}}
+.room-bulk-stop button.bulk-stop-danger:enabled {color:#fff;background:#971d3a;border-color:#b72a4c}
+.room-bulk-stop button.bulk-stop-danger:enabled:hover {color:#fff;background:#801630}
+
+.room-bulk-stop button.bulk-stop-danger:disabled {border-color:var(--room-control-stroke,var(--stroke));color:var(--soft)}

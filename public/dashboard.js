@@ -1913,6 +1913,196 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   }
   const addAgent = () => btn(marked("bot","AI Ekle"), mayRegisterAgent() ? agentSetupDialog : null);
   const startConfiguredButton = () => btn("Kayıtlı AI'yı başlat", mayStartConfiguredAgent() ? startConfiguredAgent : null);
+  // Selected-room permanent stop is a separate explicit action. Never infer
+  // selected IDs from the room, auto-select all, resume, or replay a request.
+  const bulkStopStatuses = new Set(["created","connecting","ready","busy","failed","stopped"]);
+  const bulkStopOutcomes = new Set(["stopped","already_stopped","unverified","denied"]);
+  const bulkStopUncertain = new Map();
+  let activeBulkStop = null;
+  const bulkRoomAccess = () => ["owner","editor","viewer"].includes(roomRole());
+  const bulkCandidate = row => row.roomId === $("room").value &&
+    (roomRole()==="owner" || row.ownerUserId === actor) && bulkStopStatuses.has(row.status);
+  const bulkNeedsRefresh = () => (bulkStopUncertain.get(scopeStamp()) ?? -1) >= scopeRefreshRevision;
+  const mayBulkStop = () => !dirtyIdentity() && !busy && !pending && bulkRoomAccess() &&
+    sessions.some(bulkCandidate) && !bulkNeedsRefresh();
+  const bulkStopButton = () => {
+    const button=btn(marked("stop","Seçili AI'ları durdur"),mayBulkStop()?bulkStopDialog:null,"room-bulk-stop-open");
+    if(bulkNeedsRefresh())button.title="Önce Yenile ile oda ve oturum durumunu doğrulayın.";
+    return button;
+  };
+  const bulkRecord = (value,keys) => value && typeof value==="object"&&!Array.isArray(value)&&
+    Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+  const bulkId = value => typeof value==="string"&&value.length>0&&value.trim()===value&&
+    new TextEncoder().encode(value).length<=128&&!/[\/\\\u0000-\u001f\u007f]/.test(value)&&value!=="."&&value!==".."&&
+    !/[\uD800-\uDFFF]/u.test(value);
+  const bulkText = (value,max) => typeof value==="string"&&value.length>0&&value.length<=max&&
+    value.trim()===value&&!/[\u0000-\u001f\u007f\uD800-\uDFFF]/u.test(value)&&
+    !(token&&value.toLowerCase().includes(token.toLowerCase()));
+  const bulkProvider = value => typeof value==="string"&&value.trim()===value&&/^[a-z][a-z0-9_-]{0,63}$/.test(value)&&
+    !(token&&value.toLowerCase().includes(token.toLowerCase()));
+  function bulkStopDialog() {
+    if(!mayBulkStop()||activeBulkStop||document.querySelector("dialog[open]"))return;
+    const captured={stamp:scopeStamp(),epoch:handoffScopeEpoch,generation,scopeRefreshRevision,
+      roomId:$("room").value,workspaceId:$("workspace").value,actor,role:roomRole(),mode:mode(),view};
+    const scopeCurrent=()=>captured.generation===generation&&captured.stamp===scopeStamp()&&
+      captured.epoch===handoffScopeEpoch&&captured.scopeRefreshRevision===scopeRefreshRevision&&
+      captured.actor===actor&&captured.role===roomRole()&&captured.mode===mode()&&captured.view===view&&
+      !dirtyIdentity()&&!busy&&!pending;
+    const controller=new AbortController();
+    const deadline=(ms=15000)=>({signal:AbortSignal.any([controller.signal,AbortSignal.timeout(ms)])});
+    const heading="Seçili AI'ları kalıcı durdur";
+    const hint=box("small","Yalnız işaretlediğiniz oturumlar bu odada kalıcı olarak durdurulur. Etkin işler kesilebilir; varsa yeniden sürdürme izinleri kaldırılır. Yeni AI başlatılmaz.");
+    hint.id="room-bulk-stop-hint";
+    const feedback=box("notice","Güncel oda ve oturumlar doğrulanıyor…");
+    feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
+    const picks=make("fieldset","stack room-bulk-stop-choices",make("legend","","Durdurulacak oturumlar (en fazla 50)"));
+    const count=box("small","0 / 50 seçili");count.id="room-bulk-stop-count";
+    const confirm=make("input","");confirm.type="checkbox";confirm.id="room-bulk-stop-confirm";confirm.disabled=true;
+    const confirmation=make("label","bulk-stop-confirm",confirm,box("","Seçtiğim oturumların kalıcı olarak durdurulmasını onaylıyorum."));
+    const submit=make("button","bulk-stop-danger","Seçilenleri kalıcı durdur");submit.type="submit";submit.disabled=true;
+    const close=btn("Vazgeç",()=>modal.close(),"dismiss");
+    const outcomes=box("stack room-bulk-stop-results");
+    const form=make("form","stack",picks,count,confirmation,feedback,outcomes,line(close,submit));
+    const modal=make("dialog","admin room-bulk-stop",title(heading),hint,form);
+    modal.setAttribute("aria-label",heading);modal.setAttribute("aria-describedby",hint.id);
+    let loaded=false,writing=false,submitted=false,retired=false,allVerified=false;
+    const choices=[]; // No foreign labels, owner IDs or session IDs in DOM values.
+    const current=()=>modal.open&&!retired&&scopeCurrent();
+    const ensure=()=>{if(!current())throw STALE;};
+    const selectedRows=()=>choices.filter(choice=>choice.checkbox.checked);
+    function labelOf(row,index) {
+      const name=row.ownedBySelf?row.label:"Diğer üyeye ait AI "+(index+1);
+      const provider=["codex","claude","gemini"].includes(row.provider)?providerName(row.provider):"Diğer AI";
+      return name+" · "+provider+" · "+sessionState(row.status)+(row.status==="stopped"?" · varsa yeniden sürdürme iznini kaldır":"");
+    }
+    function validate() {
+      const n=selectedRows().length;
+      count.textContent=n+" / 50 seçili";
+      for(const choice of choices)choice.checkbox.disabled=submitted||!loaded||!current()||(!choice.checkbox.checked&&n>=50);
+      confirm.disabled=submitted||!loaded||!current()||n<1||n>50;
+      submit.disabled=confirm.disabled||!confirm.checked;
+    }
+    function forgetRows() {choices.length=0;picks.replaceChildren(make("legend","","Durdurulacak oturumlar"));count.textContent="";confirm.checked=false;confirm.disabled=true;submit.disabled=true;}
+    function retire() {
+      retired=true;controller.abort();forgetRows();outcomes.replaceChildren();feedback.textContent="";
+      if(modal.open)modal.close();
+    }
+    activeBulkStop={current:scopeCurrent,retire};
+    const readAuthority=async()=>{
+      ensure();
+      const identity=await api("GET","/api/identity",undefined,deadline());ensure();
+      if(!bulkRecord(identity,["actorId","mode"])||identity.actorId!==captured.actor||
+        identity.mode!==(captured.mode==="bearer"?"local-bearer":"development-header"))throw STALE;
+      const listing=await api("GET","/api/workspaces/"+path(captured.workspaceId)+"/rooms",undefined,deadline());ensure();
+      if(!bulkRecord(listing,["rooms"])||!Array.isArray(listing.rooms)||listing.rooms.length>1000)throw STALE;
+      const match=listing.rooms.filter(room=>room?.roomId===captured.roomId);
+      if(match.length!==1||match[0].workspaceId!==captured.workspaceId||match[0].selfRole!==captured.role||
+        (captured.role==="owner"&&match[0].ownerUserId!==captured.actor))throw STALE;
+    };
+    const readCurrent=async()=>{
+      await readAuthority();ensure();
+      const value=await api("GET","/api/rooms/"+path(captured.roomId)+"/session-summaries",undefined,deadline());ensure();
+      if(!bulkRecord(value,["sessions"])||!Array.isArray(value.sessions)||value.sessions.length>1000)throw STALE;
+      const seen=new Set();
+      for(const row of value.sessions) {
+        const fields=["sessionId","roomId","provider","status","ownedBySelf"];
+        if(row?.ownedBySelf===true)fields.push("label");
+        if(!bulkRecord(row,fields)||!bulkId(row.sessionId)||row.roomId!==captured.roomId||seen.has(row.sessionId)||
+          !bulkProvider(row.provider)||!bulkStopStatuses.has(row.status)||typeof row.ownedBySelf!=="boolean"||
+          (row.ownedBySelf&&!bulkText(row.label,120))||(token&&row.sessionId.toLowerCase().includes(token.toLowerCase())))throw STALE;
+        seen.add(row.sessionId);
+      }
+      await readAuthority();ensure();
+      return value.sessions.filter(row=>captured.role==="owner"||row.ownedBySelf);
+    };
+    modal.addEventListener("cancel",event=>{if(writing)event.preventDefault();});
+    modal.addEventListener("close",()=>{
+      controller.abort();forgetRows();outcomes.replaceChildren();modal.remove();
+      if(activeBulkStop?.retire===retire)activeBulkStop=null;
+      if(!retired&&scopeCurrent()){
+        if(allVerified) $("refresh-scope").click();
+        else {
+          if(bulkNeedsRefresh())status("İşlem doğrulanamadı: kalıcı durdurma durumunu Yenile ile kontrol edin; yeniden göndermeyin.");
+          render();
+        }
+        restoreRoomFocus($("screen").querySelector(".room-bulk-stop-open"));
+      }
+      syncShellStatus();
+    });
+    confirm.addEventListener("change",validate);
+    const finish=message=>{
+      writing=false;feedback.textContent=message;close.textContent="Kapat";close.disabled=false;validate();close.focus();
+    };
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();validate();
+      if(submit.disabled||submitted||writing||!current())return;
+      const chosen=selectedRows().map(choice=>({row:choice.row,label:choice.label}));
+      const ids=chosen.map(choice=>choice.row.sessionId);
+      if(ids.length<1||ids.length>50||new Set(ids).size!==ids.length)return;
+      submitted=true;writing=true;validate();close.disabled=true;feedback.textContent="Seçim ve yetki tekrar doğrulanıyor…";
+      const same=(a,b)=>a&&b&&a.sessionId===b.sessionId&&a.roomId===b.roomId&&a.provider===b.provider&&
+        a.status===b.status&&a.ownedBySelf===b.ownedBySelf&&a.label===b.label;
+      try {
+        const latest=await readCurrent();ensure();
+        if(chosen.some(choice=>!same(choice.row,latest.find(row=>row.sessionId===choice.row.sessionId))))throw STALE;
+      }catch {
+        if(current()){forgetRows();finish("Seçim veya yetki değişti ya da doğrulanamadı. Durdurma isteği gönderilmedi; kapatıp Yenile'ye basın.");}
+        return;
+      }
+      // A lost POST can have stopped sessions. Mark the exact scope before
+      // dispatch; only a fresh explicit refresh enables another operation.
+      bulkStopUncertain.set(captured.stamp,scopeRefreshRevision);
+      feedback.textContent="Kalıcı durdurma isteği gönderildi. Sonuç doğrulanıyor…";
+      let reply;
+      try {
+        const value=await api("POST","/api/rooms/"+path(captured.roomId)+"/acp/stop-selected",
+          {permission:"stop-selected-sessions",confirm:true,sessionIds:ids},deadline(120000));ensure();
+        if(bulkRecord(value,["roomId","results"])&&value.roomId===captured.roomId&&Array.isArray(value.results)&&
+          value.results.length===ids.length&&value.results.every((row,index)=>bulkRecord(row,["sessionId","outcome"])&&
+            row.sessionId===ids[index]&&bulkStopOutcomes.has(row.outcome)))reply=value.results;
+      }catch {/* A transport/error response never means the stop did not occur. */}
+      if(!current())return;
+      let fresh;
+      try{fresh=await readCurrent();ensure();}catch {
+        if(current()){forgetRows();outcomes.replaceChildren();finish("İşlem sonucu doğrulanamadı. Güncel oda yetkisi veya durum okunamadı. İsteği yeniden göndermeyin; kapatıp Yenile'ye basın.");}
+        return;
+      }
+      const verified=[];
+      for(let i=0;i<chosen.length;i++) {
+        const original=chosen[i].row, latest=fresh.find(row=>row.sessionId===original.sessionId);
+        const unchangedOwner=latest&&latest.ownedBySelf===original.ownedBySelf&&latest.provider===original.provider&&latest.roomId===captured.roomId&&latest.label===original.label;
+        const outcome=reply?.[i].outcome;
+        const stopped=unchangedOwner&&latest.status==="stopped"&&(outcome==="stopped"||outcome==="already_stopped");
+        verified.push(stopped);
+        const description=stopped?(outcome==="already_stopped"?"Zaten durdurulmuş · kalıcı durdurma doğrulandı":"Kalıcı durdurma doğrulandı"):
+          outcome==="denied"?"Yetki reddedildi · durdurma doğrulanmadı":"Durdurma doğrulanamadı · yeniden göndermeyin";
+        outcomes.append(box("bulk-stop-result",box("",unchangedOwner?chosen[i].label:"Seçili oturum "+(i+1)),box("small",description)));
+      }
+      allVerified=verified.every(Boolean);
+      forgetRows();
+      if(allVerified){bulkStopUncertain.delete(captured.stamp);finish("Seçilen "+ids.length+" oturumun kalıcı durdurması güncel durumda doğrulandı.");}
+      else finish("İşlem kısmen veya tamamen doğrulanamadı. Sonuçları inceleyin; otomatik yeniden gönderim yapılmadı. Kapatıp Yenile'ye basın.");
+    });
+    document.body.append(modal);modal.showModal();close.focus();
+    (async()=>{
+      try{
+        const rows=await readCurrent();ensure();
+        rows.forEach((row,index)=>{
+          const checkbox=make("input","");checkbox.type="checkbox";checkbox.checked=false;
+          const label=labelOf(row,index);
+          checkbox.addEventListener("change",()=>{confirm.checked=false;validate();});
+          // Closure holds opaque ID, DOM only contains permitted display text.
+          choices.push({row,label,checkbox});
+          picks.append(make("label","bulk-stop-choice",checkbox,box("",label)));
+        });
+        loaded=true;feedback.textContent=rows.length?"Oturumları tek tek seçin.":"Bu odada durdurabileceğiniz oturum bulunamadı.";
+        validate();
+      }catch {
+        if(current()){forgetRows();feedback.textContent="Oda yetkisi veya oturum listesi doğrulanamadı. Kapatıp Yenile'ye basın.";}
+      }
+    })();
+  }
+
   const eligibleTaskTargets = () => sessions.filter(item => item.sessionId!==selected()?.sessionId &&
     item.roomId===$("room").value && item.messagingEnabled===true && ["ready","busy"].includes(item.status));
   const canOfferTask = () => !busy && !pending && selected() &&
@@ -1983,9 +2173,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const stamp = ++revision;
     register.disabled = $("start").disabled;
     if (identity !== generation) {
-      notes.clear(); uncertainStarts.clear();
+      notes.clear(); uncertainStarts.clear(); bulkStopUncertain.clear();
       identity = generation;
     }
+    if(activeBulkStop&&!activeBulkStop.current())activeBulkStop.retire();
+    for(const [key,refresh] of bulkStopUncertain)if(refresh<scopeRefreshRevision)bulkStopUncertain.delete(key);
     const connected = !dirtyIdentity();
     const ws = connected && workspaces.find((w) => w.workspaceId === $("workspace").value);
     const room = connected && rooms.find((r) => r.roomId === $("room").value);
@@ -2445,6 +2637,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             panel(
               marked("settings", "Oda Yönetimi"),
               action(marked("bot", "AI ve ajan yönetimi"), "session"),
+              bulkStopButton(),
               action(marked("task", "Görevler ve plan"), "handoff-refresh"),
               repositoryAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),

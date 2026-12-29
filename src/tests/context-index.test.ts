@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { diagnoseStructuralElement, StructuralContextSession } from "../environment/context.js";
+import { compareStructuralObservations, diagnoseStructuralElement, StructuralContextSession } from "../environment/context.js";
 import { guideStructuralContext } from "../environment/context-guidance.js";
 import { CoordinateFrame, CoordinateSpace } from "../environment/coordinates.js";
 import type { ElementSnapshot, EnvironmentObservation, WorldGeometry3D } from "../environment/models.js";
@@ -95,4 +95,40 @@ test("invalid unselected geometry, duplicate identities/selection, and detached-
   };
   assert.throws(() => fresh.accept(sample([element("a"), unstable]), ["a"], ["a"]), ValidationError);
   assert.equal(fresh.accept(sample(nodes), targets, targets).sampleSequence, 1);
+});
+
+test("shared delta/selection maps retain detached snapshot validation and independent request scope", () => {
+  const session = new StructuralContextSession(scope);
+  const first = sample([element("a"), element("b"), element("c")]);
+  assert.equal(session.accept(first).delta, null);
+  const second = sample([element("a", { enabled: false }), element("c", { bounds: { ...box, x: 42 } })], 2);
+  const update = session.accept(second, ["b", "a"], ["c", "b"], ["a"]);
+  assert.deepEqual(update.delta, compareStructuralObservations(first, second, ["a"]));
+  assert.deepEqual(update.delta?.changes.map(c => c.id), ["a"]);
+  assert.equal(update.diagnoses[0].continuity, "no_longer_observed");
+  assert.deepEqual(update.geometry?.map(g => g.presence), ["observed", "not_observed"]);
+  // Both raw and cloned source are checked. An unstable getter that changes
+  // the detached snapshot ID must not commit an unauthorized new baseline.
+  let read = 0;
+  const malformed: EnvironmentObservation = {
+    ...sample([element("a")], 3),
+    get observationId() { return ++read === 1 ? "sample-3" : ""; },
+  };
+  assert.throws(() => session.accept(malformed, ["a"], ["a"], ["a"]), ValidationError);
+  const selection = ["a"];
+  let idReads = 0;
+  const unstableTarget = { ...element("a"),
+    get elementId() { if (++idReads === 2) selection.push("a"); return "a"; } };
+  assert.throws(() => session.accept(sample([unstableTarget], 3), ["a"], ["a"], selection), ValidationError);
+  const third = sample([element("a"), element("b")], 3);
+  assert.throws(() => session.accept({ ...third, capturedAt: first.capturedAt }, ["a"]), ValidationError);
+  const next = session.accept(third, ["b"], ["b"], ["b"]);
+  assert.equal(next.sampleSequence, 3);
+  assert.equal(next.delta?.previous.observationId, "sample-2");
+  assert.deepEqual(next.delta, compareStructuralObservations(second, third, ["b"]));
+  session.reset();
+  const clean = session.accept(third, ["b"], ["b"], ["b"]);
+  assert.equal(clean.sampleSequence, 1);
+  assert.equal(clean.delta, null);
+  assert.equal(clean.diagnoses[0].continuity, undefined);
 });

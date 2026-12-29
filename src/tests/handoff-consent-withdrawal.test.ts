@@ -11,8 +11,17 @@ import test from "node:test";
 import { LocalRoomClient } from "../sdk/local-room-client.js";
 
 const endpoint=fileURLToPath(new URL("./fixtures/consent-withdrawal-runtime.mjs",import.meta.url));
+async function exitsWithin(done:Promise<unknown>,ms:number):Promise<boolean>{
+ let timer:NodeJS.Timeout|undefined;
+ try{return await Promise.race([done.then(()=>true),new Promise<boolean>(resolve=>{timer=setTimeout(()=>resolve(false),ms);})]);}
+ finally{if(timer)clearTimeout(timer);}
+}
 async function stop(child:ChildProcess,done:Promise<unknown>){
- if(child.exitCode===null&&child.signalCode===null){if(child.connected)child.disconnect();child.kill("SIGTERM");const timer=setTimeout(()=>child.kill("SIGKILL"),3000);timer.unref();try{await done;}finally{clearTimeout(timer);}}
+ if(child.exitCode===null&&child.signalCode===null){
+  if(child.connected){child.send({id:randomUUID(),kind:"shutdown"});}
+  assert.equal(await exitsWithin(done,10000),true,"fixture runtime did not finish bounded cooperative provider shutdown");
+ }else await done;
+ assert.equal(child.exitCode,0,"fixture provider drain did not exit cleanly");assert.equal(child.signalCode,null);
 }
 async function waitFor<T>(read:()=>T|undefined):Promise<T>{
  const deadline=Date.now()+10000;while(Date.now()<deadline){const val=read();if(val!==undefined)return val;await delay(20);}throw new Error("Consent fixture timed out.");

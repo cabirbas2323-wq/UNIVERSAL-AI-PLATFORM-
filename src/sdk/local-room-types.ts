@@ -15,6 +15,12 @@ export interface LocalAcpSession {
   status: SessionStatus;
 }
 
+export type LocalAcpBulkStopOutcome = "stopped" | "already_stopped" | "unverified" | "denied";
+export interface LocalAcpBulkStopResult {
+  roomId: string;
+  results: { sessionId: string; outcome: LocalAcpBulkStopOutcome }[];
+}
+
 export interface LocalAcpPromptInput {
   text: string;
   clientRequestId: string;

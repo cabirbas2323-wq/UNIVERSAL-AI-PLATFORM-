@@ -152,6 +152,15 @@ export function compareStructuralObservations(
   deltaElementIds?: readonly string[],
 ): StructuralDelta {
   validateDeltaSelection(deltaElementIds);
+  validateComparableObservations(previous, current);
+  const previousElements = boundedMap(previous.elements, e => e.elementId);
+  const currentElements = boundedMap(current.elements, e => e.elementId);
+  return compareIndexedObservations(previous, current,
+    { elements: previousElements, frames: boundedMap(previous.frames, f => f.frameId) },
+    { elements: currentElements, frames: boundedMap(current.frames, f => f.frameId) }, deltaElementIds);
+}
+
+function validateComparableObservations(previous: EnvironmentObservation, current: EnvironmentObservation): void {
   validateObservation(previous);
   validateObservation(current);
   if (previous.environmentId !== current.environmentId ||
@@ -161,6 +170,15 @@ export function compareStructuralObservations(
   if (Date.parse(previous.capturedAt) > Date.parse(current.capturedAt)) {
     throw new ValidationError("Cannot compare observations out of timestamp order");
   }
+}
+
+/** Both observations and their local indexes are already validated. No index
+ * or adapter-owned object survives the owning accept() call. */
+function compareIndexedObservations(
+  previous: EnvironmentObservation, current: EnvironmentObservation,
+  previousIndex: StructuralObservationIndex, currentIndex: StructuralObservationIndex,
+  deltaElementIds?: readonly string[],
+): StructuralDelta {
   const changes: StructuralChange[] = [];
   let outputTruncated = false;
   function add(change: StructuralChange): void {
@@ -169,8 +187,8 @@ export function compareStructuralObservations(
   }
   function diff<T>(
     subject: StructuralChange["subject"],
-    a: Map<string, T>,
-    b: Map<string, T>,
+    a: ReadonlyMap<string, T>,
+    b: ReadonlyMap<string, T>,
     fieldDiff: (previous: T, current: T) => readonly (FrameField | ElementField)[],
     selection?: ReadonlySet<string>,
   ): void {
@@ -185,8 +203,8 @@ export function compareStructuralObservations(
       }
     }
   }
-  const previousElements = boundedMap(previous.elements, e => e.elementId);
-  const currentElements = boundedMap(current.elements, e => e.elementId);
+  const previousElements = previousIndex.elements;
+  const currentElements = currentIndex.elements;
   const elementSelection = deltaElementIds === undefined ? undefined : new Set(deltaElementIds);
   const frameSelection = elementSelection === undefined ? undefined : new Set<string>();
   if (elementSelection && frameSelection) {
@@ -197,7 +215,7 @@ export function compareStructuralObservations(
       if (currentFrame) frameSelection.add(currentFrame);
     }
   }
-  diff("frame", boundedMap(previous.frames, f => f.frameId), boundedMap(current.frames, f => f.frameId),
+  diff("frame", previousIndex.frames, currentIndex.frames,
     (a, b) => FRAME_FIELDS.filter(field => a[field] !== b[field]), frameSelection);
   const pageOriginChanged = typeof previous.metadata.pageOrigin === "string" &&
     typeof current.metadata.pageOrigin === "string" && previous.metadata.pageOrigin !== current.metadata.pageOrigin;
@@ -460,7 +478,24 @@ export class StructuralContextSession {
       metadata, events: [], evidence: [],
     };
     if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
-    const delta = this.#last ? compareStructuralObservations(this.#last, snapshot, deltaElementIds) : null;
+    // The same detached, validated maps support delta, diagnoses and geometry.
+    // No adapter-owned objects or index are retained beyond this accept call.
+    // The old baseline is indexed once; no additional prior-id set is needed.
+    let currentIndex: StructuralObservationIndex | undefined;
+    function indexForSelection(): StructuralObservationIndex {
+      if (!currentIndex) {
+        validateObservation(snapshot);
+        currentIndex = structuralIndex(snapshot);
+      }
+      return currentIndex;
+    }
+    if (this.#last) {
+      validateDeltaSelection(deltaElementIds);
+      validateComparableObservations(this.#last, snapshot);
+    }
+    const previousIndex = this.#last ? structuralIndex(this.#last) : undefined;
+    const delta = this.#last && previousIndex ?
+      compareIndexedObservations(this.#last, snapshot, previousIndex, indexForSelection(), deltaElementIds) : null;
     const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
     const previousSource = this.#last ? {
       identity: typeof this.#last.metadata.sourceIdentity === "string" ? this.#last.metadata.sourceIdentity : null,
@@ -469,18 +504,6 @@ export class StructuralContextSession {
     } : undefined;
     const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null,
       boundary ? [] : this.#recentEvents, previousSource);
-    const priorElementIds = new Set(this.#last?.elements.map(element => element.elementId));
-    // Reuse a validated index of only the detached structural snapshot for
-    // this call. No raw observation objects or index survive the accept().
-    // The delta path retains its independent validation and previous baseline.
-    let selectedIndex: StructuralObservationIndex | undefined;
-    function indexForSelection(): StructuralObservationIndex {
-      if (!selectedIndex) {
-        validateObservation(snapshot);
-        selectedIndex = structuralIndex(snapshot);
-      }
-      return selectedIndex;
-    }
     const diagnoses = diagnoseIds.map(id => {
       requireId(id);
       const diagnosis = diagnoseIndexedElement(snapshot, id, indexForSelection());
@@ -488,7 +511,7 @@ export class StructuralContextSession {
         return { ...diagnosis, continuity: "document_boundary" as const };
       }
       if (delta?.worldBoundaryChanged) return { ...diagnosis, continuity: "world_boundary" as const };
-      if (priorElementIds.has(id) && diagnosis.findings.some(finding => finding.code === "not_observed")) {
+      if (previousIndex?.elements.has(id) && diagnosis.findings.some(finding => finding.code === "not_observed")) {
         return { ...diagnosis, continuity: "no_longer_observed" as const };
       }
       return diagnosis;

@@ -168,6 +168,42 @@ Use `reject-once` to reject the request. Requests expire to cancelled by default
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$sessionId/stop" -Headers $headers
 ~~~
 
+### Seçili oturumları oda içinde toplu durdurma
+
+`POST /api/rooms/:roomId/acp/stop-selected`, istemcinin açıkça seçtiği 1–50
+oturum kimliğini aynı oda içinde işler. Gövde tam olarak `permission:
+"stop-selected-sessions"`, `confirm: true` ve `sessionIds` alanlarını içermelidir.
+Tekrarlanan, boşlukla farklılaştırılmış veya 50'den fazla kimlik reddedilir.
+Sunucu oturum taramaz; tüm oturumları durdurma, otomatik başlatma/devam ettirme,
+zamanlayıcı veya istem/yeniden çalıştırma davranışı yoktur.
+
+Her kimlik için güncel oda eşleşmesi ve var olan ACP durdurma yetkisi kontrol
+edilir: oda üyeleri kendi oturumunu, oda sahibi ise odadaki başka bir üyenin
+oturumunu durdurabilir. Oda dışındaki ve yetkisiz kimlikler `denied` döner;
+oda dışı kimlikten gizli oturum bilgisi verilmez. İstek sıralı çalışır; bu,
+kapasiteyi sınırlar ve her durdurma çağrısından önce yetkiyi tekrar kontrol
+etmeye imkân verir. Yetki geri çekilirse sonraki sağlayıcı çağrıları yapılmaz.
+
+Yanıt her seçili kimlik için tam bir sonuç içerir: `stopped` yalnızca ACP
+sağlayıcı kapanışı ve kalıcı `STOPPED` durumu doğrulandığında; `already_stopped`
+ACP yöneticisi tekrar çağrılıp temizleme ve önceki resume yetkisinin iptali
+doğrulandıktan sonra, önceden terminal durumdaysa; `unverified` sağlayıcı kapanışı veya durum kaydı
+doğrulanamadıysa; `denied` güncel erişim reddedildiyse kullanılır. `unverified`
+sonucu için aynı kimlikle açık bir stop retry yapılabilir. Bu retry yalnızca
+temizleme yapar; resume izni üretmez ve bir istemi tekrar çalıştırmaz. HTTP
+sonucu dışındaki çağrı hataları da başarı sayılmaz. Bu uç nokta işletim sistemi
+duraklatması sağlamaz; mevcut ACP yöneticisinin kalıcı stop/close doğrulamasını
+kullanır. Tekil `stopAcpSession` çağrılarının olağan resume davranışı değişmez.
+
+SDK örneği:
+
+```ts
+const receipt = await client.stopSelectedAcpSessions(roomId, selectedSessionIds, true);
+```
+
+Bu API bir kontrol sözleşmesidir; son kullanıcı onay arayüzü uygulama katmanının
+sorumluluğundadır.
+
 ## Start an existing unstarted configuration
 
 A room session created as configuration (including the new destination ID returned by an unstarted-session move) can be explicitly launched using `POST /api/acp/sessions/:sessionId/start` with an empty JSON object. Only its current owner with a room owner/editor role may start it, and bearer mode independently requires the host's local process operator. The provider and room are taken from the configuration, with the destination room's default working directory. Command, provider, path, resume and identity overrides are not accepted. This launches a new provider session: it does not copy a moved source's messages, event history, permissions or provider session ID. The source's terminal ID is never restarted. Concurrent starts and moves reject while CONNECTING; role or authority changes during startup block a not-yet-dispatched new/load after the handshake and prevent READY, even if access is restored. A failed startup requires a new configuration (or the existing separate resume flow where eligible), not reopening a FAILED/STOPPED ID. The success response contains only the configuration session, not provider process or path details.

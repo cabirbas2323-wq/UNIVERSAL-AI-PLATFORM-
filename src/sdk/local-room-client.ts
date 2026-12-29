@@ -11,11 +11,11 @@ export type { RoomRecommendationInput, RoomRecommendations } from "../platform/r
 export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
-  LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
+  LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
 } from "./local-room-types.js";
 export type {
-  LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
+  LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
   LocalAcpEvent, LocalAcpPermission, LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalActionState, LocalAuditCategory,
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
@@ -35,7 +35,7 @@ import { repositoryInput, validRepositoryId, isRoomRepositoryList, isRoomReposit
 import { TOOL_ID, CAPABILITY, RESOURCE, MCP_SERVER, HANDOFF_STATES, localId, only, texts, integer, choices, identifiers, boundedText } from "./local-room-validation.js";
 import { DECISION_STATES, isCatalog, isInstantiation, isOverview, isSession, isMove, isTask, isHandoffPage, isAuditWindow, summarizeAudit, isMetadataRecommendation, isMcpRecommendation } from "./local-room-projections.js";
 import type { WireAuditEvent } from "./local-room-projections.js";
-import { ACP_PROVIDER, ACP_EVENT_KINDS, acpUuid, acpSummary, isAcpProviders, isAcpActivePrompt, isAcpCancellation, isAcpPrompt, isAcpEvents, isAcpPermissions } from "./local-room-acp-guards.js";
+import { ACP_PROVIDER, ACP_EVENT_KINDS, acpUuid, acpSummary, isAcpProviders, isAcpActivePrompt, isAcpCancellation, isAcpPrompt, isAcpEvents, isAcpPermissions, isAcpBulkStopResult } from "./local-room-acp-guards.js";
 import type { WireAcpPrompt, WireAcpEvent, WireAcpPermission } from "./local-room-acp-guards.js";
 import { MAX_MCP_ARGUMENT_BYTES, isMcpServerList, mcpToolName, isMcpCatalog, isBoundedMcpObject, isMcpResult, mcpServerPath } from "./local-room-mcp-guards.js";
 import type { WireMcpResult } from "./local-room-mcp-guards.js";
@@ -464,6 +464,19 @@ export class LocalRoomClient {
         reply.session.sessionId === sessionId.trim() && reply.session.status === "stopped" && !reply.session.messagingEnabled,
       {});
     return acpSummary(session);
+  }
+
+  /** Stop only the exact user-selected IDs in one room. This call requires an explicit confirmation flag. */
+  async stopSelectedAcpSessions(roomId: string, sessionIds: string[], confirmed: true): Promise<LocalAcpBulkStopResult> {
+    localId(roomId);
+    const canonicalRoom = roomId.trim();
+    if (confirmed !== true || !Array.isArray(sessionIds) || sessionIds.length < 1 || sessionIds.length > 50 ||
+        !sessionIds.every(id => typeof id === "string" && id.length > 0 && id.length <= 128 && id.trim() === id) ||
+        new Set(sessionIds).size !== sessionIds.length) throw new LocalRoomClientError("input");
+    const selected = [...sessionIds];
+    return this.#call(`/api/rooms/${localId(canonicalRoom)}/acp/stop-selected`,
+      (reply): reply is LocalAcpBulkStopResult => isAcpBulkStopResult(reply, canonicalRoom, selected),
+      { permission: "stop-selected-sessions", confirm: true, sessionIds: selected });
   }
 
   async listAcpEvents(sessionId: string, sinceSequence = 0): Promise<LocalAcpEvent[]> {

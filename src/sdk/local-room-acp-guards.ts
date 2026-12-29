@@ -1,5 +1,5 @@
 import type { AgentSession } from "../platform/models.js";
-import type { LocalAcpProvider, LocalAcpSession, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpPromptResult, LocalAcpEvent, LocalAcpPermission } from "./local-room-types.js";
+import type { LocalAcpProvider, LocalAcpSession, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpPromptResult, LocalAcpEvent, LocalAcpPermission, LocalAcpBulkStopResult } from "./local-room-types.js";
 import { only, integer, boundedText, record, strings, choices } from "./local-room-validation.js";
 import { isSession } from "./local-room-projections.js";
 
@@ -12,6 +12,13 @@ export const ACP_EVENT_KINDS = [
 
 export function acpUuid(value: unknown): value is string {
   return typeof value === "string" && ACP_UUID.test(value);
+}
+
+export function isAcpBulkStopResult(value: unknown, roomId: string, selectedIds: string[]): value is LocalAcpBulkStopResult {
+  return only(value, "roomId", "results") && value.roomId === roomId && Array.isArray(value.results) &&
+    value.results.length === selectedIds.length && value.results.every((item: unknown, index: number) =>
+      only(item, "sessionId", "outcome") && item.sessionId === selectedIds[index] &&
+      typeof item.outcome === "string" && ["stopped", "already_stopped", "unverified", "denied"].includes(item.outcome));
 }
 
 export function acpSummary({ sessionId, roomId, provider, label, status }: AgentSession): LocalAcpSession {

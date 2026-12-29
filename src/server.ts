@@ -644,6 +644,64 @@ app.get("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   })) });
 });
 
+// Explicit room-scoped bulk stop. The caller supplies the complete exact
+// selection; this endpoint never discovers sessions or starts/resumes agents.
+app.post("/api/rooms/:roomId/acp/stop-selected", async (req: Request, res: Response) => {
+  const actor = actorFrom(req).trim();
+  const roomId = requiredText("room_id", param(req, "roomId"), 128);
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).sort().join(",") !== "confirm,permission,sessionIds" ||
+      body.permission !== "stop-selected-sessions" || body.confirm !== true ||
+      !Array.isArray(body.sessionIds) || body.sessionIds.length < 1 || body.sessionIds.length > 50 ||
+      !body.sessionIds.every((id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 128 && id.trim() === id) ||
+      new Set(body.sessionIds).size !== body.sessionIds.length || Object.keys(req.query).length !== 0) {
+    throw new ValidationError("Bulk stop requires explicit confirmation and 1–50 unique exact session IDs.");
+  }
+  const selectedIds = body.sessionIds as string[];
+  const results: { sessionId: string; outcome: "stopped" | "already_stopped" | "unverified" | "denied" }[] = [];
+  let dispatchAllowed = true;
+  // Serial dispatch keeps authority checks fresh and bounds process pressure.
+  for (const sessionId of selectedIds) {
+    if (!dispatchAllowed) {
+      results.push({ sessionId, outcome: "denied" });
+      continue;
+    }
+    const current = store.getSessionInternal(sessionId.trim());
+    if (!current || current.roomId !== roomId) {
+      results.push({ sessionId, outcome: "denied" });
+      continue;
+    }
+    try {
+      // Match the individual stop contract: a session owner may stop their
+      // own session; any room operation first requires current membership,
+      // and another user's session requires current room-owner role.
+      store.requireRoomRole(roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
+      if (current.ownerUserId !== actor) store.requireRoomRole(roomId, actor, new Set([RoomRole.OWNER]));
+    } catch {
+      results.push({ sessionId, outcome: "denied" });
+      dispatchAllowed = false;
+      continue;
+    }
+    const alreadyStopped = current.status === SessionStatus.STOPPED;
+    try {
+      // Even a terminal record goes through the manager: it must revoke any
+      // prior resume grant and reconcile an outstanding stop fence.
+      const stopped = await acpManager.stopSession(sessionId, actor, { permanent: true });
+      if (stopped.status === SessionStatus.STOPPED && !stopped.messagingEnabled) {
+        handoffs.revoke(sessionId);
+        results.push({ sessionId, outcome: alreadyStopped ? "already_stopped" : "stopped" });
+      } else {
+        results.push({ sessionId, outcome: "unverified" });
+      }
+    } catch (error) {
+      results.push({ sessionId, outcome: error instanceof PlatformError && error.statusCode === 403 ? "denied" : "unverified" });
+      if (error instanceof PlatformError && error.statusCode === 403) dispatchAllowed = false;
+    }
+  }
+  res.json({ roomId, results });
+});
+
 // Minimal, room-authorized SDK projection. Do not send other owners' labels,
 // identity, timestamps, consent or private configuration through this route.
 app.get("/api/rooms/:roomId/session-summaries", (req: Request, res: Response) => {

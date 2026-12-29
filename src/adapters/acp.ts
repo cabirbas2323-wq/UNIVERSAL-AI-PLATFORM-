@@ -11,8 +11,8 @@ import { mkdirInside } from "../platform/safe-dir.js";
 
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdir, realpath } from "node:fs/promises";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { mkdir, realpath, stat } from "node:fs/promises";
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import {
   AccessDeniedError,
   AgentSession,
@@ -189,7 +189,7 @@ function startupFailureMessage(providerId: string, error: unknown): string {
   const code = error && typeof error === "object" && "code" in error &&
     typeof (error as { code?: unknown }).code === "string"
     ? (error as { code: string }).code : "";
-  if (code === "ENOENT") {
+  if (code === "UAP_MISSING_PROVIDER_COMMAND" || (code === "ENOENT" && process.platform !== "win32")) {
     return `${provider} ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.`;
   }
   if (code === "EACCES" || code === "EPERM") {
@@ -199,6 +199,27 @@ function startupFailureMessage(providerId: string, error: unknown): string {
     return `${provider} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`;
   }
   return `${provider} ACP başlatması doğrulanmadı. CLI/ACP kurulumunu, sürüm uyumunu, yerel oturum açma durumunu ve izinleri kontrol edin. Bağlantı hazır olarak işaretlenmedi.`;
+}
+
+class MissingWindowsProviderCommandError extends Error {
+  readonly code = "UAP_MISSING_PROVIDER_COMMAND";
+}
+
+/** A trusted host-supplied absolute Windows command can be known missing
+ * without executing a new search utility or scanning PATH. Bare names and
+ * extensionless files with an existing parent remain indeterminate because
+ * cmd/PATHEXT resolution could find another executable. Never inspect UNC. */
+async function windowsAbsoluteProviderMissing(profile: ProviderCommand): Promise<boolean> {
+  if (process.platform !== "win32" || !/^[A-Za-z]:[\\/]/.test(profile.executable) || !isAbsolute(profile.executable)) return false;
+  const absent = async (candidate: string): Promise<boolean> => {
+    try { await stat(candidate); return false; }
+    catch (error) {
+      const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      return code === "ENOENT" || code === "ENOTDIR";
+    }
+  };
+  if (await absent(dirname(profile.executable))) return true;
+  return Boolean(extname(profile.executable)) && await absent(profile.executable);
 }
 
 function safeString(value: unknown, maxLength = 500): string {
@@ -862,6 +883,12 @@ export class ACPPlatformSessionManager {
         grant?.workingDirectory
       );
       this.assertStartupAllowed(session, startupAuthority);
+      if (process.platform === "win32") {
+        const missingCommand = await windowsAbsoluteProviderMissing(profile);
+        // No asynchronous operation may separate this authority fence from spawn.
+        this.assertStartupAllowed(session, startupAuthority);
+        if (missingCommand) throw new MissingWindowsProviderCommandError();
+      }
       const child = spawnProvider(profile, workingDirectory);
 
       const managed: ManagedSession = {
@@ -1156,15 +1183,22 @@ export class ACPPlatformSessionManager {
     return { promptRunId: id, cancelRequested: true, verifiedCancelled: false };
   }
 
-  async stopSession(sessionId: string, actorUserId: string): Promise<AgentSession> {
+  async stopSession(
+    sessionId: string,
+    actorUserId: string,
+    options: { permanent?: boolean } = {},
+  ): Promise<AgentSession> {
     const id = requiredText("session_id", sessionId, 128);
     const current = this.store.getSessionInternal(id);
     if (!current) throw new NotFoundError("ACP session was not found.");
     const requestedByOwner = current.ownerUserId === actorUserId;
     if (!requestedByOwner) {
       this.store.requireRoomRole(current.roomId, actorUserId, new Set([RoomRole.OWNER]));
+    }
+    if (!requestedByOwner || options.permanent === true) {
       // Revocation also applies to an already-stopped resumable session,
-      // or to one whose owner's graceful stop is still in flight.
+      // or to one whose owner's graceful stop is still in flight. Permanent
+      // owner stops use the same fence and never mint a new resume grant.
       this.resumable.delete(id);
       this.forcedStops.add(id);
     }
@@ -1173,7 +1207,7 @@ export class ACPPlatformSessionManager {
     // A pre-existing stop fence indicates an earlier uncertain shutdown or
     // authority withdrawal. Its retry is cleanup only, even if the session
     // owner now retries a previous room-owner-forced stop.
-    const eligibleOwnerStop = requestedByOwner && !this.stopping.has(id);
+    const eligibleOwnerStop = requestedByOwner && options.permanent !== true && !this.stopping.has(id);
     this.stopping.add(id);
     const task = this.stopAuthorized(id, current, eligibleOwnerStop);
     this.stopRequests.set(id, task);
