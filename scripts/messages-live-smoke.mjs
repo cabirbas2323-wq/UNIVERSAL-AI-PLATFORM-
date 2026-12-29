@@ -46,8 +46,9 @@ try {
       "--allow-loopback-in-peer-connection",
     ],
   });
-  async function newPage(path) {
+  async function newPage(path, storageState) {
     const context = await browser.newContext({
+      ...(storageState ? { storageState } : {}),
       permissions: ["microphone"],
       viewport: { width: 1600, height: 900 },
     });
@@ -112,9 +113,11 @@ try {
   const raw = await owner.inputValue("#code");
   assert.ok(raw.length);
   await guest.click("#join");
-  await guest.fill("#label", name);
+  assert.equal(await guest.isVisible("#origin"), true, "first-time join asks for a separately selected signaling origin");
   await guest.fill("#origin", fixture.origin);
   await guest.fill("#guest-code", raw);
+  await guest.locator("#remember-origin").focus();
+  await guest.press("#remember-origin", "Space");
   await guest.click("#start");
   for (const p of [owner, guest]) {
     await p.waitForFunction(
@@ -128,6 +131,11 @@ try {
     for (const field of ["#token", "#guest-code", "#code"])
       assert.equal(await p.inputValue(field), "");
   }
+  assert.equal(await guest.evaluate(() => localStorage.getItem("uap.messaging.trusted-origin.v1")), fixture.origin);
+  assert.equal(await owner.evaluate(() => localStorage.getItem("uap.messaging.trusted-origin.v1")), null,
+    "trusted endpoint preference stays inside the joining device's browser profile");
+  assert.deepEqual(await guest.evaluate(() => Object.keys(localStorage)), ["uap.messaging.trusted-origin.v1"],
+    "only the signaling origin is persisted, never an invite or credential");
   console.log(
     "PASS dashboard -> two isolated messaging pages, owner invite and guest join, real WebRTC encrypted ready",
   );
@@ -189,9 +197,54 @@ try {
         path: join(output, "messages-mobile.png"),
         fullPage: true,
       });
+    if (width === 1600)
+      assert.equal(await owner.locator('#rail a[aria-current="page"]').evaluate((el) => {
+        const range = document.createRange(); range.selectNodeContents(el.lastChild);
+        return range.getClientRects().length;
+      }), 1, "the desktop sidebar label stays on one line at 1600 px");
   }
   console.log("PASS responsive layouts 320, 390, 768, 1024, 1280, 1600");
-  const guest2 = await newPage("/");
+  const trustedState = await guest.context().storageState();
+  const preferencePage = await newPage("/", trustedState);
+  await preferencePage.locator("#origin-settings").focus();
+  await preferencePage.press("#origin-settings", "Enter");
+  assert.equal(await preferencePage.inputValue("#origin-preference-value"), fixture.origin);
+  await preferencePage.fill("#origin-preference-value", "https://edited-fixture.invalid");
+  await preferencePage.locator("#origin-preference-confirm").focus();
+  await preferencePage.press("#origin-preference-confirm", "Space");
+  await preferencePage.locator("#origin-preference-form button[type=submit]").focus();
+  await preferencePage.press("#origin-preference-form button[type=submit]", "Enter");
+  assert.equal(await preferencePage.evaluate(() => localStorage.getItem("uap.messaging.trusted-origin.v1")), "https://edited-fixture.invalid");
+  await preferencePage.reload();
+  assert.match(await preferencePage.getAttribute("#origin-settings", "title"), /edited-fixture\.invalid/);
+  await preferencePage.locator("#origin-settings").focus();
+  await preferencePage.press("#origin-settings", "Enter");
+  await preferencePage.locator("#origin-clear").focus();
+  await preferencePage.press("#origin-clear", "Enter");
+  assert.equal(await preferencePage.evaluate(() => localStorage.getItem("uap.messaging.trusted-origin.v1")), null);
+  await preferencePage.reload();
+  await preferencePage.locator("#join").focus();
+  await preferencePage.press("#join", "Enter");
+  assert.equal(await preferencePage.isVisible("#origin"), true, "clearing the preference returns new joins to explicit origin entry");
+  await preferencePage.click("#cancel");
+  await preferencePage.evaluate(() => Object.defineProperty(window, "localStorage", {
+    configurable: true, get() { throw new DOMException("Storage disabled", "SecurityError"); },
+  }));
+  const requestCountWithoutStorage = posts.length;
+  await preferencePage.click("#join");
+  await preferencePage.fill("#origin", fixture.origin);
+  await preferencePage.locator("#remember-origin").focus();
+  await preferencePage.press("#remember-origin", "Space");
+  await preferencePage.fill("#guest-code", "{}");
+  await preferencePage.click("#start");
+  await preferencePage.getByText(/Adres saklanamadı/).waitFor();
+  assert.equal(posts.length, requestCountWithoutStorage, "storage denial still permits one-time entry without a network request for malformed invite");
+  console.log("PASS trusted-origin review, edit and clear persist on one device and are keyboard operable; storage denial remains one-time and clear");
+  const guest2 = await newPage("/", trustedState);
+  await guest2.click("#join");
+  assert.equal(await guest2.isVisible("#origin"), false, "a saved trusted address removes the origin field from later joins");
+  assert.match(await guest2.textContent("#selected-origin"), new RegExp(fixture.origin.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  await guest2.click("#cancel");
   await owner.fill("#message", "only-draft-one");
   await owner.click("#create");
   await owner.fill("#label", "Araştırma");
@@ -202,16 +255,18 @@ try {
   const raw2 = await owner.inputValue("#code");
   assert.ok(raw !== raw2);
   await guest2.click("#join");
-  await guest2.fill("#origin", "https://wrong-fixture.invalid");
-  await guest2.fill("#guest-code", raw2);
+  const expectedInvite = JSON.parse(raw2);
+  const unrelatedOriginInvite = JSON.stringify({ ...expectedInvite, origin: "https://unknown.invalid" });
+  const postCountBeforeBadInvite = posts.length;
+  await guest2.fill("#guest-code", unrelatedOriginInvite);
   await guest2.click("#start");
   await guest2.getByText(/eşleşmiyor/).waitFor();
   assert.equal(await guest2.inputValue("#guest-code"), "");
+  assert.equal(posts.length, postCountBeforeBadInvite, "an invite cannot select a new endpoint or cause a signaling request");
   assert.ok(await guest2.locator("#send").isDisabled());
   guest2.once("dialog", (dialog) => dialog.accept());
   await guest2.click("#leave");
   await guest2.click("#join");
-  await guest2.fill("#origin", fixture.origin);
   await guest2.fill("#guest-code", raw2);
   await guest2.click("#start");
   for (const p of [owner, guest2])
@@ -263,14 +318,23 @@ try {
     const ips = [
       ...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) /gm),
     ].map((m) => m[1]);
+    const privateIPv4 = (value) => {
+      const octets = value.split(".").map(Number);
+      if (octets.length !== 4 || octets.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+      return octets[0] === 10 ||
+        (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+        (octets[0] === 192 && octets[1] === 168);
+    };
     assert.ok(
       ips.length &&
         ips.every(
           (ip) =>
             ip === "127.0.0.1" ||
             ip === "::1" ||
+            privateIPv4(ip) ||
             /^[a-f0-9-]+\.local$/i.test(ip),
         ),
+      JSON.stringify(ips),
     );
   }
   const wire = JSON.stringify(posts);
@@ -321,11 +385,13 @@ try {
     const code = await group.inputValue("#code");
     await group.keyboard.press("Escape");
     await p.click("#join");
-    await p.fill("#label", "Oyun");
-    await p.fill("#origin", fixture.origin);
+    if (await p.isVisible("#label")) await p.fill("#label", "Oyun");
+    if (await p.isVisible("#origin")) await p.fill("#origin", fixture.origin);
     await p.fill("#guest-code", code);
     await p.click("#start");
     await group.waitForSelector("#select-misafir-" + (i + 1) + ":enabled");
+    assert.equal((await group.getAttribute("#connection", "class")).includes("online"), true,
+      "a ready group connection uses the green online status indicator");
     await p.waitForSelector("#message:enabled");
     await p.fill(
       "#message",

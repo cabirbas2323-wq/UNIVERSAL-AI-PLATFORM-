@@ -21,7 +21,7 @@
 <div id="stage">
   <div id="bar">
     <div class="row"><span class="brand-icon" data-icon="chat"></span><div><h1>Mesajlaşma</h1>Gerçek kullanıcılarla oda kodu üzerinden güvenli iletişim.</div></div>
-    <div class="row"><span class="pill" id="connection" role="status">P2P bekliyor</span><span id="total" class="pill">0 kullanıcı</span><button type="button" id="theme" data-icon="sun">Açık tema</button></div>
+    <div class="row"><span class="pill" id="connection" role="status">P2P bekliyor</span><span id="total" class="pill">0 kullanıcı</span><button type="button" id="origin-settings" data-icon="settings">Sinyal adresi</button><button type="button" id="theme" data-icon="sun">Açık tema</button></div>
   </div>
   <main>
     <aside id="directory">
@@ -62,12 +62,24 @@
 <dialog id="setup" aria-labelledby="setup-title">
   <form id="connect" autocomplete="off">
     <div class="spread"><h2 id="setup-title"></h2><button type="button" id="cancel" data-icon="x" aria-label="Kapat"></button></div>
-    <label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required>
-    <label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" required maxlength="2048" placeholder="https://…" spellcheck="false">
+    <div id="room-name-field"><label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required></div>
+    <div id="origin-field"><label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false"><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
+    <p id="selected-origin" class="selected-origin" hidden></p>
     <div id="owner-fields"><label for="token">Operatör kurulum anahtarı</label><input id="token" type="password" autocomplete="new-password" maxlength="43" spellcheck="false"></div>
     <div id="guest-fields"><label for="guest-code">Özel davet kodu</label><textarea id="guest-code" maxlength="2048" autocapitalize="off" rows="4" autocomplete="off" spellcheck="false"></textarea></div>
     <p>Sinyal adresini davetten bağımsız olarak doğrulayın. Kurulum anahtarını yalnızca güvendiğiniz operatörün adresinde kullanın. Mesajlar doğrudan şifreli eş bağlantısıyla iletilir. Sekmeyi kapatınca geçmiş silinir.</p>
     <button class="primary" type="submit" id="start"></button>
+  </form>
+</dialog>
+<dialog id="origin-preference" aria-labelledby="origin-preference-title">
+  <form id="origin-preference-form" autocomplete="off">
+    <div class="spread"><h2 id="origin-preference-title">Güvenilir sinyal adresi</h2><button type="button" id="origin-cancel" data-icon="x" aria-label="Kapat"></button></div>
+    <label for="origin-preference-value">HTTPS sinyal adresi</label>
+    <input id="origin-preference-value" type="url" maxlength="2048" placeholder="https://…" autocomplete="off" spellcheck="false">
+    <p>Yalnızca origin saklanır; operatör anahtarı, davet kodu ve mesajlar kaydedilmez. Adresi başka bir kanaldan doğruladığınızda açıkça kaydedin.</p>
+    <label class="remember-origin"><input type="checkbox" id="origin-preference-confirm"> Bu cihazda bu sinyal adresine güveniyorum</label>
+    <div class="row"><button class="primary" type="submit">Adresi kaydet</button><button type="button" id="origin-clear">Adresi sil</button></div>
+    <p id="origin-preference-status" role="status" aria-live="polite"></p>
   </form>
 </dialog>
 <dialog id="local" aria-labelledby="preview-title">

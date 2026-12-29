@@ -173,12 +173,20 @@ test("messaging page uses isolated peer headers and the existing controller in s
     checkHeaders(await fetch(base+"/messages.css"),/text\/css/);
     const code=await script.text();
     assert.match(code,/from "\/peer-sdk\/peer-room-controller.js"/);
-    assert.doesNotMatch(code,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    assert.match(code,/uap\.messaging\.trusted-origin\.v1/);
+    assert.match(code,/localStorage\.setItem\(TRUSTED_ORIGIN_KEY, normalized\)/);
+    assert.doesNotMatch(code,/sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    assert.doesNotMatch(code,/\.setItem\([^,]*(?:token|invite|message|credential)/i);
     assert.match(html,/href="\/messages-group"/);
     checkHeaders(await fetch(base+"/messages-group"),/text\/html/);
     const groupScript=await fetch(base+"/messages-group.js");
     checkHeaders(groupScript,/javascript/);
-    assert.doesNotMatch(await groupScript.text(),/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    const groupCode=await groupScript.text();
+    assert.doesNotMatch(groupCode,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    assert.match(groupCode,/classList\.toggle\("online", ready\.length > 0\)/);
+    assert.match(html,/id="origin-preference-form"/);
+    assert.match(html,/id="selected-origin"/);
+    assert.match(await (await fetch(base+"/messages.css")).text(),/white-space:\s*nowrap/);
     for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
       assert.equal(await rawStatus(port,path+"?invite=blocked",{}),404);

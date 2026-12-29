@@ -124,6 +124,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     $("connection").textContent = $("signal").textContent = ready.length
       ? "P2P bağlı"
       : "P2P bekliyor";
+    $("connection").classList.toggle("online", ready.length > 0);
     $("total").textContent =
       (view.active ? 1 + ready.length : 0) + " katılımcı";
     list.replaceChildren();

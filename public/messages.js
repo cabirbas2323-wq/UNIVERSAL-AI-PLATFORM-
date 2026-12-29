@@ -3,6 +3,34 @@ import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
 const $ = (id) => document.getElementById(id);
+const TRUSTED_ORIGIN_KEY = "uap.messaging.trusted-origin.v1";
+function normalizeTrustedOrigin(value) {
+  if (typeof value !== "string" || value.length > 2048 || /[?#]/.test(value)) return "";
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash) return "";
+    return url.origin;
+  } catch { return ""; }
+}
+function readTrustedOrigin() {
+  try {
+    const stored = localStorage.getItem(TRUSTED_ORIGIN_KEY);
+    const normalized = normalizeTrustedOrigin(stored);
+    if (stored && !normalized) localStorage.removeItem(TRUSTED_ORIGIN_KEY);
+    return normalized;
+  } catch { return ""; }
+}
+function writeTrustedOrigin(value) {
+  const normalized = normalizeTrustedOrigin(value);
+  if (!normalized) return false;
+  try { localStorage.setItem(TRUSTED_ORIGIN_KEY, normalized); return true; }
+  catch { return false; }
+}
+function clearTrustedOrigin() {
+  try { localStorage.removeItem(TRUSTED_ORIGIN_KEY); return true; }
+  catch { return false; }
+}
+let trustedOrigin = readTrustedOrigin();
 const node = (tag, cls, ...parts) => {
   const el = document.createElement(tag);
   el.className = cls;
@@ -29,6 +57,7 @@ const paths = {
   sun: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 2v2m0 16v2M2 12h2m16 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2",
   moon: "M20 16A10 10 0 0 1 8 3a10 10 0 1 0 12 13Z",
   filter: "M2 4h20l-8 9v7l-4 1v-8Z",
+  settings: "M10 2h4l1 3 2 1 3-.5 2 4-2 2v2l2 2-2 4-3-.5-2 1-1 3h-4l-1-3-2-1-3 .5-2-4 2-2v-2l-2-2 2-4 3 .5 2-1zM16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
   pin: "M7 3h10l-1 8 4 4H4l4-4zM12 15v7",
   x: "M5 5l14 14M5 19 19 5",
   leave: "M10 3H3v18h7M9 12h13m-6-6 6 6-6 6",
@@ -51,6 +80,58 @@ for (const item of document.querySelectorAll("[data-icon]")) item.prepend(symbol
 $("theme").onclick = () => {
   const light = document.body.classList.toggle("light");
   $("theme").replaceChildren(symbol(light ? "moon" : "sun"), light ? "Koyu tema" : "Açık tema");
+};
+function syncTrustedOrigin() {
+  trustedOrigin = readTrustedOrigin();
+  $("origin-settings").title = trustedOrigin ? "Güvenilir adres: " + trustedOrigin : "Henüz güvenilir sinyal adresi ayarlanmadı";
+  $("origin-settings").setAttribute("aria-label", trustedOrigin ? "Güvenilir sinyal adresini gözden geçir veya değiştir" : "Güvenilir sinyal adresi ayarla");
+  $("origin-settings").replaceChildren(symbol("settings"), trustedOrigin ? "Sinyal adresi · ayarlı" : "Sinyal adresi ayarla");
+}
+syncTrustedOrigin();
+$("origin-settings").onclick = () => {
+  $("origin-preference-value").value = trustedOrigin;
+  $("origin-preference-confirm").checked = !!trustedOrigin;
+  $("origin-preference-status").textContent = trustedOrigin ? "Bu cihazda kayıtlı: " + trustedOrigin : "Adres girip güveni açıkça onaylayın.";
+  $("origin-preference").showModal();
+  $("origin-preference-value").focus();
+};
+$("origin-cancel").onclick = () => $("origin-preference").close();
+$("origin-preference-value").oninput = () => {
+  $("origin-preference-confirm").checked = false;
+  $("origin-preference-value").setCustomValidity("");
+};
+$("origin-preference-form").onsubmit = (event) => {
+  event.preventDefault();
+  const value = normalizeTrustedOrigin($("origin-preference-value").value);
+  if (!value) {
+    $("origin-preference-value").setCustomValidity("Yalnızca HTTPS origin girin (yol, sorgu veya kullanıcı bilgisi olmadan).");
+    $("origin-preference-value").reportValidity();
+    return;
+  }
+  $("origin-preference-value").setCustomValidity("");
+  if (!$("origin-preference-confirm").checked) {
+    $("origin-preference-status").textContent = "Kaydetmek için adresi bu cihazda güvenilir olarak onaylayın.";
+    $("origin-preference-confirm").focus();
+    return;
+  }
+  if (!writeTrustedOrigin(value)) {
+    $("origin-preference-status").textContent = "Tarayıcı bu tercihi saklayamadı. Adresi bağlantı formuna her seferinde girebilirsiniz.";
+    return;
+  }
+  syncTrustedOrigin();
+  $("origin-preference-status").textContent = "Güvenilir adres bu cihazda kaydedildi: " + value;
+  $("origin-preference").close();
+};
+$("origin-clear").onclick = () => {
+  if (!clearTrustedOrigin()) {
+    $("origin-preference-status").textContent = "Tarayıcı kaydedilmiş adresi silemedi.";
+    return;
+  }
+  syncTrustedOrigin();
+  $("origin-preference-value").value = "";
+  $("origin-preference-confirm").checked = false;
+  $("origin-preference-status").textContent = "Güvenilir adres bu cihazdan silindi.";
+  $("origin-preference").close();
 };
 
 $("preview").onclick = () => $("local").showModal();
@@ -209,8 +290,10 @@ function draw() {
       " olarak siz" +
       (isReady(selected) ? " · Şifreli P2P" : "")
     : "Oda oluşturun veya özel bir davetle katılın.";
-  $("status").textContent =
-    view?.error || (view?.state === "connecting" ? "Şifreli bağlantı onayı bekleniyor…" : "");
+  $("status").textContent = [
+    selected?.preferenceNotice,
+    view?.error || (view?.state === "connecting" ? "Şifreli bağlantı onayı bekleniyor…" : ""),
+  ].filter(Boolean).join(" ");
   $("invite").hidden = !view?.invite;
   if ($("code").value !== (view?.invite || "")) $("code").value = view?.invite || "";
   $("leave").disabled = !selected;
@@ -282,6 +365,14 @@ function openDialog(asOwner) {
   $("connect").reset();
   $("label").setCustomValidity("");
   $("label").value = "Oda " + (serial + 1);
+  const guestHasTrustedOrigin = !owner && !!trustedOrigin;
+  $("room-name-field").hidden = guestHasTrustedOrigin;
+  $("label").required = !guestHasTrustedOrigin;
+  $("origin-field").hidden = guestHasTrustedOrigin;
+  $("origin").required = owner || !guestHasTrustedOrigin;
+  $("origin").value = trustedOrigin;
+  $("selected-origin").hidden = !guestHasTrustedOrigin;
+  $("selected-origin").textContent = guestHasTrustedOrigin ? "Onaylı sinyal adresi · " + trustedOrigin : "";
   $("owner-fields").hidden = !owner;
   $("guest-fields").hidden = owner;
   $("token").required = owner;
@@ -298,18 +389,32 @@ $("cancel").onclick = () => $("setup").close();
 $("setup").onclose = () => $("connect").reset();
 $("connect").onsubmit = (e) => {
   e.preventDefault();
-  const name = $("label").value.trim();
+  const name = owner || !trustedOrigin ? $("label").value.trim() : "Davet edilen oda " + (serial + 1);
   if (rooms.size >= 8) return;
   if (!name || [...rooms].some((item) => searchText(item.name) === searchText(name))) {
     $("label").setCustomValidity("Bu sekmede kullanılmayan bir oda adı girin.");
     $("label").reportValidity();
     return;
   }
-  const origin = $("origin").value;
+  const origin = owner || !trustedOrigin ? $("origin").value : trustedOrigin;
+  const saveOrigin = !trustedOrigin && $("remember-origin").checked;
+  const normalizedOrigin = normalizeTrustedOrigin(origin);
+  if (!normalizedOrigin) {
+    $("origin").setCustomValidity("Yalnızca HTTPS origin girin (yol, sorgu veya kullanıcı bilgisi olmadan).");
+    $("origin").reportValidity();
+    return;
+  }
+  $("origin").setCustomValidity("");
+  let preferenceNotice = "";
+  if (saveOrigin) {
+    if (writeTrustedOrigin(normalizedOrigin)) syncTrustedOrigin();
+    else preferenceNotice = "Adres saklanamadı; bu bağlantıda yalnızca bir kez kullanılacak.";
+  }
   const input = owner ? $("token").value : $("guest-code").value;
   $("connect").reset();
   $("setup").close();
-  const room = { id: "pair-" + ++serial, name, unread: 0, draft: "", pin: "", times: [], sequence: 0 };
+  const room = { id: "pair-" + ++serial, name, unread: 0, draft: "", pin: "", times: [], sequence: 0,
+    preferenceNotice };
   room.controller = new PeerRoomController({
     provider: (endpoint, provisionToken) => new HttpSignalingProvider({ endpoint, provisionToken }),
     createOwner: createBrowserOwnerPeerRoom,
@@ -415,6 +520,7 @@ window.addEventListener("pagehide", () => {
   $("search").value = "";
   clearPreview();
   $("setup").close();
+  $("origin-preference").close();
   $("local").close();
 });
 draw();
