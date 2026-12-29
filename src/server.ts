@@ -188,6 +188,7 @@ function param(req: Request, name: string): string {
 const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, import.meta.url));
 app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
 app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
+app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
 
 // Standalone message-only peer prototype. The runtime serves only this exact
 // browser-safe module closure, never a directory or arbitrary dist path.
@@ -306,6 +307,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/adapters/:adapterId/health",
       "POST /api/coordinates/convert",
       "GET /api/acp/providers",
+      "GET /api/rooms/:roomId/mcp/catalog",
+      "GET /api/rooms/:roomId/mcp/servers/:serverId/catalog",
       "GET /api/rooms/:roomId/mcp/servers",
       "POST /api/rooms/:roomId/mcp/servers",
       "DELETE /api/rooms/:roomId/mcp/servers/:serverId",
@@ -939,6 +942,41 @@ app.post("/api/actions/:actionId/finish", (req: Request, res: Response) => {
 });
 
 // --- Local MCP stdio servers ---
+// Minimal browser catalog projections. Do not send launch commands, args,
+// cwd, env keys, serverInfo, raw tool schemas/descriptions or arbitrary errors.
+const MCP_CATALOG_ROLES = new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]);
+function mcpCatalogProjectionError(error: unknown): never {
+  const status = error instanceof PlatformError && [400,401,403,404,409,429,503].includes(error.statusCode)
+    ? error.statusCode : 502;
+  throw new PlatformError("Local MCP catalog unavailable or unauthorized.", status);
+}
+app.get("/api/rooms/:roomId/mcp/catalog", (req: Request, res: Response) => {
+  try {
+    const actor = actorFrom(req);
+    const roomId = param(req, "roomId");
+    const role = store.requireRoomRole(roomId, actor, MCP_CATALOG_ROLES);
+    const servers = mcpManager.listServers(roomId, actor)
+      .filter(server => server.state === "connected")
+      .map(({ serverId, name }) => ({ serverId, name }));
+    res.set("Cache-Control", "no-store").json({ roomId, role, servers });
+  } catch (error) { mcpCatalogProjectionError(error); }
+});
+app.get("/api/rooms/:roomId/mcp/servers/:serverId/catalog", async (req: Request, res: Response) => {
+  try {
+    const actor = actorFrom(req);
+    const roomId = param(req, "roomId"), serverId = param(req, "serverId");
+    if (!/^mcp_[a-f0-9]{32}$/.test(serverId)) throw new ValidationError("Invalid MCP server identifier.");
+    store.requireRoomRole(roomId, actor, MCP_CATALOG_ROLES);
+    const catalog = await mcpManager.readCatalog(roomId, serverId, actor);
+    // Membership can change while metadata is refreshed; return only the
+    // current exact room role after the async operation.
+    const role = store.requireRoomRole(roomId, actor, MCP_CATALOG_ROLES);
+    res.set("Cache-Control", "no-store").json({
+      roomId, serverId, role, catalogRevision: catalog.catalogRevision,
+      toolNames: catalog.tools.map(({ name }) => name), executionRequiresGrant: true,
+    });
+  } catch (error) { mcpCatalogProjectionError(error); }
+});
 app.get("/api/rooms/:roomId/mcp/servers", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   res.json({ servers: mcpManager.listServers(param(req, "roomId"), actor) });

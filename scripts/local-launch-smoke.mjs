@@ -70,11 +70,16 @@ try {
   }
   assert.deepEqual(launchConfiguration(["--dev", "--port", "3001"], {
     HOST: "localhost",
-  }), { host: "127.0.0.1", port: "3001", dev: true, check: false, memory: false });
+  }), { host: "127.0.0.1", port: "3001", dev: true, temporaryOwner:false, check: false, memory: false });
   assert.equal(launchConfiguration(["--dev", "--memory", "--check"], { HOST: "::1" }).host, "::1");
 
   run("help", ["--help"], {}, 0, /yerel başlatma/);
   run("absent-mode", ["--check"], {}, 1, /UAP_LOCAL_AUTH_JSON/);
+  const temporaryCheck=run("temporary-owner-check",["--check","--temporary-owner"],{},0,/geçici veri/);
+  assert.doesNotMatch(temporaryCheck.stdout+temporaryCheck.stderr,/[A-Za-z0-9_-]{43}/);
+  run("temporary-owner-noninteractive",["--temporary-owner"],{},1,/etkileşimli yerel terminalde/);
+  run("temporary-owner-persistent",["--temporary-owner"],{UAP_STORAGE:"sqlite"},1,/mevcut SQLite/);
+
   run("implicit-dev", ["--check"], { UAP_ENABLE_INSECURE_DEV_AUTH: "true" }, 1, /--dev/);
   run("wrong-host", ["--dev"], { HOST: "0.0.0.0" }, 1, /loopback/);
   run("wrong-hostname", ["--dev"], { HOST: "example.test" }, 1, /loopback/);

@@ -30,10 +30,17 @@ Operatör onayıyla **cihaz** güveni (insan hesabı iddiası olmadan):
 
 Operator'ın **hangi insanı/cihazı** onaylayacağı, cihaz başına limit/kurum kotası, kayıp cihaz recovery'si ve enrollment UI/kanalı belirlenmeden Worker'a key registration/proof endpoint'i eklemek güvenli minimum değildir; endpoint tek başına yetkilendirme politikasını icat eder. Yalnız signature helper veya key store eklemek de çalışır owner akışı vermez. Bu yüzden device enrollment bu commit'te uygulanmıyor; önce ürün sahibi/operatör bu dört politikayı belirlemeli ve staging release sahibi ayrı deploy onayı vermelidir. Mevcut `/grant` pilotu korunur.
 
-## Bu dalda devam edilen P2P UX dilimi
+## Stage 7 tarihsel P2P UX dilimi (sonraki güncellemeler ayrı)
 
-Pair ekranı seçili ICE yolunu kaba ve adres içermeyen biçimde gösteriyor; trio satırları artık her bağımsız pair için `Doğrudan P2P`, `TURN rölesi (TLS/TCP/UDP)` veya `Bağlantı yolu doğrulanamadı` gösteriyor. ICE stats gözlemi bir saniyede sınırlıdır, readiness'i bekletmez ve geç gelen sonucu kapatılmış/değişmiş bağlantıya yazmaz. IP, URL, candidate, TURN credential, davet veya mesaj gösterilmez. Grup ekranına bu değişiklik taşınmadı. Gerçek relay/WAN başarısı iddia edilmez.
+Pair ekranı seçili ICE yolunu kaba ve adres içermeyen biçimde gösteriyor; trio satırları artık her bağımsız pair için `Doğrudan P2P`, `TURN rölesi (TLS/TCP/UDP)` veya `Bağlantı yolu doğrulanamadı` gösteriyor. ICE stats gözlemi bir saniyede sınırlıdır, readiness'i bekletmez ve geç gelen sonucu kapatılmış/değişmiş bağlantıya yazmaz. IP, URL, candidate, TURN credential, davet veya mesaj gösterilmez. Bu tarihsel commit grup ekranını değiştirmedi. Sonraki Stage9 ve birleşik 29 Aralık yerel doğrulamasında grup per-peer ICE tanısı ve yerel TLS TURN test edildi. WAN veya canlı deployment başarısı iddia edilmez.
 
 ## Doğrulama sınırı
 
 Bu kod tabanında seçili ICE özetleyicisinin candidate-pair sınıflandırması ve geciken stats davranışı unit testleriyle doğrulanır; trio sayfasının kaynak/build HTTP serve ve CSP/route sınırları test edilir. Bu küçük dilimde gerçek browser trio kurulumu, gerçek TURN servisi, iki cihaz/WAN veya Cloudflare pilotu çalıştırılmadı. Parent thread ayrı Workerd/browser fixture uyarlaması yürütüyor; bu dilim onun üç smoke scriptini değiştirmedi.
+
+## Yerel proof primitive (yetkilendirme/deployment değil)
+
+`src/collaboration/device-provisioning-proof.ts` operator-onaylı cihaz için kullanılması değerlendirilen ayrık P-256 WebCrypto proof primitive'idir: canonical SPKI public-key fingerprint, nonextractable private key, origin/device ID/nonce/action/expiry bağlı domain-separated imza, tam alan/canonical encoding ve yanlış key/yanlış scope kontrolü. Yerel sentetik Node testlerinde imza doğrulanır. İmza doğrulaması tek başına oda açma yetkisi değildir; aynı proof tekrar matematiksel olarak doğrulanabilir, bu nedenle gerçek Worker'ın kaydedilmiş nonce'u ve onaylı enrollment'ı aynı atomic transaction'da kontrol edip tek kullanımlı tüketmesi zorunludur. Bu modül endpoint, kayıt tablosu, client key persistence, grant creation veya Cloudflare deployment eklemez. Kullanıcının mevcut pilotu değiştirilmedi.
+
+
+[Operator-onaylı staging uygulama planı](DEVICE_ENROLLMENT_PILOT_PLAN_TR.md) mevcut Worker grant state ve atomik challenge tüketimi etrafında önerilen sonraki adımı tanımlar. Gerçek yerel Chromium nonextractable P-256 ile canonical challenge imzalama, Node WebCrypto'da exact scope doğrulaması ve yanlış cihaz/origin/expiry reddi ayrıca izole browser fixture'da doğrulandı. Bu hâlâ enrollment ya da grant issuance değildir.

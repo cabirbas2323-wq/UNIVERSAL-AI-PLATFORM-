@@ -89,8 +89,8 @@ function controls() {
   const active = s && ["ready", "busy"].includes(s.status);
   $("navigation").disabled = busy || pending;
   $("session-controls").disabled = busy || dirty || !$("room").value;
-  $("workspace").disabled = dirty || !actor;
-  $("room").disabled = dirty || !actor;
+  $("workspace").disabled = dirty || !actor || Boolean(pendingHandoff);
+  $("room").disabled = dirty || !actor || Boolean(pendingHandoff);
   $("create-workspace").disabled = dirty || !actor;
   $("refresh-scope").disabled = busy || pending || dirty;
   $("scope-role").textContent = dirty ? "Alan veya oda seçilmedi." : "Alan: " + roleLabel(workspaceRole()) + " · Oda: " + roleLabel(roomRole()) + " (son okunan yetkiler)";
@@ -127,12 +127,12 @@ function controls() {
   $("cancel-prompt").disabled = busy || dirty || !own || !roomWrite || !pendingPrompt ||
     pendingPrompt.sessionId !== s?.sessionId || pendingPrompt.cancelState !== "idle";
   $("prompt").disabled = pending;
-  $("permissions").disabled = busy || !own || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle");
+  $("permissions").disabled = busy || !own || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle") || handoffCancellationBusy();
   for (const id of ["audit", "grants", "mcp"]) $(id).disabled = busy || dirty || !$("room").value;
   $("adapters").disabled = busy || dirty || !actor;
   $("health").disabled = busy;
-  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle");
-  for (const control of $("handoff-list").querySelectorAll("button, textarea")) control.disabled = busy || pending || !handoffSnapshot || !currentHandoffScope(handoffSnapshot.sessionId,handoffSnapshot.scope);
+  for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle") || handoffCancellationBusy();
+  for (const control of $("handoff-list").querySelectorAll("button, textarea")) control.disabled = busy || (pending && control.dataset.handoffActive!=="true") || control.dataset.handoffAllowed!=="true" || !currentHandoffIdentity(handoffContext());
   $("session-detail").textContent = !dirty && s ? s.provider + " · " + s.status + " · " + s.ownerUserId +
     " · mesajlaşma " + (s.messagingEnabled ? "açık" : "kapalı") : "Oturum seçilmedi.";
   $("consent").textContent = s?.messagingEnabled ? "Mesajlaşmayı kapat" : "Mesajlaşmayı aç";
@@ -447,97 +447,275 @@ async function performContext(observe) {
     throw error;
   }
 }
-let handoffSnapshot = null;
+let handoffSnapshot = null, handoffScopeEpoch = 0, handoffReadRevision = 0, pendingHandoff = null;
+// Per-page opaque attempt guards. Never store task text, provider results or
+// identity credentials here, and never send a second execute after ambiguity.
+const handoffAttempts = new Map();
+const handoffUuid = value => typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+const handoffStopLabels = {end_turn:"Tur sona erdi",max_tokens:"Token sınırı",max_turn_requests:"İstek sınırı",refusal:"Sağlayıcı reddetti",cancelled:"Sağlayıcı iptali bildirdi"};
+const handoffStates = {offered:"Kabul bekliyor",accepted:"Kabul edildi",completed:"Sonuç bildirildi",declined:"Reddedildi",withdrawn:"Geri çekildi",cancelled:"İptal edildi",unverified:"Doğrulanamadı"};
 function clearHandoffs() {
+  ++handoffReadRevision;
   handoffSnapshot = null;
   $("handoff-list").replaceChildren();
   $("handoff-status").textContent = "Görev listesi yüklenmedi.";
 }
-function currentHandoffScope(sessionId, scope) {
-  const session = selected();
-  return scope === scopeStamp() && !dirtyIdentity() && session?.sessionId === sessionId &&
-    session.ownerUserId === actor && session.messagingEnabled === true &&
-    ["ready","busy"].includes(session.status) && mayWrite(roomRole());
+function handoffContext() {
+  return { generation, epoch:handoffScopeEpoch, scope:scopeStamp(), sessionId:selected()?.sessionId, roomId:selected()?.roomId };
 }
-function renderHandoffs(target, snapshot) {
-  if (!snapshot || !currentHandoffScope(snapshot.sessionId, snapshot.scope)) return;
-  const { tasks, sessionId, endpoint, scope } = snapshot;
-  const labels = { offered: "Kabul bekliyor", accepted: "Kabul edildi", completed: "Sonuç bildirildi",
-    declined: "Reddedildi", withdrawn: "Geri çekildi", cancelled: "İptal edildi", unverified: "Doğrulanamadı" };
-  for (const task of tasks) {
-    const row = document.createElement("li");
-    row.className = "handoff-row";
-    const description = document.createElement("p");
-    description.textContent = (labels[task.state] || "Bilinmiyor") + " · " + task.body;
-    row.append(description);
-    if (task.result) {
-      const result = document.createElement("p");
-      result.textContent = "Sonuç: " + task.result + (task.execution?.resultTruncated ? " (kısaltıldı)" : "");
-      row.append(result);
-    }
-    if (task.execution) {
-      const execution = document.createElement("p");
-      execution.textContent = "AI yürütme: " + ({reserved:"Hazırlanıyor",running:"Çalışıyor",completed:"Tamamlandı",cancelled:"İptal edildi",unverified:"Doğrulanamadı"}[task.execution.status] || "Bilinmiyor") + (task.execution.cancelRequested ? " · İptal istendi" : "");
-      row.append(execution);
-    }
-    const received = task.recipientSessionId === sessionId;
-    const buttons = [];
-    let resultInput;
-    if (received && task.state === "offered") buttons.push(["accept", "Görevi kabul et"], ["decline", "Görevi reddet"]);
-    if (received && task.state === "accepted" && !task.execution) {
-      resultInput = document.createElement("textarea");
-      resultInput.maxLength = 4000;
-      resultInput.rows = 2;
-      resultInput.disabled = busy || pending;
-      const label = document.createElement("label");
-      label.textContent = "Görev sonucu";
-      label.append(resultInput);
-      row.append(label);
-      buttons.push(["complete", "Sonucu bildir"]);
-    }
-    if (!received && ["offered", "accepted"].includes(task.state) && !task.execution) buttons.push(["withdraw", "Görevi geri çek"]);
-    for (const [decision, label] of buttons) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = label;
-      button.disabled = busy || pending;
-      button.addEventListener("click", () => run(async () => {
-        if (!currentHandoffScope(sessionId, scope)) throw new Error("Görev kapsamı değişti.");
-        const body = decision === "complete" ? { decision, result: resultInput.value.trim() } : { decision };
-        if (decision === "complete" && !body.result) throw new Error("Görev sonucunu girin.");
-        const options = {signal:AbortSignal.timeout(15_000)};
-        try {
-          const {task:updated} = await api("POST", endpoint + "/" + path(task.taskId) + "/decision", body, options);
-          const expected = {accept:"accepted",decline:"declined",complete:"completed",withdraw:"withdrawn"}[decision];
-          if (!updated || updated.taskId!==task.taskId || updated.state!==expected) throw new Error("Sonuç doğrulanamadı.");
-          await loadHandoffs(options);
-          if (!handoffSnapshot?.tasks.some(item=>item.taskId===task.taskId&&item.state===expected))
-            throw new Error("Güncel görev durumu doğrulanamadı.");
-        } catch {
-          clearHandoffs();
-          throw new Error("Görev işlemi doğrulanamadı. Tekrarlamadan önce listeyi yenileyin.");
-        }
-      }, "Görev durumu doğrulandı."));
-      row.append(button);
-    }
-    target.append(row);
+function currentHandoffIdentity(ctx) {
+  const session=selected();
+  return Boolean(ctx && ctx.generation===generation && ctx.epoch===handoffScopeEpoch && ctx.scope===scopeStamp() &&
+    !dirtyIdentity() && session && session.sessionId===ctx.sessionId && session.roomId===ctx.roomId && ctx.roomId===$("room").value &&
+    session.ownerUserId===actor && mayWrite(roomRole()));
+}
+function currentHandoffScope(sessionId,scope) {
+  const session=selected();
+  return currentHandoffIdentity({...handoffContext(),sessionId,scope}) && session.messagingEnabled===true && ["ready","busy"].includes(session.status);
+}
+const handoffEndpoint=ctx=>"/api/sessions/"+path(ctx.sessionId)+"/handoffs";
+const taskEndpoint=(ctx,id)=>handoffEndpoint(ctx)+"/"+path(id);
+const handoffActiveScope=ctx=>currentHandoffIdentity(ctx)&&currentHandoffScope(ctx.sessionId,ctx.scope);
+const handoffAttempt=(ctx,id)=>{
+  const found=handoffAttempts.get(id);
+  return found?.generation===ctx.generation&&found.sessionId===ctx.sessionId&&found.roomId===ctx.roomId?found:null;
+};
+const handoffCancellationBusy=()=>[...handoffAttempts.values()].some(item=>item.generation===generation&&item.sessionId===selected()?.sessionId&&
+  ["submitted","running"].includes(item.state)&&item.cancelState!=="idle");
+function validHandoffTask(task,ctx) {
+  const e=task?.execution;
+  return Boolean(task&&handoffUuid(task.taskId)&&task.roomId===ctx.roomId&&typeof task.senderSessionId==="string"&&
+    typeof task.recipientSessionId==="string"&&task.senderSessionId!==task.recipientSessionId&&
+    (task.senderSessionId===ctx.sessionId||task.recipientSessionId===ctx.sessionId)&&typeof task.body==="string"&&
+    task.body.length>0&&task.body.length<=4000&&Object.hasOwn(handoffStates,task.state)&&Number.isSafeInteger(task.expiresAt)&&
+    (task.result===undefined||(task.state==="completed"&&typeof task.result==="string"&&task.result.length<=4000))&&
+    (e===undefined||(e&&handoffUuid(e.clientRequestId)&&["running","completed","cancelled","unverified"].includes(e.status)&&
+      (e.promptRunId===undefined||handoffUuid(e.promptRunId))&&(e.cancelRequested===undefined||typeof e.cancelRequested==="boolean")&&
+      (e.stopReason===undefined||Object.hasOwn(handoffStopLabels,e.stopReason))&&(e.resultTruncated===undefined||e.resultTruncated===true)&&
+      (e.status==="running"?task.state==="accepted":task.state===e.status)&&
+      (e.status==="completed"||e.status==="cancelled"?handoffUuid(e.promptRunId)&&Object.hasOwn(handoffStopLabels,e.stopReason)&&
+        (e.status==="cancelled")===(e.stopReason==="cancelled"):true))));
+}
+function sameTask(a,b) {
+  return Boolean(a&&b&&a.taskId===b.taskId&&a.roomId===b.roomId&&a.senderSessionId===b.senderSessionId&&
+    a.recipientSessionId===b.recipientSessionId&&a.body===b.body);
+}
+async function readHandoffList(ctx,options={signal:AbortSignal.timeout(15_000)}) {
+  if(!handoffActiveScope(ctx))throw STALE;
+  const {tasks}=await api("GET",handoffEndpoint(ctx),undefined,options);
+  if(!handoffActiveScope(ctx))throw STALE;
+  if(!Array.isArray(tasks)||tasks.length>256||tasks.some(task=>!validHandoffTask(task,ctx))||new Set(tasks.map(t=>t.taskId)).size!==tasks.length)
+    throw new Error("Görev listesi doğrulanamadı.");
+  return tasks;
+}
+function observeHandoffExecution(attempt,execution) {
+  if(!execution||execution.clientRequestId!==attempt.requestId) {attempt.state="unknown";return false;}
+  if(attempt.runId&&execution.promptRunId&&attempt.runId!==execution.promptRunId){attempt.state="unknown";return false;}
+  if(handoffUuid(execution.promptRunId))attempt.runId=execution.promptRunId;
+  attempt.state=execution.status==="running"&& !attempt.runId?"submitted":execution.status;
+  attempt.stopReason=Object.hasOwn(handoffStopLabels,execution.stopReason)?execution.stopReason:null;
+  if(execution.cancelRequested===true)attempt.cancelState="requested";
+  return true;
+}
+function rememberHandoffAttempt(ctx,task,requestId) {
+  if(handoffAttempts.has(task.taskId)||handoffAttempts.size>=256)return null;
+  const attempt={generation:ctx.generation,sessionId:ctx.sessionId,roomId:ctx.roomId,taskId:task.taskId,requestId,
+    state:"submitted",runId:null,stopReason:null,cancelState:"idle",notice:"",checking:false};
+  handoffAttempts.set(task.taskId,attempt);return attempt;
+}
+function drawHandoffPanel() {
+  $("handoff-list").replaceChildren();
+  renderHandoffs($("handoff-list"),handoffSnapshot);
+  controls();
+}
+function currentHandoffCard(ctx,task,snapshot) {
+  return handoffActiveScope(ctx)&&handoffSnapshot===snapshot&&snapshot?.epoch===ctx.epoch&&
+    snapshot.tasks.some(item=>sameTask(item,task));
+}
+function localHandoffLabel(attempt) {
+  const status={submitted:"AI isteği gönderildi; etkin tur henüz doğrulanmadı.",running:"AI turu çalışıyor.",completed:"Sağlayıcı turu sona erdi; görev başarısı ayrıca değerlendirilir.",cancelled:"Sağlayıcı iptali bildirdi.",unverified:"AI sonucu doğrulanamadı; yeniden çalıştırmayın.",unknown:"AI sonucu bilinmiyor; yeniden çalıştırmayın."}[attempt.state]||"AI durumu bilinmiyor.";
+  return status+(attempt.stopReason&&attempt.state!=="cancelled"?" · "+handoffStopLabels[attempt.stopReason]:"")+
+    (attempt.cancelState==="requested"&&attempt.state!=="cancelled"?" · İptal istendi; iptal doğrulanmadı.":attempt.cancelState==="unknown"?" · İptal isteği doğrulanamadı.":"");
+}
+function handoffButton(row,label,enabled,handler,activeControl=false) {
+  const button=document.createElement("button");button.type="button";button.textContent=label;button.disabled=!enabled||busy||(pending&&!activeControl);
+  button.dataset.handoffAllowed=String(enabled);if(activeControl)button.dataset.handoffActive="true";
+  button.addEventListener("click",handler);row.append(button);return button;
+}
+function permissionPanelForHandoff(ctx) {
+  if(!handoffActiveScope(ctx)||$("permissions").disabled)return;
+  $("settings").click();
+  $("permissions").focus({preventScroll:true});$("permissions").scrollIntoView({block:"center"});
+}
+function renderHandoffAttemptControls(row,ctx,attempt,task,snapshot) {
+  const info=document.createElement("p");info.className="handoff-run-status";info.setAttribute("role","status");
+  info.textContent=localHandoffLabel(attempt)+(attempt.notice?" · "+attempt.notice:"");row.append(info);
+  const owned=ctx.sessionId===attempt.sessionId&&currentHandoffIdentity(ctx);
+  handoffButton(row,"AI durumunu sorgula",owned&&!attempt.checking&&attempt.cancelState!=="checking",()=>checkHandoffReceipt(ctx,attempt),true);
+  if(task&&owned&&(!task.execution||task.execution.clientRequestId===attempt.requestId)&&["submitted","running","unknown"].includes(attempt.state)&&["idle","checking"].includes(attempt.cancelState)){
+    handoffButton(row,"Görev iptalini iste",!attempt.checking&&attempt.cancelState==="idle"&&currentHandoffCard(ctx,task,snapshot),()=>cancelHandoff(ctx,task,snapshot,attempt),true);
+  }
+  if(task&&owned&&["submitted","running"].includes(attempt.state)&&attempt.cancelState==="idle") {
+    handoffButton(row,"Bekleyen izinler",handoffActiveScope(ctx),()=>permissionPanelForHandoff(ctx),true);
   }
 }
-async function loadHandoffs(options = {signal:AbortSignal.timeout(15_000)}) {
-  const session = selected(), scope = scopeStamp();
-  if (!session || !currentHandoffScope(session.sessionId, scope)) throw new Error("AI oturumu ve mesajlaşma onayını kontrol edin.");
-  const sessionId = session.sessionId, endpoint = "/api/sessions/" + path(sessionId) + "/handoffs";
-  clearHandoffs();
-  const { tasks } = await api("GET", endpoint, undefined, options);
-  if (!currentHandoffScope(sessionId, scope) || !Array.isArray(tasks) || tasks.length>256 ||
-      tasks.some(task=>!task || typeof task.taskId!=="string" || typeof task.body!=="string" ||
-        task.roomId!==session.roomId || (task.senderSessionId!==sessionId && task.recipientSessionId!==sessionId)))
-    throw new Error("Görev kapsamı veya liste doğrulanamadı.");
-  handoffSnapshot = { sessionId, scope, endpoint, tasks };
-  $("handoff-status").textContent = tasks.length ? tasks.length + " görev." : "Bu oturumda görev yok.";
-  renderHandoffs($("handoff-list"), handoffSnapshot);
+function renderHandoffs(target,snapshot) {
+  const ctx=handoffContext();if(!currentHandoffIdentity(ctx))return;
+  const tasks=snapshot?.epoch===ctx.epoch&&snapshot.sessionId===ctx.sessionId&&snapshot.scope===ctx.scope&&handoffActiveScope(ctx)?snapshot.tasks:[];
+  const seen=new Set();
+  for(const task of tasks){
+    seen.add(task.taskId);
+    const row=document.createElement("li");row.className="handoff-row";
+    const description=document.createElement("p");description.textContent=handoffStates[task.state]+" · "+task.body;row.append(description);
+    const received=task.recipientSessionId===ctx.sessionId;
+    const attempt=received?handoffAttempt(ctx,task.taskId):null;
+    const matched=!attempt||(task.execution?.clientRequestId===attempt.requestId&&(!attempt.runId||task.execution.promptRunId===attempt.runId));
+    if(task.result&&matched){const result=document.createElement("p");result.textContent="Sonuç: "+task.result+(task.execution?.resultTruncated?" (kısaltıldı)":"");row.append(result);}
+    if(task.result&&!matched){const notice=document.createElement("p");notice.textContent="Bu istekle eşleşen sonuç doğrulanamadı.";row.append(notice);}
+    if(attempt)renderHandoffAttemptControls(row,ctx,attempt,task,snapshot);
+    else if(task.execution){
+      const e=task.execution,display={state:e.status,stopReason:e.stopReason,cancelState:e.cancelRequested?"requested":"idle"};
+      const execution=document.createElement("p");execution.textContent=localHandoffLabel(display);row.append(execution);
+      if(received&&handoffUuid(e.clientRequestId)){
+        const take=()=>{if(!currentHandoffCard(ctx,task,snapshot)||busy||pending)return null;
+          const rec=rememberHandoffAttempt(ctx,task,e.clientRequestId);if(rec)observeHandoffExecution(rec,e);return rec;};
+        handoffButton(row,"AI durumunu sorgula",handoffAttempts.size<256,()=>{const rec=take();if(rec)void checkHandoffReceipt(ctx,rec);});
+        if(e.status==="running"&&!e.cancelRequested&&handoffUuid(e.promptRunId))handoffButton(row,"Görev iptalini iste",handoffAttempts.size<256,()=>{const rec=take();if(rec)void cancelHandoff(ctx,task,snapshot,rec);});
+      }
+    }
+    const buttons=[];let resultInput;
+    if(received&&task.state==="offered")buttons.push(["accept","Görevi kabul et"],["decline","Görevi reddet"]);
+    if(received&&task.state==="accepted"&&!task.execution&&!attempt){
+      handoffButton(row,"AI ile çalıştır",selected()?.status==="ready"&&handoffAttempts.size<256,()=>startHandoff(ctx,task,snapshot));
+      resultInput=document.createElement("textarea");resultInput.maxLength=4000;resultInput.rows=2;resultInput.disabled=busy||pending;resultInput.dataset.handoffAllowed="true";
+      const label=document.createElement("label");label.textContent="Görev sonucu";label.append(resultInput);row.append(label);buttons.push(["complete","Sonucu bildir"]);
+    }
+    if(!received&&["offered","accepted"].includes(task.state)&&!task.execution)buttons.push(["withdraw","Görevi geri çek"]);
+    for(const [decision,label] of buttons)handoffButton(row,label,true,()=>run(async()=>{
+      if(!currentHandoffCard(ctx,task,snapshot))throw new Error("Görev kapsamı değişti.");
+      const body=decision==="complete"?{decision,result:resultInput.value.trim()}:{decision};if(decision==="complete"&&!body.result)throw new Error("Görev sonucunu girin.");
+      const options={signal:AbortSignal.timeout(15_000)};
+      try{const {task:updated}=await api("POST",taskEndpoint(ctx,task.taskId)+"/decision",body,options);
+        const expected={accept:"accepted",decline:"declined",complete:"completed",withdraw:"withdrawn"}[decision];
+        if(!currentHandoffIdentity(ctx)||!validHandoffTask(updated,ctx)||!sameTask(updated,task)||updated.state!==expected)throw new Error("Sonuç doğrulanamadı.");
+        await loadHandoffs(options);
+        if(!handoffSnapshot?.tasks.some(item=>item.taskId===task.taskId&&item.state===expected))throw new Error("Güncel görev durumu doğrulanamadı.");
+      }catch{if(currentHandoffIdentity(ctx))clearHandoffs();throw new Error("Görev işlemi doğrulanamadı. Tekrarlamadan önce listeyi yenileyin.");}
+    },"Görev durumu doğrulandı."));
+    target.append(row);
+  }
+  // A local ambiguous attempt may outlive a list entry (or active consent).
+  // Only display generic receipt status, never its old body or result.
+  for(const attempt of handoffAttempts.values())if(handoffAttempt(ctx,attempt.taskId)===attempt&&!seen.has(attempt.taskId)){
+    const row=document.createElement("li");row.className="handoff-row";const p=document.createElement("p");p.textContent="Önceki AI isteği · yalnız durum kaydı";row.append(p);
+    renderHandoffAttemptControls(row,ctx,attempt,null,null);target.append(row);
+  }
+}
+async function loadHandoffs(options={signal:AbortSignal.timeout(15_000)}) {
+  const ctx=handoffContext();if(!handoffActiveScope(ctx))throw new Error("AI oturumu ve mesajlaşma onayını kontrol edin.");
+  clearHandoffs();const read=handoffReadRevision;
+  const tasks=await readHandoffList(ctx,options);
+  if(read!==handoffReadRevision||!handoffActiveScope(ctx))throw STALE;
+  for(const task of tasks){const attempt=handoffAttempt(ctx,task.taskId);if(attempt&&task.execution)observeHandoffExecution(attempt,task.execution);}
+  handoffSnapshot={...ctx,tasks,endpoint:handoffEndpoint(ctx)};
+  $("handoff-status").textContent=tasks.length?tasks.length+" görev.":"Bu oturumda görev yok.";
+  drawHandoffPanel();
+}
+async function readHandoffReceipt(ctx,attempt,checkVersion) {
+  if(!currentHandoffIdentity(ctx)||handoffAttempt(ctx,attempt.taskId)!==attempt)throw STALE;
+  const {execution}=await api("GET",taskEndpoint(ctx,attempt.taskId)+"/execution",undefined,{signal:AbortSignal.timeout(15_000)});
+  if(!currentHandoffIdentity(ctx)||handoffAttempt(ctx,attempt.taskId)!==attempt||attempt.checkVersion!==checkVersion)throw STALE;
+  if(!execution||execution.taskId!==attempt.taskId||execution.clientRequestId!==attempt.requestId||
+      !["running","completed","cancelled","unverified"].includes(execution.status)||typeof execution.cancelRequested!=="boolean"||
+      (execution.promptRunId!==undefined&&!handoffUuid(execution.promptRunId))||
+      (execution.stopReason!==undefined&&!Object.hasOwn(handoffStopLabels,execution.stopReason))||
+      (attempt.runId&&execution.promptRunId&&attempt.runId!==execution.promptRunId)||
+      (["completed","cancelled"].includes(execution.status)&&(!handoffUuid(execution.promptRunId)||
+        !Object.hasOwn(handoffStopLabels,execution.stopReason)||(execution.status==="cancelled")!==(execution.stopReason==="cancelled"))))throw Error("Makbuz doğrulanamadı.");
+  return observeHandoffExecution(attempt,execution);
+}
+async function checkHandoffReceipt(ctx,attempt,force=false) {
+  if(!currentHandoffIdentity(ctx)||handoffAttempt(ctx,attempt.taskId)!==attempt||(!force&&(attempt.checking||busy||attempt.cancelState==="checking")))return;
+  const checkVersion=(attempt.checkVersion||0)+1;attempt.checkVersion=checkVersion;
+  attempt.checking=true;attempt.notice="Durum okunuyor…";drawHandoffPanel();
+  let listProof=false,receiptProof=false;
+  try{
+    if(handoffActiveScope(ctx)){try{await loadHandoffs();listProof=Boolean(handoffSnapshot?.tasks.some(task=>task.taskId===attempt.taskId&&task.execution?.clientRequestId===attempt.requestId));}catch{}}
+    if(currentHandoffIdentity(ctx)&&attempt.checkVersion===checkVersion){try{receiptProof=await readHandoffReceipt(ctx,attempt,checkVersion);}catch{}}
+  }finally{
+    if(attempt.checkVersion!==checkVersion)return;
+    attempt.checking=false;if(!currentHandoffIdentity(ctx))return;
+    if(!listProof&&!receiptProof){attempt.state="unknown";attempt.notice="Yetkili güncel kayıt bulunamadı; yeniden çalıştırmayın.";}
+    else attempt.notice="Durum salt okunur kayıttan kontrol edildi.";
+    drawHandoffPanel();
+  }
+}
+async function startHandoff(ctx,task,snapshot) {
+  const can=()=>currentHandoffCard(ctx,task,snapshot)&&task.recipientSessionId===ctx.sessionId&&task.state==="accepted"&&!task.execution&&
+    !handoffAttempts.has(task.taskId)&&handoffAttempts.size<256&&!busy&&!pending&&selected()?.status==="ready";
+  if(!can())return;
+  if(!window.confirm("Bu kabul edilmiş görev, seçili kendi AI oturumunuza aynen gönderilsin mi?\n\n"+task.body+"\n\nİzin isteklerini ayrıca siz değerlendirirsiniz."))return;
+  if(!can())return;
+  const requestId=crypto.randomUUID(),attempt=rememberHandoffAttempt(ctx,task,requestId);if(!attempt)return;
+  const controller=new AbortController();pendingHandoff=attempt;attempt.controller=controller;pending=true;$("permission-list").replaceChildren();drawHandoffPanel();
+  let responseMatched=false;
+  try{
+    const response=await api("POST",taskEndpoint(ctx,task.taskId)+"/execute",{expectedBody:task.body,clientRequestId:requestId},
+      {signal:AbortSignal.any([controller.signal,AbortSignal.timeout(11*60_000)])});
+    if(!currentHandoffIdentity(ctx)||pendingHandoff!==attempt)return;
+    responseMatched=Boolean(typeof response?.started==="boolean"&&validHandoffTask(response.task,ctx)&&sameTask(response.task,task)&&response.task.execution?.clientRequestId===requestId);
+  }catch{}finally{
+    // Never show a provider response directly, and never dispatch a retry.
+    if(pendingHandoff===attempt&&currentHandoffIdentity(ctx)){
+      attempt.state="unknown";
+      attempt.notice=responseMatched?"Güncel görev kaydı kontrol ediliyor…":"İstek yanıtı doğrulanamadı; yeniden çalıştırmayın.";
+      // Completion can arrive while a manual permission response is still in
+      // flight. It must still read back the terminal task under this scope.
+      await checkHandoffReceipt(ctx,attempt,true);
+      if(pendingHandoff===attempt&&currentHandoffIdentity(ctx)){
+        // Refresh only this exact room/session. A scope change during the read
+        // cannot repopulate a different identity's or room's control list.
+        try{const {sessions:records}=await api("GET","/api/rooms/"+path(ctx.roomId)+"/sessions",undefined,{signal:AbortSignal.timeout(15_000)});
+          if(currentHandoffIdentity(ctx)&&Array.isArray(records)&&records.every(item=>item.roomId===ctx.roomId&&typeof item.sessionId==="string")){
+            sessions=records;fill("session",sessions,"sessionId",s=>s.label+" · "+s.provider+" · "+s.status,"Oturum yok");
+            if(sessions.some(s=>s.sessionId===ctx.sessionId))$("session").value=ctx.sessionId;syncRecipients();
+            if(!handoffActiveScope(ctx))clearHandoffs();
+          }
+        }catch{}
+        $("permission-list").replaceChildren();
+      }
+    }
+    if(pendingHandoff===attempt){pendingHandoff=null;pending=false;if(currentHandoffIdentity(ctx))drawHandoffPanel();else controls();}
+    delete attempt.controller;
+  }
+}
+async function cancelHandoff(ctx,task,snapshot,attempt) {
+  if(!currentHandoffCard(ctx,task,snapshot)||task.recipientSessionId!==ctx.sessionId||handoffAttempt(ctx,task.taskId)!==attempt||
+      attempt.cancelState!=="idle"||attempt.checking||busy||pendingPrompt)return;
+  const current=()=>handoffActiveScope(ctx)&&handoffAttempt(ctx,task.taskId)===attempt&&["submitted","running","unknown"].includes(attempt.state);
+  attempt.cancelState="checking";attempt.notice="Etkin görev turu doğrulanıyor…";drawHandoffPanel();
+  let dispatched=false;
+  try{
+    const list=await readHandoffList(ctx),fresh=list.find(item=>sameTask(item,task));
+    if(!current())return;
+    if(fresh?.execution?.status!=="running"||fresh.execution.clientRequestId!==attempt.requestId||!handoffUuid(fresh.execution.promptRunId)||
+        (attempt.runId&&attempt.runId!==fresh.execution.promptRunId))throw Error("Henüz eşleşmedi.");
+    const runId=fresh.execution.promptRunId;attempt.runId=runId;
+    const {activePrompt}=await api("GET","/api/acp/sessions/"+path(ctx.sessionId)+"/active-prompt",undefined,{signal:AbortSignal.timeout(15_000)});
+    if(!current())return;
+    if(activePrompt?.promptRunId!==runId||activePrompt.clientRequestId!==attempt.requestId)throw Error("Henüz eşleşmedi.");
+    if(activePrompt.cancelRequested===true||fresh.execution.cancelRequested===true){attempt.cancelState="requested";attempt.notice="İptal zaten istendi; sonucu bekliyoruz.";return;}
+    dispatched=true;attempt.cancelState="sent";
+    const result=await api("POST",taskEndpoint(ctx,task.taskId)+"/cancel-execution",{}, {signal:AbortSignal.timeout(15_000)});
+    if(!current())return;
+    if(result?.taskId!==task.taskId||result.promptRunId!==runId||result.cancelRequested!==true||result.verifiedCancelled!==false)throw Error("İptal yanıtı doğrulanamadı.");
+    attempt.cancelState="requested";attempt.notice="İptal isteği gönderildi; sağlayıcı sonucu henüz doğrulanmadı.";$("permission-list").replaceChildren();
+  }catch{if(current()){attempt.cancelState=dispatched?"unknown":"idle";attempt.notice=dispatched?"İptal yanıtı doğrulanamadı; tekrar göndermeyin, durumu sorgulayın.":"Eşleşen etkin görev henüz doğrulanamadı; iptal gönderilmedi.";}}
+  finally{if(current()){if(attempt.cancelState==="checking")attempt.cancelState="idle";drawHandoffPanel();}}
 }
 function clearPrivate() {
+  ++handoffScopeEpoch;
+  if(pendingHandoff){pendingHandoff.state="unknown";pendingHandoff.controller?.abort();pendingHandoff=null;pending=false;}
   pendingPrompt = null;
   $("cancel-status").textContent = "Bu panelden gönderilen etkin istem iptal edilebilir.";
   $("response").textContent = "Yanıt burada görünecek.";
@@ -590,7 +768,7 @@ function resetIdentity() {
   ++generation;
   actor = ""; token = ""; $("token").value = "";
   busy = false; pending = false;
-  clearPrivate(); clearCatalog(); clearRecommendation(); clearScopePanels(); workspaces = []; rooms = []; sessions = [];
+  clearPrivate(); handoffAttempts.clear(); clearCatalog(); clearRecommendation(); clearScopePanels(); workspaces = []; rooms = []; sessions = [];
   fill("workspace", [], "workspaceId", w => w.name, "Alan yok");
   fill("room", [], "roomId", r => r.name, "Oda yok");
   fill("session", [], "sessionId", s => s.label, "Oturum yok");
@@ -806,11 +984,23 @@ on("cancel-prompt", async () => {
 });
 async function permissions() {
   requireWriteScope(roomRole());
-  const scopedSession = $("session").value, scopedGeneration = generation;
+  const scopedSession = $("session").value, scopedGeneration = generation, ctx=handoffContext(), taskAttempt=pendingHandoff;
   const permissionPath = acpPath() + "/permissions";
-  const { requests } = await api("GET", permissionPath);
-  if (scopedGeneration !== generation || scopedSession !== $("session").value || !mayWrite(roomRole())) return;
+  const scopeCurrent=()=>scopedGeneration===generation&&scopedSession===$("session").value&&!dirtyIdentity()&&mayWrite(roomRole())&&
+    (!taskAttempt||(pendingHandoff===taskAttempt&&handoffActiveScope(ctx)&&taskAttempt.cancelState==="idle"));
   const list = $("permission-list"); list.replaceChildren();
+  const exactHandoffPrompt=async()=>{
+    if(!scopeCurrent())return false;
+    if(!taskAttempt)return true;
+    const {activePrompt}=await api("GET","/api/acp/sessions/"+path(scopedSession)+"/active-prompt",undefined,{signal:AbortSignal.timeout(15_000)});
+    if(!scopeCurrent())return false;
+    if(activePrompt?.clientRequestId!==taskAttempt.requestId||!handoffUuid(activePrompt.promptRunId)||
+        (taskAttempt.runId&&taskAttempt.runId!==activePrompt.promptRunId)||activePrompt.cancelRequested===true)return false;
+    taskAttempt.runId=activePrompt.promptRunId;return true;
+  };
+  if(!await exactHandoffPrompt()){if(scopeCurrent())list.textContent="Bu görevin etkin AI turu henüz doğrulanamadı.";return;}
+  const { requests } = await api("GET", permissionPath);
+  if(!scopeCurrent())return;
   if (!requests.length) { list.textContent = "Bekleyen izin yok."; return; }
   for (const request of requests) {
     const card = document.createElement("div"); card.className = "permission";
@@ -819,7 +1009,7 @@ async function permissions() {
     for (const option of [...request.options.filter(o => ["allow_once", "reject_once"].includes(o.kind)), { optionId: null, name: "İptal" }]) {
       const button = document.createElement("button"); button.type = "button"; button.textContent = option.name;
       button.addEventListener("click", () => run(async () => {
-        if (scopedGeneration !== generation || scopedSession !== $("session").value || !mayWrite(roomRole())) throw new Error("İzin isteğinin kapsamı değişti.");
+        if (!await exactHandoffPrompt() || !scopeCurrent()) throw new Error("İzin isteğinin kapsamı değişti.");
         await api("POST", permissionPath + "/" + path(request.permissionId), { optionId: option.optionId });
         await permissions();
       }));
@@ -1352,6 +1542,20 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   const open = (id) => () => go("settings", id);
   const action = (label, id) =>
     btn(label, $(id).matches(":disabled") ? null : open(id === "start" ? "provider" : id));
+  // Only the direct room MCP link uses the standalone catalog dialog; hidden
+  // technical settings/legacy MCP API controls remain compatible.
+  const mcpScope = () => {
+    const room = rooms.find(r => r.roomId === $("room").value);
+    const session = selected();
+    if (dirtyIdentity() || busy || pending || !room || !roomRole()) return null;
+    return {
+      stamp: scopeStamp() + "\u0000" + scopeRefreshRevision,
+      roomId: room.roomId, roomName: room.name, actorId: actor, role: roomRole(),
+      sessionId: session?.sessionId || "", ownedBySelf: session?.ownerUserId === actor,
+    };
+  };
+  const mcpAction = label => btn(label, mcpScope() && globalThis.UapMcpRoomAdmin
+    ? () => globalThis.UapMcpRoomAdmin.open({ api, scope: mcpScope }) : null);
   const choose = (id, value, next) => {
     if (pending || busy || dirtyIdentity()) return;
     $(id).value = value;
@@ -1859,7 +2063,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           action(marked("stop", "AI Durdur"), "stop"),
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
           btn(marked("minus", "AI Kaldır")),
-          action(marked("plugin", "Eklenti Kataloğu"), "mcp-catalog-load"),
+          mcpAction(marked("plugin", "Eklenti Kataloğu")),
           btn(marked("add", "Eklenti Ekle")),
           btn(marked("fork", "Fork / Repo Bağla")),
           btn(marked("folder", "Kaynak Ekle")),
@@ -2008,7 +2212,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 line(
                   btn(marked("rooms", "AI Odaları"), () => go("rooms")),
                   btn(marked("screen", "Ortam Algısı"), open("context-adapter")),
-                  action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+                  mcpAction(marked("plugin", "Eklentiler")),
                   btn(marked("shield", "Güvenlik"), open("auth-mode")),
                 ),
               ),
@@ -2097,7 +2301,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               ),
               action(marked("task", "Görevler"), "handoff-refresh"),
               btn(marked("folder", "Kaynaklar")),
-              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler", "shield"),
             ),
@@ -2116,7 +2320,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             line(
               title(marked("bolt", "Hızlı İşlemler")),
               addAgent(),
-              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              mcpAction(marked("plugin", "Eklentiler")),
               btn(marked("fork", "Fork Bağla")),
               btn(marked("folder", "Dosya Ekle")),
               btn(marked("fork", "Repo Bağla")),
@@ -2169,7 +2373,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               action(marked("bot", "AI ve ajan yönetimi"), "session"),
               action(marked("task", "Görevler ve plan"), "handoff-refresh"),
               btn(marked("folder", "Kaynaklar")),
-              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler ve erişim", "shield"),
               btn(marked("settings", "Oda Ayarları"), open("room")),
@@ -2197,7 +2401,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               action(marked("task", "Görevler"), "handoff-refresh"),
               btn(marked("code", "Kod / Dosyalar")),
               btn(marked("fork", "Git / Fork")),
-              action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
+              mcpAction(marked("plugin", "Eklentiler")),
               action(marked("clock", "Geçmiş"), "audit"),
             ),
             panel(
@@ -2226,7 +2430,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             panel(
               marked("bot", "AI ile Canlı İletişim"),
               line(...sessionTabs),
-              box("small", pending ? "İstem çalışıyor…" : $("prompt-status").textContent),
+              box("small", pendingHandoff ? "Görev isteği sürüyor; durum ve iptal Görevler bölümünde." : pending ? "İstem çalışıyor…" : $("prompt-status").textContent),
               prompt,
               line(
                 send,
@@ -2246,7 +2450,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               description,
               line("Tür", kind(room)[1]),
               line("Oda rolü", roleLabel(roomRole())),
-              action("Bağlantılar · MCP", "mcp"),
+              mcpAction("Bağlantılar · MCP"),
             ),
             panel(
               marked("pulse", "Performans ve kaynaklar"),

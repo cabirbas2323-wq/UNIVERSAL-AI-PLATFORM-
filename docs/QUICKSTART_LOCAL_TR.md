@@ -35,7 +35,39 @@ Başlatıcı kendisi paket indirmez, yüklemez, yükseltmez, shell komutu
 frozen install (gerekliyse) ve build çalıştır; ön kontrol eski bir derlemenin
 güncel kaynakla aynı olduğunu kanıtlamaz.
 
-## 2. İlk kez dene: geçici ve bilinçli yerel geliştirme modu
+## 2. İlk kez dene: tek çalıştırmaya özel yerel Bearer (önerilen demo)
+
+Güvenilir kendi bilgisayarının etkileşimli terminalinde, önceden
+UAP_LOCAL_AUTH_JSON ya da güvensiz geliştirme modu ayarlamadıysan:
+
+İlk kurulum/derleme tamamlandıktan sonra Windows'ta kaynak kökündeki
+Start-UAP-Preview.cmd dosyasına çift tıklayabilir, Linux/macOS'ta kendi
+terminalinden sh Start-UAP-Preview.sh çalıştırabilirsin. Bu küçük sarmalayıcılar
+aynı açık temporary-owner memory demosunu çalıştırır; Node/Bun yüklemez,
+kaynakları derlemez, tarayıcıya otomatik token göndermez, internete deploy
+etmez. POSIX sarmalayıcı izole fixture'da doğrulandı; gerçek Windows çift
+tıklama davranışı burada doğrulanmadı, bu bir .exe değildir.
+
+
+~~~text
+node scripts/launch-local.mjs --check --temporary-owner
+node scripts/launch-local.mjs --temporary-owner
+~~~
+
+İlk komut hiçbir token göstermez, ağ dinleyicisi veya DB açmaz. İkinci
+komut yalnız bu çalıştırmaya özel rastgele yerel Bearer tokenı üretir ve
+kendi terminalinde bir defa gösterir; varsayılan aktör user_owner, veri
+**geçici memory** olur. Terminalin gerçek listening on adresini tarayıcıda
+aç, Yerel Bearer modunu seç ve sadece yerel parola alanına tokenı gir.
+Tokenı chat, Git, URL, ekran görüntüsü veya log ile paylaşma. Yönlendirilmiş
+stdout/TTY olmayan çalıştırmada yeni token gösterilmez; başlatma reddedilir.
+Aynı OS hesabından terminal kaydı, pano veya bellek erişimine karşı mutlak
+koruma yoktur. İş bitince Ctrl+C, token yenilemek için tekrar başlat.
+Bu AI hesabı, Cloudflare secret, kalıcı yerel SQLite kimliği veya üretim
+auth değildir. Kalıcı işler için aşağıdaki önceden yapılandırılmış yerel
+Bearer yolunu kullan; geçici sahip mevcut veritabanını açmaz.
+
+### Alternatif: Geçici ve bilinçli güvensiz geliştirme modu
 
 ```text
 node scripts/launch-local.mjs --check --dev --memory

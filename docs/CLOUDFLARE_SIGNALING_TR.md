@@ -1,6 +1,6 @@
 # Cloudflare sinyalleşme referansı (pilot, deneysel)
 
-**Bu branch Cloudflare'a kurulmadı; branch değişikliği live Worker'da yoktur.** Kullanıcı pilotun ayrı sohbetinde bulunduğunu/anonim create'in 403 verdiğini bildirdi; burada bağımsız doğrulanmadı. Yerel workerd/SQLite Durable Object ve iki gerçek Chromium bağlamı ile sinyalleşme + şifreli data channel için önceki local evidence vardır, ancak bu stage-2 UI/grant değişikliği için gerçek RTC/WAN/Cloudflare e2e kanıtı yoktur. Bu üç modül kullanıcı hesapları, AI sonucu, dosya veya mesaj barındırmaz.
+**Bu geliştirme dalı Cloudflare'a kurulmadı; live Worker ayarları değiştirilmedi.** Kullanıcı ayrı sohbetinde pilotun kurulu olduğunu ve anonim create isteğinin 403 verdiğini bildirdi. Bu dalda güncellenmiş scoped grant ile gerçek yerel workerd/SQLite Durable Object ve disposable Chromium pair/grup/trio ekranları test edildi. İki bağımsız iki uçlu oda ve ayrı çok misafirli owner-local grup, gerçek loopback TLS TURN selected path'leri ve mesaj gizliliği ile doğrulandı; bu WAN veya canlı Cloudflare kanıtı değildir. Cloudflare yalnız bağlantı metadata'sı için kullanılır; uygulama mesajları ve AI sonuçları sunucuda barındırılmaz. Ayrı deneysel sentetik v4 dosya RTC fixture'ı da uygulamanın dosya gönderme UI'sı değildir.
 
 - src/collaboration/http-signaling-protocol.ts: ortak, sınırlı veri-kanalı SDP ve HTTP wire doğrulaması.
 - src/collaboration/cloudflare-signaling.ts: Cloudflare Workers HTTPS girişi ve bir tane özel SQLite-backed Durable Object için web-standard referans handler.
@@ -57,13 +57,14 @@ Asıl örnek yapılandırma depo kökünde **wrangler.example.toml** olarak tutu
 
 Wrangler'ın halen desteklediği legacy migrations array sözdiziminde new_sqlite_classes kullanılır; yeni exports lifecycle sözdizimiyle birlikte kullanma. Config'teki secrets.required yalnız bağlayıcı adını tanımlar ve hiçbir değeri içermez. Cloudflare'in resmi [Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/), [Durable Objects class exports/migration](https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/) ve [Workers secrets](https://developers.cloudflare.com/workers/configuration/secrets/) belgeleri referanstır. Wrangler'ın gerçek config-schema ve runtime doğrulaması yapılmamıştır.
 
-- SIGNALING_OPERATOR_TOKEN: deployment ortamından gelen 32 random byte base64url **secret**. Yalnız operator-only `grant`/`revoke-grant` yolu ve legacy direct-create API kullanır; public UI'ya girilmez. Operator grant minting örneği (secret'i secure runtime env'te tut, `curl -v` veya body/header tracing açma):
+- SIGNALING_OPERATOR_TOKEN: deployment ortamından gelen 32 random byte base64url **secret**. Yalnız operator-only `grant`/`revoke-grant` yolu ve legacy direct-create API kullanır; public UI'ya girilmez. Operator için ayrı local CLI, master secret'i komut argümanına koymaz (yerel secure process environment içinde SIGNALING_OPERATOR_TOKEN ve SIGNALING_ORIGIN tanımlanır; same-OS yetkilerine karşı secret isolation garantisi değildir). Açıkça onaylanmış tam HTTPS origin ile:
 
 ```sh
-curl --fail --silent --show-error -X POST "$SIGNALING_ORIGIN/v1/signaling/grant" \
-  -H "Authorization: Bearer $SIGNALING_OPERATOR_TOKEN" \
-  -H "Content-Type: application/json" --data '{}'
+node scripts/signaling-grant-admin.mjs --check --confirm-origin https://your-worker-origin
+node scripts/signaling-grant-admin.mjs --issue --confirm-origin https://your-worker-origin
 ```
+
+Check ağ çağrısı yapmaz; issue gerçek bir operator işlemidir, kullanıcı/operatör kendi isteğiyle çalıştırmalıdır. Başarıda yalnız kısa ömürlü grant ve expiry basılır. Grant'i geri almak için SIGNALING_CREATE_GRANT güvenilir local ortam değişkenini verip --revoke ve aynı --confirm-origin kullanılır. Redirect yok, master token URL veya argv içerisinde kullanılmaz, cevap kaybı belirsizdir ve otomatik retry yapılmaz. Bu CLI normal kullanıcı için otomatik device provisioning değildir. Testler sentetik fetch kullanır, canlı Worker çağırmaz.
 
 Yanıtı yalnız kısa süreli olarak yetkili oda sahibine güvenli kanaldan ilet. Bu Worker secret server-side one-time değildir; ayrık `uapg1_…` grant bir başarılı create için hashlenip atomik tüketilir. Bu turda gerçek Cloudflare hesabı/secret okunmadı veya değiştirilmedi. Boş, eksik veya hatalı formatta ise hizmet fail-closed.
 - SIGNALING_ALLOWED_ORIGIN: bir tane tam Origin (örneğin açıkça seçilen yerel dashboard origin'i). Ayarlanmadığında Origin gönderen browser çağrıları reddedilir; host process çağrısı bunu göndermeyebilir. Joker CORS, cookies, arbitrary origins ve credential sharing yoktur. CORS erişim yetkisi değildir, ayrıca capability doğrulanır. İzinli browser origin'in kendisi de güvenilir olmalıdır.
@@ -100,7 +101,7 @@ node --import tsx --test src/tests/cloudflare-signaling.test.ts
 
 1. Mevcut lockfile bağımlılıkları hazırsa repo kökünde npm run check ve npm run build çalıştır.
 2. node --import tsx --test src/tests/cloudflare-signaling.test.ts çalıştır. Bu testler fake SQLite storage ve HTTPS Request/Response handler'ı, gerçek loopback HTTP wire ve sahte RTC çiftini kullanır. Test ortamında sahte provisioning değerleri üretilir; gerçek secret gerekmez.
-3. 13 signaling smoke/test senaryosunun başarılı çıkmasını bekle (sürüm değişirse güncel test sayısına bak). Bu, Wrangler dev veya Cloudflare runtime smoke değildir.
+3. Signaling test dosyasının güncel tüm senaryolarının geçtiğini doğrula; test sayısı sürüme göre değişir. Bu, Wrangler dev veya Cloudflare runtime smoke değildir.
 
 Daha sonra ayrı, **yalnız yerel** Wrangler testinde örnek config'i elle seçmek gerekir; config dev.ip 127.0.0.1 ve local_protocol https, hiçbir remote binding/route açmaz. Config'te gerçek secret yoktur; test özel, geçici bir local secret ile yapılmalıdır. Gerçek TLS/certificate zincirini atlama. Uzak ortam değişiklikleri veya kaynak provisioning ancak ayrıca yetkilendirildiğinde ve erişim/maliyet/retention incelendiğinde düşünülebilir. Bu geliştirme dalında Wrangler çalıştırılmadı ve deployment komutu yürütülmedi. Aşağıdaki ayrı Miniflare/workerd fixture gerçek yerel runtime testidir, Wrangler config-schema doğrulaması değildir.
 

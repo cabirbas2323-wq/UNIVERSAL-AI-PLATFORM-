@@ -39,3 +39,30 @@ Geçici SQLite ve izole geliştirme sunucusunda Chromium 158 ile 1600×900 ve 39
 Pakette before ilk sürüm, after yeni sürümdür. desktop-disconnected bağlantısız, desktop-empty ise doğrulanmış boş ana odadır. Kalan görüntüler sentetik test kayıtlarıyla alınmıştır. Karşılaştırma panellerinde solda kullanıcının referansı, ortada ilk teslim, sağda güncel sürüm vardır. Incremental.patch birinci arayüz teslimi üzerine uygulanır. Source.zip son tam kaynak ağacıdır.
 
 Oda yönetimi shell'inde doğrudan ve şablon önizlemeli oluşturma akışı için [Oda Oluşturma Kullanıcı Akışı](ROOM_CREATION_UI_TR.md) rehberine bakın.
+
+### Kabul edilen görevi açıkça AI ile çalıştırma
+
+Oda yönetimindeki **Görevler** listesinde yalnız seçili kendi alıcı AI
+oturumu, kabul edilmiş ve henüz yürütülmemiş görev için **AI ile çalıştır**
+seçeneğini görür. Onay penceresi gönderilecek görev metnini aynen gösterir.
+Vazgeçmek hiçbir provider çağrısı oluşturmaz. Onay, yalnız bir UUID'li
+explicit execute isteği gönderir; otomatik planlama, yeni görev veya izin
+yoktur. Sağlayıcı turunun sona ermesi görevin başarıyla yapıldığını tek başına
+kanıtlamaz.
+
+Çalışırken **Bekleyen izinler** mevcut izin paneline götürür; kullanıcı yalnız
+tek seferlik kararları ayrıca seçer. **Seçili odaya dön** ile Görevler'e
+dönülebilir. **Görev iptalini iste**, exact task/run ve etkin provider istemi
+tekrar doğrulanırsa explicit cancel-execution gönderir. İptal istendiği,
+sağlayıcının iptali doğruladığı anlamına gelmez. İstek yanıtı belirsizse
+tekrarlanmaz; **AI durumunu sorgula** salt okunur güncel görev/receipt
+bilgisine bakar. Bir yanıtın kaybolması yeni execute/cancel gönderme izni değil.
+Tarayıcı yalnız açık sayfadaki bounded opaque attempt guard'ını saklar;
+kimlik değişiminde temizlenir. Yerel backend durable at-most-once receipt
+kuralları restart/reconnect için ayrı güvencedir. Kimlik, oda veya alıcı
+kapsamı değişince eski async sonuç ve iptal kontrolleri kullanılamaz.
+
+Synthetic browser smoke: `node scripts/dashboard-handoff-execution-smoke.mjs`
+(derleme, güvenilir mutlak Playwright/Chromium yolları ve izolasyon için
+UAP_RTC_LOOPBACK=1 gerektirir). Gerçek local fake ACP süreçleri ve SQLite
+durable receipt ile test eder; gerçek sağlayıcı hesabı/harici servis yok.

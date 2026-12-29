@@ -1,6 +1,7 @@
 /** Optional local launcher. No installs, subprocess wrapper, external services,
  * account setup, production mode or authentication fallback. */
 import { existsSync, realpathSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -8,10 +9,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const usage = [
   "Universal AI Platform · yerel başlatma",
-  "  node scripts/launch-local.mjs [--check] [--dev] [--memory] [--port N]",
+  "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner] [--memory] [--port N]",
   "  node scripts/launch-local.mjs --help",
   "",
   "Varsayılan kimlik: önceden yapılandırılmış UAP_LOCAL_AUTH_JSON (yerel Bearer).",
+  "--temporary-owner: yalnız kendi terminalinde, geçici bellek demosu için tek çalıştırmaya özel Bearer token üretir.",
   "--dev: yalnızca kendi cihazınızda, açıkça güvensiz geliştirme kimliği.",
   "--memory: geçici veri; çalışma tamamlanınca silinir.",
   "--check: ön kontrol; DB açmaz, sunucu/proses başlatmaz.",
@@ -36,7 +38,7 @@ export function launchConfiguration(args, env) {
   let portArg;
   for (let i = 0; i < args.length; i++) {
     const option = args[i];
-    if (!["--dev", "--memory", "--check", "--port"].includes(option) || seen.has(option)) {
+    if (!["--dev", "--temporary-owner", "--memory", "--check", "--port"].includes(option) || seen.has(option)) {
       bad("Bilinmeyen, tekrar eden veya eksik seçenek. --help ile bakın.");
     }
     seen.add(option);
@@ -57,6 +59,7 @@ export function launchConfiguration(args, env) {
     bad("PORT 0–65535 arasında ondalık tam sayı olmalıdır.");
   }
   const dev = seen.has("--dev");
+  const temporaryOwner = seen.has("--temporary-owner");
   const hasBearer = env.UAP_LOCAL_AUTH_JSON !== undefined;
   if (env.UAP_ENABLE_INSECURE_DEV_AUTH !== undefined &&
       !["true", "false"].includes(env.UAP_ENABLE_INSECURE_DEV_AUTH)) {
@@ -65,19 +68,35 @@ export function launchConfiguration(args, env) {
   if (hasBearer && (dev || env.UAP_ENABLE_INSECURE_DEV_AUTH === "true")) {
     bad("Yerel Bearer ayarı ile güvensiz geliştirme kimliği birleştirilemez. Birini bilinçli seçin.");
   }
-  if (!hasBearer && !dev) {
-    bad("UAP_LOCAL_AUTH_JSON yapılandırın veya izole yerel deneme için açıkça --dev seçin.");
+  if (temporaryOwner && (hasBearer || dev || env.UAP_ENABLE_INSECURE_DEV_AUTH === "true")) {
+    bad("Geçici yerel sahip kimliği hazır Bearer veya güvensiz geliştirme kimliğiyle birleştirilemez.");
+  }
+  if (!hasBearer && !dev && !temporaryOwner) {
+    bad("UAP_LOCAL_AUTH_JSON yapılandırın veya açıkça --temporary-owner ya da izole deneme için --dev seçin.");
   }
   if (env.UAP_STORAGE !== undefined && !["memory", "sqlite", ""].includes(env.UAP_STORAGE)) {
     bad("UAP_STORAGE yalnız memory, sqlite veya boş olabilir.");
   }
+  if (temporaryOwner && env.UAP_STORAGE === "sqlite") {
+    bad("Geçici sahip kimliği mevcut SQLite veri dosyasını açmaz; UAP_STORAGE=memory kullanın.");
+  }
   return {
     host: host === "localhost" ? "127.0.0.1" : host,
     port: portRaw,
-    dev,
+    dev, temporaryOwner,
     check: seen.has("--check"),
-    memory: seen.has("--memory") || env.UAP_STORAGE === "memory",
+    memory: temporaryOwner || seen.has("--memory") || env.UAP_STORAGE === "memory",
   };
+}
+
+/** A new per-run token, not a permanent account. Fingerprint-only config. */
+export function createTemporaryOwnerIdentity() {
+  const raw=randomBytes(32);
+  try{
+    const token=raw.toString("base64url");
+    const fingerprint=createHash("sha256").update(token,"utf8").digest("hex");
+    return {token,config:JSON.stringify([{actorId:"user_owner",sha256:fingerprint}])};
+  }finally{raw.fill(0);}
 }
 
 function regularFile(path) {
@@ -88,7 +107,7 @@ function regularFile(path) {
 // routes. A partial extraction can otherwise pass dependency/identity checks
 // and serve an HTTP 200 shell with a missing script. Presence is not integrity.
 const PUBLIC_RELEASE_FILES = [
-  "index.html", "dashboard.css", "dashboard.js",
+  "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js",
   "trio.html", "trio.js", "trio.css", "messages.html", "messages-group.js",
   "messages.css", "messages.js", "peer-room.html", "peer-room.css",
   "peer-room-ui.js", "peer-group.html", "peer-group-ui.js",
@@ -156,13 +175,21 @@ async function main() {
     bad("Node.js 22.13.0 veya daha yeni sürüm gerekli. node --version ile kontrol edin.");
   }
   const config = launchConfiguration(args, process.env);
-  const entry = await dependenciesAndIdentity(config, process.env);
+  // Never emit a new token into redirected logs, build pipelines or a nonlocal
+  // checkout task. A user must explicitly opt in and see it in their terminal.
+  if (config.temporaryOwner && !config.check && !process.stdout.isTTY) {
+    bad("Geçici sahip tokenı yalnız etkileşimli yerel terminalde gösterilir; yönlendirilmiş çıktı reddedildi.");
+  }
+  let temporary = config.temporaryOwner ? createTemporaryOwnerIdentity() : undefined;
+  const envForCheck = temporary ? {...process.env,UAP_LOCAL_AUTH_JSON:temporary.config} : process.env;
+  const entry = await dependenciesAndIdentity(config, envForCheck);
   const hostText = config.host === "::1" ? "[::1]" : config.host;
   console.log("Yerel ön kontrol geçti · Node " + process.version +
     " · " + (config.dev ? "açık güvensiz geliştirme kimliği" : "yapılandırılmış yerel Bearer kimliği") +
     " · " + (config.memory ? "geçici veri" : "yerel SQLite"));
   if (config.dev) console.log("DİKKAT: --dev gerçek kimlik doğrulama değildir. Yalnız izole yerel denemede kullanın.");
   if (config.check) {
+    temporary=undefined;
     console.log("Sunucu başlatılmadı; ağ adresi veya portun kullanılabilirliği sınanmadı.");
     return;
   }
@@ -173,6 +200,13 @@ async function main() {
   process.env.HOST = config.host;
   process.env.PORT = config.port;
   process.env.UAP_ENABLE_INSECURE_DEV_AUTH = config.dev ? "true" : "false";
+  if (temporary) {
+    process.env.UAP_LOCAL_AUTH_JSON=temporary.config;
+    console.log("Yerel Bearer · user_owner · tek çalıştırmaya özel token (aygıtınızdaki terminal; paylaşmayın):");
+    console.log(temporary.token);
+    console.log("Tarayıcıda Yerel Bearer modunu seçin. Bu token kalıcı Cloudflare/AI hesabı değildir; sonraki çalıştırmada yenilenir.");
+    temporary=undefined;
+  }
   if (config.memory) process.env.UAP_STORAGE = "memory";
   console.log("Yalnız loopback: http://" + hostText + ":" +
     (config.port === "0" ? "otomatik-port" : config.port) +

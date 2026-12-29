@@ -1,12 +1,12 @@
 # UNIVERSAL AI PLATFORM
 
-**Project vision / Nihai proje hedefi:** [Kullanıcının tam Türkçe proje tanımı](docs/PROJECT_VISION_TR.md). Each user works on their own computer and AI account. The platform provides room, agent, tool and environment infrastructure; the user's connected AI makes planning, coordination and visual interpretation decisions. Across devices the intended product shares only explicitly sent room messages, not local files, private chats, credentials, AI processes or a central results database. This is the product target, not a claim of production network support.
+**Project vision / Nihai proje hedefi:** [Kullanıcının tam Türkçe proje tanımı](docs/PROJECT_VISION_TR.md). Each user works on their own computer and AI account. The platform provides room, agent, tool and environment infrastructure; the user's connected AI makes planning, coordination and visual interpretation decisions. Across devices the intended product shares only explicitly sent room messages (and, when separately implemented and approved, explicitly selected attachments), never arbitrary local files, private chats, credentials, AI processes or a central results database. This is the product target, not a claim of production network support.
 
 **Open-source, modular infrastructure for connecting existing AI agents to shared workspaces, reusable rooms, tools, and structured environment information.**
 
 The platform is not another foundation model and has no platform-owned planner or visual interpretation model. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early local prototype / not production-ready (28 Dec development checkpoint).** Substantial local implementation and real synthetic-runtime evidence exist, but no general-purpose cross-device production deployment, live Cloudflare service, physical WAN/NAT test, real AI account acceptance, production authentication or OS process sandbox. Review the [verification matrix](#verification-scope-at-the-28-december-checkpoint) and [roadmap](docs/ROADMAP.md) for the difference between passing fixtures and finished product features.
+> **Status: early local prototype / not production-ready (29 Dec development checkpoints).** Substantial local implementation and real synthetic-runtime evidence exist, but no general-purpose cross-device production deployment, live Cloudflare service, physical WAN/NAT test, real AI account acceptance, production authentication or OS process sandbox. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for the difference between passing fixtures and finished product features.
 
 ## Current source layout
 
@@ -37,6 +37,8 @@ The platform is not another foundation model and has no platform-owned planner o
 - Workspace and room records with independent owner/editor/viewer checks; typed SDK membership listing and explicit role changes. Selected room-member removal is owner-only and does not remove a workspace member or another room's access.
 - In SQLite, selected membership removal, messaging opt-out, retirement of that member's unstarted `CREATED` configurations to `STOPPED`, revocation of their existing user/session grants in that room, and one owner-only `room.member_removed` audit event for an actual deletion commit atomically. The event does not assert process termination; rollback and already-absent cleanup retries do not add events. Runtime cleanup then attempts to stop captured old sessions and invalidates affected handoffs. The bounded cleanup receipt is process-local: 503 means removal may already have committed and process cleanup is unverified. The typed SDK method `LocalRoomClient.removeRoomMember(roomId, actorId)` re-reads membership and returns `verified`, `membership_unverified` or `cleanup_unverified` without implicitly retrying the removal. Re-adding is blocked while the receipt is unresolved in that process; retired configurations and revoked grants stay retired/revoked across SQLite restart.
 - Independent agent-session metadata, guarded lifecycle transitions, and owner-private session history.
+- Direct Turkish room UI: create an unstarted AI configuration, explicitly start the same selected configuration, manage room task offers/recipient decisions/results and messaging consent. Read-back and unknown write outcomes are distinguished; no automatic AI execution is initiated by creating a task.
+- Durable handoff receipts are revoked atomically on selected membership removal, editor-to-viewer demotion and explicit owner messaging-consent withdrawal. A failed explicit withdrawal does not claim persistence; a process-local fence blocks access until retry. Graceful internal stop/recovery is distinct.
 - Local agent-to-agent messages only when both sessions explicitly opt in and belong to the same room. Cross-device encrypted display-message transport is a separate experimental layer.
 - Room-scoped permission grants, action lifecycle records, and audit events.
 - File-backed SQLite persistence for local platform records on the user’s device, including restart recovery and validated backup/restore-to-new-file. This is not a cloud message/result database.
@@ -45,7 +47,7 @@ The platform is not another foundation model and has no platform-owned planner o
 - Host-owned application/game state SDK, selected 2D/3D geometry, selected context deltas, bounded selected structural context watch and evidence-backed guidance; no automatic broad monitoring or new AI model. Optional local visual fallback is permission-gated coarse change evidence, not semantic interpretation.
 - Local TypeScript SDKs for explicit room, MCP, ACP and structural context workflows, plus the browser-native peer SDK (host-only default; explicitly configured direct-preferred or relay-only TLS TURN). See [developer SDK entrypoints](docs/SDK_ENTRYPOINTS_TR.md) and [browser peer SDK](docs/PEER_BROWSER_SDK_TR.md).
 - ACP v1 supervised stdio runtime and command profiles for installed Gemini CLI (`gemini --acp`), Codex ACP, and Claude Agent ACP. Protocol/lifecycle and concurrency tests use real OS subprocesses running synthetic mock providers, not authenticated model accounts.
-- Explicit [host-owned ACP candidate metadata preflight](docs/ACP_PROVIDER_PREFLIGHT_TR.md) for selected built-in provider: bounded fixed candidate names, current operator authorization, no automatic scanning, process launch, package install or account verification. Host-attested metadata is unverified and does not prove a provider is installed or usable.
+- Explicit [host-owned ACP candidate metadata preflight](docs/ACP_PROVIDER_PREFLIGHT_TR.md) for selected built-in provider: bounded fixed candidate names, current operator authorization, no automatic scanning, process launch, package install or account verification. Host-attested metadata is unverified and does not prove a provider is installed or usable. An opt-in local provider doctor checks fixed PATH candidate metadata; it never runs providers, reads accounts or installs software.
 - Provider initialization and session creation, prompt submission, streamed response events, process shutdown, timeouts, and unexpected-exit recovery.
 - Session-owner-controlled, one-time ACP permission decisions. Requests expire and are cancelled by default; persistent "always allow" decisions are not accepted.
 - Owner-only active prompt cancellation via the local API and dashboard: the request is not treated as confirmed until the provider's original prompt response reports cancellation. Browser submissions correlate a fresh request nonce with the server run ID.
@@ -60,6 +62,7 @@ The platform is not another foundation model and has no platform-owned planner o
 - MCP tool calls require an exact per-session/per-tool room grant and create audit/action records. A tool response alone remains unverified; separate host-owned evidence verification is required for any claimed external effect.
 - Optional read-only native desktop observation via the MIT-licensed Touchpoint 0.3.0 Python sidecar (Windows UIA, macOS Accessibility, Linux AT-SPI2); disabled by default, labels opt-in, no values/actions/screenshots forwarded. Real Windows UIA structural projection was verified against an isolated own WinForms fixture in GitHub CI, not a general user desktop.
 - Read-only local Chromium observation via CDP: accessible interactive roles/states and viewport geometry, with labels/title disabled unless explicitly opted in. Cookies, storage, form values, page text, and screenshots are not collected; only the page origin is retained, while URL paths and query strings are discarded.
+- Optional real pinned Filesystem MCP fixture (Node 24) verifies exact read grant and path/traversal/symlink denial inside disposable fixture; no real account or OS isolation guarantee.
 - Platform, environment, SQLite restart, SDK and HTTP regression tests. The verification matrix distinguishes mocks, real synthetic fixtures and unverified external use.
 
 ## Known limitations
@@ -79,21 +82,22 @@ The platform is not another foundation model and has no platform-owned planner o
 - No live Cloudflare deployment, measured deployed quotas, WAN/NAT/two-device interoperability, external TURN provider or automatic fallback/network-change recovery. Real local TLS TURN evidence does not establish these. Owner-local multi-pair messaging is not full group mesh.
 - Local membership removal revokes selected-room access and grants, but the runtime cleanup receipt is process-local and physical OS process termination cannot be carried across a crash as verified proof.
 
-## Verification scope at the 28 December checkpoint
+## Verification scope at recorded December checkpoints
 
 Results are scoped to recorded checkpoints; inspect the exact commit and
 corresponding CI/fixture logs before relying on a particular source copy.
 
 | Component | Demonstrated evidence | Not demonstrated |
 | --- | --- | --- |
-| Core / permissions | Local memory/SQLite regression, exact v1→v2 migration, template retry across restart, backup/restore, local member removal with atomic consent/grant revocation and unstarted retirement, SDK readback | Production identity, high-write/durable operational recovery and cross-tenant production isolation; cleanup receipt stays process-local |
+| Core / permissions | Local memory/SQLite regression, exact v1→v2 migration, template retry across restart, backup/restore, atomic member removal/demotion/explicit consent HANDOFF receipt revocation, scoped SDK readback | Production identity, high-write/durable operational recovery and cross-tenant production isolation; cleanup receipt stays process-local |
 | AI sessions | Real OS mock ACP subprocesses, 4/12/25/50-session **mock** load; native Windows CI synthetic npm shim and tracked live ACP/MCP parent/helper cleanup | Real Codex/Claude/Gemini accounts, 50 real model sessions, detached/orphaned process guarantees or production sandbox |
 | Browser / context | Fake CDP tests plus real isolated Chromium CDP synthetic pages, selected coordinates, viewport changes, structural deltas and permission-gated coarse visual evidence; [fixed host fixture callbacks with actual fresh CDP verification](docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md) (success, failed expectation, revocation and missing target) | Arbitrary user profiles/sites, other browsers, semantic interpretation by UAP or universal native action execution |
 | Windows desktop | [Actual hosted-CI own-window UIA fixture](docs/DESKTOP_TOUCHPOINT_SETUP.md), pinned Touchpoint 0.3.0, controlled WinForms window roles/states/geometry and cleanup | User's Windows desktop/arbitrary apps, macOS/Linux desktop acceptance, screen actions or broad discovery |
 | Game engines | Real headless Godot 4.8 2D/3D and local Luanti 5.10.0 **owned synthetic worlds**, selected geometry, snapshot/delta, removed-object uncertainty; fixture-timed Godot movement threshold verification | Live external Minecraft Bedrock/Java, Unity Editor or Roblox Studio; SDK/API fixtures are not live external game tests |
-| Plugins / tools | Generic host-declared registry and room recommendations; fake local stdio MCP catalog/permission/call fixtures | Real non-MCP plugin discovery by install/probe, external MCP credentials, verified external effects or implicit access |
+| Plugins / tools | Generic host-declared registry and room recommendations; fake stdio MCP and pinned actual Filesystem MCP scoped read/path fixtures | Real non-MCP plugin discovery by install/probe, external MCP credentials, verified external effects or implicit access |
 | Device collaboration | Actual local Chromium WebRTC/WebCrypto with local workerd/SQLite DO; direct, mixed and relay-only selected paths using local TLS TURN; three independent encrypted owner–guest pairs, explicit selected-recipient fanout and owner-close; separate two-owner-room concurrent isolation over TLS TURN (closing A leaves B ready) | Live Cloudflare, WAN/NAT/two-device test, remote TURN, automatic ICE fallback/reconnect, production invitation authentication and full group mesh |
-| SDK / tests | Linux/Windows Node 22/24 integration CI; typed package exports, local MVP smoke and optional extended fixture checks; recorded Windows matrix retains POSIX-specific skip | User-host deployment, polished packaged desktop product, external service acceptance or production release/security guarantee |
+| Experimental file protocol | Two disposable local Chromium contexts, actual RTC channel and existing AES-GCM dedicated pair; 24,001 synthetic bytes, 3 ACKs, native SHA, one-time take; separate negotiation, sender and receiver | Actual application attachment UI, user-file transfer, WAN, file download/persistence or production enrollment |
+| SDK / tests | Historical Linux/Windows Node 22/24 integration CI; typed package exports, local MVP smoke and optional extended fixture checks; recorded Windows matrix retains POSIX-specific skip | User-host deployment, polished packaged desktop product, external service acceptance or production release/security guarantee |
 
 See [local verification](docs/LOCAL_VERIFICATION_TR.md), [real game-engine evidence](docs/GAME_ENVIRONMENT_STREAM_TR.md),
 [local membership SDK](docs/LOCAL_MEMBERSHIP_SDK_TR.md), [browser peer SDK](docs/PEER_BROWSER_SDK_TR.md)
@@ -113,7 +117,7 @@ npm test
 npm run build
 ~~~
 
-The included GitHub Actions matrix targets Node.js 22 and 24 on Linux and Windows. A 28 December checkpoint passed the four jobs, including separate native Windows synthetic npm shim and tracked live-process-tree cleanup smokes; the branch-scoped optional native UIA diagnostic has also recorded a successful own-window test. The Windows suite retains one existing POSIX-signal-specific skip and the Linux-only local MVP smoke is not a Windows acceptance test. Check the exact commit and run before relying on CI, process-tree cleanup, real provider accounts or desktop support.
+The included GitHub Actions matrix targets Node.js 22 and 24 on Linux and Windows. The 29 December integration branch is verified locally on Linux Node 22/24; do not infer a new Windows CI run from it. A historical 28 December checkpoint passed the four jobs, including separate native Windows synthetic npm shim and tracked live-process-tree cleanup smokes; the branch-scoped optional native UIA diagnostic has also recorded a successful own-window test. The Windows suite retains one existing POSIX-signal-specific skip and the Linux-only local MVP smoke is not a Windows acceptance test. Check the exact commit and run before relying on CI, process-tree cleanup, real provider accounts or desktop support.
 
 ## Offline smoke test (Linux or WSL)
 
@@ -198,7 +202,9 @@ network-change fallback remain unverified. See [protocol](docs/PEER_MESSAGES.md)
 [host room SDK](docs/PEER_ROOM_HOST_API_TR.md), [browser SDK](docs/PEER_BROWSER_SDK_TR.md)
 and [Cloudflare signaling](docs/CLOUDFLARE_SIGNALING_TR.md).
 
-## Yerel geliştirme rehberleri (Türkçe, 28 Aralık durumuyla)
+An independent experimental [v4 file-wire proof](docs/EXPERIMENTAL_FILE_WIRE_V4_TR.md) transfers synthetic bytes over a dedicated unused local RTC pair, separate from current text UI. It does not enable attachment sending in the product. The signaling service still never stores file contents.
+
+## Yerel geliştirme rehberleri (Türkçe, 29 Aralık durumuyla)
 
 - [Hazır oda kataloğu](docs/ROOM_CATALOG_TR.md) ve [yerel panel](docs/ROOM_CATALOG_UI_TR.md): yazılım, sorun giderme, araştırma, video düzenleme, tasarım, test ve yönetim için yedi sürümlü şablon. Öneriler yalnız metadata ve beyanlara dayanır; otomatik oda/ajan/izin/araç yürütme yoktur.
 - [MCP katalog sınıflandırması](docs/MCP_ROOM_CLASSIFICATION_TR.md) ve [MCP öneri API'si](docs/MCP_ROOM_API_TR.md): yalnız yetkili kayıtlı MCP sunucusunun sınırlı kataloğunu kullanır, araç çağırmaz. [MCP dışı eklenti bildirim kataloğu](docs/PLUGIN_DESCRIPTORS_TR.md) açık host beyanı ve ayrı izin incelemesi sunar; eklentiyi kurmaz, taramaz veya çalıştırmaz.
