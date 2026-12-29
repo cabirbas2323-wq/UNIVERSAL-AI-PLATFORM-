@@ -17,12 +17,14 @@ test("dedicated file authentication timer starts only in a live native open hell
   assert.equal((attach.match(/setTimeout\(/g)||[]).length,1,"single authentication deadline");
 });
 test("file authentication cancellation and monotonic expiry fence late crypto and stale generation before ready",()=>{
-  assert.match(ui,/authDeadline = performance\.now\(\) \+ authTimeoutMs/);
-  assert.match(ui,/performance\.now\(\) >= authDeadline/);
-  assert.match(ui,/assertRun\(run\);\n    if \(authSettled \|\| authDeadline === null/);
-  assert.match(ui,/authSettled = true; clearAuthDeadline\(\); handshake\.abort\(\)/);
-  assert.match(ui,/clearTimeout\(handshakeTimer\); handshakeTimer = undefined; authDeadline = null/);
-  assert.match(ui,/const completed = await handshake\.complete\(envelope\.value, Date\.now\(\)\);[\s\S]*?try \{ assertAuthLive\(\); \} catch \(error\) \{ completed\.close\(\); throw error; \}/);
-  assert.match(ui,/authSettled = true; clearAuthDeadline\(\);\n        cryptoChannel = completed/);
-  assert.match(ui,/abortHandshake\?\.\(\); abortHandshake = undefined/);
+  for (const source of [ui.replace(/\r\n/g, "\n"), ui.replace(/\r?\n/g, "\r\n")]) {
+    assert.match(source,/authDeadline = performance\.now\(\) \+ authTimeoutMs/);
+    assert.match(source,/performance\.now\(\) >= authDeadline/);
+    assert.match(source,/assertRun\(run\);\r?\n    if \(authSettled \|\| authDeadline === null/);
+    assert.match(source,/authSettled = true; clearAuthDeadline\(\); handshake\.abort\(\)/);
+    assert.match(source,/clearTimeout\(handshakeTimer\); handshakeTimer = undefined; authDeadline = null/);
+    assert.match(source,/const completed = await handshake\.complete\(envelope\.value, Date\.now\(\)\);[\s\S]*?try \{ assertAuthLive\(\); \} catch \(error\) \{ completed\.close\(\); throw error; \}/);
+    assert.match(source,/authSettled = true; clearAuthDeadline\(\);\r?\n        cryptoChannel = completed/);
+    assert.match(source,/abortHandshake\?\.\(\); abortHandshake = undefined/);
+  }
 });

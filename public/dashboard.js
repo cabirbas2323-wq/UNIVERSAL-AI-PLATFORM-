@@ -1586,6 +1586,12 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   };
   const mcpAction = label => btn(label, mcpScope() && globalThis.UapMcpRoomAdmin
     ? () => globalThis.UapMcpRoomAdmin.open({ api, scope: mcpScope }) : null);
+  const pluginPreviewScope = () => {
+    const current = mcpScope(), access = workspaceRole();
+    return current && mayWrite(current.role) && mayWrite(access) ? { ...current, workspaceRole: access } : null;
+  };
+  const pluginPreviewAction = label => btn(label, pluginPreviewScope() && globalThis.UapRoomPluginPreview
+    ? () => globalThis.UapRoomPluginPreview.open({ api, scope: pluginPreviewScope }) : null);
   const repositoryScope = () => {
     const selectedScope=mcpScope(), workspaceAccess=workspaceRole();
     return selectedScope && workspaceAccess ? {...selectedScope,workspaceRole:workspaceAccess} : null;
@@ -2644,6 +2650,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler ve erişim", "shield"),
               btn(marked("settings", "Oda Ayarları"), open("room")),
+              pluginPreviewAction(marked("plugin", "Manifest önizle")),
             ),
           ),
           box(
@@ -2783,6 +2790,269 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   on("settings", () => go("settings"));
   if (location.hash === "#rooms") view = "rooms";
   if (location.hash === "#settings") view = "settings";
+/* Explicit local-only declared manifest preview. No install, execution, or persistence. */
+(() => {
+  "use strict";
+  const MAX_BYTES = 192 * 1024 - 128;
+  const PLUGIN_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+  const CAPABILITY = /^[a-z][a-z0-9-]{0,30}(?:\.[a-z][a-z0-9-]{0,30}){1,3}$/;
+  const RESOURCE = /^[a-z][a-z0-9-]{0,63}$/;
+  const toolId = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+  const roles = new Set(["owner", "editor"]);
+  const only = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value) &&
+    Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  const strings = (value, max, pattern) => Array.isArray(value) && value.length <= max &&
+    value.every(item => typeof item === "string" && pattern.test(item)) && new Set(value).size === value.length;
+  const safeText = (value, max) => typeof value === "string" && value.length > 0 && value.length <= max &&
+    !/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(value);
+  function expectedDescriptor(bytes, plugin) {
+    try {
+      const raw = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (!only(raw, ["format", "schemaVersion", "descriptor"]) || raw.format !== "uap-plugin-descriptor" || raw.schemaVersion !== 1 ||
+          !only(raw.descriptor, raw.descriptor && Object.hasOwn(raw.descriptor, "resources")
+            ? ["pluginId", "tools", "resources"] : ["pluginId", "tools"]) || raw.descriptor.pluginId !== plugin ||
+          !Array.isArray(raw.descriptor.tools) || raw.descriptor.tools.length > 32) return null;
+      const resources = raw.descriptor.resources === undefined ? [] : raw.descriptor.resources;
+      if (!strings(resources, 64, RESOURCE)) return null;
+      const seen = new Set();
+      const tools = [];
+      for (const item of raw.descriptor.tools) {
+        if (!only(item, ["toolId", "capabilities"]) || !safeText(item.toolId, 48) || !toolId.test(item.toolId) || seen.has(item.toolId) ||
+            !strings(item.capabilities, 32, CAPABILITY)) return null;
+        seen.add(item.toolId); tools.push({ toolId: item.toolId, capabilities: [...item.capabilities].sort() });
+      }
+      tools.sort((a, b) => a.toolId < b.toolId ? -1 : a.toolId > b.toolId ? 1 : 0);
+      return { pluginId: plugin, tools, resources: [...resources].sort() };
+    } catch { return null; }
+  }
+  const el = (tag, value = "", cls = "") => {
+    const node = document.createElement(tag);
+    node.textContent = value;
+    if (cls) node.className = cls;
+    return node;
+  };
+  const button = (label, action, cls = "") => {
+    const node = el("button", label, cls); node.type = "button"; node.addEventListener("click", action); return node;
+  };
+  const field = (label, control) => { const node = el("label", label); node.append(control); return node; };
+
+  function exactManifest(value, roomId, plugin, size, hash, expected) {
+    if (!only(value, ["roomId", "pluginId", "manifest", "recommendations"]) || value.roomId !== roomId || value.pluginId !== plugin) return false;
+    const m = value.manifest, r = value.recommendations;
+    if (!only(m, ["source", "format", "schemaVersion", "manifestSha256", "manifestSizeBytes", "descriptor",
+      "verified", "permissionsGranted", "resourcesBound", "agentSessionsCreated", "roomsCreated", "toolsExecuted"]) ||
+        m.source !== "explicit-host-provided-manifest" || m.format !== "uap-plugin-descriptor" || m.schemaVersion !== 1 ||
+        m.manifestSha256 !== hash || m.manifestSizeBytes !== size || m.verified !== false || m.permissionsGranted !== false ||
+        m.resourcesBound !== false || m.agentSessionsCreated !== false || m.roomsCreated !== false || m.toolsExecuted !== false) return false;
+    const d = m.descriptor;
+    if (!only(d, ["pluginId", "tools", "resources"]) || d.pluginId !== plugin || !Array.isArray(d.tools) || d.tools.length > 32 ||
+        !strings(d.resources, 64, RESOURCE)) return false;
+    const tools = new Map();
+    for (const item of d.tools) {
+      if (!only(item, ["toolId", "capabilities"]) || !safeText(item.toolId, 48) || !toolId.test(item.toolId) || tools.has(item.toolId) ||
+          !strings(item.capabilities, 32, CAPABILITY)) return false;
+      tools.set(item.toolId, item.capabilities);
+    }
+    if (d.pluginId !== expected.pluginId || JSON.stringify(d.tools) !== JSON.stringify(expected.tools) ||
+        JSON.stringify(d.resources) !== JSON.stringify(expected.resources)) return false;
+    if (!only(r, ["source", "catalogRevision", "candidates", "recommendations", "permissionReview", "unknownDeclaredCapabilities",
+      "unknownDeclaredResources", "declaredResources", "unclassifiedToolCount", "verified", "permissionsGranted", "resourcesBound",
+      "agentSessionsCreated", "roomsCreated", "toolsExecuted"]) || r.source !== "host-declared-plugin-metadata" || r.catalogRevision !== 1 ||
+        r.verified !== false || r.permissionsGranted !== false || r.resourcesBound !== false || r.agentSessionsCreated !== false ||
+        r.roomsCreated !== false || r.toolsExecuted !== false || !strings(r.unknownDeclaredCapabilities, 1024, CAPABILITY) ||
+        !strings(r.unknownDeclaredResources, 64, RESOURCE) || !strings(r.declaredResources, 64, RESOURCE) ||
+        r.unknownDeclaredResources.some(x => !r.declaredResources.includes(x)) || !Number.isSafeInteger(r.unclassifiedToolCount) ||
+        r.unclassifiedToolCount < 0 || r.unclassifiedToolCount > tools.size || !Array.isArray(r.candidates) || r.candidates.length > 1024 ||
+        !Array.isArray(r.permissionReview) || r.permissionReview.length !== tools.size || !Array.isArray(r.recommendations) || r.recommendations.length > 64 ||
+        JSON.stringify(r.declaredResources) !== JSON.stringify(d.resources) ||
+        r.unclassifiedToolCount !== [...tools.values()].filter(capabilities => capabilities.length === 0).length) return false;
+    const declaredCapabilities = new Set([...tools.values()].flat());
+    if (r.unknownDeclaredCapabilities.some(capability => !declaredCapabilities.has(capability))) return false;
+    const expectedPairs = new Set([...tools].flatMap(([id, capabilities]) => capabilities.map(capability => id + "\u0000" + capability)));
+    const seenPairs = new Set();
+    for (const candidate of r.candidates) {
+      if (!only(candidate, ["pluginId", "toolId", "evidenceToolId", "capability", "source", "supportedByRoomCatalog", "verified"]) ||
+          candidate.pluginId !== plugin || !tools.has(candidate.toolId) || candidate.evidenceToolId !== `plugin.${plugin}.${candidate.toolId}` ||
+          !tools.get(candidate.toolId).includes(candidate.capability) || seenPairs.has(candidate.toolId + "\u0000" + candidate.capability) || candidate.source !== "host-declaration" ||
+          typeof candidate.supportedByRoomCatalog !== "boolean" || candidate.verified !== false) return false;
+      seenPairs.add(candidate.toolId + "\u0000" + candidate.capability);
+    }
+    if (seenPairs.size !== expectedPairs.size || [...expectedPairs].some(pair => !seenPairs.has(pair))) return false;
+    const reviewed = new Set();
+    for (const review of r.permissionReview) {
+      if (!only(review, ["pluginId", "toolId", "evidenceToolId", "capabilities", "effectHint", "requiresSeparateAuthorization", "verified"]) ||
+          review.pluginId !== plugin || !tools.has(review.toolId) || reviewed.has(review.toolId) ||
+          review.evidenceToolId !== `plugin.${plugin}.${review.toolId}` || JSON.stringify(review.capabilities) !== JSON.stringify(tools.get(review.toolId)) ||
+          !["possible_write_or_execution", "read_like_unverified", "unknown"].includes(review.effectHint) ||
+          review.requiresSeparateAuthorization !== true || review.verified !== false) return false;
+      reviewed.add(review.toolId);
+    }
+    for (const item of r.recommendations) {
+      if (!only(item, ["templateId", "templateVersion", "templateVersionId", "templateName", "matches", "matchedCapabilityCount",
+        "totalCapabilityHints", "missingCapabilityHints", "missingDeclaredResources", "rooms"]) ||
+          !safeText(item.templateId, 80) || !Number.isSafeInteger(item.templateVersion) || item.templateVersion < 1 ||
+          item.templateVersionId !== `${item.templateId}@${item.templateVersion}` || !safeText(item.templateName, 128) ||
+          !Number.isSafeInteger(item.matchedCapabilityCount) || item.matchedCapabilityCount < 1 ||
+          !Number.isSafeInteger(item.totalCapabilityHints) || item.totalCapabilityHints < item.matchedCapabilityCount ||
+          !strings(item.missingCapabilityHints, 1024, CAPABILITY) || !strings(item.missingDeclaredResources, 64, RESOURCE) ||
+          !validEvidence(item.matches, tools, plugin) || item.matches.length !== item.matchedCapabilityCount ||
+          !Array.isArray(item.rooms) || item.rooms.length > 64) return false;
+      for (const room of item.rooms) if (!only(room, ["roomKey", "name", "purpose", "recommendedAgentRole", "matches", "missingCapabilityHints"]) ||
+          !safeText(room.roomKey, 64) || !safeText(room.name, 128) || !safeText(room.purpose, 500) || !safeText(room.recommendedAgentRole, 128) ||
+          !validEvidence(room.matches, tools, plugin) || !strings(room.missingCapabilityHints, 1024, CAPABILITY)) return false;
+    }
+    return true;
+  }
+
+  function validEvidence(value, tools, plugin) {
+    return Array.isArray(value) && value.length <= 1024 && value.every(match => only(match, ["capability", "declaredToolIds"]) &&
+      typeof match.capability === "string" && CAPABILITY.test(match.capability) &&
+      strings(match.declaredToolIds, 32, /^plugin\.[a-z0-9][a-z0-9_-]{0,47}\.[a-z0-9][a-z0-9_-]{0,47}$/) &&
+      match.declaredToolIds.every(id => {
+        const suffix = id.slice((`plugin.${plugin}.`).length);
+        return id.startsWith(`plugin.${plugin}.`) && tools.has(suffix) && tools.get(suffix).includes(match.capability);
+      }));
+  }
+
+  function open({ api, scope }) {
+    const start = scope();
+    if (!start || !roles.has(start.role) || !roles.has(start.workspaceRole) || typeof start.roomId !== "string" ||
+        !start.roomId || typeof start.actorId !== "string" || !start.actorId || typeof start.stamp !== "string" ||
+        document.querySelector("dialog[open]")) return;
+    const opener = document.activeElement;
+    const roomId = start.roomId;
+    const sameScope = () => {
+      const now = scope();
+      return !!now && now.stamp === start.stamp && now.roomId === roomId && now.actorId === start.actorId &&
+        now.role === start.role && now.workspaceRole === start.workspaceRole;
+    };
+    const dialog = el("dialog", "", "admin room-plugin-preview");
+    dialog.setAttribute("aria-label", "Seçili eklenti manifest önizlemesi");
+    const roomName = typeof start.roomName === "string" ? start.roomName.slice(0, 128).replace(/[\p{Cc}\p{Cf}]/gu, "�") : "Seçili oda";
+    const notice = el("p", `Oda: ${roomName}. Yalnızca bu pencerede, seçtiğiniz manifestin yerel bildirimi ve oda önerileri gösterilir.`, "small");
+    const status = el("p", "Henüz dosya okunmadı veya sunucuya istek gönderilmedi.", "notice");
+    status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite"); status.setAttribute("aria-atomic", "true");
+    const plugin = document.createElement("input"); plugin.type = "text"; plugin.maxLength = 48; plugin.autocomplete = "off"; plugin.spellcheck = false;
+    plugin.pattern = "[a-z0-9][a-z0-9_-]{0,47}";
+    const file = document.createElement("input"); file.type = "file"; file.accept = ".json,application/json"; file.className = "plugin-preview-file-input";
+    file.setAttribute("aria-label", "Manifest dosyası"); file.tabIndex = -1;
+    const choose = button("Manifest dosyası seç", () => file.click());
+    const consent = document.createElement("input"); consent.type = "checkbox"; consent.disabled = true;
+    const consentLabel = el("label", "Dosyayı yerel olarak okuyup seçili oda için önizleme isteği göndermeyi onaylıyorum.");
+    consentLabel.prepend(consent);
+    const previewButton = button("Önizleme iste", () => void preview(), "primary"); previewButton.disabled = true;
+    const result = el("section", "", "stack plugin-preview-result"); result.setAttribute("aria-label", "Manifest önizleme sonucu");
+    const close = button("Kapat", () => dialog.close(), "dismiss");
+    const actions = el("div", "", "line"); actions.append(previewButton, close);
+    dialog.append(el("h2", "Seçili manifest önizlemesi"), notice,
+      field("Seçilen eklenti kimliği", plugin), choose, file, consentLabel, status, result, actions);
+    let selectedFile = null, controller = null, invalidated = false, closed = false, running = false;
+    const current = () => dialog.open && !closed && !invalidated && sameScope();
+    function clearSensitive() { selectedFile = null; file.value = ""; consent.checked = false; result.replaceChildren(); }
+    function update() {
+      const validPlugin = PLUGIN_ID.test(plugin.value);
+      plugin.disabled = invalidated || running;
+      choose.disabled = invalidated || running;
+      consent.disabled = invalidated || running || !selectedFile || !validPlugin;
+      previewButton.disabled = invalidated || running || !selectedFile || !validPlugin || !consent.checked;
+      close.disabled = running && !invalidated;
+    }
+    function stale() {
+      if (closed || invalidated) return;
+      invalidated = true; controller?.abort(); clearSensitive();
+      status.textContent = "Oda veya yerel kimlik değişti. Seçim ve sonuç temizlendi; bu pencereyi kapatıp yeniden açın.";
+      update();
+    }
+    function check() { if (current()) return true; stale(); return false; }
+    function render(data) {
+      if (!check()) return;
+      result.replaceChildren();
+      const m = data.manifest, d = m.descriptor, r = data.recommendations;
+      const summary = el("dl", "", "plugin-preview-summary");
+      const add = (label, value) => { summary.append(el("dt", label), el("dd", value)); };
+      add("Eklenti", d.pluginId); add("Biçim", m.format + " · şema " + m.schemaVersion);
+      add("Manifest SHA-256", m.manifestSha256); add("Boyut", m.manifestSizeBytes + " bayt · UTF-8");
+      add("Durum", "Yalnızca beyan · doğrulanmadı · izin verilmedi · hiçbir araç çalıştırılmadı");
+      const tools = el("section", "", "stack"); tools.append(el("h3", "Beyan edilen araçlar"));
+      if (!d.tools.length) tools.append(el("p", "Araç beyan edilmedi.", "small"));
+      for (const item of d.tools) tools.append(el("p", item.toolId + (item.capabilities.length ? " · " + item.capabilities.join(", ") : " · yetenek belirtilmedi"), "small"));
+      const resources = el("p", d.resources.length ? "Beyan edilen kaynaklar: " + d.resources.join(", ") : "Beyan edilen kaynak yok.", "small");
+      const recs = el("section", "", "stack"); recs.append(el("h3", "Oda türü önerileri"));
+      if (!r.recommendations.length) recs.append(el("p", "Bu beyanla eşleşen oda önerisi yok.", "small"));
+      for (const item of r.recommendations) {
+        const block = el("article", "", "plugin-preview-recommendation");
+        block.append(el("strong", item.templateName + " · " + item.templateVersionId));
+        block.append(el("p", `${item.matchedCapabilityCount}/${item.totalCapabilityHints} yetenek ipucu eşleşti.`, "small"));
+        for (const room of item.rooms) block.append(el("p", `${room.name} (${room.roomKey}) · önerilen rol: ${room.recommendedAgentRole}`, "small"));
+        recs.append(block);
+      }
+      result.append(summary, tools, resources, recs);
+      status.textContent = "Önizleme doğrulandı. Hiçbir eklenti kurulmadı; izin, kaynak bağlama, oda veya AI oluşturulmadı.";
+    }
+    async function preview() {
+      if (running || !check() || !selectedFile || !consent.checked || !PLUGIN_ID.test(plugin.value)) return;
+      const chosen = selectedFile, selectedPlugin = plugin.value;
+      if (chosen.size < 1 || chosen.size > MAX_BYTES) { clearSensitive(); status.textContent = "Dosya boyutu desteklenen sınırın dışında; önizleme isteği gönderilmedi."; update(); return; }
+      running = true; clearSensitive(); update();
+      status.textContent = "Açık onayınız alındı. Seçilen dosya okunuyor…";
+      try {
+        const bytes = new Uint8Array(await chosen.arrayBuffer());
+        if (!check()) return;
+        if (bytes.byteLength !== chosen.size || bytes.byteLength < 1 || bytes.byteLength > MAX_BYTES) throw new Error("invalid");
+        const normalizedDescriptor = expectedDescriptor(bytes, selectedPlugin);
+        if (!normalizedDescriptor) throw new Error("invalid-manifest");
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        if (!check()) return;
+        const hash = [...digest].map(value => value.toString(16).padStart(2, "0")).join("");
+        let binary = "";
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+        const manifestBase64url = btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/u, "");
+        controller = new AbortController();
+        const timer = setTimeout(() => controller?.abort(), 10_000);
+        let data;
+        try { data = await api("POST", "/api/rooms/" + encodeURIComponent(roomId) + "/plugin-manifest-preview",
+          { pluginId: selectedPlugin, manifestBase64url }, { signal: controller.signal }); }
+        finally { clearTimeout(timer); controller = null; }
+        if (!check() || !exactManifest(data, roomId, selectedPlugin, bytes.byteLength, hash, normalizedDescriptor)) throw new Error("invalid-response");
+        render(data);
+      } catch {
+        if (!check()) return;
+        result.replaceChildren();
+        status.textContent = "Önizleme doğrulanamadı veya erişim reddedildi. Güvenli sonuç gösterilmedi; yeni istek otomatik gönderilmedi.";
+      } finally {
+        running = false;
+        if (current()) { selectedFile = null; file.value = ""; consent.checked = false; update(); close.focus({ preventScroll: true }); }
+        else update();
+      }
+    }
+    file.addEventListener("change", () => {
+      if (!check()) return;
+      const chosen = file.files?.[0] || null;
+      result.replaceChildren(); consent.checked = false;
+      if (!chosen) { selectedFile = null; status.textContent = "Dosya seçilmedi; istek gönderilmedi."; }
+      else if (chosen.size < 1 || chosen.size > MAX_BYTES) { selectedFile = null; file.value = ""; status.textContent = "Dosya boş veya boyut sınırının üzerinde; istek gönderilmedi."; }
+      else { selectedFile = chosen; status.textContent = "Dosya seçildi; adı veya yolu uygulamada gösterilmiyor. Henüz okunmadı ve istek gönderilmedi."; }
+      update();
+    });
+    plugin.addEventListener("input", () => { if (result.childNodes.length) result.replaceChildren(); consent.checked = false; update(); });
+    consent.addEventListener("change", update);
+    const guard = () => { if (!sameScope()) stale(); };
+    const observer = new MutationObserver(guard);
+    for (const id of ["identity-detail", "workspace", "room", "screen"]) {
+      const node = document.getElementById(id); if (node) observer.observe(node, { childList: true, subtree: id === "screen", attributes: id !== "screen" });
+    }
+    document.addEventListener("change", guard); document.addEventListener("input", guard);
+    dialog.addEventListener("cancel", event => { if (running && !invalidated) event.preventDefault(); });
+    dialog.addEventListener("close", () => {
+      closed = true; controller?.abort(); selectedFile = null; file.value = ""; result.replaceChildren(); observer.disconnect();
+      document.removeEventListener("change", guard); document.removeEventListener("input", guard); dialog.remove();
+      if (opener?.isConnected && opener.getClientRects().length && !opener.matches(":disabled")) opener.focus({ preventScroll: true });
+    });
+    document.body.append(dialog); dialog.showModal(); choose.focus();
+  }
+  globalThis.UapRoomPluginPreview = Object.freeze({ open });
+})();
+
   new MutationObserver(() => render()).observe($("identity-detail"), { childList: true });
   render();
 }

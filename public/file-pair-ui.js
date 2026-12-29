@@ -3,7 +3,7 @@ import { prepareOwnerNegotiation, joinGuestNegotiation } from "/peer-sdk/peer-ne
 import { peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
 import { readConnectedPeerIcePath } from "/peer-sdk/peer-ice-path.js";
 import { createBrowserPeerInvitation, BrowserPeerHandshake } from "/peer-sdk/peer-webcrypto.js";
-import { FileCapabilityNegotiatorV4 } from "/peer-sdk/peer-file-share-contract.js";
+import { FileCapabilityNegotiatorV4, isFileMetadataV4 } from "/peer-sdk/peer-file-share-contract.js";
 import { ExperimentalFileSenderV4 } from "/peer-sdk/peer-file-sender.js";
 import { ExperimentalFileReceiverV4 } from "/peer-sdk/experimental-file-receiver-v4.js";
 
@@ -117,9 +117,20 @@ function setPeer(state, pair = peer.pair, role = peer.role) {
 function status(value) { $("status").textContent = value; }
 function pairStatus(value) { $("pair-status").textContent = value; }
 function transferStatus(value) { $("transfer-status").textContent = value; }
-function showError() {
+class InvalidFileSelectionError extends Error {}
+function selectedFileMetadata() {
+  const files = $("file").files;
+  if (!files || files.length !== 1) throw new InvalidFileSelectionError();
+  const file = files[0], name = file.name.normalize("NFC");
+  const mediaType = file.type || "application/octet-stream", size = file.size;
+  if (!isFileMetadataV4(name, mediaType, size)) throw new InvalidFileSelectionError();
+  return { file, name, mediaType, size };
+}
+function showError(fileSelection = false) {
   $("error").hidden = false;
-  $("error").textContent = "Bağlantı kurulamadı veya işlem reddedildi. Daveti, HTTPS sinyal origin'ini, tek kullanımlık oda kodunu ve seçtiğiniz geçici TLS TURN ayarını/süresini denetleyin.";
+  $("error").textContent = fileSelection
+    ? "Geçerli tek bir dosya seçin: 1 bayt–1 MiB, güvenli dosya adı ve desteklenen tür (PNG, JPEG, PDF, düz metin veya genel ikili)."
+    : "Bağlantı kurulamadı veya işlem reddedildi. Daveti, HTTPS sinyal origin'ini, tek kullanımlık oda kodunu ve seçtiğiniz geçici TLS TURN ayarını/süresini denetleyin.";
 }
 function clearError() { $("error").hidden = true; $("error").textContent = ""; }
 function randomNonce() {
@@ -382,8 +393,9 @@ async function receive(run) {
   return value;
 }
 async function beginSender(run) {
-  const file = $("file").files?.[0];
-  if (!file || file.size < 1 || file.size > 1048576) throw new Error("Select one file from 1 byte through 1 MiB.");
+  // Recheck the exact selection before the first encrypted file capability
+  // packet. This may have changed since setup despite the locked control.
+  const { file, name, mediaType, size } = selectedFileMetadata();
   const packet = capability.offer(nextNonce(), Date.now());
   await send(packet, run); assertRun(run);
   transferStatus("Alıcının dosya eşine onayı bekleniyor.");
@@ -397,9 +409,8 @@ async function beginSender(run) {
   try {
     assertRun(run);
     $("file").value = "";
-    if (membership.signal.aborted) throw new Error("Pair revoked.");
-    const prepared = await sender.prepare({ bytes, name: file.name.normalize("NFC"),
-      mediaType: file.type || "application/octet-stream" }, true);
+    if (membership.signal.aborted || bytes.byteLength !== size) throw new Error("Pair revoked or file size changed.");
+    const prepared = await sender.prepare({ bytes, name, mediaType }, true);
     assertRun(run); currentOffer = prepared;
   } finally { bytes.fill(0); }
   await send(currentOffer, run); assertRun(run);
@@ -503,6 +514,9 @@ setup.addEventListener("submit", async event => {
     if (url.protocol !== "https:" || url.origin !== origin || url.pathname !== "/" || url.search || url.hash || url.username || url.password) {
       throw new Error("HTTPS origin required.");
     }
+    // Reject malformed local metadata without allocating an RTC peer,
+    // consuming the create grant, reading file bytes or opening signaling.
+    if (role === "owner") selectedFileMetadata();
     const selected = captureIceConfig();
     pendingRtcConfig = selected.config;
     turnExpiresAt = selected.expiresAt;
@@ -616,7 +630,7 @@ setup.addEventListener("submit", async event => {
       pendingAbort = undefined;
     }
     if (run === generation && !closed && peer.state === "connecting") status("Diğer kişinin bağlantısı bekleniyor.");
-  } catch {
+  } catch (error) {
     if (run === generation && !closed) {
       pendingAbort?.abort();
       pendingAbort = undefined;
@@ -633,7 +647,7 @@ setup.addEventListener("submit", async event => {
       $("provision").value = "";
       $("guest-invite").value = "";
       $("file").value = "";
-      showError();
+      showError(error instanceof InvalidFileSelectionError);
       status("Bağlantı kurulamadı.");
       setRoleFields(); setIceFields();
       $("close").disabled = true;

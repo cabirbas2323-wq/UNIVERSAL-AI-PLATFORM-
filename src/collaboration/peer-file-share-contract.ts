@@ -59,6 +59,13 @@ function safeName(value: unknown): value is string {
   const stem = value.split(".", 1)[0].trimEnd();
   return !/^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$/iu.test(stem);
 }
+/** Metadata-only selection preflight. No byte read, digest, allocation,
+ * network, capability grant or file-transfer state is performed. The offer
+ * validator uses exactly the same constraints. */
+export function isFileMetadataV4(name: unknown, mediaType: unknown, size: unknown): boolean {
+  return safeName(name) && typeof mediaType === "string" && MIME_TYPES.has(mediaType) &&
+    Number.isSafeInteger(size) && (size as number) >= 1 && (size as number) <= MAX_FILE_BYTES;
+}
 function encodedLength(bytes: number): number { return Math.ceil(bytes * 4 / 3); }
 function canonicalBase64Url(value: string): boolean {
   if (!/^[A-Za-z0-9_-]+$/.test(value) || value.length % 4 === 1) return false;
@@ -73,8 +80,7 @@ export function isFileOfferV4(input: unknown): input is FileOfferV4 {
   if (!exactRecord(input, keys)) return false;
   const size = input.size;
   return input.kind === "file-offer" && input.v === FILE_TRANSFER_PROTOCOL_VERSION && transferId(input.transferId) &&
-    safeName(input.name) && typeof input.mediaType === "string" && MIME_TYPES.has(input.mediaType) &&
-    Number.isSafeInteger(size) && (size as number) >= 1 && (size as number) <= MAX_FILE_BYTES &&
+    isFileMetadataV4(input.name, input.mediaType, size) &&
     input.chunkBytes === FILE_CHUNK_BYTES && input.chunks === Math.ceil((size as number) / FILE_CHUNK_BYTES) &&
     typeof input.sha256 === "string" && /^[a-f0-9]{64}$/.test(input.sha256);
 }
