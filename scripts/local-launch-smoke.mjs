@@ -3,12 +3,14 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, mkdirSync, copyFileSync, cpSync, writeFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync, symlinkSync, readFileSync, realpathSync, renameSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join,dirname,relative } from "node:path";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { supportsNode, launchConfiguration } from "./launch-local.mjs";
+import { copyPortableFixtureTree, verifyPortableExpress } from "./portable-fixture-copy.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const entry = join(repo, "scripts", "launch-local.mjs");
@@ -159,16 +161,65 @@ try {
   run("check-dev", ["--check", "--dev", "--memory"], {}, 0, /Sunucu başlatılmadı/);
   console.log("PASS actual built identity preflight without DB, listener or secret logs");
 
+  // Simulate a package manager's internal directory aliases. A package whose
+  // dependency is adjacent to its real path must retain that resolution after
+  // moving the tree, not resolve from the original installation.
+  const linkedRoot=join(fixture,"linked source"),linkedCopy=join(fixture,"Bağlantılı Kopya");
+  mkdirSync(linkedRoot);mkdirSync(linkedCopy);
+  const linkedModules=join(linkedRoot,"node_modules"),copyModules=join(linkedCopy,"node_modules");
+  const aBase=join(linkedModules,".store","a","node_modules"),bBase=join(linkedModules,".store","b","node_modules");
+  const a=join(aBase,"fixture-a"),b=join(bBase,"fixture-b");
+  for(const [folder,name,code] of [[a,"fixture-a","module.exports=require('fixture-b');"],[b,"fixture-b","module.exports='linked-transitive-ok';"]]){
+    mkdirSync(folder,{recursive:true});writeFileSync(join(folder,"package.json"),JSON.stringify({name,main:"index.cjs"}));
+    writeFileSync(join(folder,"index.cjs"),code);
+  }
+  const directoryLink=(target,alias)=>symlinkSync(process.platform==="win32"?target:relative(dirname(alias),target),alias,process.platform==="win32"?"junction":"dir");
+  directoryLink(a,join(linkedModules,"fixture-a"));directoryLink(b,join(aBase,"fixture-b"));
+  writeFileSync(join(linkedRoot,"package.json"),"{}");writeFileSync(join(linkedCopy,"package.json"),"{}");
+  assert.ok(relative(realpathSync(join(a,"index.cjs")),createRequire(join(linkedRoot,"package.json")).resolve("fixture-a"))==="","source fixture alias must resolve inside physical package");
+  const linkedStats=copyPortableFixtureTree(linkedModules,copyModules);
+  assert.equal(linkedStats.links,2);
+  const copiedRequire=createRequire(join(linkedCopy,"package.json"));
+  const copiedA=realpathSync(join(copyModules,".store","a","node_modules","fixture-a","index.cjs"));
+  assert.ok(relative(copiedA,copiedRequire.resolve("fixture-a"))==="","copied package must resolve to its own physical entry");
+  // The original installed root is temporarily absent while requiring the
+  // copied fixture, proving no original-source resolution is needed.
+  const unavailableSource=join(fixture,"linked source unavailable");
+  renameSync(linkedRoot,unavailableSource);
+  try{assert.equal(copiedRequire("fixture-a"),"linked-transitive-ok");}
+  finally{renameSync(unavailableSource,linkedRoot);}
+  assert.equal(readFileSync(join(copyModules,"fixture-a","package.json"),"utf8"),readFileSync(join(a,"package.json"),"utf8"));
+  // Refuse to copy a private/outside directory even when a package link points
+  // there; keep fixture-local failure diagnostics fixed.
+  const outside=join(fixture,"outside");mkdirSync(outside);writeFileSync(join(outside,"private.txt"),marker);
+  directoryLink(outside,join(linkedModules,"escape"));
+  assert.throws(()=>copyPortableFixtureTree(linkedModules,join(linkedCopy,"escape-copy")),error=>error.message==="portable fixture copy: LINK_SCOPE");
+  console.log("PASS copied internal directory links preserve isolated transitive module resolution; escaping link rejected");
   // Real compiled release copied to a path containing spaces and Turkish
   // letters. Only its own isolated files are removed/emptied below.
   const release = join(fixture, "Dağıtım Kopyası");
   mkdirSync(join(release, "scripts"), { recursive: true });
   copyFileSync(entry, join(release, "scripts", "launch-local.mjs"));
   copyFileSync(join(repo, "package.json"), join(release, "package.json"));
-  for (const dir of ["dist", "public", "node_modules"]) {
-    try {cpSync(join(repo, dir),join(release,dir),{recursive:true,dereference:true});}
-    catch(error){throw Error("portable fixture copy failed: "+dir+"; fs="+fixedErrno(error));}
+  for(const dir of ["dist","public","node_modules"]){
+    const counts=copyPortableFixtureTree(join(repo,dir),join(release,dir));
+    console.log("PASS portable "+dir+" copy: "+counts.files+" files, "+counts.directories+" directories, "+counts.links+" internal aliases");
   }
+  // Check exact copied Express manifest and physical entry before launching.
+  // This would have localized the observed Windows22 missing-manifest failure
+  // immediately instead of only surfacing the child launcher exit code.
+  verifyPortableExpress(repo,release);
+  // Reproduce the observed missing-manifest symptom in the copy, before any
+  // child launch; make sure the next diagnostic never accepts a partial tree.
+  const copiedManifest=join(release,"node_modules","express","package.json");
+  const manifestBytes=readFileSync(copiedManifest);
+  rmSync(copiedManifest);
+  assert.throws(()=>verifyPortableExpress(repo,release),error=>error.message==="portable fixture copy: DEPENDENCY_MANIFEST:ENOENT");
+  writeFileSync(copiedManifest,Buffer.concat([manifestBytes,Buffer.from(" ")]));
+  assert.throws(()=>verifyPortableExpress(repo,release),error=>error.message==="portable fixture copy: DEPENDENCY_MANIFEST");
+  writeFileSync(copiedManifest,manifestBytes);
+  verifyPortableExpress(repo,release);
+  console.log("PASS copied actual Express manifest and physical entry match installed bytes and local resolution; missing/altered copied manifest rejected");
   const releaseEntry = join(release, "scripts", "launch-local.mjs");
   run("portable-complete", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
   rmSync(join(release, "public", "dashboard.js"));

@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { types as utilTypes } from "node:util";
 import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipScope, type LocalMembershipQuery,
   type LocalMembershipPage, type LocalAssignableRole, type LocalMembershipRole,
   type LocalRoleChangeReceipt, type LocalRoomRemovalReceipt } from "../platform/membership-contract.js";
@@ -13,6 +15,7 @@ import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
+  LocalPluginManifestPreview,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
@@ -22,6 +25,7 @@ export type {
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery,
   HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
 } from "./local-room-types.js";
+export type { LocalPluginManifestPreview } from "./local-room-types.js";
 import { LocalRoomClientError } from "./local-room-errors.js";
 export { LocalRoomClientError } from "./local-room-errors.js";
 import { LocalRoomTransport } from "./local-room-transport.js";
@@ -39,6 +43,28 @@ import { ACP_PROVIDER, ACP_EVENT_KINDS, acpUuid, acpSummary, isAcpProviders, isA
 import type { WireAcpPrompt, WireAcpEvent, WireAcpPermission } from "./local-room-acp-guards.js";
 import { MAX_MCP_ARGUMENT_BYTES, isMcpServerList, mcpToolName, isMcpCatalog, isBoundedMcpObject, isMcpResult, mcpServerPath } from "./local-room-mcp-guards.js";
 import type { WireMcpResult } from "./local-room-mcp-guards.js";
+import { isPluginManifestPreview } from "./local-room-plugin-guards.js";
+import { createPluginDescriptorRegistry, MAX_PLUGIN_MANIFEST_BYTES, parsePluginDescriptorManifest } from "../platform/plugin-descriptors.js";
+
+const TYPED_ARRAY_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength")!.get!;
+const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "buffer")!.get!;
+
+function snapshotPluginManifestBytes(input: unknown): Uint8Array | undefined {
+  try {
+    if (utilTypes.isProxy(input) || !utilTypes.isUint8Array(input)) return undefined;
+    const prototype = Object.getPrototypeOf(input);
+    if (prototype !== Uint8Array.prototype && prototype !== Buffer.prototype) return undefined;
+    const byteLength = Reflect.apply(TYPED_ARRAY_LENGTH, input, []) as number;
+    if (!Number.isSafeInteger(byteLength) || byteLength < 1 || byteLength > MAX_PLUGIN_MANIFEST_BYTES - 128 ||
+        utilTypes.isSharedArrayBuffer(Reflect.apply(TYPED_ARRAY_BUFFER, input, []))) return undefined;
+    const snapshot = new Uint8Array(byteLength);
+    Uint8Array.prototype.set.call(snapshot, input);
+    return snapshot;
+  } catch {
+    return undefined;
+  }
+}
 
 import {
   isWorkspace, isRoom, isSetupSession, isListedWorkspace, isListedRoom, isSessionSummary, setupList, setupText,
@@ -334,6 +360,31 @@ export class LocalRoomClient {
         (expectedCatalogRevision === undefined || value.catalogRevision === expectedCatalogRevision) &&
         value.rulesetVersion === (rulesetVersion ?? 1),
       { declarations: entries, resources, expectedCatalogRevision, rulesetVersion });
+  }
+
+  async previewPluginManifest(roomId: string, pluginId: string, manifestBytes: Uint8Array): Promise<LocalPluginManifestPreview> {
+    const canonicalRoomId = localId(roomId);
+    if (typeof pluginId !== "string" || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(pluginId)) {
+      throw new LocalRoomClientError("input");
+    }
+    const snapshot = snapshotPluginManifestBytes(manifestBytes);
+    if (!snapshot) throw new LocalRoomClientError("input");
+    const expectedHash = createHash("sha256").update(snapshot).digest("hex");
+    let expected: LocalPluginManifestPreview;
+    try {
+      const manifest = parsePluginDescriptorManifest(snapshot);
+      if (manifest.descriptor.pluginId !== pluginId) throw new LocalRoomClientError("input");
+      const registry = createPluginDescriptorRegistry();
+      registry.register(manifest.descriptor, 0);
+      const recommendations = registry.reader.recommend({ pluginIds: [pluginId], expectedCatalogRevision: 1 });
+      expected = { roomId: canonicalRoomId, pluginId, manifest, recommendations };
+    } catch {
+      throw new LocalRoomClientError("input");
+    }
+    return this.#call(`/api/rooms/${canonicalRoomId}/plugin-manifest-preview`,
+      (value): value is LocalPluginManifestPreview => isPluginManifestPreview(value, expected) &&
+        expected.manifest.manifestSha256 === expectedHash && expected.manifest.manifestSizeBytes === snapshot.byteLength,
+      { pluginId, manifestBase64url: Buffer.from(snapshot).toString("base64url") });
   }
 
   async instantiate(workspaceId: string, templateId: string, input: InstantiateRoomsInput = {}): Promise<RoomInstantiation> {

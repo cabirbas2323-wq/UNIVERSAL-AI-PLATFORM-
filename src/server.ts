@@ -36,6 +36,7 @@ import { loadLocalIdentity, type LocalIdentityProvider } from "./platform/local-
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 import { recommendRoomTemplates } from "./platform/room-recommendations.js";
+import { createPluginDescriptorRegistry, MAX_PLUGIN_MANIFEST_BYTES, parsePluginDescriptorManifest } from "./platform/plugin-descriptors.js";
 import { TaskHandoffQueue } from "./platform/task-handoff.js";
 import { registerMcpPermissionApi } from "./platform/mcp-permission-api.js";
 import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
@@ -375,6 +376,43 @@ app.post(
     res.json(recommendRoomTemplates(req.body));
   }
 );
+
+// Explicit byte-only manifest preview. A disposable registry supplies only
+// the existing declared-metadata recommender; this route never persists it.
+const MAX_PLUGIN_MANIFEST_PREVIEW_BYTES = MAX_PLUGIN_MANIFEST_BYTES - 128;
+const PLUGIN_DESCRIPTOR_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+app.post("/api/rooms/:roomId/plugin-manifest-preview", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const roomId = requiredText("room_id", param(req, "roomId"), 128);
+  const room = store.getRoom(roomId, actor);
+  store.requireRoomRole(roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+  store.requireWorkspaceRole(room.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.getPrototypeOf(body) !== Object.prototype ||
+      Object.keys(body).sort().join(",") !== "manifestBase64url,pluginId" ||
+      typeof body.pluginId !== "string" || !PLUGIN_DESCRIPTOR_ID.test(body.pluginId) ||
+      typeof body.manifestBase64url !== "string" || body.manifestBase64url.length < 1 ||
+      body.manifestBase64url.length > Math.ceil(MAX_PLUGIN_MANIFEST_PREVIEW_BYTES * 4 / 3) ||
+      !/^[A-Za-z0-9_-]+$/.test(body.manifestBase64url)) {
+    throw new ValidationError("Invalid selected plugin manifest preview input.");
+  }
+  const bytes = Buffer.from(body.manifestBase64url, "base64url");
+  if (bytes.length < 1 || bytes.length > MAX_PLUGIN_MANIFEST_PREVIEW_BYTES ||
+      bytes.toString("base64url") !== body.manifestBase64url) {
+    throw new ValidationError("Invalid selected plugin manifest preview input.");
+  }
+  const manifest = parsePluginDescriptorManifest(bytes);
+  if (manifest.descriptor.pluginId !== body.pluginId) {
+    throw new ValidationError("Selected plugin ID does not match the supplied manifest.");
+  }
+  const previewRegistry = createPluginDescriptorRegistry();
+  previewRegistry.register(manifest.descriptor, 0);
+  const recommendations = previewRegistry.reader.recommend({
+    pluginIds: [body.pluginId], expectedCatalogRevision: 1,
+  });
+  res.set("Cache-Control", "no-store").json({ roomId, pluginId: body.pluginId, manifest, recommendations });
+});
 
 app.post(
   "/api/workspaces/:workspaceId/room-templates/:templateId/instantiate",

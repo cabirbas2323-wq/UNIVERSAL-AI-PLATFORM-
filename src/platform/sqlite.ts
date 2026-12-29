@@ -1070,9 +1070,30 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     // Denial is not a mutation. In particular a pending explicit withdrawal
     // must not reset authorization epochs of unrelated handoffs.
     this.validateAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
-    return this.commitMutation(() =>
-      super.sendAgentMessage(senderSessionId, recipientSessionId, actorUserId, body)
-    );
+    // This is an append-only local message operation. Preserve the existing
+    // domain validation and rollback fence, but do not rewrite unrelated rooms,
+    // sessions, prior messages or template retry receipts for each new message.
+    const before = this.exportSnapshot();
+    try {
+      const message = super.sendAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
+      withTransaction(this.database, () => {
+        const inserted = this.database.prepare(
+          "INSERT INTO agent_messages(message_id,room_id,sender_session_id,recipient_session_id,body,created_at) VALUES (?,?,?,?,?,?)"
+        ).run(message.messageId,message.roomId,message.senderSessionId,message.recipientSessionId,message.body,message.createdAt);
+        const saved = this.database.prepare(
+          "SELECT room_id,sender_session_id,recipient_session_id,body,created_at FROM agent_messages WHERE message_id=?"
+        ).get(message.messageId);
+        if (Number(inserted.changes) !== 1 || saved?.room_id !== message.roomId ||
+            saved.sender_session_id !== message.senderSessionId || saved.recipient_session_id !== message.recipientSessionId ||
+            saved.body !== message.body || saved.created_at !== message.createdAt) {
+          throw new Error("Local agent message append could not be confirmed.");
+        }
+      });
+      return message;
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
   }
 }
 

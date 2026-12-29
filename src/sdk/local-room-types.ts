@@ -1,6 +1,7 @@
 import type { AgentSession, Room, RoomRole, SessionStatus } from "../platform/models.js";
 import type { McpCapabilityDeclaration, McpRoomCapabilityCandidate } from "../platform/mcp-room-classification.js";
 import type { RoomRecommendations } from "../platform/room-recommendations.js";
+import type { PluginDescriptorManifestReview, PluginRoomRecommendations } from "../platform/plugin-descriptors.js";
 import type { HANDOFF_STATES } from "./local-room-validation.js";
 
 export interface LocalAcpProvider {
@@ -13,6 +14,13 @@ export interface LocalAcpSession {
   provider: string;
   label: string;
   status: SessionStatus;
+}
+
+export interface LocalPluginManifestPreview {
+  roomId: string;
+  pluginId: string;
+  manifest: PluginDescriptorManifestReview;
+  recommendations: PluginRoomRecommendations;
 }
 
 export type LocalAcpBulkStopOutcome = "stopped" | "already_stopped" | "unverified" | "denied";

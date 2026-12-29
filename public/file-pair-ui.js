@@ -190,24 +190,42 @@ function attachChannel(channel, invitation, role, pairId, run) {
   let helloSent;
   let resolveReady, rejectReady;
   const ready = new Promise((resolve, reject) => { resolveReady = resolve; rejectReady = reject; });
-  const handshakeTimer = setTimeout(() => rejectReady(new Error("Handshake timed out.")), 20000);
+  const authTimeoutMs = 20000;
+  let handshakeTimer, authDeadline = null, authSettled = false;
+  const clearAuthDeadline = () => {
+    clearTimeout(handshakeTimer); handshakeTimer = undefined; authDeadline = null;
+  };
   const cancelHandshake = () => {
-    clearTimeout(handshakeTimer); handshake.abort();
-    rejectReady(new Error("Handshake closed."));
+    if (authSettled) return;
+    authSettled = true; clearAuthDeadline(); handshake.abort();
+    rejectReady(new Error("Handshake closed or timed out."));
   };
   abortHandshake = cancelHandshake;
+  const assertAuthLive = () => {
+    assertRun(run);
+    if (authSettled || authDeadline === null || performance.now() >= authDeadline)
+      throw new Error("Handshake deadline elapsed.");
+  };
   const startHello = () => {
     if (helloStarted) return helloSent;
-    if (closed || run !== generation) return Promise.reject(new Error("Stale pair."));
+    if (closed || run !== generation || channel.readyState !== "open" || !checkTurnLifetime()) {
+      cancelHandshake(); return Promise.resolve(false);
+    }
     helloStarted = true;
+    // Owner creates this data channel before collecting ICE and showing the
+    // invitation. The existing negotiation/mailbox TTL bounds that wait.
+    // The separate finite authentication deadline begins only on the first
+    // actual open (or first received hello on an already-open channel).
+    authDeadline = performance.now() + authTimeoutMs;
+    handshakeTimer = setTimeout(cancelHandshake, authTimeoutMs);
     helloSent = (async () => {
       try {
         const hello = await handshake.hello();
-        assertRun(run);
+        assertAuthLive();
         write({ type: "hello", value: hello });
         return true;
       } catch {
-        rejectReady(new Error("Handshake unavailable."));
+        cancelHandshake();
         return false;
       }
     })();
@@ -215,11 +233,11 @@ function attachChannel(channel, invitation, role, pairId, run) {
   };
   channel.addEventListener("open", () => { void startHello(); }, { once: true });
   channel.addEventListener("close", () => {
-    rejectReady(new Error("Transport ended."));
+    cancelHandshake();
     connectionEnded(run);
   }, { once: true });
   channel.addEventListener("error", () => {
-    rejectReady(new Error("Transport error."));
+    cancelHandshake();
     connectionEnded(run);
   }, { once: true });
   channel.addEventListener("message", event => {
@@ -234,11 +252,15 @@ function attachChannel(channel, invitation, role, pairId, run) {
         if (envelope.type !== "hello") throw new Error("Expected peer hello.");
         if (!helloStarted) await startHello();
         if (!await helloSent) throw new Error("Local hello failed.");
+        assertAuthLive();
         const completed = await handshake.complete(envelope.value, Date.now());
-        if (run !== generation || closed || !checkTurnLifetime()) { completed.close(); return; }
+        // A delayed crypto result cannot become ready after expiration,
+        // another generation or cancellation, even if the timer task itself
+        // has not yet been delivered by a busy/suspended browser.
+        try { assertAuthLive(); } catch (error) { completed.close(); throw error; }
+        authSettled = true; clearAuthDeadline();
         cryptoChannel = completed;
         if (abortHandshake === cancelHandshake) abortHandshake = undefined;
-        clearTimeout(handshakeTimer);
         resolveReady();
         return;
       }
@@ -248,8 +270,7 @@ function attachChannel(channel, invitation, role, pairId, run) {
         pendingFrames.push(envelope.value);
       } else await dispatchFrame(envelope.value);
     }).catch(() => {
-      clearTimeout(handshakeTimer);
-      rejectReady(new Error("Authenticated peer protocol failed."));
+      cancelHandshake();
       connectionEnded(run);
     });
   });
