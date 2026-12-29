@@ -113,3 +113,56 @@ test("group rows show only each ready peer's sanitized selected path; a hung sta
  assert.equal(d.view.members[0].state,"ready");assert.equal(d.view.members[0].icePath,"unknown");
  d.close();
 });
+
+test("group keeps authenticated ready independent of a transient missing path, then reports only a fresh verified path",async()=>{
+ let reads=0;
+ const f=fixture(async()=>++reads===1?null:{kind:"direct",local:"host",remote:"host",localRelayProtocol:null}),c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();
+   await until(()=>c.view.members[0]?.state==="ready");
+   assert.equal(c.view.members[0].icePath,"unknown");
+   assert.equal(await c.send(["misafir-1"],"synthetic route diagnostic"),true);
+   await until(()=>c.view.members[0]?.icePath==="direct");
+   assert.equal(reads,2);
+ }finally{c.close();}
+});
+
+test("group path retry never reads a removed member",async()=>{
+ let reads=0;
+ const f=fixture(async()=>{reads++;return null;}),c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();
+   await until(()=>reads===1);
+   await c.remove("misafir-1");
+   await new Promise(resolve=>setTimeout(resolve,500));
+   assert.equal(reads,1);
+   assert.deepEqual(c.view.members,[]);
+ }finally{c.close();}
+});
+
+
+test("group leaves the selected path unknown after the bounded null-read budget",async()=>{
+ let reads=0;const f=fixture(async()=>{reads++;return null;}),c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();
+   await until(()=>reads===3);
+   await new Promise(resolve=>setTimeout(resolve,450));
+   assert.equal(reads,3);assert.equal(c.view.members[0].state,"ready");assert.equal(c.view.members[0].icePath,"unknown");
+ }finally{c.close();}
+});
+
+test("late selected path from a retired generation cannot label the same member ID in a fresh group",async()=>{
+ let reads=0,release:(path:SelectedPeerIcePath)=>void=()=>{};
+ const pending=new Promise<SelectedPeerIcePath>(r=>release=r);
+ const f=fixture(async()=>{const read=++reads;return read===1?null:read===2?pending:{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"};});
+ const c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();await until(()=>reads===2);
+   c.close();
+   assert.equal(await c.add(origin,token),"misafir-1");f.entries[1].ready();
+   await until(()=>c.view.members[0]?.icePath==="relay-tls");
+   release({kind:"direct",local:"host",remote:"host",localRelayProtocol:null});
+   await new Promise(resolve=>setTimeout(resolve,100));
+   assert.equal(c.view.members[0].icePath,"relay-tls");assert.equal(reads,3);
+ }finally{c.close();}
+});

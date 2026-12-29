@@ -1,13 +1,14 @@
 /** Local Cloudflare workerd/Miniflare smoke. No Wrangler account, deployment,
  * real domain, remote binding, external fetch, or retained storage. */
 import assert from "node:assert/strict";
-import {readFile} from "node:fs/promises";
+import {readFile,lstat,realpath,readdir} from "node:fs/promises";
 import {randomBytes} from "node:crypto";
-import {isAbsolute,resolve} from "node:path";
+import {isAbsolute,resolve,dirname,basename} from "node:path";
+import {tmpdir} from "node:os";
 import {fileURLToPath,pathToFileURL} from "node:url";
 import {HttpSignalingProvider} from "../dist/collaboration/http-signaling.js";
 
-export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3000") {
+export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3000", {resourcePersistencePath} = {}) {
   if(!/^http:\/\/127\.0\.0\.1:[0-9]{1,5}$/.test(allowedOrigin))throw new Error("Only isolated local UI origin allowed");
   const modulePath=process.env.MINIFLARE_MODULE;
   if(!modulePath || !isAbsolute(modulePath))throw new Error("MINIFLARE_MODULE must identify an installed trusted Miniflare module");
@@ -17,7 +18,17 @@ export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3
   const origin="https://uap-fixture.invalid";
   const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
   const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","device-enrollment.js","device-provisioning-proof.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
+  if(resourcePersistencePath!==undefined && (process.env.UAP_SIGNALING_STORAGE_AUDIT!=="1" || !isAbsolute(resourcePersistencePath)))
+    throw new Error("Explicit isolated storage privacy fixture required");
+  if(resourcePersistencePath!==undefined){
+    const info=await lstat(resourcePersistencePath);
+    const physical=await realpath(resourcePersistencePath);
+    if(!info.isDirectory()||info.isSymbolicLink()||physical!==resolve(resourcePersistencePath)||
+      dirname(physical)!==await realpath(tmpdir())||!basename(physical).startsWith("uap-signaling-privacy-")||
+      (await readdir(physical)).length!==0)throw new Error("Only a fresh empty physical privacy fixture directory is allowed");
+  }
   const worker=new Miniflare({
+    ...(resourcePersistencePath===undefined?{}:{resourcePersistencePath}),
     host:"127.0.0.1",port:0,telemetry:{enabled:false},enableDevRegistry:false,logRequests:false,cf:false,
     workers:[{config:{
       name:"uap-local-fixture",compatibilityDate:"2026-12-26",workersDev:false,previewUrls:false,

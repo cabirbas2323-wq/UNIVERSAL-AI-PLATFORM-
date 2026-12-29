@@ -1713,6 +1713,163 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     modal.showModal();
     input.focus(); validate();
   }
+  function cloneRoomDialog(sourceRoom) {
+    const workspaceId = $("workspace").value, sourceRoomId = sourceRoom?.roomId;
+    const actorAtOpen = actor, generationAtOpen = generation, scope = scopeStamp(), roleAtOpen = workspaceRole();
+    const permitted = () => !busy && !pending && !dirtyIdentity() && sourceRoom &&
+      sourceRoom.ownerUserId === actorAtOpen && sourceRoomId === $("room").value &&
+      roomRole() === "owner" && mayWrite(workspaceRole());
+    if (!permitted() || document.querySelector("dialog.room-clone[open]")) return;
+
+    const input = make("input", "");
+    input.id = "room-clone-name"; input.maxLength = 120; input.required = true;
+    input.autocomplete = "off"; input.placeholder = "Örn. Yeni test odası";
+    input.setAttribute("aria-describedby", "room-clone-scope");
+    const consent = make("input", ""); consent.type = "checkbox"; consent.id = "room-clone-consent";
+    const hint = box("small", "Yalnızca bilinen sürümlü oda türü korunur. Yeni odada sadece siz sahip olursunuz; AI oturumları ve hesapları, talimatlar/açıklama, kaynaklar ve repo URL’leri, eklentiler, izinler, üyeler, mesajlar, görevler, günlükler ve süreç durumu kopyalanmaz.");
+    hint.id = "room-clone-scope";
+    const feedback = box("notice", "Yeni oda adı girin ve boş kapsamı onaylayın.");
+    feedback.setAttribute("role", "status"); feedback.setAttribute("aria-live", "polite");
+    const form = make("form", "stack");
+    const submit = make("button", "primary", "Boş şablon olarak oluştur"); submit.type = "submit";
+    const close = btn("Vazgeç", () => modal.close(), "dismiss");
+    const modal = make("dialog", "admin room-clone",
+      title("Boş oda şablonu olarak kopyala"),
+      box("small", "Kaynak oda: " + sourceRoom.name),
+      form);
+    modal.setAttribute("aria-label", "Boş oda şablonu olarak kopyala");
+    form.append(make("label", "", "Yeni oda adı", input), hint,
+      make("label", "", "Yalnızca oda türünü kopyalayıp boş ve bağımsız oda oluşturacağımı onaylıyorum.", consent),
+      feedback, line(close, submit));
+
+    let writing = false, submitted = false, postSent = false, invalidated = false, closed = false, controller = null;
+    const sameScope = () => modal.open && !closed && !invalidated && generation === generationAtOpen &&
+      actor === actorAtOpen && !dirtyIdentity() && scope === scopeStamp() &&
+      $("workspace").value === workspaceId && $("room").value === sourceRoomId &&
+      sourceRoom.ownerUserId === actorAtOpen && roomRole() === "owner" && workspaceRole() === roleAtOpen && mayWrite(workspaceRole());
+    const clearSensitive = () => { input.value = ""; consent.checked = false; };
+    const stale = () => {
+      if (invalidated || closed) return;
+      invalidated = true; controller?.abort(); clearSensitive(); input.disabled = consent.disabled = submit.disabled = true;
+      feedback.textContent = postSent ? "Kimlik, oda veya yetki kapsamı değişti. İşlem sonucu doğrulanamadı; oda listesini yetkili kimlikle Yenile üzerinden kontrol edin." : "Kimlik, oda veya yetki kapsamı değişti. Kopyalama isteği gönderilmedi.";
+    };
+    const check = () => { if (sameScope()) return true; stale(); return false; };
+    const cleanName = () => input.value.trim();
+    const validName = () => {
+      const value = cleanName();
+      return value.length > 0 && value.length <= 120 && !/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value);
+    };
+    const validate = () => { submit.disabled = submitted || !check() || !validName() || !consent.checked; };
+    const closeInvalid = () => {
+      if (closed) return; closed = true; controller?.abort(); observer.disconnect();
+      document.removeEventListener("change", guard); document.removeEventListener("input", guard);
+      modal.remove(); syncShellStatus();
+      const target = menuTrigger?.isConnected && menuTrigger.getClientRects().length ? menuTrigger : $("screen");
+      if (!document.querySelector("dialog[open]") && target?.isConnected) target.focus({ preventScroll: true });
+    };
+    const menuTrigger = document.activeElement?.closest?.("details.menu")?.querySelector("summary");
+    const guard = () => { if (!sameScope()) stale(); else validate(); };
+    const observer = new MutationObserver(guard);
+    for (const id of ["identity-detail", "workspace", "room", "screen"]) {
+      const node = $(id); if (node) observer.observe(node, { childList: true, subtree: id === "screen", attributes: id !== "screen" });
+    }
+    input.addEventListener("input", validate); consent.addEventListener("change", validate);
+    modal.addEventListener("cancel", event => { if (writing && !invalidated) event.preventDefault(); });
+    modal.addEventListener("close", closeInvalid);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const name = cleanName();
+      if (writing || submitted || !validName() || !consent.checked || !check()) { validate(); return; }
+      const operationId = "room_" + crypto.randomUUID().replaceAll("-", "");
+      submitted = true; writing = true; input.disabled = consent.disabled = submit.disabled = close.disabled = true;
+      feedback.textContent = "Kopyalama isteği gönderiliyor…";
+      controller = new AbortController();
+      const timer = setTimeout(() => controller?.abort(), 15_000);
+      const options = { signal: controller.signal };
+      let returnedRoom = null;
+      try {
+      try {
+        // Fresh authority and absence read. The generated room ID is also the
+        // one-shot operation ID; a POST is never retried after any outcome.
+        const authority = await api("GET", "/api/workspaces", undefined, options);
+        if (!check()) return;
+        const workspacesNow = authority?.workspaces;
+        if (!Array.isArray(workspacesNow) || workspacesNow.filter(item => item?.workspaceId === workspaceId).length !== 1 ||
+            workspacesNow.find(item => item?.workspaceId === workspaceId)?.selfRole !== roleAtOpen) {
+          feedback.textContent = "Güncel çalışma alanı yetkisi değişti. Kopyalama gönderilmedi; Yenile ile tekrar kontrol edin.";
+          return;
+        }
+        const before = await api("GET", "/api/workspaces/" + path(workspaceId) + "/rooms", undefined, options);
+        if (!check()) return;
+        if (!Array.isArray(before?.rooms) || before.rooms.some(item => item?.roomId === operationId)) {
+          feedback.textContent = "İşlem kimliği kullanılamıyor. Kopyalama gönderilmedi.";
+          return;
+        }
+        postSent = true;
+        const result = await api("POST", "/api/rooms/" + path(sourceRoomId) + "/clone-empty", { operationId, name }, options);
+        if (!check()) return;
+        if (result?.operationId === operationId && result?.room?.roomId === operationId &&
+            result.room.workspaceId === workspaceId && result.room.ownerUserId === actorAtOpen &&
+            result.room.name === name && (result.room.templateId === null || typeof result.room.templateId === "string")) {
+          returnedRoom = result.room;
+        }
+      } catch {
+        if (!check()) return;
+        // The POST may have committed. Re-read the exact operation ID only;
+        // never submit it a second time.
+      } finally { clearTimeout(timer); controller = null; }
+
+      if (!check()) return;
+      let currentWorkspaceReply, currentRoomReply;
+      try {
+        currentWorkspaceReply = await api("GET", "/api/workspaces", undefined, roomDialogDeadline());
+        if (!check()) return;
+        currentRoomReply = await api("GET", "/api/workspaces/" + path(workspaceId) + "/rooms", undefined, roomDialogDeadline());
+        if (!check()) return;
+      } catch {
+        if (check()) feedback.textContent = "Sonuç doğrulanamadı. Tekrar gönderilmeyecek; oda listesini Yenile ile kontrol edin.";
+        return;
+      }
+      const workspaceRows = currentWorkspaceReply?.workspaces;
+      const matchedWorkspaces = Array.isArray(workspaceRows) ? workspaceRows.filter(item => item?.workspaceId === workspaceId) : [];
+      const workspaceRow = matchedWorkspaces.length === 1 ? matchedWorkspaces[0] : null;
+      const roomRows = currentRoomReply?.rooms;
+      const matches = Array.isArray(roomRows) ? roomRows.filter(item => item?.roomId === operationId) : [];
+      const clone = matches.length === 1 ? matches[0] : null;
+      const exact = clone && clone.workspaceId === workspaceId && clone.ownerUserId === actorAtOpen &&
+        clone.name === name && clone.selfRole === "owner" &&
+        (clone.templateId === null || typeof clone.templateId === "string") &&
+        (!returnedRoom || returnedRoom.templateId === clone.templateId);
+      if (!exact) {
+        feedback.textContent = "Kopyalama sonucu doğrulanamadı. Tekrar gönderilmeyecek; oda listesini Yenile ile kontrol edin.";
+        return;
+      }
+      if (!workspaceRow) { feedback.textContent = "Güncel çalışma alanı doğrulanamadı. Yeni oda otomatik seçilmedi."; return; }
+      if (workspaceRow.selfRole !== roleAtOpen || !mayWrite(workspaceRow.selfRole)) {
+        // The create may have committed just before a downgrade. Refresh the
+        // source scope, but do not silently select the new room.
+        workspaces = workspaceRows;
+        rooms = roomRows;
+        fill("workspace", workspaces, "workspaceId", item => item.name, "Çalışma alanı yok");
+        fill("room", rooms, "roomId", item => item.name, "Oda yok");
+        clearPrivate(); clearRecommendation();
+        modal.close(); render(); status("Oda oluşturuldu; yetki değişti. Kaynak oda seçili kaldı ve yeni oda otomatik seçilmedi.");
+        return;
+      }
+      if (!Array.isArray(roomRows) || !roomRows.some(item => item?.roomId === sourceRoomId && item.selfRole === "owner" && item.ownerUserId === actorAtOpen)) {
+        feedback.textContent = "Kaynak oda yetkisi değişti. Sonuç kaydedildi ancak yeni oda seçilmedi; Yenile ile kontrol edin.";
+        return;
+      }
+      workspaces = workspaceRows; rooms = roomRows;
+      clearPrivate(); clearRecommendation(); clearScopePanels(); sessions = [];
+      fill("workspace", workspaces, "workspaceId", item => item.name, "Çalışma alanı yok"); $("workspace").value = workspaceId;
+      fill("room", rooms, "roomId", item => item.name, "Oda yok"); $("room").value = operationId;
+      fill("session", [], "sessionId", item => item.label, "Oturum yok");
+      modal.close(); go("detail"); status("Boş oda şablonu oluşturuldu ve oda listesinde doğrulandı.");
+      } finally { writing = false; if (!closed) close.disabled = false; }
+    });
+    document.body.append(modal); modal.showModal(); input.focus(); validate();
+  }
   async function templateDialog(templateId) {
     const canCreate = () => !busy && !pending && !dirtyIdentity() &&
       Boolean($("workspace").value) && mayWrite(workspaceRole());
@@ -2306,6 +2463,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     description.tabIndex = 0;
     const list = box("stack");
     const menu = () => {
+      const canClone = room && room.ownerUserId === actor && roomRole() === "owner" &&
+        mayWrite(workspaceRole()) && !busy && !pending && !dirtyIdentity();
       const d = make(
         "details",
         "menu",
@@ -2322,7 +2481,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
           btn(marked("folder", "Kaynak Ekle")),
           btn(marked("rooms", "Oda Türünü Değiştir")),
-          btn(marked("copy", "Kopyala")),
+          ...(canClone ? [btn(marked("copy", "Boş oda şablonu olarak kopyala"), () => cloneRoomDialog(room))] : []),
           btn(marked("trash", "Odayı Sil"), null, "danger"),
           box("small", "Soluk işlemler kullanılamıyor."),
         ),

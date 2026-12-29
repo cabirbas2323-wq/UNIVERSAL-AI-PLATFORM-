@@ -98,3 +98,24 @@ Bu, doğrudan bağlantı yerine açıkça seçilen **relay-only** yerel testtir;
 fiziksel WAN/NAT veya otomatik WAN fallback algoritması doğrulaması değildir.
 Gerçek TURN sağlayıcısı maliyeti, uzak sertifikası, erişimi, log/retention
 politikası ve canlı Cloudflare dağıtımı hâlâ ayrı değerlendirme gerektirir.
+
+### Bağlantı yolu etiketi, iletişim yetkisinden ayrıdır (29 Aralık)
+
+Şifreli eş hazır olduğunda mesajlaşma yetkisi doğrulanmış olabilir, ancak Chromium'un
+seçili ICE çiftinin istatistiği henüz kararlı olmayabilir. Gerçek yerel fixture'da
+iki uç `connected/connected` ve grup üyesi hazır iken ilk seçili host/host çift
+`in-progress`, sonraki okuma ise `succeeded` döndü. Tek seferlik önceki tanı
+bu yüzden kalıcı olarak “Bağlantı yolu doğrulanamadı” gösteriyordu.
+
+Grup arayüzü bağlantı hazır olduğunda yalnız tamamlanmış fakat boş tanıyı en çok
+üç kez, 0/150/300 ms aralıklarıyla okur; her okuma en çok 1 saniye bekler (süre
+aşımında daha fazla okuma başlatılmaz). Yalnız mevcut, hazır üyeye ait gerçekten
+seçili ve başarılı çift doğrudan/relay etiketi alabilir. Belirsizliğin devamı
+“doğrulanamadı” kalır, gönderim izni değişmez. Ayrılmış üye veya kapanmış/yenilenmiş
+grup geç sonuçları görmez; eski zamanlayıcı yeni sorgu yapamaz. Sürekli ağ izlemesi,
+otomatik WAN fallback veya yolun hiç değişmeyeceği iddiası değildir.
+
+`scripts/messages-live-smoke.mjs` içindeki doğrudan yol doğrulaması gevşetilmedi.
+Ayrı `UAP_GROUP_PATH_DIAGNOSTICS=1` seçeneği, yalnız yerel sentetik fixture'da
+hata anında üye hazır durumu, RTC durum geçişleri ve seçili çiftin aday türü/durumunu
+raporlar; adres, SDP, aday kimliği, davet veya token değerleri raporlanmaz.

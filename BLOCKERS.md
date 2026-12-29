@@ -32,3 +32,8 @@ Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipi
 2. Gerçek kullanıcı makinesi/iki bağımsız cihaz ve ayrı izinli Cloudflare/TURN pilotu için güvenlik ön koşullarını ve ölçülebilir kabul senaryolarını belirle.
 3. Gerçek sağlayıcıların bağımsız oturum/izin, hata ve iptal davranışlarını kullanıcı açıkça yetkilendirdiğinde sınayarak üretim hazırlığını artır.
 4. Eksik platform ve oyunlar için yalnız izinli açık runtime fixture; desteklenmeyenleri fail-closed bırak.
+
+### 29 Aralık ek doğrulamaları
+- Yerel grup bağlantısında ICE seçimi hazır duruma geçerken istatistik okumasının erken dönmesi nedeniyle yol etiketi bilinmiyor kalabiliyordu; sınırlı tekrar okuması eklenmiştir. Bağımsız gerçek Chromium koşusunda grup/trio geçti; farklı bir hatalı davet POST sayısı aralıklı farkının nedeni ayrı olarak belirlenmedi. WAN veya üretim doğrulaması değildir.
+- Boş oda kopyalama yalnız yetkili oda sahibine açılır, yalnız bilinen oda türü korunur; özel içerik taşınmaz; kayıp yanıt otomatik yeniden POST edilmez.
+- İsteğe bağlı yerel signaling SQLite denetimi yalnız taze izole dizinle çalışır; bilinen sentetik mesaj/dosya içeriğinin mevcut kayıt ve signaling trafiğinde bulunmaması adli silme veya canlı Cloudflare garantisi değildir.

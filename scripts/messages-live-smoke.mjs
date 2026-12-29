@@ -67,7 +67,48 @@ try {
       viewport: { width: 1600, height: 900 },
     });
     contexts.push(context);
+    const contextId=contexts.length-1;
     context.on("page", (p) => p.on("pageerror", (e) => errors.push(e.message)));
+    if(process.env.UAP_GROUP_PATH_DIAGNOSTICS==="1")await context.addInitScript(()=>{
+      if(window.__groupPathSafeDiagnostic)return;
+      const Original=window.RTCPeerConnection;
+      const nativeStats=Original.prototype.getStats;
+      const records=[];
+      const summarize=(r)=>{
+        const transports=[...r.values()].filter(x=>x.type==="transport"&&typeof x.selectedCandidatePairId==="string");
+        const ids=[...new Set(transports.map(x=>x.selectedCandidatePairId))];
+        const pair=ids.length===1?r.get(ids[0]):undefined;
+        return {selected:ids.length,pairState:pair?.state??null,
+          local:pair?r.get(pair.localCandidateId)?.candidateType??null:null,
+          remote:pair?r.get(pair.remoteCandidateId)?.candidateType??null:null};
+      };
+      window.RTCPeerConnection=class extends Original {
+        constructor(config){
+          super(config);
+          if(records.length>=12)return;
+          const record={peer:this,states:[],calls:[]};records.push(record);
+          const observe=()=>{if(record.states.length<24)record.states.push([this.connectionState,this.iceConnectionState]);};
+          observe();this.addEventListener("connectionstatechange",observe);this.addEventListener("iceconnectionstatechange",observe);
+        }
+        async getStats(...args){
+          const record=records.find(x=>x.peer===this);
+          const call={before:[this.connectionState,this.iceConnectionState]};
+          if(record&&record.calls.length<16)record.calls.push(call);
+          try{const report=await nativeStats.apply(this,args);
+            call.after=[this.connectionState,this.iceConnectionState];call.selected=summarize(report);return report;
+          }catch(e){call.error=e.name;throw e;}
+        }
+      };
+      Object.defineProperty(window,"__groupPathSafeDiagnostic",{value:async()=>{
+        const current=[];
+        for(const record of records){
+          let latest=null;
+          try{latest=await Promise.race([nativeStats.call(record.peer).then(summarize),new Promise(r=>setTimeout(()=>r(null),1000))]);}catch{}
+          current.push({states:record.states,calls:record.calls,latest});
+        }
+        return current;
+      }});
+    });
     const page = await context.newPage();
     await context.route("**/*", async (route) => {
       const req = route.request(),
@@ -85,7 +126,7 @@ try {
         headers = await req.allHeaders();
       assert.notEqual(headers.authorization, "Bearer " + fixture.operator, "master operator secret must never enter browser signaling");
       const body = req.postData();
-      if (method === "POST") posts.push({ path: new URL(url).pathname, body });
+      if (method === "POST") posts.push({ path: new URL(url).pathname, body, contextId });
       const resp = await fixture.worker.dispatchFetch(url, {
         method,
         headers,
@@ -310,6 +351,9 @@ try {
   await guest2.click("#start");
   await guest2.getByText(/eşleşmiyor/).waitFor();
   assert.equal(await guest2.inputValue("#guest-code"), "");
+  if(posts.length!==postCountBeforeBadInvite)console.log(JSON.stringify({badInviteRequestRace:true,
+    targetContext:contexts.indexOf(guest2.context()),ownerContext:contexts.indexOf(owner.context()),
+    extra:posts.slice(postCountBeforeBadInvite).map(({path,contextId})=>({path,contextId}))}));
   assert.equal(posts.length, postCountBeforeBadInvite, "an invite cannot select a new endpoint or cause a signaling request");
   assert.ok(await guest2.locator("#send").isDisabled());
   guest2.once("dialog", (dialog) => dialog.accept());
@@ -440,8 +484,19 @@ try {
     await p.fill("#guest-code", code);
     await p.click("#start");
     await group.waitForSelector("#select-misafir-" + (i + 1) + ":enabled");
-    await group.waitForFunction(count => [...document.querySelectorAll("small")].filter(
-      element => element.textContent === "Şifreli hazır · Doğrudan P2P").length === count, i + 1);
+    try {
+      await group.waitForFunction(count => [...document.querySelectorAll("small")].filter(
+        element => element.textContent === "Şifreli hazır · Doğrudan P2P").length === count, i + 1);
+    } catch(error) {
+      const diagnosis=await group.evaluate(async()=>({rows:[...document.querySelectorAll("small")].map(e=>e.textContent),
+        total:document.querySelector("#total")?.textContent,connection:document.querySelector("#connection")?.textContent,
+        checked:[...document.querySelectorAll('input[id^="select-misafir-"]')].map(e=>({disabled:e.disabled,checked:e.checked})),
+        peers:window.__groupPathSafeDiagnostic?await window.__groupPathSafeDiagnostic():[]}));
+      const guestDiagnostic=await p.evaluate(async()=>({connection:document.querySelector("#connection")?.textContent,
+        peers:window.__groupPathSafeDiagnostic?await window.__groupPathSafeDiagnostic():[]}));
+      console.log(JSON.stringify({groupPathFailure:true,member:i+1,diagnosis,guestDiagnostic}));
+      throw error;
+    }
     assert.equal((await group.getAttribute("#connection", "class")).includes("online"), true,
       "a ready group connection uses the green online status indicator");
     await p.waitForSelector("#message:enabled");

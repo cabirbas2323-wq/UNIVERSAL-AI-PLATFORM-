@@ -55,14 +55,28 @@ export class PeerGroupController {
     this.#results=this.#results.filter(m=>m.memberId!==id);
     if(this.#pendingId===id)this.#clearToken?.();
   }
-  #observeIcePath(generation:number,group:Group,memberId:string):void{
+  async #observeIcePath(generation:number,group:Group,memberId:string):Promise<void>{
+    const current=()=>this.#live(generation,group)&&group.list().some(m=>m.memberId===memberId&&m.state==="ready");
+    if(!current())return;
     this.#icePaths.set(memberId,"unknown");this.#render();
-    let timer:ReturnType<typeof setTimeout>|undefined;
-    const timeout=new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1000);});
-    void Promise.race([group.getSelectedIcePath?.(memberId)??Promise.resolve(null),timeout]).then(path=>{
-      if(!this.#live(generation,group)||!group.list().some(m=>m.memberId===memberId&&m.state==="ready"))return;
-      this.#icePaths.set(memberId,summarize(path));this.#render();
-    }).catch(()=>{}).finally(()=>{if(timer)clearTimeout(timer);});
+    if(!group.getSelectedIcePath)return;
+    // Authentication and selected-path observation are separate. Chromium can
+    // open/authenticate the data channel while the room connection reference
+    // or the settled selected-pair stats are still unavailable. Only retry a
+    // completed null observation, never wait on it to enable sending.
+    for(const delay of [0,150,300]){
+      if(delay)await new Promise<void>(resolve=>setTimeout(resolve,delay));
+      if(!current())return;
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      const expired=Symbol("ICE stats timed out");
+      try{
+        const timeout=new Promise<typeof expired>(resolve=>{timer=setTimeout(()=>resolve(expired),1000);});
+        const path=await Promise.race([group.getSelectedIcePath(memberId),timeout]);
+        if(!current()||path===expired)return;
+        if(path){this.#icePaths.set(memberId,summarize(path));this.#render();return;}
+      }catch{return;}
+      finally{if(timer)clearTimeout(timer);}
+    }
   }
   #start(origin:string,ice?:PeerIcePolicy){
     const generation=++this.#generation;this.#origin=origin;this.#counter=0;
@@ -75,7 +89,7 @@ export class PeerGroupController {
       },
       onMemberState:m=>{
         if(!this.#live(generation))return;
-        if(m.state==="ready"){this.#invites.delete(m.memberId);this.#observeIcePath(generation,this.#group!,m.memberId);}
+        if(m.state==="ready"){this.#invites.delete(m.memberId);void this.#observeIcePath(generation,this.#group!,m.memberId);}
         if(m.state==="closed"){this.#forget(m.memberId);}
         this.#render();
       }});

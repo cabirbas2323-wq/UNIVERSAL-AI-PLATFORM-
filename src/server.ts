@@ -17,6 +17,7 @@ import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
 import { registerStructuralContextRoutes } from "./environment/context-api.js";
 import { STRUCTURAL_ACTION_RESOURCE_TYPE } from "./environment/verified-action-runner.js";
 import {
+  AccessDeniedError,
   ConflictError,
   NotFoundError,
   PlatformError,
@@ -285,6 +286,7 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/workspaces/:workspaceId/rooms",
       "GET /api/workspaces/:workspaceId/room-overview",
       "POST /api/workspaces/:workspaceId/rooms",
+      "POST /api/rooms/:roomId/clone-empty",
       "GET /api/workspaces/:workspaceId/members",
       "GET /api/rooms/:roomId/profile",
       "PATCH /api/rooms/:roomId/profile",
@@ -581,6 +583,40 @@ app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => 
     roomId,
   });
   res.status(201).json({ room });
+});
+
+// Create one independently owned blank room from a selected source room.
+// The operation ID is also the new room ID: the rooms table's unique key
+// makes a lost POST non-replayable, while an exact room-list readback can
+// resolve uncertainty without storing any source-room contents.
+app.post("/api/rooms/:roomId/clone-empty", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const sourceRoomId = requiredText("room_id", param(req, "roomId"), 128);
+  const body = req.body;
+  if (Object.keys(req.query).length || !body || typeof body !== "object" || Array.isArray(body) || Object.getPrototypeOf(body) !== Object.prototype ||
+      Object.keys(body).sort().join(",") !== "name,operationId" ||
+      typeof body.operationId !== "string" || !/^room_[a-f0-9]{32}$/.test(body.operationId) ||
+      typeof body.name !== "string") {
+    throw new ValidationError("Invalid blank room clone request.");
+  }
+  const name = requiredText("name", body.name, 120);
+  if (/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(name)) {
+    throw new ValidationError("Invalid room name.");
+  }
+  const source = store.getRoom(sourceRoomId, actor);
+  store.requireRoomRole(sourceRoomId, actor, new Set([RoomRole.OWNER]));
+  if (source.ownerUserId !== actor) throw new AccessDeniedError("Room owner required.");
+  store.requireWorkspaceRole(source.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+  let templateId: string | null = null;
+  const selection = typeof source.templateId === "string"
+    ? /^([a-z][a-z0-9-]*)@([1-9][0-9]*)$/.exec(source.templateId) : null;
+  if (selection) {
+    const version = Number(selection[2]);
+    const template = Number.isSafeInteger(version) ? getRoomTemplate(selection[1], version) : undefined;
+    if (template) templateId = `${template.templateId}@${template.version}`;
+  }
+  const room = store.createRoom(source.workspaceId, actor, name, { roomId: body.operationId, templateId });
+  res.status(201).json({ operationId: body.operationId, room });
 });
 
 app.get("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
