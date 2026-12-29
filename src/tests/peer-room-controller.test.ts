@@ -69,6 +69,15 @@ test("UI keeps the host-only ICE default and forwards explicit temporary TURN po
   assert.equal(defaults.ownerOptions.ice,undefined);
   defaults.ownerRoom.markReady(); await owner; defaults.controller.close();
 });
+test("UI reports only sanitized selected ICE path after readiness and clears it on close", async () => {
+  let roomRef!:FakeRoom;
+  const p=setup({createOwner:async options=>{const room=new FakeRoom("owner") as FakeRoom & {getSelectedIcePath:()=>Promise<unknown>};roomRef=room;
+    room.getSelectedIcePath=async()=>({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls",address:"203.0.113.77",url:"turns:private"});
+    await options.signaling.create();return room as BrowserOwnerPeerRoom;}});
+  const pending=p.controller.create(url,token);await delay(0);roomRef.markReady();await pending;
+  assert.deepEqual(p.controller.view.icePath,{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
+  p.controller.close();assert.equal(p.controller.view.icePath,null);
+});
 test("UI owner provisioning uses secret only in the one-time provider; ready gate and private invite lifetime", async () => {
   const p = setup();
   const pending = p.controller.create(url, token);
@@ -163,7 +172,10 @@ test("invalid origin and input never call provider or expose token/invite in err
 });
 test("failure reports stay generic even when provider error contains secret", async () => {
   const p = setup({ createOwner: async () => { throw new Error(token + " private data"); } });
-  await p.controller.create(url, token);
+  const relay={url:"turns:relay.example:5349?transport=tcp",username:"secret-user",credential:"fixture-turn-secret",expiresAt:Date.now()+60_000};
+  await p.controller.create(url, token,{mode:"relay-only",relays:[relay]});
   assert.equal(p.controller.view.state, "closed");
   assert.equal(JSON.stringify(p.views).includes(token), false);
+  assert.match(p.controller.view.error,/relay-only modunda doğrudan bağlantıya geçiş yoktur/);
+  assert.doesNotMatch(JSON.stringify(p.controller.view),/secret-user|fixture-turn-secret|relay\.example/);
 });

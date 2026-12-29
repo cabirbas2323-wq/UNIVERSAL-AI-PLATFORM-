@@ -16,6 +16,7 @@ Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflar
 3. Operatör size kendi ağınız için kısa ömürlü TLS TURN credentials verdiyse iki cihazda da `Doğrudan + TLS TURN yedek` veya tanı amacıyla `Yalnız TLS TURN rölesi`ni açıkça seçin. Her grupta owner'ın aynı yerel seçim kullanılır; her misafire ayrıca kendi sağlayıcı credentials gerekir. `relay-only` başarısızsa direct'e sessiz fallback olmaz.
 4. Çift cihaz sayfasında başarıyı **Şifreli oturum hazır** state'iyle doğrulayın. Mesaj gönderimi, uzaktaki kullanıcının aldığı/okuduğunu kanıtlamaz. Trio sayfasında her misafir owner ile ayrı bir şifreli çifte sahiptir; misafirler birbirine doğrudan bağlı değildir, grup anahtarı/mesh yoktur.
 5. Kapatma/üyeyi çıkarma sonrası daveti tekrar kullanmayın. Yeni bağlantı için owner yeni davet üretir. Tarayıcı panosuna açıkça kopyalanan daveti kullanıcı ayrıca temizler.
+6. İki cihaz sayfası, seçili ICE yolunu yalnız `direct` veya `TURN rölesi (TLS/TCP/UDP)` şeklinde gösterir. Yerel/uzak adres, relay URL'si veya ICE username/password göstermez. Browser path raporu yoksa arayüz bunu açıkça “doğrulanamadı” olarak yazar.
 
 ## Uzak pilot ve sınırlar
 

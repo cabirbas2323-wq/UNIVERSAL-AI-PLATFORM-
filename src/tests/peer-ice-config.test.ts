@@ -15,6 +15,8 @@ test("opt-in TURN uses a detached TLS relay-only configuration and rejects inval
     { url: "turn:relay.example.invalid?transport=tcp" },
     { url: "turns:user@relay.example.invalid:5349?transport=tcp" },
     { url: "turns:relay.example.invalid:99999?transport=tcp" },
+    { url: "turns:relay..example.invalid:5349?transport=tcp" },
+    { url: "turns:-relay.example.invalid:5349?transport=tcp" },
     { expiresAt: now },
     { expiresAt: now + 60 * 60_000 + 1 },
     { credential: "contains a space" },

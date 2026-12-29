@@ -19,3 +19,11 @@
 - Her aşama güvenli varsayılan, başarısızlık davranışı ve test ile bitmeden “tamamlandı” sayılmaz.
 - Eski checkout, main ve diğer branch/PR/deploy değişmez. Yalnız bu yeni branch'e doğrulanmış normal push yapılabilir; başarısız/eksik GitHub erişiminde yerel teslim tutulur.
 - Zaman veya araç engeli varsa eldeki doğrulanmış kaynak ve kayıtlar saklanır, blokaj ve sonraki mantıklı adım açık yazılır.
+
+## 29 Aralık ara durum
+
+- **1. aşama tamamlandı:** temiz çalışma ağacı ve istenen SHA/tree doğrulandı; worktree'de `dot/dec29-1200` açıldı. İlk checkpoint `fe2d9c6`.
+- **2. aşama tamamlandı:** iki uç ve trio owner UI'sı açık host-only/direct-preferred/relay-only seçeneklerini sunuyor; TLS TURN credentials sayfa belleğinde kalıyor, form submit ile siliniyor, davet/signaling'e aktarılmıyor. Grup politikası group close'a kadar sabit; uç kendi credentials'ını yerel girer.
+- **3. aşama kısmi:** host-only/relay validation, policy transfer, redaction, request/secret isolation, room/group revoke+close, old invite replay ve server allowlist regressions tests passed. Gerçek UI sayfaları shared Chromium'da yüklendi; relay seçimi alanları görüldü. Headless Playwright RTC smoke launch, mevcut `/usr/bin/chromium` sandbox helper yapılandırması nedeniyle abort oldu. Bu nedenle bu turun UI değişikliğinin gerçek RTC/Workerd/Coturn e2e doğrulaması yok.
+- **4. aşama tamamlandı:** [güvenli P2P kurulum ve tanı](PEER_SAFE_SETUP_TR.md) eklendi; signaling Worker token ile misafir provisioning token farkı, direct/relay seçimi, owner-mediated trio ve WAN/Windows/provider sınırları açık.
+- Şu ana kadarki tam Node suite bir koşuda **516/516** geçti (Node 24.22.3). Güvenli bağlanma tanı metninin son revizyonu hedefli suite'te 19/19 geçti; son tam suite tekrar koşulacak.

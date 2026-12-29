@@ -48,6 +48,11 @@ function render(view) {
     idle:"Bağlantı bekleniyor", connecting:"Sinyal ve şifreli onay bekleniyor",
     ready:"Şifreli oturum hazır", closed:"Oda kapandı, geçmiş temizlendi",
   })[view.state];
+  const path = view.icePath;
+  byId("ice-status").textContent = view.state !== "ready" ? "" : !path
+    ? "Şifreli oturum hazır; seçili ağ yolu tarayıcı tarafından doğrulanamadı."
+    : path.kind === "relay" ? "Şifreli oturum hazır · TURN rölesi seçildi" + (path.localRelayProtocol ? " (" + path.localRelayProtocol + ")" : "")
+      : "Şifreli oturum hazır · doğrudan eşler arası yol seçildi";
   byId("error").hidden = !view.error;
   byId("error").textContent = view.error;
   byId("invite-section").hidden = !view.invite;

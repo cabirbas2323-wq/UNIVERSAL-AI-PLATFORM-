@@ -29,7 +29,12 @@ function turnRtcConfig(
         !Number.isSafeInteger(relay.expiresAt) || relay.expiresAt <= now || relay.expiresAt > now + 60 * 60_000) {
       invalid();
     }
-    try { new URL("https://" + url[1]); } catch { invalid(); }
+    try {
+      if (!url[1].startsWith("[") && (url[1].length > 253 || url[1].split(".").some(label =>
+        !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label)))) invalid();
+      const host = new URL("https://" + url[1]).hostname;
+      if (!host || host.startsWith(".") || host.endsWith(".")) invalid();
+    } catch { invalid(); }
     return { urls: relay.url, username: relay.username, credential: relay.credential };
   });
   return { iceServers, iceTransportPolicy: policy, iceCandidatePoolSize: 0 };
