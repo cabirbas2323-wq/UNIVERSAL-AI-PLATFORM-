@@ -25,6 +25,13 @@ export interface FileChunkV4 {
   readonly index: number;
   readonly data: string;
 }
+export const FILE_CAPABILITY_TTL_MS = 60_000;
+export type PeerRole = "owner" | "guest";
+export type FileCapabilityOfferV4 = Readonly<{kind:"file-capability";v:4;step:"offer";pair:string;role:PeerRole;nonce:string;expiresAt:number}>;
+export type FileCapabilityAcceptV4 = Readonly<{kind:"file-capability";v:4;step:"accept";pair:string;role:PeerRole;offerNonce:string;nonce:string;expiresAt:number}>;
+export type FileCapabilityRejectV4 = Readonly<{kind:"file-capability";v:4;step:"reject";pair:string;role:PeerRole;offerNonce:string;expiresAt:number}>;
+export type FileCapabilityConfirmV4 = Readonly<{kind:"file-capability";v:4;step:"confirm";pair:string;role:PeerRole;offerNonce:string;acceptNonce:string;expiresAt:number}>;
+export type FileCapabilityPacketV4 = FileCapabilityOfferV4|FileCapabilityAcceptV4|FileCapabilityRejectV4|FileCapabilityConfirmV4;
 
 function exactRecord(input: unknown, keys: readonly string[]): input is Record<string, unknown> {
   try {
@@ -40,6 +47,9 @@ function exactRecord(input: unknown, keys: readonly string[]): input is Record<s
   } catch { return false; }
 }
 function transferId(value: unknown): value is string { return typeof value === "string" && /^[A-Za-z0-9_-]{22}$/.test(value); }
+function validPair(value:unknown):value is string{return typeof value==="string"&&/^[a-f0-9]{32}$/.test(value);}
+function validRole(value:unknown):value is PeerRole{return value==="owner"||value==="guest";}
+function otherRole(role:PeerRole):PeerRole{return role==="owner"?"guest":"owner";}
 function safeName(value: unknown): value is string {
   return typeof value === "string" && value.length > 0 && value.length <= MAX_NAME && value === value.normalize("NFC") &&
     value !== "." && value !== ".." && !/[\/\\:\u0000-\u001f\u007f]/u.test(value) && !value.startsWith(".");
@@ -75,4 +85,65 @@ export function isFileChunkV4(input: unknown, offer: FileOfferV4, expectedIndex:
   return input.kind === "file-chunk" && input.v === FILE_TRANSFER_PROTOCOL_VERSION && input.transferId === offer.transferId &&
     input.index === expectedIndex && typeof input.data === "string" && input.data.length === encodedLength(bytes) &&
     canonicalBase64Url(input.data);
+}
+
+type NegotiationState="idle"|"offered"|"awaiting-confirm"|"ready"|"rejected"|"expired"|"closed";
+/** Local, single-use v4 capability handshake contract. Caller must carry packets only inside the encrypted peer session. */
+export class FileCapabilityNegotiatorV4 {
+  readonly #pair:string;readonly #role:PeerRole;
+  #state:NegotiationState="idle";#offerNonce="";#acceptNonce="";#expiresAt=0;#lastNow=0;
+  constructor(pair:string,role:PeerRole){if(!validPair(pair)||!validRole(role))throw new Error("File capability scope invalid.");this.#pair=pair;this.#role=role;}
+  get ready():boolean{return this.#state==="ready";}
+  get state():NegotiationState{return this.#state;}
+  #live(now:number){
+    if(!Number.isSafeInteger(now))throw new Error("File capability time invalid.");
+    if(now<this.#lastNow){this.#state="expired";throw new Error("File capability time moved backwards.");}
+    this.#lastNow=now;
+    if(now>=this.#expiresAt){this.#state="expired";throw new Error("File capability expired.");}
+  }
+  /** Caller invokes only after the sender explicitly opts in and supplies a CSPRNG nonce. */
+  offer(nonce:string,now:number):FileCapabilityOfferV4{
+    if(this.#state!=="idle"||!transferId(nonce)||!Number.isSafeInteger(now)||now<0)throw new Error("File capability offer unavailable.");
+    this.#expiresAt=now+FILE_CAPABILITY_TTL_MS;
+    if(!Number.isSafeInteger(this.#expiresAt))throw new Error("File capability time invalid.");
+    this.#offerNonce=nonce;this.#lastNow=now;this.#state="offered";
+    return Object.freeze({kind:"file-capability",v:FILE_TRANSFER_PROTOCOL_VERSION,step:"offer",pair:this.#pair,role:this.#role,nonce,expiresAt:this.#expiresAt});
+  }
+  /** Receiver must pass an explicit boolean from the local user's accept/reject action. */
+  answer(input:unknown,consent:boolean,nonce:string,now:number):FileCapabilityAcceptV4|FileCapabilityRejectV4{
+    if(this.#state!=="idle"||typeof consent!=="boolean"||!exactRecord(input,["kind","v","step","pair","role","nonce","expiresAt"]))throw new Error("File capability offer invalid.");
+    if(input.kind!=="file-capability"||input.v!==FILE_TRANSFER_PROTOCOL_VERSION||input.step!=="offer"||input.pair!==this.#pair||
+       !validRole(input.role)||input.role!==otherRole(this.#role)||!transferId(input.nonce)||!Number.isSafeInteger(input.expiresAt)||
+       (input.expiresAt as number)<=now||(input.expiresAt as number)>now+FILE_CAPABILITY_TTL_MS)throw new Error("File capability offer invalid.");
+    this.#expiresAt=input.expiresAt as number;this.#live(now);this.#offerNonce=input.nonce;
+    if(!consent){this.#state="rejected";return Object.freeze({kind:"file-capability",v:FILE_TRANSFER_PROTOCOL_VERSION,step:"reject",pair:this.#pair,role:this.#role,offerNonce:this.#offerNonce,expiresAt:this.#expiresAt});}
+    if(!transferId(nonce)||nonce===this.#offerNonce)throw new Error("File capability nonce invalid.");
+    this.#acceptNonce=nonce;this.#state="awaiting-confirm";
+    return Object.freeze({kind:"file-capability",v:FILE_TRANSFER_PROTOCOL_VERSION,step:"accept",pair:this.#pair,role:this.#role,offerNonce:this.#offerNonce,nonce,expiresAt:this.#expiresAt});
+  }
+  /** Initiator accepts a matching response, rejects a peer decline, and emits the final bound confirmation. */
+  confirm(input:unknown,now:number):FileCapabilityConfirmV4|null{
+    if(this.#state!=="offered")throw new Error("File capability response unavailable.");
+    this.#live(now);
+    if(typeof input!=="object"||input===null||Array.isArray(input))throw new Error("File capability response invalid.");
+    const step=(input as Record<string,unknown>).step;
+    const keys=step==="reject"?["kind","v","step","pair","role","offerNonce","expiresAt"]:
+      ["kind","v","step","pair","role","offerNonce","nonce","expiresAt"];
+    if((step!=="accept"&&step!=="reject")||!exactRecord(input,keys)||input.kind!=="file-capability"||input.v!==FILE_TRANSFER_PROTOCOL_VERSION||
+       input.pair!==this.#pair||input.role!==otherRole(this.#role)||input.offerNonce!==this.#offerNonce||input.expiresAt!==this.#expiresAt)throw new Error("File capability response invalid.");
+    if(step==="reject"){this.#state="rejected";return null;}
+    if(!transferId(input.nonce)||input.nonce===this.#offerNonce)throw new Error("File capability response invalid.");
+    this.#acceptNonce=input.nonce;this.#state="ready";
+    return Object.freeze({kind:"file-capability",v:FILE_TRANSFER_PROTOCOL_VERSION,step:"confirm",pair:this.#pair,role:this.#role,offerNonce:this.#offerNonce,acceptNonce:this.#acceptNonce,expiresAt:this.#expiresAt});
+  }
+  /** Receiver completes only after the final confirmation matches its own accepted nonce. */
+  finish(input:unknown,now:number):void{
+    if(this.#state!=="awaiting-confirm")throw new Error("File capability confirmation unavailable.");
+    this.#live(now);
+    if(!exactRecord(input,["kind","v","step","pair","role","offerNonce","acceptNonce","expiresAt"])||input.kind!=="file-capability"||
+       input.v!==FILE_TRANSFER_PROTOCOL_VERSION||input.step!=="confirm"||input.pair!==this.#pair||input.role!==otherRole(this.#role)||
+       input.offerNonce!==this.#offerNonce||input.acceptNonce!==this.#acceptNonce||input.expiresAt!==this.#expiresAt)throw new Error("File capability confirmation invalid.");
+    this.#state="ready";
+  }
+  close():void{this.#state="closed";this.#offerNonce="";this.#acceptNonce="";this.#expiresAt=0;}
 }

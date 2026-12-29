@@ -36,4 +36,10 @@ Yerel synthetic bytes dışında gerçek/private file kullanılmaz. Gerçek prov
 
 ## Local contract checkpoint result
 
-The separate v4 offer/chunk shape validators and synthetic negative tests were added. The project type-check/build and full test suite pass on Node 22.13.0 and Node 24.22.3. This confirms the isolated contract compiles alongside current text implementations; it does not claim a working file share.
+The separate v4 offer/chunk shape validators and synthetic negative tests were added. The project type-check/build and full test suite pass on Node 22.13.0 and Node 24.22.3. The latest full-suite count is 539/539. This confirms the isolated contract compiles alongside current text implementations; it does not claim a working file share.
+
+## Bounded v4 capability handshake
+
+An isolated `FileCapabilityNegotiatorV4` state machine now defines the setup boundary only: explicit sender `offer`, receiver `accept` or `reject`, sender `confirm`, then receiver `finish`. Packets bind the existing 32-hex pair ID, opposite role, exact offer nonce, accept nonce, and a maximum 60-second expiry. Each state machine is single-use; replay, wrong-scope/version/role, invalid nonce, expiry, and local clock rollback retire the pending capability. Production callers must obtain nonces from a CSPRNG and send these packets only over an authenticated encrypted peer transport. This code is not connected to that transport or any UI, so normal text/session behavior remains unchanged.
+
+Focused synthetic tests cover both-party consent, decline, complete three-step binding, replay, mismatch, expiry, clock rollback, and close. The feature still requires a two-sided transport adapter, backpressure/ack, file digest assembly, user acceptance/download UI, and local browser integration before it can be called file sharing.
