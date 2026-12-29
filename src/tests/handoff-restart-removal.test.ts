@@ -74,3 +74,58 @@ test("membership removal and handoff revocation commit atomically on a SQLite wr
     assert.equal(store.readHandoffExecution(f.incoming)?.status,"unverified");
   } finally {store.close();rmSync(f.root,{recursive:true,force:true});}
 });
+
+test("editor-to-viewer downgrade durably revokes both handoff directions before restart and promotion",()=>{
+  const f=fixture();let store=f.store;
+  try {
+    // Normalized IDs must select the same durable room/member as domain validation.
+    store.addRoomMember(` ${f.r.roomId} `,"alice"," bob ",RoomRole.VIEWER);
+    assert.equal(store.getSessionInternal(f.b)?.messagingEnabled,false);
+    store.close();store=new SQLitePlatformStore(f.path);
+    store.addRoomMember(f.r.roomId,"alice","bob",RoomRole.EDITOR);
+    const recovered=new TaskHandoffQueue(store,()=>{},Date.now,undefined,store);
+    assert.throws(()=>recovered.readExecutionRecord(f.a,"alice",f.out),status(404));
+    assert.throws(()=>recovered.readExecutionRecord(f.b,"bob",f.incoming),status(404));
+    assert.equal(store.readHandoffExecution(f.out)?.status,"revoked");
+    assert.equal(store.readHandoffExecution(f.incoming)?.status,"revoked");
+    assert.equal(recovered.readExecutionRecord(f.d,"bob",f.unrelated).status,"completed");
+    assert.equal(recovered.readExecutionRecord(f.e,"charlie",f.unrelatedMember).status,"completed");
+  } finally {store.close();rmSync(f.root,{recursive:true,force:true});}
+});
+
+test("editor downgrade, consent withdrawal and receipt revocation roll back together on a SQLite abort",()=>{
+  const f=fixture();let store=f.store;
+  try {
+    store.database.exec("CREATE TRIGGER fail_handoff_downgrade_revocation BEFORE UPDATE ON handoff_execution_records WHEN NEW.status='revoked' BEGIN SELECT RAISE(ABORT,'synthetic downgrade rollback'); END;");
+    assert.throws(()=>store.addRoomMember(f.r.roomId,"alice","bob",RoomRole.VIEWER),/synthetic downgrade rollback/);
+    assert.equal(store.requireRoomRole(f.r.roomId,"bob",new Set([RoomRole.EDITOR])),RoomRole.EDITOR);
+    assert.equal(store.getSessionInternal(f.b)?.messagingEnabled,true);
+    assert.equal(store.readHandoffExecution(f.out)?.status,"completed");
+    assert.equal(store.readHandoffExecution(f.incoming)?.status,"running");
+    const consent=store.database.prepare("SELECT messaging_enabled FROM agent_sessions WHERE session_id=?").get(f.b);
+    assert.equal(consent?.messaging_enabled,1);
+    store.database.exec("DROP TRIGGER fail_handoff_downgrade_revocation");
+    store.close();store=new SQLitePlatformStore(f.path);
+    assert.equal(store.requireRoomRole(f.r.roomId,"bob",new Set([RoomRole.EDITOR])),RoomRole.EDITOR);
+    assert.equal(store.readHandoffExecution(f.out)?.status,"completed");
+    assert.equal(store.readHandoffExecution(f.incoming)?.status,"unverified");
+    store.addRoomMember(f.r.roomId,"alice","bob",RoomRole.VIEWER);
+    assert.equal(store.readHandoffExecution(f.out)?.status,"revoked");
+    assert.equal(store.readHandoffExecution(f.incoming)?.status,"revoked");
+  } finally {store.close();rmSync(f.root,{recursive:true,force:true});}
+});
+
+test("ordinary room membership adds and editor reaffirmation do not revoke valid handoff receipts",()=>{
+  const f=fixture();let store=f.store;
+  try {
+    store.addWorkspaceMember(store.getRoom(f.r.roomId,"alice").workspaceId,"alice","dana",WorkspaceRole.VIEWER);
+    store.addRoomMember(f.r.roomId,"alice","dana",RoomRole.VIEWER);
+    store.addRoomMember(f.r.roomId,"alice","dana",RoomRole.VIEWER);
+    store.addRoomMember(f.r.roomId,"alice","bob",RoomRole.EDITOR);
+    store.close();store=new SQLitePlatformStore(f.path);
+    const recovered=new TaskHandoffQueue(store,()=>{},Date.now,undefined,store);
+    assert.equal(recovered.readExecutionRecord(f.a,"alice",f.out).status,"completed");
+    assert.equal(recovered.readExecutionRecord(f.b,"bob",f.incoming).status,"unverified");
+    assert.equal(recovered.readExecutionRecord(f.e,"charlie",f.unrelatedMember).status,"completed");
+  } finally {store.close();rmSync(f.root,{recursive:true,force:true});}
+});

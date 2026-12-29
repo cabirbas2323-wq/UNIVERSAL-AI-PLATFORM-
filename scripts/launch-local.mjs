@@ -97,7 +97,7 @@ const COMPILED_PEER_FILES = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js",
   "peer-webcrypto.js", "peer-negotiation.js", "peer-sdp.js", "http-signaling.js",
   "http-signaling-protocol.js", "peer-owner-group.js", "peer-group-controller.js",
-  "peer-sdk.js", "peer-ice-config.js",
+  "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js",
 ];
 function nonemptyFile(path) {
   try { const value = statSync(path); return value.isFile() && value.size > 0; }

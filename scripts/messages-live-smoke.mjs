@@ -440,6 +440,8 @@ try {
     await p.fill("#guest-code", code);
     await p.click("#start");
     await group.waitForSelector("#select-misafir-" + (i + 1) + ":enabled");
+    await group.waitForFunction(count => [...document.querySelectorAll("small")].filter(
+      element => element.textContent === "Şifreli hazır · Doğrudan P2P").length === count, i + 1);
     assert.equal((await group.getAttribute("#connection", "class")).includes("online"), true,
       "a ready group connection uses the green online status indicator");
     await p.waitForSelector("#message:enabled");

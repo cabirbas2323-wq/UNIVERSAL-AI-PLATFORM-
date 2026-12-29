@@ -25,6 +25,7 @@ export interface StructuralContextApiOptions {
 interface Entry {
   readonly session: StructuralContextSession;
   readonly actor: string;
+  readonly adapterId: string;
   readonly adapter: ReadOnlyEnvironmentAdapter;
   busy: boolean;
   cancelled: boolean;
@@ -100,6 +101,32 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
     entry.session.reset();
     if (entries.get(key) === entry) entries.delete(key);
   }
+  function invalidateWhere(predicate: (entry: Entry) => boolean): void {
+    // A known authority/adapter discontinuity is relevant to every cached
+    // target in that actor/adapter scope, not just the requested target.
+    // Never free a busy slot until its old adapter actually settles.
+    for (const [key, entry] of entries) {
+      if (!predicate(entry)) continue;
+      if (entry.busy) {
+        entry.cancelled = true;
+        entry.session.reset();
+      } else erase(key, entry);
+    }
+  }
+  function resolveEnabledAdapter(adapterId: string, actor: string): ReadOnlyEnvironmentAdapter {
+    let adapter: ReadOnlyEnvironmentAdapter;
+    try {
+      adapter = options.resolveAdapter(adapterId, actor);
+      if (adapter.descriptor.adapterId !== adapterId) throw new PlatformError("Structural adapter identity mismatch", 503);
+    } catch (error) {
+      invalidateWhere(entry => entry.actor === actor && entry.adapterId === adapterId);
+      throw error;
+    }
+    // A short-lived replacement also breaks the baseline. Fence old work
+    // before the busy/capacity checks, in case the old object returns later.
+    invalidateWhere(entry => entry.actor === actor && entry.adapterId === adapterId && entry.adapter !== adapter);
+    return adapter;
+  }
   function scheduleExpiry(key: string, entry: Entry): void {
     clearTimer(entry);
     entry.timer = setTimeout(() => {
@@ -122,23 +149,18 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
     const actor = id(options.authorizeOwner(req), "authenticated actor");
     ensureOpen();
     const { adapterId, environmentId, diagnoseIds, geometryIds, deltaElementIds } = parseBody(req.body, true);
-    const adapter = options.resolveAdapter(adapterId, actor);
-    if (adapter.descriptor.adapterId !== adapterId) throw new PlatformError("Structural adapter identity mismatch", 503);
+    const adapter = resolveEnabledAdapter(adapterId, actor);
     const key = scopeKey(actor, adapterId, environmentId);
     let entry = entries.get(key);
     if (entry?.busy) throw new PlatformError("Context observation already in progress for this scope", 409);
     if (inFlight >= concurrentCap) throw new PlatformError("Structural observation capacity reached", 429);
-    if (entry && entry.adapter !== adapter) {
-      erase(key, entry);
-      entry = undefined;
-    }
     if (!entry) {
       if (entries.size >= cap || [...entries.values()].filter(e => e.actor === actor).length >= actorCap) {
         throw new PlatformError("Context session capacity reached; reset a scope or wait for expiry", 429);
       }
       entry = {
         session: new StructuralContextSession({ adapterId, environmentId }),
-        actor, adapter, busy: false, cancelled: false, timer: null,
+        actor, adapterId, adapter, busy: false, cancelled: false, timer: null,
       };
       entries.set(key, entry);
     }
@@ -187,10 +209,18 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
       if (active.cancelled || closed || res.destroyed) throw new PlatformError("Context observation was reset or closed", 409);
       // Re-check privilege and the enabled adapter after await, before storing
       // or returning any derived context. A revoked owner cannot retrieve data.
-      if (id(options.authorizeOwner(req), "authenticated actor") !== actor) {
-        throw new PlatformError("Context owner authorization changed", 403);
+      try {
+        if (id(options.authorizeOwner(req), "authenticated actor") !== actor) {
+          throw new PlatformError("Context owner authorization changed", 403);
+        }
+      } catch (error) {
+        // Only an already-authenticated active request can establish this
+        // actor-wide discontinuity; an anonymous/forged actor header cannot
+        // evict another owner's cache.
+        invalidateWhere(entry => entry.actor === actor);
+        throw error;
       }
-      if (options.resolveAdapter(adapterId, actor) !== adapter) {
+      if (resolveEnabledAdapter(adapterId, actor) !== adapter) {
         throw new PlatformError("Structural adapter changed during observation", 409);
       }
       let update;

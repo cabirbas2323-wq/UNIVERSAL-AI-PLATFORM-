@@ -5,6 +5,7 @@ const mode = () => $("auth-mode").value === "bearer" ? "bearer" : "dev";
 const dirtyIdentity = () => !actor || (mode() === "bearer" ? !token : Boolean(token) || $("actor").value.trim() !== actor);
 const STALE = Symbol("stale identity scope");
 let actor = "", workspaces = [], rooms = [], sessions = [], catalog = [], busy = false, pending = false;
+let scopeRefreshRevision = 0;
 let pendingPrompt = null;
 let mcpCatalogServers = [], mcpRevision = 0, contextRevision = 0;
 const contextAdapters = new Set(["chromium-cdp-browser", "touchpoint-native-desktop"]);
@@ -612,6 +613,7 @@ on("refresh-scope", () => run(async () => {
   clearPrivate(); clearRecommendation();
   workspaces = []; rooms = []; sessions = [];
   await loadWorkspaces(ws,room,session,{signal:AbortSignal.timeout(15_000)});
+  scopeRefreshRevision++;
 }, "Alan ve oda yetkileri yenilendi."));
 on("create-room", () => run(async () => {
   requireWriteScope(workspaceRole());
@@ -1504,6 +1506,108 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }
     });
   }
+  const setupProviders = new Set(["codex", "claude", "gemini"]);
+  const uncertainStarts = new Map();
+  const mayRegisterAgent = () => !busy && !pending && !dirtyIdentity() &&
+    Boolean($("room").value) && mayWrite(roomRole());
+  function mayStartConfiguredAgent() {
+    const candidate = selected();
+    return mayRegisterAgent() && candidate?.ownerUserId === actor &&
+      candidate.status === "created" && candidate.messagingEnabled === false &&
+      setupProviders.has(candidate.provider) &&
+      (uncertainStarts.get(candidate.sessionId) ?? -1) < scopeRefreshRevision;
+  }
+  function agentSetupDialog() {
+    if (!mayRegisterAgent() || document.querySelector("dialog.agent-setup[open]")) return;
+    const scope = scopeStamp(), initialGeneration = generation;
+    const roomId = $("room").value, owner = actor;
+    const roomName = rooms.find(r => r.roomId === roomId)?.name || "—";
+    const provider = make("select", "");
+    provider.id = "agent-setup-provider";
+    for (const id of setupProviders) provider.add(new Option(providerName(id), id));
+    const label = make("input", "");
+    label.id = "agent-setup-label"; label.maxLength = 120; label.required = true;
+    label.autocomplete = "off"; label.placeholder = "Örn. Kod inceleme ajanı";
+    const hint = box("small", "Yalnız yerel AI yapılandırması eklenir. Süreç, hesap bağlantısı, araç izni veya ajanlar arası mesajlaşma başlatılmaz. Başlatmak için kayıtlı AI'yı ayrıca seçin.");
+    hint.id = "agent-setup-hint";
+    label.setAttribute("aria-describedby", hint.id);
+    const feedback = box("notice"); feedback.setAttribute("role", "status");
+    feedback.setAttribute("aria-live", "polite");
+    const form = make("form", "stack");
+    const save = make("button", "primary", "Yapılandırmayı ekle"); save.type="submit";
+    const close = btn("Vazgeç", () => modal.close(), "dismiss");
+    const modal = make("dialog", "admin agent-setup", title("AI ekle"),
+      box("small", "Alt oda: " + roomName), form);
+    modal.setAttribute("aria-label", "AI ekle");
+    modal.setAttribute("aria-describedby", hint.id);
+    form.append(make("label", "", "AI sağlayıcısı", provider), make("label", "", "Oturum etiketi", label),
+      hint, feedback, line(close, save));
+    let writing = false, submitted = false;
+    const current = () => modal.open && scope === scopeStamp() && owner === actor && mayRegisterAgent();
+    const validate = () => { save.disabled = submitted || !current() || !setupProviders.has(provider.value) ||
+      !label.value.trim() || label.value.trim().length > 120; };
+    label.addEventListener("input", validate); provider.addEventListener("change", validate);
+    modal.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
+    modal.addEventListener("close", () => modal.remove());
+    form.addEventListener("submit", async event => {
+      event.preventDefault(); if (submitted || writing || !current()) return;
+      const name = label.value.trim(), selectedProvider = provider.value;
+      if (!name || name.length > 120 || !setupProviders.has(selectedProvider)) { validate(); return; }
+      writing = true; submitted = true; save.disabled = true; close.disabled = true;
+      label.disabled = true; provider.disabled = true;
+      feedback.textContent = "AI yapılandırması kaydediliyor…";
+      let verified = false;
+      await run(async () => {
+        const options = roomDialogDeadline();
+        const { session } = await api("POST", "/api/rooms/" + path(roomId) + "/sessions", {
+          provider: selectedProvider, label: name,
+        }, options);
+        const match = record => record && typeof record.sessionId === "string" && record.sessionId &&
+          record.roomId === roomId && record.ownerUserId === owner && record.provider === selectedProvider &&
+          record.label === name && record.status === "created" && record.messagingEnabled === false;
+        if (!match(session) || scope !== scopeStamp()) throw new Error("AI yapılandırması doğrulanamadı.");
+        clearPrivate(); await loadSessions(session.sessionId, options);
+        verified = scope === scopeStamp() && $("session").value === session.sessionId &&
+          sessions.some(record => record.sessionId === session.sessionId && match(record));
+        if (!verified) throw new Error("Kayıt güncel oda listesinde doğrulanamadı.");
+      }, "AI yapılandırması eklendi; süreç başlatılmadı.");
+      writing = false;
+      if (!modal.open) return;
+      if (verified && !dirtyIdentity()) { modal.close(); go("detail"); }
+      else {
+        feedback.textContent = "Kayıt sonucu doğrulanamadı. Tekrar eklemeden önce kapatıp Yenile'ye basın.";
+        if (generation === initialGeneration) status(feedback.textContent);
+        close.textContent = "Kapat"; close.disabled = false; close.focus();
+      }
+    });
+    document.body.append(modal); modal.showModal(); provider.focus(); validate();
+  }
+  async function startConfiguredAgent() {
+    if (!mayStartConfiguredAgent()) return;
+    const candidate = selected(), before = scopeStamp();
+    if (!window.confirm(candidate.label + " · " + providerName(candidate.provider) +
+        "\nKendi bilgisayarınızdaki yerel sağlayıcı süreci başlatılsın mı? Sunucu operatör yetkisini ayrıca kontrol eder.")) return;
+    let verified = false;
+    await run(async () => {
+      // Provider negotiation is not a short metadata request; use a distinct bound.
+      const { session } = await api("POST", "/api/acp/sessions/" + path(candidate.sessionId) + "/start", {},
+        { signal: AbortSignal.timeout(120_000) });
+      const same = record => record?.sessionId === candidate.sessionId && record.roomId === candidate.roomId &&
+        record.ownerUserId === candidate.ownerUserId && record.provider === candidate.provider &&
+        record.status === "ready" && record.messagingEnabled === false;
+      if (!same(session) || scopeStamp() !== before) throw new Error("Başlatma yanıtı doğrulanamadı.");
+      clearPrivate(); await loadSessions(candidate.sessionId, roomDialogDeadline());
+      verified = scopeStamp() === before && same(selected());
+      if (!verified) throw new Error("AI oturumunun hazır durumu doğrulanamadı.");
+    }, "Kayıtlı AI hazır; aynı oturum kimliği doğrulandı.");
+    if (!verified && scopeStamp() === before && !dirtyIdentity()) {
+      uncertainStarts.set(candidate.sessionId, scopeRefreshRevision);
+      status("İşlem doğrulanamadı: yerel sağlayıcı durumunu ve kayıtları Yenile ile kontrol edin; yeniden başlatmayın.");
+      controls();
+    }
+  }
+  const addAgent = () => btn(marked("bot","AI Ekle"), mayRegisterAgent() ? agentSetupDialog : null);
+  const startConfiguredButton = () => btn("Kayıtlı AI'yı başlat", mayStartConfiguredAgent() ? startConfiguredAgent : null);
   const notes = new Map();
   const register = btn("Yalnız yapılandırmayı ekle", () =>
     run(async () => {
@@ -1527,7 +1631,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const stamp = ++revision;
     register.disabled = $("start").disabled;
     if (identity !== generation) {
-      notes.clear();
+      notes.clear(); uncertainStarts.clear();
       identity = generation;
     }
     const connected = !dirtyIdentity();
@@ -1633,7 +1737,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           btn("Yerel kimliği seç", open("auth-mode"), "primary"),
         ),
       );
-    if (busy || $("status").textContent.startsWith("İşlem başarısız"))
+    if (busy || $("status").textContent.startsWith("İşlem başarısız") || $("status").textContent.startsWith("İşlem doğrulanamadı"))
       screen.append(box("notice", $("status").textContent));
     const grid = box("cards");
     const recent = box("stack recent");
@@ -1653,7 +1757,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         box(
           "popup",
           adminButton("edit", "Odayı düzenle", "edit"),
-          action(marked("bot", "AI Ekle"), "start"),
+          addAgent(),
           action(marked("stop", "AI Durdur"), "stop"),
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
           btn(marked("minus", "AI Kaldır")),
@@ -1913,7 +2017,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             ),
             line(
               title(marked("bolt", "Hızlı İşlemler")),
-              action(marked("bot", "AI Ekle"), "start"),
+              addAgent(),
               action(marked("plugin", "Eklentiler"), "mcp-catalog-load"),
               btn(marked("fork", "Fork Bağla")),
               btn(marked("folder", "Dosya Ekle")),
@@ -2030,6 +2134,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 send,
                 action("İzinler", "permissions"),
                 action("İptal", "cancel-prompt"),
+                startConfiguredButton(),
                 action("AI yönetimi", "provider"),
               ),
             ),

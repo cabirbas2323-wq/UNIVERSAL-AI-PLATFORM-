@@ -18,7 +18,7 @@ const modulePath = process.env.PLAYWRIGHT_MODULE;
 if (!modulePath || !isAbsolute(modulePath)) throw new Error("Set PLAYWRIGHT_MODULE to a trusted, installed Playwright module's absolute path.");
 const { chromium } = await import(pathToFileURL(modulePath).href);
 const root = fileURLToPath(new URL("../dist/collaboration/", import.meta.url));
-const files = new Set(["peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js", "peer-negotiation.js", "peer-sdp.js",
+const files = new Set(["peer-browser-room.js","peer-ice-path.js", "peer-browser-session.js", "peer-webcrypto.js", "peer-negotiation.js", "peer-sdp.js",
   "peer-sdk.js", "peer-ice-config.js", "peer-owner-group.js", "http-signaling.js", "http-signaling-protocol.js"]);
 const server = createServer(async (req,res)=>{
   try {

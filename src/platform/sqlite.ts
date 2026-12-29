@@ -436,9 +436,20 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
   return { workspaces, workspaceMembers, rooms, roomProfiles, roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
-function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot): void {
-  withTransaction(database, () => {
+/** Caller must already own the membership/authority transaction. */
+function revokeHandoffExecutionsForRoomMember(database: DatabaseSync, roomId: string, memberUserId: string): void {
+  database.prepare(`UPDATE handoff_execution_records SET status='revoked'
+    WHERE room_id=? AND status!='revoked' AND (sender_session_id IN
+      (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?) OR recipient_session_id IN
+      (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?))`)
+    .run(roomId,roomId,memberUserId,roomId,memberUserId);
+}
 
+function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot, beforePersist?: () => void): void {
+  withTransaction(database, () => {
+    // Explicit authority changes may need a matching durable receipt barrier
+    // based on the pre-mutation rows. Ordinary snapshot writes have no hook.
+    beforePersist?.();
 
     const workspace = database.prepare(
       "INSERT INTO workspaces(workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET name=excluded.name, owner_user_id=excluded.owner_user_id, created_at=excluded.created_at"
@@ -799,11 +810,11 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
       cancelRequested: row.cancel_requested === 1, stopReason: row.stop_reason, expiresAt: row.expires_at };
   }
 
-  private commitMutation<T>(operation: () => T): T {
+  private commitMutation<T>(operation: () => T, beforePersist?: () => void): T {
     const before = this.exportSnapshot();
     try {
       const result = operation();
-      persistPlatformSnapshot(this.database, this.exportSnapshot());
+      persistPlatformSnapshot(this.database, this.exportSnapshot(), beforePersist);
       return result;
     } catch (error) {
       this.restoreSnapshot(before);
@@ -877,7 +888,14 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     memberUserId: string,
     role: RoomRole
   ): void {
-    this.commitMutation(() => super.addRoomMember(roomId, actorUserId, memberUserId, role));
+    this.commitMutation(() => super.addRoomMember(roomId, actorUserId, memberUserId, role),
+      role === RoomRole.VIEWER ? () => {
+        // Domain validation has completed. Check the prior durable role inside
+        // the same transaction, so a new/reaffirmed viewer is not a downgrade.
+        const room = roomId.trim(), member = memberUserId.trim();
+        const prior = this.database.prepare("SELECT role FROM room_members WHERE room_id=? AND user_id=?").get(room,member);
+        if (prior?.role === RoomRole.EDITOR) revokeHandoffExecutionsForRoomMember(this.database,room,member);
+      } : undefined);
   }
 
   override removeRoomMember(roomId: string, actorUserId: string, memberUserId: string): RoomMemberRemoval {
@@ -893,11 +911,7 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
       // The route's in-process queue cleanup can be interrupted after commit.
       // Tombstone durable receipts in both directions within this same room
       // membership transaction, so a restart and re-add cannot revive them.
-      this.database.prepare(`UPDATE handoff_execution_records SET status='revoked'
-        WHERE room_id=? AND status!='revoked' AND (sender_session_id IN
-          (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?) OR recipient_session_id IN
-          (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?))`)
-        .run(removal.roomId,removal.roomId,removal.memberUserId,removal.roomId,removal.memberUserId);
+      revokeHandoffExecutionsForRoomMember(this.database,removal.roomId,removal.memberUserId);
       this.database.prepare("UPDATE permission_grants SET revoked_at=? WHERE room_id=? AND revoked_at IS NULL AND ((principal_type='user' AND principal_id=?) OR (principal_type='session' AND principal_id IN (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?)))")
         .run(removal.revokedAt,removal.roomId,removal.memberUserId,removal.roomId,removal.memberUserId);
       if(removal.auditEvent){

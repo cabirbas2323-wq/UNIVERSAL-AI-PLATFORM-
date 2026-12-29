@@ -5,12 +5,14 @@ import type {SignalingProvider} from "./signaling.js";
 import {peerRtcConfig,type PeerIcePolicy} from "./peer-ice-config.js";
 import {validCreateGrantToken} from "./http-signaling-protocol.js";
 import {httpSignalingGuidance} from "./http-signaling.js";
+import type {SelectedPeerIcePath} from "./peer-ice-path.js";
 const MAX=8, MAX_TEXT=4000, MAX_ROWS=100, MAX_CHARS=100_000, MAX_INVITE=2048;
-type Group=Pick<BrowserOwnerPeerGroup,"list"|"invite"|"send"|"remove"|"close">;
+type Group=Pick<BrowserOwnerPeerGroup,"list"|"invite"|"send"|"remove"|"close"> & Partial<Pick<BrowserOwnerPeerGroup,"getSelectedIcePath">>;
+type IcePathSummary="direct"|"relay-tls"|"relay-tcp"|"relay-udp"|"unknown";
 type Row=Readonly<{memberId:string;sender:"owner"|"guest";text:string}>;
 export interface GroupView {
   readonly active:boolean;readonly origin:string;readonly adding:boolean;readonly sending:boolean;
-  readonly members:readonly (OwnerGroupMember & {readonly invite:string})[];
+  readonly members:readonly (OwnerGroupMember & {readonly invite:string;readonly icePath:IcePathSummary})[];
   readonly transcript:readonly Row[];readonly results:readonly GroupSendResult[];readonly error:string;
 }
 export interface GroupDependencies {
@@ -31,11 +33,11 @@ export class PeerGroupController {
   #group?:Group; #origin=""; #generation=0; #counter=0;
   #pendingId:string|null=null; #clearToken?:()=>void; #sending=false;
   #iceKey="";
-  #invites=new Map<string,string>(); #transcript:Row[]=[]; #results:GroupSendResult[]=[]; #error="";
+  #invites=new Map<string,string>(); #icePaths=new Map<string,IcePathSummary>(); #transcript:Row[]=[]; #results:GroupSendResult[]=[]; #error="";
   constructor(deps:GroupDependencies){this.#deps=deps;this.#render();}
   get view():GroupView{
     return {active:!!this.#group,origin:this.#origin,adding:!!this.#pendingId,sending:this.#sending,
-      members:(this.#group?.list()??[]).map(m=>({...m,invite:this.#invites.get(m.memberId)??""})),
+      members:(this.#group?.list()??[]).map(m=>({...m,invite:this.#invites.get(m.memberId)??"",icePath:this.#icePaths.get(m.memberId)??"unknown"})),
       transcript:this.#transcript.map(m=>({...m})),results:this.#results.map(r=>({...r})),error:this.#error};
   }
   #render(){try{this.#deps.render(this.view);}catch{}}
@@ -48,9 +50,19 @@ export class PeerGroupController {
   }
   #forget(id:string){
     this.#invites.delete(id);
+    this.#icePaths.delete(id);
     this.#transcript=this.#transcript.filter(m=>m.memberId!==id);
     this.#results=this.#results.filter(m=>m.memberId!==id);
     if(this.#pendingId===id)this.#clearToken?.();
+  }
+  #observeIcePath(generation:number,group:Group,memberId:string):void{
+    this.#icePaths.set(memberId,"unknown");this.#render();
+    let timer:ReturnType<typeof setTimeout>|undefined;
+    const timeout=new Promise<null>(resolve=>{timer=setTimeout(()=>resolve(null),1000);});
+    void Promise.race([group.getSelectedIcePath?.(memberId)??Promise.resolve(null),timeout]).then(path=>{
+      if(!this.#live(generation,group)||!group.list().some(m=>m.memberId===memberId&&m.state==="ready"))return;
+      this.#icePaths.set(memberId,summarize(path));this.#render();
+    }).catch(()=>{}).finally(()=>{if(timer)clearTimeout(timer);});
   }
   #start(origin:string,ice?:PeerIcePolicy){
     const generation=++this.#generation;this.#origin=origin;this.#counter=0;
@@ -63,7 +75,7 @@ export class PeerGroupController {
       },
       onMemberState:m=>{
         if(!this.#live(generation))return;
-        if(m.state==="ready")this.#invites.delete(m.memberId);
+        if(m.state==="ready"){this.#invites.delete(m.memberId);this.#observeIcePath(generation,this.#group!,m.memberId);}
         if(m.state==="closed"){this.#forget(m.memberId);}
         this.#render();
       }});
@@ -127,7 +139,15 @@ export class PeerGroupController {
   close():void{
     const group=this.#group,generation=++this.#generation;
     this.#group=undefined;this.#origin="";this.#clearToken?.();this.#clearToken=undefined;this.#pendingId=null;
-    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
+    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#icePaths.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
     if(group)void group.close().catch(()=>{if(this.#generation===generation&&!this.#group){this.#error="Yerel oda kapandı; uzak bağlantı temizliği doğrulanamadı.";this.#render();}});
   }
+}
+function summarize(path:SelectedPeerIcePath|null):IcePathSummary{
+  if(!path)return"unknown";
+  if(path.kind==="direct")return"direct";
+  if(path.localRelayProtocol==="tls")return"relay-tls";
+  if(path.localRelayProtocol==="tcp")return"relay-tcp";
+  if(path.localRelayProtocol==="udp")return"relay-udp";
+  return"unknown";
 }

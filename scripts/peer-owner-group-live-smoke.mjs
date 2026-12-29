@@ -11,7 +11,7 @@ const modulePath=process.env.PLAYWRIGHT_MODULE;
 if(!modulePath||!isAbsolute(modulePath)||executablePath&&!isAbsolute(executablePath)||process.env.UAP_RTC_LOOPBACK!=="1")throw new Error("Isolated loopback opt-in and trusted absolute paths required");
 const {chromium}=await import(pathToFileURL(modulePath).href);
 const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-const files=new Set(["peer-owner-group.js","peer-browser-room.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-sdp.js"]);
+const files=new Set(["peer-owner-group.js","peer-browser-room.js","peer-ice-path.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-sdp.js"]);
 const server=createServer(async(req,res)=>{
  try{
   if(req.method!=="GET"){res.writeHead(405).end();return;}

@@ -75,6 +75,15 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   dismiss.onclick = hideCode;
   codeDialog.oncancel = hideCode;
   const label = (id) => "Misafir " + id.split("-")[1];
+  const icePath = (path) => path === "direct"
+    ? "Doğrudan P2P"
+    : path === "relay-tls"
+      ? "TURN rölesi (TLS)"
+      : path === "relay-tcp"
+        ? "TURN rölesi (TCP)"
+        : path === "relay-udp"
+          ? "TURN rölesi (UDP)"
+          : "Bağlantı yolu doğrulanamadı";
   function reveal(id) {
     const value = view.members.find((m) => m.memberId === id)?.invite;
     if (!value) return;
@@ -195,7 +204,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
         node(
           "small",
           "",
-          m.state === "ready" ? "Şifreli hazır" : "Bağlantı bekleniyor",
+          m.state === "ready" ? "Şifreli hazır · " + icePath(m.icePath) : "Bağlantı bekleniyor",
         ),
       );
       const result = view.results.find((r) => r.memberId === id);

@@ -43,6 +43,8 @@ async function fixture(options: Partial<StructuralContextApiOptions> = {}) {
     async observe(req) { calls.push(req); return observe(req, calls.length); },
   };
   let available = true;
+  const unavailableActors = new Set<string>();
+  let selectedAdapter = adapter;
   const control = registerStructuralContextRoutes(app, {
     authorizeOwner(req) {
       const actor = req.header("x-actor-user-id");
@@ -50,9 +52,9 @@ async function fixture(options: Partial<StructuralContextApiOptions> = {}) {
       if (!owners.has(actor)) throw new AccessDeniedError("Workspace owner required");
       return actor;
     },
-    resolveAdapter(adapterId) {
-      if (!available || adapterId !== adapter.descriptor.adapterId) throw new NotFoundError("Unknown structural adapter");
-      return adapter;
+    resolveAdapter(adapterId, actor) {
+      if (!available || unavailableActors.has(actor) || adapterId !== adapter.descriptor.adapterId) throw new NotFoundError("Unknown structural adapter");
+      return selectedAdapter;
     },
     ...options,
   });
@@ -75,7 +77,9 @@ async function fixture(options: Partial<StructuralContextApiOptions> = {}) {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
-  return { origin: base, send, close, owners, calls, control, setObserve(fn: typeof observe) { observe = fn; }, disable() { available = false; } };
+  return { origin: base, send, close, owners, calls, control, setObserve(fn: typeof observe) { observe = fn; }, disable(actor?: string) { if (actor) unavailableActors.add(actor); else available = false; },
+    enable(actor?: string) { if (actor) unavailableActors.delete(actor); else available = true; },
+    replaceAdapter() { selectedAdapter = { ...adapter }; }, restoreAdapter() { selectedAdapter = adapter; } };
 }
 const scope = { adapterId: "fake-structural", environmentId: "tab" };
 const requestBody = { ...scope, diagnoseElementIds: ["node"] };
@@ -434,4 +438,93 @@ test("typed bearer client keeps selected 3D world coordinates separate", async (
   } finally {
     await f.close();
   }
+});
+
+test("an observed adapter denial invalidates all baselines of that actor and adapter, but not another actor", async () => {
+  const f = await fixture();
+  const other = { ...scope, environmentId: "tab2" };
+  try {
+    const client = createStructuralContextClient({ origin: f.origin, auth: { kind: "development", actorId: "owner" } });
+    assert.equal((await client.observe(scope)).sampleSequence, 1);
+    assert.equal((await client.observe(other)).sampleSequence, 1);
+    assert.equal((await (await f.send("observe", scope, "owner2")).json()).context.sampleSequence, 1);
+    f.disable("owner");
+    assert.equal((await f.send("observe", scope, "owner")).status, 404);
+    f.enable("owner");
+    for (const target of [scope, other]) {
+      const fresh = await client.observe(target);
+      assert.equal(fresh.delta, null);
+      assert.equal(fresh.sampleSequence, 1);
+    }
+    const unaffected = (await (await f.send("observe", scope, "owner2")).json()).context;
+    assert.equal(unaffected.sampleSequence, 2);
+    assert.equal(unaffected.delta.previous.observationId, "o-3");
+  } finally { await f.close(); }
+});
+
+test("an observed adapter denial while another scope is busy fences a late result after re-enable", async () => {
+  const f = await fixture({ maxInFlight: 1 });
+  const pending = deferred<EnvironmentObservation>();
+  const entered = deferred<{ req: ObservationRequest; serial: number }>();
+  try {
+    assert.equal((await f.send("observe", scope, "owner")).status, 200);
+    f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
+    const first = f.send("observe", { ...scope, geometryElementIds: ["node"] }, "owner");
+    const work = await entered.promise;
+    f.disable("owner");
+    assert.equal((await f.send("observe", { ...scope, environmentId: "tab2" }, "owner")).status, 404);
+    f.enable("owner");
+    assert.equal((await f.send("observe", scope, "owner")).status, 409);
+    assert.equal((await f.send("observe", scope, "owner2")).status, 429);
+    pending.resolve(sample(work.req, work.serial));
+    const cancelled = await first;
+    assert.equal(cancelled.status, 409);
+    assert.doesNotMatch(JSON.stringify(await cancelled.json()), /geometry|private|raw|node/i);
+    f.setObserve(async (req, serial) => sample(req, serial));
+    const fresh = (await (await f.send("observe", scope, "owner")).json()).context;
+    assert.equal(fresh.delta, null);
+    assert.equal(fresh.sampleSequence, 1);
+  } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
+});
+
+test("a replacement adapter observed during busy work invalidates original scope even if original identity is restored", async () => {
+  const f = await fixture({ maxInFlight: 1 });
+  const pending = deferred<EnvironmentObservation>();
+  const entered = deferred<{ req: ObservationRequest; serial: number }>();
+  try {
+    f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
+    const first = f.send("observe", scope, "owner");
+    const work = await entered.promise;
+    f.replaceAdapter();
+    assert.equal((await f.send("observe", scope, "owner")).status, 409);
+    f.restoreAdapter();
+    pending.resolve(sample(work.req, work.serial));
+    assert.equal((await first).status, 409);
+    f.setObserve(async (req, serial) => sample(req, serial));
+    assert.equal((await (await f.send("observe", scope, "owner")).json()).context.sampleSequence, 1);
+  } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
+});
+
+test("owner authorization revocation observed by active work invalidates that actor's other idle contexts", async () => {
+  const f = await fixture();
+  const other = { ...scope, environmentId: "tab2" };
+  const pending = deferred<EnvironmentObservation>();
+  const entered = deferred<{ req: ObservationRequest; serial: number }>();
+  try {
+    assert.equal((await f.send("observe", other, "owner")).status, 200);
+    assert.equal((await f.send("observe", other, "owner2")).status, 200);
+    f.setObserve(async (req, serial) => { entered.resolve({ req, serial }); return pending.promise; });
+    const first = f.send("observe", scope, "owner");
+    const work = await entered.promise;
+    f.owners.delete("owner");
+    pending.resolve(sample(work.req, work.serial));
+    assert.equal((await first).status, 403);
+    f.owners.add("owner");
+    f.setObserve(async (req, serial) => sample(req, serial));
+    const fresh = (await (await f.send("observe", other, "owner")).json()).context;
+    assert.equal(fresh.delta, null);
+    assert.equal(fresh.sampleSequence, 1);
+    const unaffected = (await (await f.send("observe", other, "owner2")).json()).context;
+    assert.equal(unaffected.sampleSequence, 2);
+  } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
 });

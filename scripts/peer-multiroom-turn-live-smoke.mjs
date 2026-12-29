@@ -15,7 +15,7 @@ if(process.env.UAP_RTC_LOOPBACK!=="1"||!modulePath||!isAbsolute(modulePath)||!ex
 }
 const {chromium}=await import(pathToFileURL(modulePath).href);
 const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-const files=new Set(["peer-sdk.js","peer-browser-room.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js",
+const files=new Set(["peer-sdk.js","peer-browser-room.js","peer-ice-path.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js",
  "peer-sdp.js","peer-ice-config.js","peer-owner-group.js","http-signaling.js","http-signaling-protocol.js"]);
 const server=createServer(async(req,res)=>{
  try{

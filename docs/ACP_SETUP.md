@@ -259,5 +259,9 @@ and later re-add cannot resurrect those receipts. Other members/rooms retain
 their own relevant receipts, and normal shutdown still recovers unfinished
 executions as unverified. The transaction must commit before removal succeeds;
 this does not erase previously shared data or guarantee external process
-cancellation after abrupt host loss. Explicit consent and role-downgrade
-revocation remain separate lifecycle operations.
+cancellation after abrupt host loss. An explicit editor-to-viewer room-role downgrade likewise checks the prior
+role and tombstones only the affected member's same-room durable receipts
+inside its role/consent snapshot transaction. A new or unchanged viewer,
+editor reaffirmation, and ordinary shutdown are not downgrade events.
+Explicit user consent withdrawal remains a separate lifecycle operation;
+its durable semantics must be distinguished from graceful stopAll recovery.

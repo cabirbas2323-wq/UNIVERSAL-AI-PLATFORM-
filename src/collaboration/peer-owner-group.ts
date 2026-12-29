@@ -5,6 +5,7 @@
 import { createBrowserOwnerPeerRoom, type BrowserOwnerPeerRoom, type BrowserRoomOptions } from "./peer-browser-room.js";
 import type { PrivateRoomInvite } from "./peer-room.js";
 import type { SignalingProvider } from "./signaling.js";
+import type { SelectedPeerIcePath } from "./peer-ice-path.js";
 
 const MAX_MEMBERS=8,MAX_TEXT=4000;
 const memberPattern=/^[A-Za-z0-9:_-]{1,80}$/;
@@ -45,6 +46,13 @@ export class BrowserOwnerPeerGroup {
   }
   get closed():boolean{return this.#closed;}
   list():readonly OwnerGroupMember[]{return [...this.#members.values()].map(e=>({memberId:e.memberId,state:e.state}));}
+  /** Reads only the current selected path for one ready member. */
+  async getSelectedIcePath(memberId:string):Promise<SelectedPeerIcePath|null>{
+    const entry=this.#members.get(memberId);
+    if(!entry||!this.#live(entry)||entry.state!=="ready"||entry.room?.state!=="ready")return null;
+    const room=entry.room,path=await room.getSelectedIcePath?.()??null;
+    return this.#live(entry)&&entry.room===room&&entry.state==="ready"?path:null;
+  }
   #live(entry:Entry):boolean{return !this.#closed&&!entry.controller.signal.aborted&&this.#members.get(entry.memberId)===entry;}
   #emit(entry:Entry,state:OwnerGroupMemberState):void{
     entry.state=state;try{this.#options.onMemberState?.({memberId:entry.memberId,state});}catch{}
