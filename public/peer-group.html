@@ -14,6 +14,12 @@
 <label for="provision">Operatörün verdiği kurulum anahtarı</label>
 <input id="provision" type="password" minlength="43" maxlength="43" required autocomplete="new-password" spellcheck="false">
 <p class="subtle">Her davet için yeniden girilir; AI hesap anahtarı değildir. Yalnız açıkça seçtiğiniz sinyal origin'ine oda açma isteğinde gönderilir.</p>
+<fieldset aria-describedby="ice-help"><legend>Bağlantı izni (isteğe bağlı)</legend>
+<label for="ice-mode">Ağ yolu</label><select id="ice-mode"><option value="host-only" selected>Yalnız yerel ağ · uzak ICE kapalı</option><option value="direct-preferred">Doğrudan + TLS TURN yedek</option><option value="relay-only">Yalnız TLS TURN rölesi</option></select>
+<div id="ice-fields" hidden><label for="turn-url">Geçici TLS TURN adresi</label><input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false">
+<label for="turn-user">Geçici TURN kullanıcı adı</label><input id="turn-user" type="text" maxlength="256" autocomplete="off" spellcheck="false">
+<label for="turn-secret">Geçici TURN parolası</label><input id="turn-secret" type="password" maxlength="512" autocomplete="new-password"></div>
+<p id="ice-help" class="subtle">İlk davette seçilen ayar grup kapanana kadar bellekte kalır. Her misafir kendi cihazında kendi TURN bilgisini yapılandırır; bilgi davet veya sinyalleşmeye eklenmez. Konuklar birbirine doğrudan bağlı değildir.</p></fieldset>
 <div class="actions"><button id="invite" type="submit">Yeni misafir daveti</button><button id="close" type="button" class="secondary" disabled>Tüm odayı kapat / temizle</button></div></form>
 <p id="status" role="status" aria-live="polite">Oda hazır değil</p><p id="error" role="alert" hidden></p>
 <h3>Misafirler ve özel davetler</h3><p class="subtle">Davet içindeki adres ve sır yalnız ilgili kişiyle paylaşılmalı. Misafir iki cihaz sayfasını açıp origin'i ve daveti girer. Bağlantı hazır olunca davet gizlenir.</p>

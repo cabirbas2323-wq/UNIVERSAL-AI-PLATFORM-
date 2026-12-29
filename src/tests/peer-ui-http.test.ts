@@ -9,10 +9,10 @@ const root = fileURLToPath(new URL("../../", import.meta.url));
 const modules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
+  "peer-sdk.js", "peer-ice-config.js", "peer-owner-group.js",
 ];
 const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
-const groupModules = ["peer-owner-group.js","peer-group-controller.js"];
-const allModules = [...modules, ...groupModules, "peer-sdk.js", "peer-ice-config.js"];
+const allModules = modules;
 // The ordinary CI runs tests before build; compile the dependency closure using
 // the same project command if no dist exists, without downloading anything.
 if (!allModules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
@@ -106,7 +106,7 @@ test("served browser module graph is self-contained and initializes without any 
       const already = dataUrls.get(path); if (already) return already;
       const res = await fetch(base + path); checkHeaders(res, /javascript/);
       const code = await res.text(); fetched.set(path, code);
-      const imports = [...code.matchAll(/(?:^|\n)import\s+[^;]*?\s+from\s+["']([^"']+)["']\s*;/g)];
+      const imports = [...code.matchAll(/(?:^|\n)(?:import|export)\s+[^;]*?\s+from\s+["']([^"']+)["']\s*;/g)];
       let replaced = code;
       for (const match of imports) {
         const specifier = match[1];

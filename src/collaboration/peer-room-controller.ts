@@ -3,6 +3,9 @@
  */
 import type { SignalingProvider } from "./signaling.js";
 import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "./peer-browser-room.js";
+import { peerRtcConfig, type PeerIcePolicy } from "./peer-ice-config.js";
+
+type UiRoomOptions = BrowserRoomOptions & { readonly ice?: PeerIcePolicy };
 
 const MAX_TEXT = 4000;
 const MAX_TRANSCRIPT_COUNT = 100;
@@ -19,8 +22,8 @@ export type RoomView = Readonly<{
 }>;
 export interface PeerRoomDependencies {
   provider: (endpoint: string, provisionToken?: string) => SignalingProvider;
-  createOwner: (options: BrowserRoomOptions) => Promise<BrowserOwnerPeerRoom>;
-  joinGuest: (invite: unknown, options: BrowserRoomOptions) => Promise<BrowserPeerRoom>;
+  createOwner: (options: UiRoomOptions) => Promise<BrowserOwnerPeerRoom>;
+  joinGuest: (invite: unknown, options: UiRoomOptions) => Promise<BrowserPeerRoom>;
   render: (view: RoomView) => void;
 }
 type Transcript = { sender: "owner" | "guest"; text: string };
@@ -86,9 +89,10 @@ export class PeerRoomController {
     }
     this.#render();
   }
-  #options(generation: number, provider: SignalingProvider): BrowserRoomOptions {
+  #options(generation: number, provider: SignalingProvider, ice?: PeerIcePolicy): UiRoomOptions {
     return {
       signaling: provider, signal: this.#abort!.signal,
+      ice,
       onMessage: message => {
         if (this.#live(generation) && this.#state === "ready" && message.sender !== this.#role) this.#append({ ...message });
       },
@@ -120,9 +124,9 @@ export class PeerRoomController {
       if (this.#live(generation)) this.#retire("closed", genericError);
     }
   }
-  async create(origin: string, token: string): Promise<void> {
+  async create(origin: string, token: string, ice?: PeerIcePolicy): Promise<void> {
     let url: string;
-    try { url = endpoint(origin); } catch (e) { this.#retire("idle", (e as Error).message); return; }
+    try { url = endpoint(origin); peerRtcConfig(ice); } catch (e) { this.#retire("idle", (e as Error).message); return; }
     if (!PROVISION_TOKEN.test(token)) { this.#retire("idle", "Operatörün verdiği geçerli kurulum anahtarı gerekli."); return; }
     const generation = this.#begin("owner");
     // Keep only a tokenless provider for repeated requests. The provisioning
@@ -145,15 +149,16 @@ export class PeerRoomController {
         poll: cap => ordinary.poll(cap),
         close: cap => ordinary.close(cap),
       };
-      await this.#adopt(generation, this.#deps.createOwner(this.#options(generation, provisioning)), url);
+      await this.#adopt(generation, this.#deps.createOwner(this.#options(generation, provisioning, ice)), url);
     } catch {
       if (this.#live(generation)) this.#retire("closed", genericError);
     } finally { oneTimeToken = undefined; }
   }
-  async join(origin: string, rawInvite: string): Promise<void> {
+  async join(origin: string, rawInvite: string, ice?: PeerIcePolicy): Promise<void> {
     let url: string, invitation: unknown;
     try {
       url = endpoint(origin);
+      peerRtcConfig(ice);
       if (!rawInvite.length || rawInvite.length > MAX_INVITE) throw new Error("Davet kodu geçersiz veya çok uzun.");
       try {
         const parsed: unknown = JSON.parse(rawInvite);
@@ -172,7 +177,7 @@ export class PeerRoomController {
     } catch (e) { this.#retire("idle", (e as Error).message); return; }
     rawInvite = "";
     const generation = this.#begin("guest");
-    try { await this.#adopt(generation, this.#deps.joinGuest(invitation, this.#options(generation, this.#deps.provider(url))), url); }
+    try { await this.#adopt(generation, this.#deps.joinGuest(invitation, this.#options(generation, this.#deps.provider(url), ice)), url); }
     catch { if (this.#live(generation)) this.#retire("closed", genericError); }
   }
   async send(text: string): Promise<boolean> {

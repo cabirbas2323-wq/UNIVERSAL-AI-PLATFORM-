@@ -80,3 +80,15 @@ test("stale invite resolving after close cannot update new group or expose secre
  assert.equal(await pending,null);assert.equal(closed,1);
  assert.equal(c.view.active,false);assert.doesNotMatch(JSON.stringify(c.view),/secret|signal.example/);
 });
+test("group host-only remains default; explicit temporary TLS TURN is local and fixed for every invite",async()=>{
+ const f=fixture(),relay={url:"turns:relay.example:5349?transport=tcp",username:"temporary-user",credential:"private-turn-secret",expiresAt:Date.now()+10*60_000};
+ assert.equal(await f.controller.add(origin,token,{mode:"relay-only",relays:[relay]}),"misafir-1");
+ assert.equal(f.options().roomOptions?.rtcConfig?.iceTransportPolicy,"relay");
+ assert.equal(JSON.stringify(f.entries[0].opts.signaling).includes(relay.credential),false);
+ assert.equal(await f.controller.add(origin,token),null,"group cannot silently change ICE config mid-flight");
+ assert.equal(await f.controller.add(origin,token,{mode:"relay-only",relays:[relay]}),"misafir-2");
+ assert.equal(f.options().roomOptions?.rtcConfig?.iceServers?.[0]?.urls,relay.url);
+ f.controller.close();
+ const defaults=fixture();await defaults.controller.add(origin,token);
+ assert.equal(defaults.options().roomOptions?.rtcConfig?.iceServers?.length,0);defaults.controller.close();
+});

@@ -1,0 +1,37 @@
+# Deneysel P2P: güvenli kurulum ve bağlantı tanısı
+
+Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflare (kurulmuşsa) yalnız kısa ömürlü oda sinyalleşmesi için kullanılır; chat, AI sonucu, hesap/session anahtarı veya dosya gönderilmez. Mesaj kanalı ayrı WebRTC/WebCrypto katmanında şifrelenir. SDP/ICE adayları IP ve TLS fingerprint gibi ağ metadatası içerdiğinden bu tasarım, tüm metaverinin gizli kaldığı anlamına gelmez.
+
+## Roller ve sırlar
+
+- **Oda sahibi / operatör:** güvenilir HTTPS signaling origin'ini ve operatörün verdiği tek kullanımlık `SIGNALING_OPERATOR_TOKEN` provisioning secret'ını girer. Bu token yalnız oda açma/create isteğinde kullanılır; AI hesabı, model provider key'i veya davet sırrı değildir.
+- **Misafir:** aynı HTTPS origin'i ve oda sahibinden ayrı kanaldan gelen adresli tek kullanımlık özel daveti girer. Provisioning token'ına ihtiyaç duymaz. Davet bağlantı sırrını içerir; herkese açık sohbete/loglara koymayın.
+- **Cloudflare Worker operatörü:** `SIGNALING_OPERATOR_TOKEN` değerini deployment ortamının secret binding'inde tutar. Worker'ın required secret binding'i ile hostun tarayıcı formuna bir defa yazdığı provisioning token aynı operatör sırrının iki ucudur; repo, Wrangler plain config, HTML, ZIP, davet ve browser bundle içine yazılmaz. Tarayıcıda tanıtıcı tutulmaz.
+- **TURN sağlayıcısı:** kısa ömürlü TLS TURN url/username/credential'ı her katılımcı kendi cihazında ayrı ayrı yazar. Host UI bunu davete/signaling'e eklemez. Sayfa belleğinde yalnız bağlantı/grup ömrünce bulunur; sayfa/oda kapatılınca temizlenir. Başka cihazlara veya grup misafirlerine gizli credential kopyalanmaz.
+
+## Yerel pilot
+
+1. İki bilgisayarda (veya iki ayrı Chromium context'inde) aynı, güvenilen, HTTPS signaling origin'ini kullanın. Owner provisioning token'ı ve misafir davetini ayrı kanalda verin.
+2. Önce varsayılan **Yalnız yerel ağ** ile aynı makine/loopback testinde deneyin. Bu seçim STUN/TURN'e dış istek yapmaz; iki ayrı LAN/WAN cihazının bağlanacağı garantisini vermez.
+3. Operatör size kendi ağınız için kısa ömürlü TLS TURN credentials verdiyse iki cihazda da `Doğrudan + TLS TURN yedek` veya tanı amacıyla `Yalnız TLS TURN rölesi`ni açıkça seçin. Her grupta owner'ın aynı yerel seçim kullanılır; her misafire ayrıca kendi sağlayıcı credentials gerekir. `relay-only` başarısızsa direct'e sessiz fallback olmaz.
+4. Çift cihaz sayfasında başarıyı **Şifreli oturum hazır** state'iyle doğrulayın. Mesaj gönderimi, uzaktaki kullanıcının aldığı/okuduğunu kanıtlamaz. Trio sayfasında her misafir owner ile ayrı bir şifreli çifte sahiptir; misafirler birbirine doğrudan bağlı değildir, grup anahtarı/mesh yoktur.
+5. Kapatma/üyeyi çıkarma sonrası daveti tekrar kullanmayın. Yeni bağlantı için owner yeni davet üretir. Tarayıcı panosuna açıkça kopyalanan daveti kullanıcı ayrıca temizler.
+
+## Uzak pilot ve sınırlar
+
+- Signaling servisini HTTPS altında, Worker runtime secret ile kurun; önce yerel staging/controlled pilot. Cloudflare signaling IP metadatası içeren yalnız SDP/ICE verisi ve hashlenmiş capabilities taşır. Cloudflare log/backup retention ve alt-katman metadata silinmesinin mutlak garantisi yoktur.
+- Gerçek cihaz/WAN/NAT başarı, ücretsiz servis kullanımı/kota, Cloudflare canlı deployment, uzak TURN sağlayıcısı, provider'ın log/retention/credential politikası veya Windows davranışı bu kaynak ağacında doğrulanmamıştır. Yerel Chromium + local Workerd + local coturn kanıtı bunların yerine geçmez.
+- İşletim sistemi güvenlik uyarılarını veya sertifika doğrulamasını kapatmayın; `turn:` UDP, host ICE, URL içine userinfo, keyfi origin path/query, uzun ömürlü credential veya gerçek hesap secret kullanmayın. UI yalnız TLS `turns:` TCP biçimini kabul eder.
+
+## Hızlı tanı
+
+| Belirti | Güvenli kontrol |
+| --- | --- |
+| Owner oda açamıyor | Origin tam HTTPS origin mi (path/query/userinfo yok)? Provisioning token operatörden alındı mı? Worker secret binding mevcut mu? Secret'ı loga kopyalamayın; yeni token provisioning gerekebilir. |
+| Misafir “origin eşleşmiyor” alıyor | Davet içindeki origin ile yazılan origin aynı olmalı. Daveti başka origin'e yönlendirmeyin. |
+| Host-only'de aday yok / bağlanmıyor | Bu mod yalnız host adaylarını kullanır. İki uç aynı LAN'da olmalı; değilse operatörce sağlanmış, kısa ömürlü TLS TURN'i her uçta açıkça yapılandırın. |
+| TURN alanları reddediliyor | `turns:host[:port]?transport=tcp` girin. Kullanıcı/parola yazdırılabilir ASCII ve expiresAt en fazla bir saatliktir; UI bir deneme için 15 dk sınır koyar. Credential ve gerçek URL içeren ekran görüntüsü paylaşmayın. |
+| TURN-only başarısız | Direct fallback yoktur. Sağlayıcıya/operatöre credential süre sonunu, TLS host/port ve ulaşılabilirliği ayrı güvenli kanalda sorun. Yeniden denemeden önce yeni geçici credential alın. |
+| Oda kapandı / izin kaldırıldı | Yeni tek kullanımlık davet üretin; eski ticket/room replay edilmemelidir. Yerel ekran geçmişi oda kapanınca silinir, clipboard kopyasını ayrıca temizleyin. |
+
+Bu arayüz bağlantı/credential tanısı için provider'a yeni başvuru yapmaz; gerçek ağ arızasını ayırt etmek her zaman mümkün değildir. Ayrıntılı browser stats'tan IP, host, URL veya credential çıkarmayın.

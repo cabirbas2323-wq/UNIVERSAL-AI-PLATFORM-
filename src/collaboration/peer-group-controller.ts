@@ -2,6 +2,7 @@
  * access or command execution. One explicit provision request per invitation. */
 import type {BrowserOwnerPeerGroup,OwnerGroupOptions,OwnerGroupMember,GroupSendResult} from "./peer-owner-group.js";
 import type {SignalingProvider} from "./signaling.js";
+import {peerRtcConfig,type PeerIcePolicy} from "./peer-ice-config.js";
 const MAX=8, MAX_TEXT=4000, MAX_ROWS=100, MAX_CHARS=100_000, MAX_INVITE=2048;
 const TOKEN=/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 type Group=Pick<BrowserOwnerPeerGroup,"list"|"invite"|"send"|"remove"|"close">;
@@ -28,6 +29,7 @@ export class PeerGroupController {
   readonly #deps:GroupDependencies;
   #group?:Group; #origin=""; #generation=0; #counter=0;
   #pendingId:string|null=null; #clearToken?:()=>void; #sending=false;
+  #iceKey="";
   #invites=new Map<string,string>(); #transcript:Row[]=[]; #results:GroupSendResult[]=[]; #error="";
   constructor(deps:GroupDependencies){this.#deps=deps;this.#render();}
   get view():GroupView{
@@ -49,9 +51,10 @@ export class PeerGroupController {
     this.#results=this.#results.filter(m=>m.memberId!==id);
     if(this.#pendingId===id)this.#clearToken?.();
   }
-  #start(origin:string){
+  #start(origin:string,ice?:PeerIcePolicy){
     const generation=++this.#generation;this.#origin=origin;this.#counter=0;
-    this.#group=this.#deps.createGroup({maxMembers:MAX,
+    this.#iceKey=JSON.stringify(ice??{mode:"host-only"});
+    this.#group=this.#deps.createGroup({maxMembers:MAX,roomOptions:{rtcConfig:peerRtcConfig(ice)},
       onGuestMessage:m=>{
         if(this.#live(generation)&&this.#group!.list().some(p=>p.memberId===m.memberId&&p.state==="ready")){
           this.#append({memberId:m.memberId,sender:"guest",text:m.text});this.#render();
@@ -65,13 +68,13 @@ export class PeerGroupController {
       }});
   }
   /** Origin is fixed for the group's lifetime; token only survives one create request. */
-  async add(rawOrigin:string,token:string):Promise<string|null>{
+  async add(rawOrigin:string,token:string,ice?:PeerIcePolicy):Promise<string|null>{
     if(this.#pendingId||this.#sending)return null;
     let origin:string;
-    try{origin=endpoint(rawOrigin);if(!TOKEN.test(token))throw Error();
-      if(this.#group&&origin!==this.#origin)throw Error();
+    try{origin=endpoint(rawOrigin);peerRtcConfig(ice);if(!TOKEN.test(token))throw Error();
+      if(this.#group&&(origin!==this.#origin||JSON.stringify(ice??{mode:"host-only"})!==this.#iceKey))throw Error();
     }catch{this.#error="Geçerli HTTPS origin ve operatör anahtarı gerekir; grupta adres değişmez.";this.#render();return null;}
-    if(!this.#group){try{this.#start(origin);}catch{this.#origin="";this.#error=ERROR;this.#render();return null;}}
+    if(!this.#group){try{this.#start(origin,ice);}catch{this.#origin="";this.#error=ERROR;this.#render();return null;}}
     const group=this.#group!,generation=this.#generation;
     if(group.list().length>=MAX){this.#error="En fazla 8 bağımsız misafir bağlantısı.";this.#render();return null;}
     const memberId="misafir-"+(++this.#counter);
@@ -120,7 +123,7 @@ export class PeerGroupController {
   close():void{
     const group=this.#group,generation=++this.#generation;
     this.#group=undefined;this.#origin="";this.#clearToken?.();this.#clearToken=undefined;this.#pendingId=null;
-    this.#sending=false;this.#invites.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
+    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
     if(group)void group.close().catch(()=>{if(this.#generation===generation&&!this.#group){this.#error="Yerel oda kapandı; uzak bağlantı temizliği doğrulanamadı.";this.#render();}});
   }
 }

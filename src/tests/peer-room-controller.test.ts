@@ -5,6 +5,7 @@ import { PeerRoomController, type PeerRoomDependencies, type RoomView } from "..
 import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "../collaboration/peer-browser-room.js";
 import type { PrivateRoomInvite } from "../collaboration/peer-room.js";
 import type { SignalingProvider } from "../collaboration/signaling.js";
+import type { PeerIcePolicy } from "../collaboration/peer-ice-config.js";
 
 const token = "A".repeat(43);
 const invite: PrivateRoomInvite = { v: 1, connectionId: "a".repeat(32), ticket: "B".repeat(43), invitation: "private-invite-test" };
@@ -41,7 +42,7 @@ function provider(): SignalingProvider {
 function setup(overrides: Partial<PeerRoomDependencies> = {}) {
   const views: RoomView[] = [];
   const providers: (string | undefined)[] = [];
-  let ownerOptions!: BrowserRoomOptions, guestOptions!: BrowserRoomOptions;
+  let ownerOptions!: BrowserRoomOptions & {ice?:PeerIcePolicy}, guestOptions!: BrowserRoomOptions & {ice?:PeerIcePolicy};
   let ownerRoom = new FakeRoom("owner"), guestRoom = new FakeRoom("guest");
   const controller = new PeerRoomController({
     provider: (origin, secret) => { assert.equal(origin, url); providers.push(secret); return provider(); },
@@ -53,6 +54,21 @@ function setup(overrides: Partial<PeerRoomDependencies> = {}) {
   return { controller, views, providers, get ownerOptions() { return ownerOptions; }, get guestOptions() { return guestOptions; },
     get ownerRoom() { return ownerRoom; }, get guestRoom() { return guestRoom; } };
 }
+test("UI keeps the host-only ICE default and forwards explicit temporary TURN policy only to the local SDK", async () => {
+  const p = setup(), relay = {url:"turns:relay.example:5349?transport=tcp",username:"ephemeral-user",
+    credential:"ephemeral-secret",expiresAt:Date.now()+10*60_000};
+  const pending=p.controller.create(url,token,{mode:"relay-only",relays:[relay]});
+  await delay(0);
+  assert.deepEqual(p.ownerOptions.ice,{mode:"relay-only",relays:[relay]});
+  assert.equal(JSON.stringify(p.ownerOptions.signaling).includes(relay.credential),false);
+  p.ownerRoom.markReady(); await pending; p.controller.close();
+  const guest=setup(), joining=guest.controller.join(url,wrappedInvite,{mode:"direct-preferred",relays:[relay]});
+  assert.deepEqual(guest.guestOptions.ice,{mode:"direct-preferred",relays:[relay]});
+  guest.guestRoom.markReady(); await joining; guest.controller.close();
+  const defaults=setup(), owner=defaults.controller.create(url,token); await delay(0);
+  assert.equal(defaults.ownerOptions.ice,undefined);
+  defaults.ownerRoom.markReady(); await owner; defaults.controller.close();
+});
 test("UI owner provisioning uses secret only in the one-time provider; ready gate and private invite lifetime", async () => {
   const p = setup();
   const pending = p.controller.create(url, token);

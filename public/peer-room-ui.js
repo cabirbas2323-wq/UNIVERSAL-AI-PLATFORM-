@@ -1,7 +1,7 @@
 // Root server must expose only the documented module allowlist at /peer-sdk/.
 // No fallback endpoint, token, remote script, AI action or persistence.
 import { PeerRoomController } from "/peer-sdk/peer-room-controller.js";
-import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-browser-room.js";
+import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-sdk.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
 const byId = id => document.getElementById(id);
@@ -10,7 +10,19 @@ const guestInvite = byId("guest-invite"), ownerInvite = byId("owner-invite");
 const ownerFields = byId("owner-fields"), guestFields = byId("guest-fields");
 const connect = byId("connect"), disconnect = byId("disconnect"), transcript = byId("transcript");
 const message = byId("message"), send = byId("send"), msgForm = byId("message-form");
+const iceMode = byId("ice-mode"), iceFields = byId("ice-fields");
 const roleInputs = [...setup.querySelectorAll('input[name="role"]')];
+function updateIceFields() {
+  const enabled = iceMode.value !== "host-only";
+  iceFields.hidden = !enabled;
+  for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).required = enabled;
+}
+function readIcePolicy() {
+  if (iceMode.value === "host-only") return undefined;
+  return { mode: iceMode.value, relays: [{ url: byId("turn-url").value.trim(),
+    username: byId("turn-user").value.trim(), credential: byId("turn-secret").value,
+    expiresAt: Date.now() + 15 * 60_000 }] };
+}
 function role() { return roleInputs.find(input => input.checked)?.value || "owner"; }
 function updateRole() {
   const owner = role() === "owner";
@@ -27,6 +39,8 @@ function render(view) {
   origin.disabled = working;
   roleInputs.forEach(input => { input.disabled = working; });
   provision.disabled = working; guestInvite.disabled = working;
+  iceMode.disabled = working;
+  for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).disabled = working;
   connect.disabled = working; disconnect.disabled = !working;
   message.disabled = view.state !== "ready" || view.sending;
   send.disabled = message.disabled;
@@ -56,20 +70,26 @@ const controller = new PeerRoomController({
   createOwner: createBrowserOwnerPeerRoom, joinGuest: joinBrowserGuestPeerRoom, render,
 });
 roleInputs.forEach(input => input.addEventListener("change", updateRole));
+iceMode.addEventListener("change", updateIceFields);
 updateRole();
+updateIceFields();
 setup.addEventListener("submit", event => {
   event.preventDefault();
   const endpoint = origin.value;
   if (role() === "owner") {
     const secret = provision.value;
+    const ice = readIcePolicy();
     provision.value = "";
     guestInvite.value = "";
-    void controller.create(endpoint, secret);
+    for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    void controller.create(endpoint, secret, ice);
   } else {
     const invite = guestInvite.value;
+    const ice = readIcePolicy();
     guestInvite.value = "";
     provision.value = "";
-    void controller.join(endpoint, invite);
+    for (const id of ["turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    void controller.join(endpoint, invite, ice);
   }
 });
 disconnect.addEventListener("click", () => controller.close());
