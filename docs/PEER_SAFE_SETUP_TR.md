@@ -4,9 +4,9 @@ Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflar
 
 ## Roller ve sırlar
 
-- **Oda sahibi / operatör:** güvenilir HTTPS signaling origin'ini ve operatörün verdiği tek kullanımlık `SIGNALING_OPERATOR_TOKEN` provisioning secret'ını girer. Bu token yalnız oda açma/create isteğinde kullanılır; AI hesabı, model provider key'i veya davet sırrı değildir.
+- **Oda sahibi / operatör:** güvenilir HTTPS signaling origin'ini ve operatörün verdiği `SIGNALING_OPERATOR_TOKEN` provisioning secret'ını girer. Bu Worker secret sunucu tarafında tek kullanımlık değildir; configured secret yetkili her oda sahibinin create isteğinde tekrar kullanılabilir. UI yalnızca bu form alanını o create denemesinden sonra temizler. Bu token AI hesabı, model provider key'i veya davet sırrı değildir.
 - **Misafir:** aynı HTTPS origin'i ve oda sahibinden ayrı kanaldan gelen adresli tek kullanımlık özel daveti girer. Provisioning token'ına ihtiyaç duymaz. Davet bağlantı sırrını içerir; herkese açık sohbete/loglara koymayın.
-- **Cloudflare Worker operatörü:** `SIGNALING_OPERATOR_TOKEN` değerini deployment ortamının secret binding'inde tutar. Worker'ın required secret binding'i ile hostun tarayıcı formuna bir defa yazdığı provisioning token aynı operatör sırrının iki ucudur; repo, Wrangler plain config, HTML, ZIP, davet ve browser bundle içine yazılmaz. Tarayıcıda tanıtıcı tutulmaz.
+- **Cloudflare Worker operatörü:** `SIGNALING_OPERATOR_TOKEN` değerini deployment ortamının secret binding'inde tutar. Worker'ın required secret binding'i ile hostun tarayıcı formuna girdiği provisioning token aynı operatör sırrıdır; repo, Wrangler plain config, HTML, ZIP, davet ve browser bundle içine yazılmaz. Tarayıcıda tanıtıcı tutulmaz. Mevcut uygulama server-side one-time veya oda-kapsamlı create grants sağlamaz.
 - **TURN sağlayıcısı:** kısa ömürlü TLS TURN url/username/credential'ı her katılımcı kendi cihazında ayrı ayrı yazar. Host UI bunu davete/signaling'e eklemez. Sayfa belleğinde yalnız bağlantı/grup ömrünce bulunur; sayfa/oda kapatılınca temizlenir. Başka cihazlara veya grup misafirlerine gizli credential kopyalanmaz.
 
 ## Yerel pilot
@@ -21,6 +21,8 @@ Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflar
 ## Uzak pilot ve sınırlar
 
 - Signaling servisini HTTPS altında, Worker runtime secret ile kurun; önce yerel staging/controlled pilot. Cloudflare signaling IP metadatası içeren yalnız SDP/ICE verisi ve hashlenmiş capabilities taşır. Cloudflare log/backup retention ve alt-katman metadata silinmesinin mutlak garantisi yoktur.
+- Kullanıcının ayrı bir sohbetten verdiği güncellemeye göre Cloudflare pilotu orada kuruldu ve anonim create isteği `403` döndürdü. Bu branch canlı ayara bağlanmadı, ayarları değiştirmedi ve yanıtı bağımsız doğrulamadı.
+- Normal kullanıcıların platform/Cloudflare/Termux kurulumu veya paylaşılan operatör secret'ı olmadan oda açması ürün hedefidir; mevcut pilot bunun için henüz hazır değildir. Oda create yetkisini anonim kullanıma açmak güvenli çözüm değildir. Güvenli yol için önce gerçek kullanıcı/owner kimliği veya güvenilir auth broker, kısa ömürlü ve oda kapsamlı create grants, server-side tek kullanımlılık/replay koruması, revocation ve abuse/rate-limit tasarımı gerekir. Bu turda yetki katmanı uygulanmadı.
 - Gerçek cihaz/WAN/NAT başarı, ücretsiz servis kullanımı/kota, Cloudflare canlı deployment, uzak TURN sağlayıcısı, provider'ın log/retention/credential politikası veya Windows davranışı bu kaynak ağacında doğrulanmamıştır. Yerel Chromium + local Workerd + local coturn kanıtı bunların yerine geçmez.
 - İşletim sistemi güvenlik uyarılarını veya sertifika doğrulamasını kapatmayın; `turn:` UDP, host ICE, URL içine userinfo, keyfi origin path/query, uzun ömürlü credential veya gerçek hesap secret kullanmayın. UI yalnız TLS `turns:` TCP biçimini kabul eder.
 
