@@ -238,6 +238,16 @@ export interface HandoffExecutionCancellation {
   verifiedCancelled: false;
 }
 
+export interface HandoffExecutionReceipt {
+  taskId: string;
+  status: "running" | "completed" | "cancelled" | "unverified";
+  clientRequestId: string;
+  promptRunId?: string;
+  cancelRequested: boolean;
+  stopReason?: string;
+  expiresAt: number;
+}
+
 export interface LocalWorkspaceSummary {
   workspaceId: string;
   name: string;

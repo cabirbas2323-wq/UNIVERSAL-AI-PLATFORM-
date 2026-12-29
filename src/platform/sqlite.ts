@@ -10,7 +10,7 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
+import { ConflictError, PlatformError, RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
 import type {
   AgentMessage,
   AgentSession,
@@ -28,11 +28,12 @@ import type {
   BeginActionInput,
   BeginActionResult,
 } from "./security.js";
+import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handoff-execution-ledger.js";
 
 type SqlRow = Record<string, unknown>;
 
-function queryRows<T extends object>(database: DatabaseSync, sql: string): T[] {
-  return database.prepare(sql).all() as T[];
+function queryRows<T extends object>(database: DatabaseSync, sql: string, ...parameters: import("node:sqlite").SQLInputValue[]): T[] {
+  return database.prepare(sql).all(...parameters) as T[];
 }
 
 function withTransaction<T>(database: DatabaseSync, operation: () => T): T {
@@ -66,8 +67,8 @@ function schemaSignature(database: DatabaseSync): string {
 }
 
 const canonicalSignatures = new Map<number, string>();
-export const PLATFORM_SCHEMA_VERSION = 2 as const;
-export type PlatformSchemaVersion = 1 | typeof PLATFORM_SCHEMA_VERSION;
+export const PLATFORM_SCHEMA_VERSION = 3 as const;
+export type PlatformSchemaVersion = 1 | 2 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
 export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
@@ -76,7 +77,8 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
     const reference = new DatabaseSync(":memory:", { allowExtension: false });
     try {
       createSchema(reference);
-      if (version === 2) migrateSchemaV1ToV2(reference);
+      if (version >= 2) migrateSchemaV1ToV2(reference);
+      if (version >= 3) migrateSchemaV2ToV3(reference);
       canonicalSignature = schemaSignature(reference);
       canonicalSignatures.set(version, canonicalSignature);
     } finally {
@@ -90,6 +92,7 @@ export function platformSchemaVersion(database: DatabaseSync): PlatformSchemaVer
   const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 3");
   if (versions.length === 1 && versions[0].version === 1) return 1;
   if (versions.length === 2 && versions[0].version === 1 && versions[1].version === 2) return 2;
+  if (versions.length === 3 && versions[0].version === 1 && versions[1].version === 2 && versions[2].version === 3) return 3;
 }
 
 function initializeSchema(database: DatabaseSync): void {
@@ -107,7 +110,9 @@ function initializeSchema(database: DatabaseSync): void {
     if (version === undefined) {
       throw new Error("Unsupported SQLite schema version. Preserve it and use a compatible migration.");
     }
-    if (SCHEMA_TABLES.some(table => !existing.has(table)) || (version === 2 && !existing.has("template_instantiation_retries"))) {
+    if (SCHEMA_TABLES.some(table => !existing.has(table)) ||
+        (version >= 2 && !existing.has("template_instantiation_retries")) ||
+        (version >= 3 && !existing.has("handoff_execution_records"))) {
       throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
     if (!matchesPlatformSchema(database, version)) {
@@ -121,11 +126,12 @@ function initializeSchema(database: DatabaseSync): void {
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
   `);
-  if (version === 2) return;
+  if (version === 3) return;
   withTransaction(database, () => {
     if (version === undefined) createSchema(database);
-    migrateSchemaV1ToV2(database);
-    if (!matchesPlatformSchema(database, 2)) throw new Error("Unexpected migrated SQLite schema.");
+    if (version === undefined || version === 1) migrateSchemaV1ToV2(database);
+    migrateSchemaV2ToV3(database);
+    if (!matchesPlatformSchema(database, 3)) throw new Error("Unexpected migrated SQLite schema.");
   });
 }
 
@@ -260,6 +266,36 @@ function migrateSchemaV1ToV2(database: DatabaseSync): void {
     INSERT INTO schema_migrations(version, applied_at)
     VALUES (2, datetime('now'));
   `);
+}
+
+/** Persist only execution idempotency/terminal metadata; task and provider text stay in memory. */
+function migrateSchemaV2ToV3(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE handoff_execution_records (
+      task_id TEXT PRIMARY KEY CHECK (length(task_id) BETWEEN 1 AND 128),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      sender_session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+      recipient_session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+      recipient_owner_user_id TEXT NOT NULL CHECK (length(recipient_owner_user_id) BETWEEN 1 AND 128),
+      client_request_id TEXT NOT NULL CHECK (length(client_request_id) = 36),
+      status TEXT NOT NULL CHECK (status IN ('reserved', 'running', 'completed', 'cancelled', 'unverified', 'revoked')),
+      prompt_run_id TEXT CHECK (prompt_run_id IS NULL OR length(prompt_run_id) = 36),
+      cancel_requested INTEGER NOT NULL CHECK (cancel_requested IN (0, 1)),
+      stop_reason TEXT CHECK (stop_reason IS NULL OR length(stop_reason) BETWEEN 1 AND 256),
+      expires_at INTEGER NOT NULL CHECK (expires_at > 0)
+    );
+    CREATE INDEX idx_handoff_execution_expiry ON handoff_execution_records(expires_at);
+    INSERT INTO schema_migrations(version, applied_at) VALUES (3, datetime('now'));
+  `);
+}
+
+function recoverHandoffExecutionLedger(database: DatabaseSync, now: number): void {
+  withTransaction(database, () => {
+    database.prepare("DELETE FROM handoff_execution_records WHERE expires_at <= ?").run(now);
+    // A prior process cannot prove whether a reserved provider call was sent,
+    // whether it completed, or whether a requested cancellation was honored.
+    database.prepare("UPDATE handoff_execution_records SET status='unverified' WHERE status IN ('reserved', 'running')").run();
+  });
 }
 
 /** Read a bounded, validated receipt set; never recreate rooms on malformed data. */
@@ -569,7 +605,7 @@ function openWriterLease(path: string): DatabaseSync {
   }
 }
 
-export class SQLitePlatformStore extends InMemoryPlatformStore {
+export class SQLitePlatformStore extends InMemoryPlatformStore implements HandoffExecutionLedger {
   public readonly database: DatabaseSync;
   private readonly writerLease?: DatabaseSync;
   private closed = false;
@@ -586,6 +622,7 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     }
     try {
       initializeSchema(this.database);
+      recoverHandoffExecutionLedger(this.database, Date.now());
 
       const snapshot = readPlatformSnapshot(this.database);
       this.restoreSnapshot(snapshot);
@@ -632,6 +669,108 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     }
     this.writerLease?.close();
     this.closed = true;
+  }
+
+  reserveHandoffExecution(record: Omit<PersistedHandoffExecution, "status" | "promptRunId" | "cancelRequested" | "stopReason">): boolean {
+    return withTransaction(this.database, () => {
+      const now = Date.now();
+      this.database.prepare("DELETE FROM handoff_execution_records WHERE expires_at <= ?").run(now);
+      const existing = this.readHandoffExecution(record.taskId);
+      if (existing) {
+        if (existing.roomId !== record.roomId || existing.senderSessionId !== record.senderSessionId ||
+            existing.recipientSessionId !== record.recipientSessionId || existing.recipientOwnerUserId !== record.recipientOwnerUserId ||
+            existing.clientRequestId !== record.clientRequestId) {
+          throw new ConflictError("This handoff already has a durable execution record.");
+        }
+        return false;
+      }
+      const count = queryRows<{ count: number }>(this.database, "SELECT count(*) AS count FROM handoff_execution_records")[0]?.count ?? 0;
+      if (count >= 256) throw new PlatformError("Local handoff execution record capacity is full.", 429);
+      this.database.prepare(`INSERT INTO handoff_execution_records
+        (task_id,room_id,sender_session_id,recipient_session_id,recipient_owner_user_id,client_request_id,status,prompt_run_id,cancel_requested,stop_reason,expires_at)
+        VALUES (?,?,?,?,?,?,'reserved',NULL,0,NULL,?)`).run(record.taskId, record.roomId, record.senderSessionId,
+        record.recipientSessionId, record.recipientOwnerUserId, record.clientRequestId, record.expiresAt);
+      return true;
+    });
+  }
+
+  #requireHandoffExecution(taskId: string, clientRequestId: string): PersistedHandoffExecution {
+    const record = this.readHandoffExecution(taskId);
+    if (!record || record.clientRequestId !== clientRequestId) throw new ConflictError("The durable handoff execution is no longer current.");
+    return record;
+  }
+
+  attachHandoffPromptRun(taskId: string, clientRequestId: string, promptRunId: string): void {
+    withTransaction(this.database, () => {
+      const record = this.#requireHandoffExecution(taskId, clientRequestId);
+      if (record.status === "running" && record.promptRunId === promptRunId) return;
+      if (record.status !== "reserved" || record.promptRunId !== null) throw new ConflictError("The durable handoff execution cannot be attached.");
+      this.database.prepare("UPDATE handoff_execution_records SET status='running',prompt_run_id=? WHERE task_id=? AND client_request_id=? AND status='reserved'")
+        .run(promptRunId, taskId, clientRequestId);
+    });
+  }
+
+  markHandoffCancellationRequested(taskId: string, clientRequestId: string, promptRunId: string): void {
+    withTransaction(this.database, () => {
+      const record = this.#requireHandoffExecution(taskId, clientRequestId);
+      if (record.status !== "running" || record.promptRunId !== promptRunId) throw new ConflictError("The durable handoff prompt is no longer active.");
+      this.database.prepare("UPDATE handoff_execution_records SET cancel_requested=1 WHERE task_id=? AND client_request_id=? AND status='running' AND prompt_run_id=?")
+        .run(taskId, clientRequestId, promptRunId);
+    });
+  }
+
+  finishHandoffExecution(taskId: string, clientRequestId: string, result: {
+    status: "completed" | "cancelled"; promptRunId: string; stopReason: string; cancelRequested: boolean;
+  }): void {
+    withTransaction(this.database, () => {
+      const record = this.#requireHandoffExecution(taskId, clientRequestId);
+      if (record.status !== "running" || record.promptRunId !== result.promptRunId ||
+          (result.status === "cancelled" && result.stopReason !== "cancelled") ||
+          (result.status === "completed" && result.stopReason === "cancelled")) {
+        throw new ConflictError("The durable handoff execution outcome is not verified.");
+      }
+      this.database.prepare(`UPDATE handoff_execution_records SET status=?,stop_reason=?,cancel_requested=?
+        WHERE task_id=? AND client_request_id=? AND status='running' AND prompt_run_id=?`)
+        .run(result.status, result.stopReason, result.cancelRequested || record.cancelRequested ? 1 : 0,
+          taskId, clientRequestId, result.promptRunId);
+    });
+  }
+
+  failHandoffExecution(taskId: string, clientRequestId: string): void {
+    withTransaction(this.database, () => {
+      this.database.prepare("UPDATE handoff_execution_records SET status='unverified' WHERE task_id=? AND client_request_id=? AND status IN ('reserved','running')")
+        .run(taskId, clientRequestId);
+    });
+  }
+
+  revokeHandoffExecution(taskId: string): void {
+    this.database.prepare("UPDATE handoff_execution_records SET status='revoked' WHERE task_id=? AND status!='revoked'").run(taskId);
+  }
+
+  revokeHandoffExecutionsForSession(sessionId: string): void {
+    this.database.prepare(`UPDATE handoff_execution_records SET status='revoked'
+      WHERE (sender_session_id=? OR recipient_session_id=?) AND status!='revoked'`).run(sessionId, sessionId);
+  }
+
+  readHandoffExecution(taskId: string): PersistedHandoffExecution | null {
+    const row = queryRows<{
+      task_id: string; room_id: string; sender_session_id: string; recipient_session_id: string;
+      recipient_owner_user_id: string; client_request_id: string; status: PersistedHandoffExecution["status"];
+      prompt_run_id: string | null; cancel_requested: number; stop_reason: string | null; expires_at: number;
+    }>(this.database, "SELECT * FROM handoff_execution_records WHERE task_id=?", taskId).at(0);
+    if (!row || row.expires_at <= Date.now()) return null;
+    if (!["reserved", "running", "completed", "cancelled", "unverified", "revoked"].includes(row.status) ||
+        (row.cancel_requested !== 0 && row.cancel_requested !== 1) ||
+        typeof row.task_id !== "string" || typeof row.room_id !== "string" || typeof row.sender_session_id !== "string" ||
+        typeof row.recipient_session_id !== "string" || typeof row.recipient_owner_user_id !== "string" || typeof row.client_request_id !== "string" ||
+        (row.prompt_run_id !== null && typeof row.prompt_run_id !== "string") ||
+        (row.stop_reason !== null && typeof row.stop_reason !== "string") || !Number.isSafeInteger(row.expires_at)) {
+      throw new Error("Invalid durable handoff execution record.");
+    }
+    return { taskId: row.task_id, roomId: row.room_id, senderSessionId: row.sender_session_id,
+      recipientSessionId: row.recipient_session_id, recipientOwnerUserId: row.recipient_owner_user_id,
+      clientRequestId: row.client_request_id, status: row.status, promptRunId: row.prompt_run_id,
+      cancelRequested: row.cancel_requested === 1, stopReason: row.stop_reason, expiresAt: row.expires_at };
   }
 
   private commitMutation<T>(operation: () => T): T {

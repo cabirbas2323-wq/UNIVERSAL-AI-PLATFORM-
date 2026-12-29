@@ -12,7 +12,7 @@ export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
-  LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation,
+  LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
@@ -20,7 +20,7 @@ export type {
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery,
-  HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
+  HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
 } from "./local-room-types.js";
 import { LocalRoomClientError } from "./local-room-errors.js";
 export { LocalRoomClientError } from "./local-room-errors.js";
@@ -599,6 +599,19 @@ export class LocalRoomClient {
       (value): value is HandoffExecutionCancellation => only(value, "taskId", "promptRunId", "cancelRequested", "verifiedCancelled") &&
         value.taskId === taskId.trim() && acpUuid(value.promptRunId) && value.cancelRequested === true && value.verifiedCancelled === false,
       {});
+  }
+
+  async readHandoffExecution(sessionId: string, taskId: string): Promise<HandoffExecutionReceipt> {
+    const reply = await this.#call(`/api/sessions/${localId(sessionId)}/handoffs/${localId(taskId)}/execution`,
+      (value): value is { execution: HandoffExecutionReceipt } => only(value, "execution") &&
+        only(value.execution, "taskId", "status", "clientRequestId", "promptRunId", "cancelRequested", "stopReason", "expiresAt") &&
+        value.execution.taskId === taskId.trim() &&
+        choices(value.execution.status, ["running", "completed", "cancelled", "unverified"]) &&
+        acpUuid(value.execution.clientRequestId) &&
+        (value.execution.promptRunId === undefined || acpUuid(value.execution.promptRunId)) &&
+        typeof value.execution.cancelRequested === "boolean" &&
+        (value.execution.stopReason === undefined || boundedText(value.execution.stopReason, 256)) && integer(value.execution.expiresAt));
+    return reply.execution;
   }
 
   #matchesDevelopmentActor(ownerUserId: string): boolean {

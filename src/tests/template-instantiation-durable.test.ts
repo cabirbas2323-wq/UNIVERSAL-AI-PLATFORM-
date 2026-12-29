@@ -97,22 +97,22 @@ test("template retry TTL is fixed and capacity fails closed without eviction", (
   } finally { Date.now = priorNow; }
 });
 
-test("canonical v1 backup remains v1 and existing runtime data migrates atomically to v2", () => {
+test("canonical v1 backup remains v1 and existing runtime data migrates atomically to v3", () => {
   const dir = mkdtempSync(join(tmpdir(), "uap-template-migration-"));
   const path = join(dir, "legacy.sqlite"), backup = join(dir, "legacy-backup.sqlite");
   let store = new SQLitePlatformStore(path);
   try {
     const ws = store.createWorkspace("old", "owner");
     const room = store.createRoom(ws.workspaceId, "owner", "legacy room");
-    // Recreate exact historical v1 schema (only v2 addition removed).
-    store.database.exec("DROP TABLE template_instantiation_retries; DELETE FROM schema_migrations WHERE version=2;");
+    // Recreate exact historical v1 schema (both later additions removed).
+    store.database.exec("DROP TABLE handoff_execution_records; DROP TABLE template_instantiation_retries; DELETE FROM schema_migrations WHERE version>1;");
     store.close();
     assert.equal(validateLocalSQLiteSnapshot(path).schemaVersion, 1);
     assert.equal(createLocalSQLiteSnapshot(path, backup).schemaVersion, 1);
     store = new SQLitePlatformStore(path);
     assert.equal(store.getRoom(room.roomId, "owner").name, "legacy room");
-    assert.deepEqual(store.database.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map(x => x.version), [1,2]);
-    assert.equal(validateLocalSQLiteSnapshot(path).schemaVersion, 2);
+    assert.deepEqual(store.database.prepare("SELECT version FROM schema_migrations ORDER BY version").all().map(x => x.version), [1,2,3]);
+    assert.equal(validateLocalSQLiteSnapshot(path).schemaVersion, 3);
     assert.equal(validateLocalSQLiteSnapshot(backup).schemaVersion, 1);
     assert.equal(store.instantiateTemplate(inputFor(ws.workspaceId)).replayed, false);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }

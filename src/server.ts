@@ -93,7 +93,7 @@ const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(
   const active = acpManager.activePrompt(task.recipientSessionId, owner);
   if (active?.clientRequestId !== requestId) return;
   try { acpManager.cancelPrompt(task.recipientSessionId, owner, active.promptRunId); } catch {}
-});
+}, store instanceof SQLitePlatformStore ? store : undefined);
 // Process-local cleanup receipts contain only the exact pre-removal session
 // IDs. Keep a bounded failure receipt until the owner explicitly retries.
 const pendingRoomRemovals = new Map<string,{ sessionIds: string[]; running?: Promise<boolean> }>();
@@ -273,6 +273,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/sessions/:sessionId/handoffs/:taskId/decision",
       "POST /api/sessions/:sessionId/handoffs/:taskId/execute",
       "POST /api/sessions/:sessionId/handoffs/:taskId/cancel-execution",
+      "GET /api/sessions/:sessionId/handoffs/:taskId/execution",
       "POST /api/rooms/:roomId/grants",
       "GET /api/rooms/:roomId/grants",
       "DELETE /api/grants/:grantId",
@@ -712,7 +713,20 @@ app.post("/api/sessions/:sessionId/handoffs/:taskId/execute", async (req: Reques
     throw new ValidationError("Handoff execution accepts only selected content and its request ID.");
   }
   const { expectedBody, clientRequestId } = req.body ?? {};
-  const reserved = handoffs.beginExecution(sessionId, actor, param(req, "taskId"), expectedBody, clientRequestId);
+  let reserved;
+  try {
+    reserved = handoffs.beginExecution(sessionId, actor, param(req, "taskId"), expectedBody, clientRequestId);
+  } catch (error) {
+    if (error instanceof NotFoundError) {
+      try {
+        const prior = handoffs.readExecutionRecord(sessionId, actor, param(req, "taskId"));
+        if (prior) throw new ConflictError(`Prior handoff execution is ${prior.status}; automatic retry is blocked.`);
+      } catch (recordError) {
+        if (recordError instanceof ConflictError) throw recordError;
+      }
+    }
+    throw error;
+  }
   if (!reserved.created) {
     res.status(reserved.task.execution?.status === "running" ? 202 : 200).json({ task: reserved.task, started: false });
     return;
@@ -732,6 +746,10 @@ app.post("/api/sessions/:sessionId/handoffs/:taskId/execute", async (req: Reques
     handoffs.failExecution(sessionId, actor, param(req, "taskId"), clientRequestId);
     throw new PlatformError("Handoff ACP execution outcome is unverified.", 502);
   }
+});
+
+app.get("/api/sessions/:sessionId/handoffs/:taskId/execution", (req: Request, res: Response) => {
+  res.json({ execution: handoffs.readExecutionRecord(param(req, "sessionId"), actorFrom(req), param(req, "taskId")) });
 });
 
 app.post("/api/sessions/:sessionId/handoffs/:taskId/cancel-execution", (req: Request, res: Response) => {

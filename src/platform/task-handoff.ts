@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { AccessDeniedError, ConflictError, NotFoundError, PlatformError, ValidationError } from "./models.js";
+import { AccessDeniedError, ConflictError, NotFoundError, PlatformError, RoomRole, ValidationError } from "./models.js";
 import { requiredText, type InMemoryPlatformStore } from "./store.js";
+import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handoff-execution-ledger.js";
 
 type TaskState = "offered" | "accepted" | "completed" | "declined" | "withdrawn" | "cancelled" | "unverified";
 type Decision = "accept" | "decline" | "complete" | "withdraw";
@@ -65,9 +66,11 @@ export class TaskHandoffQueue {
     private readonly assertAvailable: (sessionId: string) => void,
     private readonly now: () => number = Date.now,
     private readonly cancelExecution?: (task: Readonly<TaskHandoff>) => void,
+    private readonly executionLedger?: HandoffExecutionLedger,
   ) {}
 
   revoke(sessionId: string): void {
+    this.executionLedger?.revokeHandoffExecutionsForSession(sessionId);
     for (const [id, { task }] of this.#tasks) if (this.#other(task, sessionId)) {
       if (task.execution?.status === "running") this.#cancelExecution(task);
       this.#tasks.delete(id);
@@ -89,6 +92,7 @@ export class TaskHandoffQueue {
       if (task.expiresAt <= now ||
           this.store.captureHandoffAuthorityRevision(task.senderSessionId, task.recipientSessionId) !== authorityRevision) {
         if (task.execution?.status === "running") this.#cancelExecution(task);
+        this.executionLedger?.revokeHandoffExecution(task.taskId);
         this.#tasks.delete(id);
       }
     }
@@ -106,6 +110,30 @@ export class TaskHandoffQueue {
 
   #copy(task: TaskHandoff): TaskHandoff {
     return { ...task, ...(task.execution ? { execution: { ...task.execution } } : {}) };
+  }
+
+  #publicExecution(record: PersistedHandoffExecution): { taskId: string; status: "running" | "completed" | "cancelled" | "unverified";
+    clientRequestId: string; promptRunId?: string; cancelRequested: boolean; stopReason?: string; expiresAt: number } {
+    const status = record.status === "reserved" || record.status === "revoked" ? "unverified" : record.status;
+    return { taskId: record.taskId, status,
+      clientRequestId: record.clientRequestId, promptRunId: record.promptRunId ?? undefined,
+      cancelRequested: record.cancelRequested, stopReason: record.stopReason ?? undefined, expiresAt: record.expiresAt };
+  }
+
+  readExecutionRecord(sessionId: string, actor: string, rawId: string) {
+    const session = this.store.getAgentSession(sessionId, actor);
+    if (session.ownerUserId !== actor) throw new AccessDeniedError("Only the session owner can read a handoff execution.");
+    const id = requiredText("task_id", rawId, 128);
+    const record = this.executionLedger?.readHandoffExecution(id);
+    if (!record || record.status === "revoked" || record.recipientSessionId !== session.sessionId ||
+        record.recipientOwnerUserId !== actor || record.roomId !== session.roomId) {
+      throw new NotFoundError("Handoff execution is unavailable.");
+    }
+    const sender = this.store.getSessionInternal(record.senderSessionId);
+    if (!sender || sender.roomId !== session.roomId) throw new NotFoundError("Handoff execution is unavailable.");
+    this.store.requireRoomRole(session.roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    this.store.requireRoomRole(session.roomId, sender.ownerUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+    return this.#publicExecution(record);
   }
 
   #ownedTask(sessionId: string, actor: string, rawId: string): { task: TaskHandoff; stored: StoredHandoff; other: string } {
@@ -221,7 +249,20 @@ export class TaskHandoffQueue {
   }
 
   beginExecution(sessionId: string, actor: string, rawId: string, expectedBody: string, clientRequestId: string) {
-    const { task } = this.#ownedTask(sessionId, actor, rawId);
+    let task: TaskHandoff;
+    try {
+      task = this.#ownedTask(sessionId, actor, rawId).task;
+    } catch (error) {
+      if (error instanceof NotFoundError && this.executionLedger) {
+        try {
+          const prior = this.readExecutionRecord(sessionId, actor, rawId);
+          throw new ConflictError(`Prior handoff execution is ${prior.status}; automatic retry is blocked.`);
+        } catch (recordError) {
+          if (recordError instanceof ConflictError) throw recordError;
+        }
+      }
+      throw error;
+    }
     if (sessionId.trim() !== task.recipientSessionId) throw new AccessDeniedError("Only the recipient can execute a handoff.");
     const body = requiredText("expected_body", expectedBody, 4_000);
     if (body !== task.body) throw new ConflictError("The selected handoff content no longer matches the accepted task.");
@@ -234,6 +275,14 @@ export class TaskHandoffQueue {
       return { task: this.#copy(task), created: false };
     }
     if (task.state !== "accepted") throw new ConflictError("Only an accepted handoff can be executed.");
+    if (this.executionLedger) {
+      const recipient = this.store.getSessionInternal(task.recipientSessionId);
+      if (!recipient) throw new NotFoundError("Task handoff is unavailable.");
+      const created = this.executionLedger.reserveHandoffExecution({ taskId: task.taskId, roomId: task.roomId,
+        senderSessionId: task.senderSessionId, recipientSessionId: task.recipientSessionId,
+        recipientOwnerUserId: recipient.ownerUserId, clientRequestId: requestId, expiresAt: task.expiresAt });
+      if (!created) throw new ConflictError("A prior durable execution record prevents another ACP prompt.");
+    }
     task.execution = { clientRequestId: requestId, status: "running", cancelRequested: false };
     return { task: this.#copy(task), created: true };
   }
@@ -245,6 +294,7 @@ export class TaskHandoffQueue {
     }
     if (task.execution.promptRunId && task.execution.promptRunId !== promptRunId) throw new ConflictError("The handoff prompt is already attached.");
     task.execution.promptRunId = requiredText("prompt_run_id", promptRunId, 64);
+    this.executionLedger?.attachHandoffPromptRun(task.taskId, clientRequestId, promptRunId);
     return this.#copy(task);
   }
 
@@ -267,6 +317,7 @@ export class TaskHandoffQueue {
       throw new ConflictError("The handoff execution is no longer current.");
     }
     execution.cancelRequested = true;
+    this.executionLedger?.markHandoffCancellationRequested(task.taskId, clientRequestId, promptRunId);
     return this.#copy(task);
   }
 
@@ -276,6 +327,11 @@ export class TaskHandoffQueue {
     const execution = task.execution;
     if (sessionId.trim() !== task.recipientSessionId || task.state !== "accepted" || execution?.status !== "running" ||
         execution.clientRequestId !== clientRequestId) throw new ConflictError("The handoff execution is no longer current.");
+    this.executionLedger?.finishHandoffExecution(task.taskId, clientRequestId, {
+      status: outcome.stopReason === "cancelled" ? "cancelled" : "completed",
+      promptRunId: execution.promptRunId ?? "", stopReason: outcome.stopReason,
+      cancelRequested: outcome.cancelRequested || execution.cancelRequested === true,
+    });
     execution.stopReason = requiredText("stop_reason", outcome.stopReason, 256);
     execution.cancelRequested = outcome.cancelRequested || execution.cancelRequested === true;
     if (execution.stopReason === "cancelled") {
@@ -295,6 +351,7 @@ export class TaskHandoffQueue {
       const { task } = this.#ownedTask(sessionId, actor, rawId);
       if (sessionId.trim() !== task.recipientSessionId || task.state !== "accepted" || task.execution?.status !== "running" ||
           task.execution.clientRequestId !== clientRequestId) return null;
+      this.executionLedger?.failHandoffExecution(task.taskId, clientRequestId);
       task.execution.status = "unverified";
       task.state = "unverified";
       return this.#copy(task);

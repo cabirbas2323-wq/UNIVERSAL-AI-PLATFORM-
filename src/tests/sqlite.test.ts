@@ -237,7 +237,7 @@ test("SQLite rejects unknown or unversioned schemas without stamping or rebuildi
   try {
     const cases = [
       { name: "unversioned", setup: "CREATE TABLE legacy (value TEXT); INSERT INTO legacy VALUES ('keep');", error: /unversioned/ },
-      { name: "future", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (2, 'future');", error: /schema version/ },
+      { name: "future", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (4, 'future');", error: /schema version/ },
       { name: "incomplete", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (1, 'old');", error: /Incomplete/ },
     ];
     for (const item of cases) {
@@ -254,7 +254,7 @@ test("SQLite rejects unknown or unversioned schemas without stamping or rebuildi
           assert.equal(verify.prepare("SELECT value FROM legacy").get()?.value, "keep");
         } else {
           assert.equal(verify.prepare("SELECT version FROM schema_migrations").get()?.version,
-            item.name === "future" ? 2 : 1);
+            item.name === "future" ? 4 : 1);
         }
       } finally {
         verify.close();
