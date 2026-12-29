@@ -612,3 +612,90 @@ test("invalid polling caps reject before creating any RTC transport", async () =
   }
   assert.equal(created, 0);
 });
+
+/** Chromium can open SCTP before the aggregate connection/ICE event is
+ * delivered. Reproduce that exact initial ordering without a fake timeout. */
+function laggingAggregate(lag: "peer" | "ice") {
+  const fake = fakePair();
+  let opened!: () => void;
+  const channelOpened = new Promise<void>(resolve => { opened = resolve; });
+  fake.owner.setRemoteDescription = async (description) => {
+    fake.owner.remoteDescription = description;
+    fake.owner.connectionState = lag === "peer" ? "connecting" : "connected";
+    fake.owner.iceConnectionState = lag === "ice" ? "checking" : "connected";
+    fake.guest.connectionState = "connected";
+    fake.guest.iceConnectionState = "connected";
+    fake.owner.dispatchEvent(new Event("connectionstatechange"));
+    fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
+    fake.owner.wire.open();
+    fake.guest.wire.open();
+    opened();
+  };
+  return { fake, channelOpened };
+}
+
+for (const lag of ["peer", "ice"] as const) test("initial open waits for " + lag + " aggregate, not a false transport outage", async () => {
+  const {fake,channelOpened}=laggingAggregate(lag);
+  const provider=new RecordingProvider(),availability:boolean[]=[];
+  const common={signaling:provider,pollIntervalMs:100,timeoutMs:2000,onChannel:()=>{}};
+  const owner=await prepareOwnerNegotiation({...common,rtcFactory:()=>fake.owner.asRtc(),
+    onTransportAvailability:value=>availability.push(value)});
+  const pendingGuest=joinGuestNegotiation(owner.join,{...common,rtcFactory:()=>fake.guest.asRtc()});
+  void pendingGuest.catch(()=>{});
+  let settled=false;
+  void owner.ready.then(()=>{settled=true},()=>{settled=true});
+  try {
+    await channelOpened;
+    await delay(0);
+    assert.equal(fake.owner.wire.readyState,"open");
+    assert.deepEqual(availability,[],"initial connecting aggregate is not a post-ready outage");
+    assert.equal(settled,false,"datachannel open alone cannot resolve the endpoint");
+    assert.equal(provider.closed.length,0,"do not retire signaling mailbox before endpoint confirmed");
+    if(lag==="peer"){fake.owner.connectionState="connected";fake.owner.dispatchEvent(new Event("connectionstatechange"))}
+    else{fake.owner.iceConnectionState="completed";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"))}
+    await Promise.all([owner.ready,pendingGuest]);
+    assert.deepEqual(availability,[]);
+    // A later, identical mixed aggregate is a real established outage.
+    if(lag==="peer"){fake.owner.connectionState="connecting";fake.owner.dispatchEvent(new Event("connectionstatechange"))}
+    else{fake.owner.iceConnectionState="checking";fake.owner.dispatchEvent(new Event("iceconnectionstatechange"))}
+    assert.deepEqual(availability,[false]);
+  }finally{await owner.close();await pendingGuest.then(guest=>guest.close(),()=>{})}
+});
+
+test("initial open without aggregate confirmation remains under original deadline",async()=>{
+  const {fake,channelOpened}=laggingAggregate("peer"),provider=new RecordingProvider(),availability:boolean[]=[];
+  const common={signaling:provider,pollIntervalMs:100,timeoutMs:500,onChannel:()=>{}};
+  const owner=await prepareOwnerNegotiation({...common,rtcFactory:()=>fake.owner.asRtc(),onTransportAvailability:a=>availability.push(a)});
+  const pendingGuest=joinGuestNegotiation(owner.join,{...common,rtcFactory:()=>fake.guest.asRtc()});
+  void pendingGuest.catch(()=>{});
+  try{
+    await channelOpened;
+    await assert.rejects(owner.ready);
+    assert.deepEqual(availability,[]);
+    assert.equal(fake.owner.closed,true);
+    assert.equal(fake.guest.closed,true);
+    await assert.rejects(provider.inner.join(owner.join));
+  }finally{await owner.close();await pendingGuest.then(guest=>guest.close(),()=>{})}
+});
+
+for(const terminal of ["failed","disconnected","abort"] as const)test("initial aggregate wait "+terminal+" cannot resurrect a closed endpoint",async()=>{
+  const {fake,channelOpened}=laggingAggregate("peer"),provider=new RecordingProvider();
+  const lifetime=new AbortController(),availability:boolean[]=[];
+  const common={signaling:provider,pollIntervalMs:100,timeoutMs:2000,onChannel:()=>{}};
+  const owner=await prepareOwnerNegotiation({...common,rtcFactory:()=>fake.owner.asRtc(),signal:lifetime.signal,
+    onTransportAvailability:value=>{availability.push(value);if(!value)lifetime.abort()}});
+  const pendingGuest=joinGuestNegotiation(owner.join,{...common,rtcFactory:()=>fake.guest.asRtc()});
+  void pendingGuest.catch(()=>{});
+  try{
+    await channelOpened;await delay(0);
+    if(terminal==="abort")lifetime.abort();
+    else{fake.owner.iceConnectionState=terminal;fake.owner.dispatchEvent(new Event("iceconnectionstatechange"))}
+    await assert.rejects(owner.ready);
+    assert.equal(fake.owner.closed,true);
+    assert.deepEqual(availability,terminal==="disconnected"?[false]:[]);
+    fake.owner.connectionState="connected";fake.owner.iceConnectionState="connected";
+    fake.owner.dispatchEvent(new Event("connectionstatechange"));fake.owner.dispatchEvent(new Event("iceconnectionstatechange"));
+    await assert.rejects(owner.ready);
+    assert.equal(fake.owner.closed,true);
+  }finally{await owner.close();await pendingGuest.then(guest=>guest.close(),()=>{})}
+});

@@ -9,14 +9,21 @@ import { supportsNode } from "./launch-local.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const launcher = join(root, "scripts", "launch-local.mjs");
 const initializer = join(root, "scripts", "local-owner-profile.mjs");
+/** Preparatory success must not advance to launch after an observed cancel,
+ * even if the preparatory subprocess itself exits zero. Runtime shutdown
+ * may still be a successful graceful exit. */
+export const setupChildSucceeded = (code, signal, preparatory, interrupted) =>
+  code === 0 && !signal && !(preparatory && interrupted);
 const runChild = (script, args, io) => new Promise((resolve, reject) => {
   const posix = process.platform !== "win32";
   // On POSIX isolate the child process group, retain inherited terminal
   // handles and forward exactly one signal to the launcher, not its tools.
   // Windows keeps the same console, which delivers Ctrl+C itself.
   const child = spawn(process.execPath, [script, ...args], { cwd: root, stdio: io, shell: false, windowsHide: false, detached: posix });
-  let forwarded = false;
+  const preparatory = script === initializer || args.includes("--check");
+  let forwarded = false, interrupted = false;
   const forward = signal => {
+    interrupted = true;
     if (posix && !forwarded && child.exitCode === null && child.signalCode === null) {
       forwarded = true;
       try { child.kill(signal); } catch {}
@@ -26,7 +33,12 @@ const runChild = (script, args, io) => new Promise((resolve, reject) => {
   process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
   const cleanup = () => { process.off("SIGINT", onInt); process.off("SIGTERM", onTerm); };
   child.once("error", error => { cleanup(); reject(error); });
-  child.once("close", (code, signal) => { cleanup(); resolve(code === 0 && !signal); });
+  child.once("close", (code, signal) => {
+    // Keep the signal handler armed through the next event-loop turn,
+    // including the child-exited/before-close preparation boundary.
+    const finish = () => { cleanup(); resolve(setupChildSucceeded(code, signal, preparatory, interrupted)); };
+    if (preparatory) setImmediate(finish); else finish();
+  });
 });
 
 const validProfileInput = value => typeof value === "string" && value.trim() === value &&

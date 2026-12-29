@@ -1,6 +1,6 @@
 /** Deterministic CLI state-machine test: no provider, network, profile write or child process. */
 import assert from "node:assert/strict";
-import { runSetupGuide } from "./local-setup-guide.mjs";
+import { runSetupGuide, setupChildSucceeded } from "./local-setup-guide.mjs";
 
 async function scenario(answers, { isTTY = true, executeResult = true } = {}) {
   const queue = [...answers], calls = [], output = { text: "", write(value) { this.text += value; } };
@@ -30,4 +30,9 @@ const failedCheck = await scenario(["1"], { executeResult: false }); assert.equa
 await assert.rejects(scenario(["2","relative-path"]), /mutlak yerel/);
 await assert.rejects(scenario(["3","relative-path","evet"]), /mutlak yerel/);
 assert.equal(demo.output.includes("A".repeat(43)), false, "guide never prints a token value");
-console.log("PASS setup guide choices, cancel, TTY gate, argv allowlist, no auto-open, and preflight stop");
+assert.equal(setupChildSucceeded(0, null, true, false),true);
+assert.equal(setupChildSucceeded(0, null, true, true),false,"preparatory Ctrl+C cannot advance even on child exit0");
+assert.equal(setupChildSucceeded(0, null, false, true),true,"graceful runtime Ctrl+C remains successful");
+assert.equal(setupChildSucceeded(1, null, true, false),false);
+assert.equal(setupChildSucceeded(0, "SIGTERM", true, false),false);
+console.log("PASS setup guide choices, cancel, TTY gate, argv allowlist, no auto-open, preflight stop and cancellation latch");

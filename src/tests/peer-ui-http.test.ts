@@ -292,6 +292,10 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     assert.match(code,/rtcConfig = peerRtcConfig\(readIcePolicy\(\)\)/);
     assert.match(code,/provision\(id, tokens\[index\]\)/);
     assert.match(code,/validDistinctCreateGrants\(tokens\)/);
+    assert.match(code,/peers\[0\]\?\.transportReady !== true/);
+    assert.match(code,/l\.status === "accepted" && l\.transportReady === true/);
+    assert.match(code,/check\(l\?\.transportReady === true\)/);
+    assert.match(code,/l\.status === "approved" && l\.transportReady === true/);
     assert.match(code,/httpSignalingGuidance\(error\)/);
     checkHeaders(await fetch(base+"/trio.css"),/text\/css/);
     for(const path of ["/messages-trio","/trio.js","/trio.css"]){

@@ -69,6 +69,9 @@ function checkSignal(description: SignalDescription, expected: "offer" | "answer
   if (clean.type !== expected) fail();
   return clean;
 }
+function transportConnected(peer: RTCPeerConnectionState, ice: RTCIceConnectionState | undefined): boolean {
+  return peer === "connected" && (ice === undefined || ice === "connected" || ice === "completed");
+}
 function config(options: NegotiationOptions): RTCConfiguration {
   // Explicitly disable use of a prebuilt ICE candidate pool.
   return { ...(options.rtcConfig ?? {}), iceCandidatePoolSize: 0 };
@@ -110,8 +113,7 @@ class NegotiationScope {
       if (this.#closed) return;
       const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
       if (peer === "failed" || peer === "closed" || ice === "failed" || ice === "closed") { void this.close(); return; }
-      const connected = peer === "connected" &&
-        (ice === undefined || ice === "connected" || ice === "completed");
+      const connected = transportConnected(peer, ice);
       // A negotiated transport may transition directly to checking/connecting
       // during network changes, without a preceding disconnected event.
       // Once open, treat every non-connected state as an outage, including
@@ -224,16 +226,17 @@ class NegotiationScope {
       interval = Math.min(this.maxPollMs, interval * 2);
     }
   }
-  async eventUntil(target: EventTarget, event: string, condition: () => boolean): Promise<void> {
+  async eventUntil(target: EventTarget, events: string | readonly string[], condition: () => boolean): Promise<void> {
     if (condition()) return;
+    const names = typeof events === "string" ? [events] : events;
     let check = () => {};
     const promise = new Promise<void>(resolve => {
       check = () => { if (condition()) resolve(); };
-      target.addEventListener(event, check);
+      for (const event of names) target.addEventListener(event, check);
       check();
     });
     try { await this.wait(promise); }
-    finally { target.removeEventListener(event, check); }
+    finally { for (const event of names) target.removeEventListener(event, check); }
   }
   listenForChannels(): void {
     const receive = (event: RTCDataChannelEvent) => this.accept(event.channel);
@@ -245,10 +248,21 @@ class NegotiationScope {
     await this.eventUntil(channel, "open", () => channel.readyState === "open");
     this.check();
     if (this.#resolved) fail();
+    // SCTP can open before Chromium delivers the aggregate peer/ICE state.
+    // That initial connecting transition is not an established outage.
+    // Keep the original negotiation deadline until both states confirm;
+    // terminal/disconnected events still use the existing observer.
+    const connected = () => transportConnected(this.pc.connectionState, this.pc.iceConnectionState);
+    while (true) {
+      this.#observeTransportState();
+      this.check();
+      if (connected()) break;
+      await this.eventUntil(this.pc, ["connectionstatechange", "iceconnectionstatechange"], connected);
+    }
+    if (channel.readyState !== "open" || this.#resolved) fail();
     this.#resolved = true;
     clearTimeout(this.#deadline);
-    // Re-read state when negotiation completes, even if a state transition
-    // happened before the data channel opened or no event reaches us.
+    // Re-read established transport state to fence a genuine late outage.
     this.#observeTransportState();
     this.check();
     return { connection: this.pc, channel, close: () => this.close() };

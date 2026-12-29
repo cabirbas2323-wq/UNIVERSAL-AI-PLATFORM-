@@ -133,11 +133,11 @@ function draw() {
     $("members").append(info);
   }
   $("state").classList.toggle("open", active);
-  $("accept").hidden = owner || peers[0]?.status !== "offered";
+  $("accept").hidden = owner || peers[0]?.status !== "offered" || peers[0]?.transportReady !== true;
   $("confirm").hidden =
     !owner ||
     peers.length !== 2 ||
-    !peers.every((l) => l.status === "accepted");
+    !peers.every((l) => l.status === "accepted" && l.transportReady === true);
   $("state").textContent = active
     ? "Ortak sohbet açık"
     : owner
@@ -245,7 +245,7 @@ async function receive(l, raw) {
     l.status = "offered";
     draw();
   } else if (packet.step === "ready") {
-    check(l.status === "approved");
+    check(l.status === "approved" && l.transportReady === true);
     active = true;
     l.status = "ready";
     observeIcePath(l);
@@ -352,7 +352,9 @@ async function provision(member, suppliedToken) {
   void owner.ready.then((endpoint) => {
     if (lifetime.signal.aborted || links.get(l.member) !== l) return;
     l.connection = endpoint.connection;
+    l.transportReady = true;
     if (l.status === "ready") observeIcePath(l);
+    draw();
   }).catch(fail);
   live();
   check(owner.join.connectionId === l.pair);
@@ -452,7 +454,10 @@ $("join").onclick = async () => {
       { connectionId: pair, ticket },
       options(new HttpSignalingProvider({ endpoint: origin }), l),
     );
+    if (lifetime.signal.aborted || links.get(member) !== l) return;
     l.connection = endpoint.connection;
+    l.transportReady = true;
+    draw();
   } catch (error) {
     invalid(error);
   }
@@ -462,6 +467,7 @@ $("accept").onclick = () => {
   $("accept").hidden = true;
   enqueue(async () => {
     const l = links.get(role);
+    check(l?.transportReady === true);
     wire(l, await l.api.accept(true));
     l.status = "approved";
     draw();
@@ -473,7 +479,7 @@ $("confirm").onclick = () => {
   enqueue(async () => {
     check(
       links.size === 2 &&
-        [...links.values()].every((l) => l.status === "accepted"),
+        [...links.values()].every((l) => l.status === "accepted" && l.transportReady === true),
     );
     const peers = [...links.values()];
     const frames = await Promise.all(peers.map((l) => l.api.confirm(true)));
