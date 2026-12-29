@@ -83,12 +83,58 @@ $("theme").onclick = () => {
 };
 function syncTrustedOrigin() {
   trustedOrigin = readTrustedOrigin();
+  updateTrustedOriginButton();
+}
+function updateTrustedOriginButton() {
   $("origin-settings").title = trustedOrigin ? "Güvenilir adres: " + trustedOrigin : "Henüz güvenilir sinyal adresi ayarlanmadı";
   $("origin-settings").setAttribute("aria-label", trustedOrigin ? "Güvenilir sinyal adresini gözden geçir veya değiştir" : "Güvenilir sinyal adresi ayarla");
   $("origin-settings").replaceChildren(symbol("settings"), trustedOrigin ? "Sinyal adresi · ayarlı" : "Sinyal adresi ayarla");
 }
+let connectOriginSnapshot = "";
+let connectionDialogOwner = false,
+  connectionDialogSerial = 0;
+function configureConnectDialog(asOwner, currentSerial) {
+  connectionDialogOwner = asOwner;
+  connectionDialogSerial = currentSerial;
+  connectOriginSnapshot = trustedOrigin;
+  $("connect").reset();
+  $("origin-change-notice").hidden = true;
+  $("origin-change-notice").textContent = "";
+  $("label").setCustomValidity("");
+  $("label").value = "Oda " + (currentSerial + 1);
+  const guestHasTrustedOrigin = !asOwner && !!trustedOrigin;
+  $("room-name-field").hidden = guestHasTrustedOrigin;
+  $("label").required = !guestHasTrustedOrigin;
+  $("origin-field").hidden = guestHasTrustedOrigin;
+  $("origin").required = asOwner || !guestHasTrustedOrigin;
+  $("origin").value = trustedOrigin;
+  $("selected-origin").hidden = !guestHasTrustedOrigin;
+  $("selected-origin").textContent = guestHasTrustedOrigin ? "Onaylı sinyal adresi · " + trustedOrigin : "";
+  $("owner-fields").hidden = !asOwner;
+  $("guest-fields").hidden = asOwner;
+  $("token").required = asOwner;
+  $("guest-code").required = !asOwner;
+  $("setup-title").textContent = asOwner ? "Yeni Oda" : "Davet koduyla katıl";
+  $("start").textContent = asOwner ? "Oda oluştur" : "Katıl";
+}
+function refreshOpenConnectDialog(latest) {
+  trustedOrigin = latest;
+  updateTrustedOriginButton();
+  configureConnectDialog(connectionDialogOwner, connectionDialogSerial);
+  $("origin-change-notice").textContent = "Sinyal adresi tercihi başka bir sekmede değişti. Açık davet kodu veya kurulum anahtarı temizlendi; bilgileri yeniden girin.";
+  $("origin-change-notice").hidden = false;
+}
+window.addEventListener("storage", (event) => {
+  if (event.key !== TRUSTED_ORIGIN_KEY && event.key !== null) return;
+  const latest = readTrustedOrigin();
+  if (latest === trustedOrigin) return;
+  trustedOrigin = latest;
+  updateTrustedOriginButton();
+  if ($("setup").open && latest !== connectOriginSnapshot) refreshOpenConnectDialog(latest);
+});
 syncTrustedOrigin();
 $("origin-settings").onclick = () => {
+  syncTrustedOrigin();
   $("origin-preference-value").value = trustedOrigin;
   $("origin-preference-confirm").checked = !!trustedOrigin;
   $("origin-preference-status").textContent = trustedOrigin ? "Bu cihazda kayıtlı: " + trustedOrigin : "Adres girip güveni açıkça onaylayın.";
@@ -362,23 +408,8 @@ function draw() {
 let serial = 0;
 function openDialog(asOwner) {
   owner = asOwner;
-  $("connect").reset();
-  $("label").setCustomValidity("");
-  $("label").value = "Oda " + (serial + 1);
-  const guestHasTrustedOrigin = !owner && !!trustedOrigin;
-  $("room-name-field").hidden = guestHasTrustedOrigin;
-  $("label").required = !guestHasTrustedOrigin;
-  $("origin-field").hidden = guestHasTrustedOrigin;
-  $("origin").required = owner || !guestHasTrustedOrigin;
-  $("origin").value = trustedOrigin;
-  $("selected-origin").hidden = !guestHasTrustedOrigin;
-  $("selected-origin").textContent = guestHasTrustedOrigin ? "Onaylı sinyal adresi · " + trustedOrigin : "";
-  $("owner-fields").hidden = !owner;
-  $("guest-fields").hidden = owner;
-  $("token").required = owner;
-  $("guest-code").required = !owner;
-  $("setup-title").textContent = owner ? "Yeni Oda" : "Davet koduyla katıl";
-  $("start").textContent = owner ? "Oda oluştur" : "Katıl";
+  syncTrustedOrigin();
+  configureConnectDialog(asOwner, serial);
   $("setup").showModal();
   $("label").select();
 }
@@ -389,6 +420,12 @@ $("cancel").onclick = () => $("setup").close();
 $("setup").onclose = () => $("connect").reset();
 $("connect").onsubmit = (e) => {
   e.preventDefault();
+  const latestTrustedOrigin = readTrustedOrigin();
+  if (latestTrustedOrigin !== connectOriginSnapshot) {
+    refreshOpenConnectDialog(latestTrustedOrigin);
+    return;
+  }
+  trustedOrigin = latestTrustedOrigin;
   const name = owner || !trustedOrigin ? $("label").value.trim() : "Davet edilen oda " + (serial + 1);
   if (rooms.size >= 8) return;
   if (!name || [...rooms].some((item) => searchText(item.name) === searchText(name))) {

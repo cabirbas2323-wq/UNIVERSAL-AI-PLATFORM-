@@ -227,6 +227,33 @@ try {
   await preferencePage.press("#join", "Enter");
   assert.equal(await preferencePage.isVisible("#origin"), true, "clearing the preference returns new joins to explicit origin entry");
   await preferencePage.click("#cancel");
+  await preferencePage.evaluate((origin) => localStorage.setItem("uap.messaging.trusted-origin.v1", origin), fixture.origin);
+  await preferencePage.reload();
+  const sameContextTab = await preferencePage.context().newPage();
+  await sameContextTab.goto(local + "/messages");
+  await sameContextTab.click("#join");
+  assert.equal(await sameContextTab.isVisible("#origin"), false, "same-context tab uses the explicitly saved origin");
+  await sameContextTab.fill("#guest-code", "{\"origin\":\"stale-before-edit\"}");
+  const postsBeforeCrossTabChange = posts.length;
+  await preferencePage.click("#origin-settings");
+  await preferencePage.fill("#origin-preference-value", "https://edited-fixture.invalid");
+  await preferencePage.check("#origin-preference-confirm");
+  await preferencePage.click('#origin-preference-form button[type="submit"]');
+  await sameContextTab.locator("#origin-change-notice").waitFor({ state: "visible" });
+  assert.equal(await sameContextTab.inputValue("#guest-code"), "", "a same-context origin edit clears the open invite");
+  assert.equal(await sameContextTab.isVisible("#origin"), false, "an explicit new preference is shown after the edit");
+  assert.match(await sameContextTab.textContent("#selected-origin"), /edited-fixture\.invalid/);
+  assert.equal(posts.length, postsBeforeCrossTabChange, "editing preference in another tab sends no stale invite");
+  await sameContextTab.fill("#guest-code", "{\"origin\":\"stale-before-clear\"}");
+  await preferencePage.click("#origin-settings");
+  await preferencePage.click("#origin-clear");
+  await sameContextTab.waitForFunction(() => document.querySelector("#origin").hidden === false);
+  assert.equal(await sameContextTab.inputValue("#guest-code"), "", "a same-context clear discards the open invite");
+  assert.equal(await sameContextTab.isVisible("#selected-origin"), false);
+  assert.equal(await sameContextTab.inputValue("#origin"), "", "clear removes the stale endpoint from the open form");
+  assert.match(await sameContextTab.textContent("#origin-change-notice"), /davet kodu.*temizlendi/i);
+  assert.equal(posts.length, postsBeforeCrossTabChange, "clearing preference in another tab sends no stale invite");
+  console.log("PASS same-browser-context tab edit and clear reset an open connection form and its private inputs without signaling the stale origin");
   await preferencePage.evaluate(() => Object.defineProperty(window, "localStorage", {
     configurable: true, get() { throw new DOMException("Storage disabled", "SecurityError"); },
   }));

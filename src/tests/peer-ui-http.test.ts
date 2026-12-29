@@ -186,6 +186,11 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.match(groupCode,/classList\.toggle\("online", ready\.length > 0\)/);
     assert.match(html,/id="origin-preference-form"/);
     assert.match(html,/id="selected-origin"/);
+    assert.match(html,/id="origin-change-notice"/);
+    assert.match(code,/addEventListener\("storage"/);
+    assert.match(code,/const latestTrustedOrigin = readTrustedOrigin\(\)/);
+    assert.match(code,/latestTrustedOrigin !== connectOriginSnapshot/);
+    assert.match(code,/function refreshOpenConnectDialog\(latest\)/);
     assert.match(await (await fetch(base+"/messages.css")).text(),/white-space:\s*nowrap/);
     for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);

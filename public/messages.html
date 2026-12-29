@@ -62,6 +62,7 @@
 <dialog id="setup" aria-labelledby="setup-title">
   <form id="connect" autocomplete="off">
     <div class="spread"><h2 id="setup-title"></h2><button type="button" id="cancel" data-icon="x" aria-label="Kapat"></button></div>
+    <p id="origin-change-notice" role="status" aria-live="polite" hidden></p>
     <div id="room-name-field"><label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required></div>
     <div id="origin-field"><label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false"><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
     <p id="selected-origin" class="selected-origin" hidden></p>
@@ -76,7 +77,7 @@
     <div class="spread"><h2 id="origin-preference-title">Güvenilir sinyal adresi</h2><button type="button" id="origin-cancel" data-icon="x" aria-label="Kapat"></button></div>
     <label for="origin-preference-value">HTTPS sinyal adresi</label>
     <input id="origin-preference-value" type="url" maxlength="2048" placeholder="https://…" autocomplete="off" spellcheck="false">
-    <p>Yalnızca origin saklanır; operatör anahtarı, davet kodu ve mesajlar kaydedilmez. Adresi başka bir kanaldan doğruladığınızda açıkça kaydedin.</p>
+    <p>Yalnızca origin saklanır; operatör anahtarı, davet kodu ve mesajlar kaydedilmez. Adresi başka bir kanaldan doğruladığınızda açıkça kaydedin. Tercih değişikliği açık odaları kesmez; yeni bağlantılara uygulanır.</p>
     <label class="remember-origin"><input type="checkbox" id="origin-preference-confirm"> Bu cihazda bu sinyal adresine güveniyorum</label>
     <div class="row"><button class="primary" type="submit">Adresi kaydet</button><button type="button" id="origin-clear">Adresi sil</button></div>
     <p id="origin-preference-status" role="status" aria-live="polite"></p>
