@@ -82,6 +82,8 @@ function parseWindow(value: unknown): TouchpointWindow | null {
   if (!isRecord(value) || typeof value.id !== "string" || !value.id ||
       !isFinitePair(value.position) || !isFinitePair(value.size) ||
       value.size[0] <= 0 || value.size[1] <= 0 ||
+      !Number.isFinite(value.position[0] + value.size[0]) ||
+      !Number.isFinite(value.position[1] + value.size[1]) ||
       typeof value.is_active !== "boolean" || typeof value.is_visible !== "boolean") {
     return null;
   }
@@ -126,6 +128,21 @@ function childEnvironment(): NodeJS.ProcessEnv {
   for (const key of allowed) {
     const value = process.env[key];
     if (value !== undefined) env[key] = value;
+  }
+  // AT-SPI may need the explicitly authorised host's own local desktop
+  // session routing. Do not inherit SSH-forwarded/TCP display addresses,
+  // multiple D-Bus transports, arbitrary environment variables or secrets.
+  const localSession: Record<string, (value: string) => boolean> = {
+    DISPLAY: (value) => /^(?:unix\/?|):[0-9]+(?:\.[0-9]+)?$/.test(value),
+    WAYLAND_DISPLAY: (value) => /^[A-Za-z0-9_.-]{1,108}$/.test(value) && value !== "." && value !== "..",
+    XDG_RUNTIME_DIR: (value) => value.startsWith("/") && !/[\r\n\0]/.test(value),
+    XAUTHORITY: (value) => value.startsWith("/") && !/[\r\n\0]/.test(value),
+    DBUS_SESSION_BUS_ADDRESS: (value) => /^unix:(?:path=\/|abstract=)[^;\r\n\0]+$/.test(value),
+    AT_SPI_BUS_ADDRESS: (value) => /^unix:(?:path=\/|abstract=)[^;\r\n\0]+$/.test(value),
+  };
+  for (const [key, valid] of Object.entries(localSession)) {
+    const value = process.env[key];
+    if (value !== undefined && value.length <= 4096 && valid(value)) env[key] = value;
   }
   env.TOUCHPOINT_CDP_DISCOVER = "false";
   env.TOUCHPOINT_FALLBACK_INPUT = "false";
@@ -223,8 +240,8 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       access_mode: "read_only_sidecar",
       supported_platforms: "Windows UI Automation, macOS Accessibility, Linux AT-SPI2",
       labels: "opt_in",
-      values: "never_collected",
-      descriptions: "never_collected",
+      values: "not_forwarded",
+      descriptions: "not_forwarded",
       screenshots: "never_collected",
       actions: "not_exposed",
       cdp_auto_discovery: "disabled",
@@ -267,6 +284,10 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
     const window = payload.windows.find((item) => item.id === request.environmentId);
     if (!window) {
       throw new NotFoundError("The requested native desktop window was not found.");
+    }
+
+    if (payload.windows.length !== 1) {
+      throw new PlatformError("Touchpoint returned ambiguous window scope.", 502);
     }
 
     const frameId = "window:" + window.id;
@@ -334,8 +355,10 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
         platform: "native_desktop",
         windowVisible: window.is_visible,
         windowActive: window.is_active,
-        elementsTruncated: payload.truncated === true || (payload.elements?.length ?? 0) > MAX_ELEMENTS,
+        elementsTruncated: payload.truncated === true || payload.elements === undefined || payload.elements.length > MAX_ELEMENTS,
         elementCount: elements.length,
+        // Legacy wire flags describe data exposed by UAP, not properties
+        // the upstream UIA library may read internally.
         valuesCollected: false,
         descriptionsCollected: false,
         screenshotsCollected: false,

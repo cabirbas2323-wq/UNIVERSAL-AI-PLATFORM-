@@ -2,13 +2,17 @@
  * access or command execution. One explicit provision request per invitation. */
 import type {BrowserOwnerPeerGroup,OwnerGroupOptions,OwnerGroupMember,GroupSendResult} from "./peer-owner-group.js";
 import type {SignalingProvider} from "./signaling.js";
+import {peerRtcConfig,type PeerIcePolicy} from "./peer-ice-config.js";
+import {validCreateGrantToken} from "./http-signaling-protocol.js";
+import {httpSignalingGuidance} from "./http-signaling.js";
+import type {SelectedPeerIcePath} from "./peer-ice-path.js";
 const MAX=8, MAX_TEXT=4000, MAX_ROWS=100, MAX_CHARS=100_000, MAX_INVITE=2048;
-const TOKEN=/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
-type Group=Pick<BrowserOwnerPeerGroup,"list"|"invite"|"send"|"remove"|"close">;
+type Group=Pick<BrowserOwnerPeerGroup,"list"|"invite"|"send"|"remove"|"close"> & Partial<Pick<BrowserOwnerPeerGroup,"getSelectedIcePath">>;
+type IcePathSummary="direct"|"relay-tls"|"relay-tcp"|"relay-udp"|"unknown";
 type Row=Readonly<{memberId:string;sender:"owner"|"guest";text:string}>;
 export interface GroupView {
   readonly active:boolean;readonly origin:string;readonly adding:boolean;readonly sending:boolean;
-  readonly members:readonly (OwnerGroupMember & {readonly invite:string})[];
+  readonly members:readonly (OwnerGroupMember & {readonly invite:string;readonly icePath:IcePathSummary})[];
   readonly transcript:readonly Row[];readonly results:readonly GroupSendResult[];readonly error:string;
 }
 export interface GroupDependencies {
@@ -28,11 +32,12 @@ export class PeerGroupController {
   readonly #deps:GroupDependencies;
   #group?:Group; #origin=""; #generation=0; #counter=0;
   #pendingId:string|null=null; #clearToken?:()=>void; #sending=false;
-  #invites=new Map<string,string>(); #transcript:Row[]=[]; #results:GroupSendResult[]=[]; #error="";
+  #iceKey="";
+  #invites=new Map<string,string>(); #icePaths=new Map<string,IcePathSummary>(); #transcript:Row[]=[]; #results:GroupSendResult[]=[]; #error="";
   constructor(deps:GroupDependencies){this.#deps=deps;this.#render();}
   get view():GroupView{
     return {active:!!this.#group,origin:this.#origin,adding:!!this.#pendingId,sending:this.#sending,
-      members:(this.#group?.list()??[]).map(m=>({...m,invite:this.#invites.get(m.memberId)??""})),
+      members:(this.#group?.list()??[]).map(m=>({...m,invite:this.#invites.get(m.memberId)??"",icePath:this.#icePaths.get(m.memberId)??"unknown"})),
       transcript:this.#transcript.map(m=>({...m})),results:this.#results.map(r=>({...r})),error:this.#error};
   }
   #render(){try{this.#deps.render(this.view);}catch{}}
@@ -45,13 +50,38 @@ export class PeerGroupController {
   }
   #forget(id:string){
     this.#invites.delete(id);
+    this.#icePaths.delete(id);
     this.#transcript=this.#transcript.filter(m=>m.memberId!==id);
     this.#results=this.#results.filter(m=>m.memberId!==id);
     if(this.#pendingId===id)this.#clearToken?.();
   }
-  #start(origin:string){
+  async #observeIcePath(generation:number,group:Group,memberId:string):Promise<void>{
+    const current=()=>this.#live(generation,group)&&group.list().some(m=>m.memberId===memberId&&m.state==="ready");
+    if(!current())return;
+    this.#icePaths.set(memberId,"unknown");this.#render();
+    if(!group.getSelectedIcePath)return;
+    // Authentication and selected-path observation are separate. Chromium can
+    // open/authenticate the data channel while the room connection reference
+    // or the settled selected-pair stats are still unavailable. Only retry a
+    // completed null observation, never wait on it to enable sending.
+    for(const delay of [0,150,300]){
+      if(delay)await new Promise<void>(resolve=>setTimeout(resolve,delay));
+      if(!current())return;
+      let timer:ReturnType<typeof setTimeout>|undefined;
+      const expired=Symbol("ICE stats timed out");
+      try{
+        const timeout=new Promise<typeof expired>(resolve=>{timer=setTimeout(()=>resolve(expired),1000);});
+        const path=await Promise.race([group.getSelectedIcePath(memberId),timeout]);
+        if(!current()||path===expired)return;
+        if(path){this.#icePaths.set(memberId,summarize(path));this.#render();return;}
+      }catch{return;}
+      finally{if(timer)clearTimeout(timer);}
+    }
+  }
+  #start(origin:string,ice?:PeerIcePolicy){
     const generation=++this.#generation;this.#origin=origin;this.#counter=0;
-    this.#group=this.#deps.createGroup({maxMembers:MAX,
+    this.#iceKey=JSON.stringify(ice??{mode:"host-only"});
+    this.#group=this.#deps.createGroup({maxMembers:MAX,roomOptions:{rtcConfig:peerRtcConfig(ice)},
       onGuestMessage:m=>{
         if(this.#live(generation)&&this.#group!.list().some(p=>p.memberId===m.memberId&&p.state==="ready")){
           this.#append({memberId:m.memberId,sender:"guest",text:m.text});this.#render();
@@ -59,19 +89,22 @@ export class PeerGroupController {
       },
       onMemberState:m=>{
         if(!this.#live(generation))return;
-        if(m.state==="ready")this.#invites.delete(m.memberId);
+        if(m.state==="ready"){this.#invites.delete(m.memberId);void this.#observeIcePath(generation,this.#group!,m.memberId);}
         if(m.state==="closed"){this.#forget(m.memberId);}
         this.#render();
       }});
   }
   /** Origin is fixed for the group's lifetime; token only survives one create request. */
-  async add(rawOrigin:string,token:string):Promise<string|null>{
+  async add(rawOrigin:string,token:string,ice?:PeerIcePolicy):Promise<string|null>{
     if(this.#pendingId||this.#sending)return null;
     let origin:string;
-    try{origin=endpoint(rawOrigin);if(!TOKEN.test(token))throw Error();
-      if(this.#group&&origin!==this.#origin)throw Error();
-    }catch{this.#error="Geçerli HTTPS origin ve operatör anahtarı gerekir; grupta adres değişmez.";this.#render();return null;}
-    if(!this.#group){try{this.#start(origin);}catch{this.#origin="";this.#error=ERROR;this.#render();return null;}}
+    try{origin=endpoint(rawOrigin);}catch{this.#error="Yalnızca güvenilir HTTPS origin girin; adres grup boyunca değişmez.";this.#render();return null;}
+    if(!validCreateGrantToken(token)){this.#error="Operatörden alınan kısa ömürlü tek oda create kodunu kullanın; global operator secret'ı bu forma girmeyin.";this.#render();return null;}
+    try{peerRtcConfig(ice);}catch{this.#error="STUN/TLS TURN ayarı geçersiz veya süresi dolmuş; adresi kontrol edin, yeni geçici TURN credential alın.";this.#render();return null;}
+    if(this.#group&&(origin!==this.#origin||JSON.stringify(ice??{mode:"host-only"})!==this.#iceKey)){
+      this.#error="Grup başladıktan sonra origin veya ICE ayarı değiştirilemez; odayı kapatıp yeniden açın.";this.#render();return null;
+    }
+    if(!this.#group){try{this.#start(origin,ice);}catch{this.#origin="";this.#error=ERROR;this.#render();return null;}}
     const group=this.#group!,generation=this.#generation;
     if(group.list().length>=MAX){this.#error="En fazla 8 bağımsız misafir bağlantısı.";this.#render();return null;}
     const memberId="misafir-"+(++this.#counter);
@@ -90,7 +123,7 @@ export class PeerGroupController {
       if(code.length>MAX_INVITE){await group.remove(memberId);throw Error("Invite too long");}
       if(group.list().some(m=>m.memberId===memberId&&m.state==="connecting"))this.#invites.set(memberId,code);
       return memberId;
-    }catch{if(this.#live(generation,group))this.#error=ERROR;return null;}
+    }catch(error){if(this.#live(generation,group))this.#error=httpSignalingGuidance(error)??ERROR;return null;}
     finally{clear();if(this.#live(generation,group)){this.#clearToken=undefined;this.#pendingId=null;this.#render();}}
   }
   /** Never infer recipients from message content; the owner must select them. */
@@ -120,7 +153,15 @@ export class PeerGroupController {
   close():void{
     const group=this.#group,generation=++this.#generation;
     this.#group=undefined;this.#origin="";this.#clearToken?.();this.#clearToken=undefined;this.#pendingId=null;
-    this.#sending=false;this.#invites.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
+    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#icePaths.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
     if(group)void group.close().catch(()=>{if(this.#generation===generation&&!this.#group){this.#error="Yerel oda kapandı; uzak bağlantı temizliği doğrulanamadı.";this.#render();}});
   }
+}
+function summarize(path:SelectedPeerIcePath|null):IcePathSummary{
+  if(!path)return"unknown";
+  if(path.kind==="direct")return"direct";
+  if(path.localRelayProtocol==="tls")return"relay-tls";
+  if(path.localRelayProtocol==="tcp")return"relay-tcp";
+  if(path.localRelayProtocol==="udp")return"relay-udp";
+  return"unknown";
 }

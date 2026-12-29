@@ -5,10 +5,55 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Universal AI Platform | Yerel yönetim</title>
   <link rel="stylesheet" href="/ui/dashboard.css">
+  <script src="/ui/mcp-room-admin.js" defer></script>
+  <script src="/ui/room-repositories.js" defer></script>
   <script src="/ui/dashboard.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Ana içeriğe geç</a>
+  <template id="landscape">
+    <svg class="landscape" viewBox="0 0 520 100" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#168dff"/><stop offset=".55" stop-color="#c5e9ff"/><stop offset="1" stop-color="#2361a2"/></linearGradient>
+        <linearGradient id="fade"><stop stop-color="white" stop-opacity="0"/><stop offset=".33" stop-color="white"/><stop offset=".66" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></linearGradient>
+        <mask id="edge"><rect width="520" height="100" fill="url(#fade)"/></mask>
+        <path id="pine" d="M0 0l-7 15h3l-6 12h4l-7 12h26L6 27h4L4 15h3Z"/>
+      </defs>
+      <g mask="url(#edge)">
+        <rect width="520" height="100" fill="url(#sky)"/>
+        <path fill="#286bb4" d="M0 60L70 15L114 50L143 22L170 42L212 7L264 48L307 19L372 55L412 10L520 70V100H0Z"/>
+        <path fill="#bef1ff" d="M182 32L212 7L243 31L219 21L221 29L208 18Z M289 31L307 19L335 35L311 28L307 31L303 26Z"/>
+        <path fill="#123e66" d="M0 20L127 42L170 63L222 49L315 61L412 35L520 44V100H0Z"/>
+        <path fill="#0a2941" d="M0 50L230 81L290 72L520 44V100H0Z"/>
+        <g fill="#061c35">
+          <use href="#pine" x="127" y="38"/><use href="#pine" x="148" y="45"/><use href="#pine" x="174" y="54"/><use href="#pine" x="199" y="64"/><use href="#pine" x="343" y="49"/><use href="#pine" x="365" y="37"/><use href="#pine" x="395" y="31"/>
+        </g>
+        <path fill="#040e27" stroke="#419bfb" d="M232 100L238 66L254 52L248 30L263 10L278 10L293 30L286 50L304 66L312 100Z"/>
+        <path stroke="#4162af" fill="none" d="M248 51L271 64L288 51M243 73L251 86L248 100M300 73L291 84L296 100"/>
+        <path stroke="#43ceff" stroke-width="2" fill="none" d="M271 72L281 82L271 92L261 82Z"/>
+      </g>
+    </svg>
+  </template>
+  <template id="crest">
+    <svg class="crest" viewBox="0 0 220 198" aria-hidden="true">
+      <defs>
+        <linearGradient id="fabric" x2=".9" y2=".5"><stop stop-color="#211750"/><stop offset=".32" stop-color="#080824"/><stop offset=".5" stop-color="#becfff"/><stop offset=".59" stop-color="#48488a"/><stop offset=".75" stop-color="#171444"/><stop offset="1" stop-color="#03041c"/></linearGradient>
+        <linearGradient id="trim" x2="1" y2="1"><stop stop-color="#fff"/><stop offset=".42" stop-color="#859eff"/><stop offset=".48" stop-color="#edfcff"/><stop offset="1" stop-color="#464580"/></linearGradient>
+      </defs>
+      <g stroke="#8d9cff" stroke-width="1.5" stroke-linejoin="round">
+        <path fill="url(#fabric)" d="M21 207Q30 166 61 155L44 121Q40 108 58 61Q82-1 131 2Q177 5 193 103L170 158Q194 177 200 208Z"/>
+        <path fill="#0a0827" d="M68 135Q97 75 162 29Q192 72 185 121L161 164L92 156Z"/>
+        <path fill="url(#trim)" d="M52 120Q90 53 137 20L111 49Q157 14 168 33Q109 72 99 114L124 150L78 136Z"/>
+        <path fill="#03051a" stroke="#333985" d="M106 98L145 59L164 54L178 82L173 112L152 136L123 128Z"/>
+        <path class="visor" fill="white" d="M121 89Q138 91 143 102Q129 104 121 89M159 101Q162 92 172 87Q169 100 159 101Z"/>
+        <path fill="url(#fabric)" d="M46 116Q54 135 104 137L151 169L177 140L164 201H43L65 163Z"/>
+        <path fill="url(#trim)" d="M54 126L121 151L155 196L137 187L100 158L71 151ZM174 147L155 179L161 197Z"/>
+        <path fill="#171337" d="M25 197L65 161L112 186L80 178L70 197Z"/>
+      </g>
+    </svg>
+  </template>
+  <div id="astra" hidden><p id="shell-live-status" class="shell-live-status" role="status" aria-live="polite" aria-atomic="true"></p><nav aria-label="Ana menü" id="rail"><div class="rail-decoration" aria-hidden="true"></div><div class="brand"><i></i>UNIVERSAL<br>AI PLATFORM</div><button id="home">Ana Ekran</button><button id="rooms-page">Odalar</button><a id="messages-link" href="/messages" target="_blank" rel="noopener noreferrer" title="Mesajlaşmayı ayrı sekmede aç">Mesajlaşma</a><button id="settings">Ayarlar</button><div id="signals"></div></nav><div id="stage"><div id="bar"></div><div id="screen" tabindex="-1"></div></div></div>
+  <div id="console-panel">
   <header>
     <p class="eyebrow">UNIVERSAL AI PLATFORM / Yerel geliştirme</p>
     <h1>Çalışma alanı ve ajan yönetimi</h1>
@@ -16,6 +61,8 @@
     <nav class="peer-preview" aria-label="Deneysel eşler arası iletişim">
       <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git</a>
       <a class="peer-link" href="/peer-group" aria-describedby="peer-preview-hint">Deneysel çoklu misafir P2P odası</a>
+      <a class="peer-link" href="/file-pair" aria-describedby="peer-preview-hint">Deneysel iki cihaz dosya paylaşımı (açık onay)</a>
+      <a class="peer-link" href="/device-setup" aria-describedby="peer-preview-hint">Deneysel cihaz onayı ve kısa oda kodu</a>
       <p id="peer-preview-hint">Cloudflare dağıtımı yok. Bu bağlantı yalnız yerel deneme sayfasını açar; kendiliğinden bağlantı kurmaz, oda oluşturmaz veya mesaj göndermez.</p>
     </nav>
   </header>
@@ -156,5 +203,6 @@
     </section>
   </main>
   <footer>SQLite yerel depolama · BYO AI · Varsayılan olarak araç erişimi yok</footer>
+  </div>
 </body>
 </html>

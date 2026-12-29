@@ -17,6 +17,7 @@ const env={...process.env};
 delete env.UAP_LOCAL_AUTH_JSON;
 delete env.UAP_RTC_LOOPBACK;
 delete env.UAP_LOCAL_WORKER;
+delete env.UAP_LOCAL_TURN;
 if(extended){
   for(const key of ["PLAYWRIGHT_MODULE","CHROMIUM_EXECUTABLE_PATH","PNGJS_MODULE","MINIFLARE_MODULE"]){
     if(!env[key] || !isAbsolute(env[key]) || !existsSync(env[key])){
@@ -45,6 +46,11 @@ if(extended){
   script("Local RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   script("Local workerd + real RTC pair","peer-browser-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1"});
   script("Local owner + 3 guest RTC pairs","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
+  script("Local workerd + owner + 3 guest RTC pairs","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1"});
+  if(env.UAP_TURN_SERVER){
+    script("Local workerd + owner + 3 guest RTC pairs over TLS TURN","peer-owner-group-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1",UAP_LOCAL_WORKER:"1",UAP_LOCAL_TURN:"1"});
+    script("Local workerd + two independent owner rooms over TLS TURN","peer-multiroom-turn-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
+  }
   script("Local owner group UI + 2 guest + workerd","peer-group-ui-live-smoke.mjs",[],{UAP_RTC_LOOPBACK:"1"});
   script("Synthetic visual fallback","visual-fallback-browser-smoke.mjs");
   script("CDP structural + visual fallback","chromium-cdp-visual-smoke.mjs");

@@ -25,7 +25,7 @@ import {
   RoomRole,
   ValidationError,
 } from "../platform/models.js";
-import { InMemoryPlatformStore } from "../platform/store.js";
+import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
 
 const CLIENT_INFO = { name: "universal-ai-platform", version: "0.3.0" };
 const SUPPORTED_PROTOCOLS = new Set([
@@ -107,7 +107,9 @@ export interface McpServerPublicSummary {
   readonly name: string;
   readonly state: "connecting" | "connected" | "failed" | "stopped";
   readonly protocolVersion?: string;
+  /** Last successfully observed tool count; see catalogStale. */
   readonly toolCount: number;
+  readonly catalogStale?: true;
   readonly createdAt: string;
 }
 
@@ -315,17 +317,27 @@ class McpStdioClient {
   async stop(): Promise<void> {
     if (this.processClosed) return;
     if (this.stopPromise) return this.stopPromise;
-    this.stopPromise = this.stopInternal();
+    this.stopPromise = this.stopInternal().catch(error => {
+      // Failed cleanup must keep the registry reservation, but a later
+      // explicit cleanup or shutdown can retry while the child is unresolved.
+      this.stopPromise = null;
+      throw error;
+    });
     return this.stopPromise;
   }
 
   private async stopInternal(): Promise<void> {
     this.stopping = true;
-    if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) {
-      this.child.stdin.end();
-    }
+    const endInput = () => {
+      if (!this.child.stdin.destroyed && !this.child.stdin.writableEnded) this.child.stdin.end();
+    };
+    const windowsLiveTree = process.platform === "win32" && typeof this.child.pid === "number" && !this.closed &&
+      this.child.exitCode === null && this.child.signalCode === null;
+    if (!windowsLiveTree) endInput();
 
-    if (process.platform === "win32" && typeof this.child.pid === "number" && !this.processClosed) {
+    if (windowsLiveTree) {
+      // Do not send EOF first: a cooperative root could exit before taskkill
+      // enumerates its still-running background helpers.
       const killed = await new Promise<boolean>((resolveResult) => {
         execFile(
           "taskkill.exe",
@@ -334,6 +346,7 @@ class McpStdioClient {
           (error) => resolveResult(!error)
         );
       });
+      endInput();
       if (!killed && !this.processClosed) {
         try { this.child.kill("SIGKILL"); } catch { /* process may have exited */ }
       }
@@ -546,6 +559,8 @@ export class McpPlatformManager {
     actorUserId: string,
     input: McpServerInput
   ): Promise<McpServerSummary> {
+    roomId = requiredText("room_id", roomId, 128);
+    actorUserId = requiredText("actor_user_id", actorUserId, 128);
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     this.requireRegistrationCapacity(roomId);
     const validated = this.validateInput(input);
@@ -588,11 +603,11 @@ export class McpPlatformManager {
       child,
       () => {
         managed.catalogRevision++;
-        // While initializing, the initial refresh owns catalog loading.
-        // During operation coalesce all notifications into one bounded refresh.
-        if (managed.state === "connected") void this.refreshTools(managed).catch(() => {
-          if (managed.state === "connected" && managed.client.isClosed) managed.state = "failed";
-        });
+        // A notification invalidates the cached revision immediately. It must
+        // not cause unsolicited tools/list traffic: untrusted servers could
+        // otherwise trigger repeated discovery while the room/agents are idle.
+        // Initial registration still loads the catalog; later authorized
+        // discovery or dispatch shares one bounded refresh on demand.
       },
       () => {
         if (managed.state !== "stopped") managed.state = "failed";
@@ -614,8 +629,15 @@ export class McpPlatformManager {
       return this.summary(managed);
     } catch {
       managed.state = "failed";
-      this.servers.delete(serverId);
-      await managed.client.stop().catch(() => undefined);
+      // A failed startup still owns a process and capacity until close.
+      // Preserve the record if cleanup cannot be confirmed so the owner can
+      // explicitly remove it and shutdown can retry; no replacement slot early.
+      try {
+        await managed.client.stop();
+        if (this.servers.get(serverId) === managed) this.servers.delete(serverId);
+      } catch {
+        throw new PlatformError("MCP startup failed and process cleanup is unconfirmed. Remove the failed server before retrying.", 503);
+      }
       throw new PlatformError(
         "Could not connect to the local MCP server. Verify its command, arguments, working directory, and that it speaks MCP over stdio.",
         503
@@ -635,6 +657,8 @@ export class McpPlatformManager {
   }
 
   listServers(roomId: string, actorUserId: string): (McpServerPublicSummary | McpServerSummary)[] {
+    roomId = requiredText("room_id", roomId, 128);
+    actorUserId = requiredText("actor_user_id", actorUserId, 128);
     const role = this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
     return Array.from(this.servers.values())
       .filter((item) => item.roomId === roomId)
@@ -650,6 +674,9 @@ export class McpPlatformManager {
     catalogRevision: number;
   }> {
     const managed = this.requireServer(roomId, serverId, actorUserId);
+    serverId = managed.serverId;
+    roomId = managed.roomId;
+    actorUserId = requiredText("actor_user_id", actorUserId, 128);
     if (managed.state !== "connected") {
       throw new PlatformError("MCP server is not connected.", 503);
     }
@@ -657,6 +684,18 @@ export class McpPlatformManager {
     this.assertCurrentCatalog(managed);
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
     return { tools: structuredClone(tools), catalogRevision: managed.loadedRevision };
+  }
+
+  /** Synchronous fence for an exact permission write following a catalog refresh. */
+  assertCatalogToolRevision(roomId: string, serverId: string, toolName: string, actor: string, revision: number): void {
+    const managed = this.requireServer(roomId, serverId, actor);
+    if (managed.loadedRevision !== revision || managed.catalogRevision !== revision) {
+      throw new ConflictError("MCP catalog revision changed. Review the current tools.");
+    }
+    this.assertCurrentCatalog(managed);
+    if (!managed.tools.some((tool) => tool.name === toolName)) {
+      throw new NotFoundError("MCP tool was not found on this server.");
+    }
   }
 
   async callTool(
@@ -669,6 +708,9 @@ export class McpPlatformManager {
     expectedCatalogRevision?: number
   ): Promise<JsonRecord> {
     const managed = this.requireServer(roomId, serverId, actorUserId);
+    serverId = managed.serverId;
+    roomId = managed.roomId;
+    actorUserId = requiredText("actor_user_id", actorUserId, 128);
     if (managed.state !== "connected") {
       throw new PlatformError("MCP server is not connected.", 503);
     }
@@ -704,6 +746,9 @@ export class McpPlatformManager {
   }
 
   async removeServer(roomId: string, serverId: string, actorUserId: string): Promise<void> {
+    roomId = requiredText("room_id", roomId, 128);
+    serverId = requiredText("server_id", serverId, 128);
+    actorUserId = requiredText("actor_user_id", actorUserId, 128);
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER]));
     const managed = this.servers.get(serverId);
     if (!managed || managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
@@ -761,6 +806,9 @@ export class McpPlatformManager {
   }
 
   private requireServer(roomId: string, serverId: string, actorUserId: string): ManagedMcpServer {
+    roomId = requiredText("room_id", roomId, 128);
+    serverId = requiredText("server_id", serverId, 128);
+    actorUserId = requiredText("actor_user_id", actorUserId, 128);
     this.store.requireRoomRole(roomId, actorUserId, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
     const managed = this.servers.get(serverId);
     if (!managed || managed.roomId !== roomId) throw new NotFoundError("MCP server was not found.");
@@ -845,6 +893,7 @@ export class McpPlatformManager {
       state: item.state,
       ...(item.protocolVersion ? { protocolVersion: item.protocolVersion } : {}),
       toolCount: item.tools.length,
+      ...(item.loadedRevision !== item.catalogRevision ? { catalogStale: true as const } : {}),
       createdAt: item.createdAt,
     };
   }

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>UAP · Özel Dosya Eşi</title>
+<link rel="stylesheet" href="/file-pair.css">
+<script type="module" src="/file-pair-ui.js"></script>
+</head>
+<body>
+<main>
+  <header>
+    <p class="eyebrow">UNIVERSAL AI PLATFORM · DENEYSEL · AYRI DOSYA EŞİ</p>
+    <h1>Özel P2P dosya aktarımı</h1>
+    <p>Her davet yeni, iki kişilik ve yalnızca dosya aktarımı içindir. Mesaj odası ve mevcut DM'ler bu sayfadan değişmez.</p>
+    <p class="note">Dosya sadece yerel seçimden okunur. Alıcı teklifin adını, türünü ve boyutunu görüp ayrıca kabul eder. Kaydetme yalnız alıcı düğmesine basınca başlar; dosya açılmaz veya önizlenmez.</p>
+  </header>
+  <section aria-labelledby="setup-title">
+    <h2 id="setup-title">Yeni dosya eşi kur</h2>
+    <form id="setup" autocomplete="off">
+      <label for="origin">HTTPS sinyal servisi (origin)</label>
+      <input id="origin" type="url" maxlength="2048" placeholder="https://sinyal.example" required autocomplete="off" spellcheck="false">
+      <fieldset>
+        <legend>Bu cihazın rolü</legend>
+        <label class="choice"><input type="radio" name="role" value="owner" checked> Gönderici</label>
+        <label class="choice"><input type="radio" name="role" value="guest"> Alıcı</label>
+      </fieldset>
+      <div id="owner-fields">
+        <label for="provision">Tek oda için kısa ömürlü create kodu</label>
+        <input id="provision" type="password" minlength="49" maxlength="49" autocomplete="new-password" required>
+        <label for="file">Gönderilecek tek dosya (en çok 1 MiB)</label>
+        <input id="file" type="file" required>
+        <p class="subtle">Boş dosya, güvenli olmayan dosya adı veya desteklenmeyen tür kabul edilmez. PNG, JPEG, PDF, düz metin ve genel ikili dosya desteklenir. Dosya içeriği yerel olarak okunur ve eşler arası şifreli kanala gönderilir; sinyal servisine dosya yüklenmez.</p>
+      </div>
+      <div id="guest-fields" hidden>
+        <label for="guest-invite">Göndericinin özel daveti</label>
+        <textarea id="guest-invite" maxlength="2048" rows="4" spellcheck="false"></textarea>
+      </div>
+      <fieldset aria-describedby="ice-help">
+        <legend>Bu cihazın ağ yolu</legend>
+        <label for="ice-mode">Ağ yolu seçimi</label>
+        <select id="ice-mode">
+          <option value="host-only" selected>Yalnız doğrudan / yerel ağ (varsayılan)</option>
+          <option value="direct-preferred">Doğrudan + gerekirse geçici TLS TURN</option>
+          <option value="relay-only">Yalnız geçici TLS TURN rölesi</option>
+        </select>
+        <p id="ice-help" class="subtle">Varsayılan dış ICE servisi kullanmaz. TURN isteğe bağlıdır; iki cihaz da kendi geçici bilgilerini ayrı girer. Tarayıcı ağ yolunu seçer; otomatik yeniden bağlanma veya röle garantisi yoktur.</p>
+        <div id="ice-server-fields" hidden>
+          <label for="turn-url">Geçici TLS TURN adresi</label>
+          <input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false" aria-describedby="turn-help">
+          <label for="turn-user">Geçici TURN kullanıcı adı</label>
+          <input id="turn-user" type="password" maxlength="256" autocomplete="new-password" spellcheck="false">
+          <label for="turn-secret">Geçici TURN parolası</label>
+          <input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false">
+          <label for="turn-expiry">Kimlik bilgisinin gerçek bitiş zamanı (UTC)</label>
+          <input id="turn-expiry" type="text" maxlength="24" placeholder="YYYY-MM-DDTHH:mm:ssZ" autocomplete="off" spellcheck="false" aria-describedby="turn-help">
+          <p id="turn-help" class="subtle">Sağlayıcıdan alınan gerçek UTC son kullanma zamanını ISO 8601 (örn. 2026-12-29T12:30:00Z) biçiminde yazın. En çok 1 saat kalan geçici bilgiler kabul edilir; bu saat dolunca eş kapanır. Operatör/master, oda kodu, AI hesabı veya kalıcı TURN sırrı girmeyin.</p>
+          <label class="choice turn-consent"><input id="turn-consent" type="checkbox"> Bu TLS TURN adresine yalnız bu dosya eşi için bağlantı kurulmasına ve geçici kimlik bilgisinin tarayıcı tarafından kullanılmasına izin veriyorum.</label>
+          <p class="subtle">Bu bilgiler uygulamada saklanmaz, davete veya sinyal sunucusuna eklenmez. TURN sağlayıcısını, ücretini ve geçici yetkisini siz doğrulayın.</p>
+        </div>
+      </fieldset>
+      <button id="connect" type="submit">Yeni dosya eşi aç</button>
+    </form>
+    <div id="invite-section" hidden>
+      <h3>Bu daveti tek alıcıyla özel olarak paylaşın</h3>
+      <label for="owner-invite">Tek kullanımlık davet</label>
+      <textarea id="owner-invite" readonly rows="4" spellcheck="false"></textarea>
+      <button id="copy" type="button" class="secondary">Daveti kopyala</button>
+      <p id="copy-status" role="status" aria-live="polite"></p>
+    </div>
+    <p id="status" role="status" aria-live="polite">Hazır değil</p>
+    <p id="error" role="alert" hidden></p>
+  </section>
+  <section aria-labelledby="transfer-title">
+    <h2 id="transfer-title">Aktarım onayı</h2>
+    <p id="pair-status" role="status" aria-live="polite">Önce ayrı dosya eşi kurun.</p>
+    <p id="ice-path" role="status" aria-live="polite">Ölçülen ağ yolu: doğrulanmadı.</p>
+    <button id="enable" type="button" disabled>Dosya aktarımını başlat</button>
+    <article id="offer-card" hidden aria-labelledby="offer-title">
+      <h3 id="offer-title">Gelen dosya teklifi</h3>
+      <dl><dt>Ad</dt><dd id="offer-name"></dd><dt>Tür (gönderen bildirimi)</dt><dd id="offer-mime"></dd><dt>Boyut</dt><dd id="offer-size"></dd><dt>SHA-256</dt><dd id="offer-hash"></dd></dl>
+      <p>Ad ve tür gönderen beyanıdır. Dosya çalıştırılmaz veya bu sayfada açılmaz.</p>
+      <button id="accept" type="button">Bu dosyayı al</button>
+      <button id="reject" type="button" class="secondary">Reddet</button>
+    </article>
+    <button id="download" type="button" hidden>Doğrulanan dosyayı indir</button>
+    <p id="transfer-status" role="status" aria-live="polite"></p>
+    <button id="close" type="button" class="danger" disabled>Dosya eşini kapat ve temizle</button>
+  </section>
+  <footer><p>1 MiB sınırı · tek dosya · bir bekleyen parça · SHA-256 doğrulaması · bağlantı kapandığında aktarım iptal edilir.</p></footer>
+</main>
+</body>
+</html>

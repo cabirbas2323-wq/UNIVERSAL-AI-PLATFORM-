@@ -31,25 +31,52 @@ export function createLocalGameStream(options: LocalGameOptions) {
   let frame: StreamFrame | undefined;
   let entities = new Map<string, GameEntity>();
   let pending = false;
+  let eventWindowInterrupted = false;
+  let currentFrameHasEventGap = false;
   let highTick = -1;
   let highTime = -Infinity;
+  interface ObservationRead {
+    readonly token: object | undefined;
+    readonly actor: string;
+    sample?: {
+      readonly frame: StreamFrame;
+      readonly entities: ReadonlyMap<string, GameEntity>;
+      readonly eventGap: boolean;
+      readonly consumedPending: boolean;
+    };
+  }
+  let activeObservation: ObservationRead | undefined;
+
+  function isCurrent(token: object | undefined): token is object {
+    return token !== undefined && connected === token && !disposed;
+  }
+
+  function authorizedFor(token: object | undefined, actor: string): boolean {
+    // Host callbacks may synchronously publish or replace the connection.
+    // Authorization of a replacement port never authorizes the original read.
+    if (!isCurrent(token) || options.canPublish(scope) !== true || !isCurrent(token)) return false;
+    return options.canObserve(actor, scope) === true && isCurrent(token);
+  }
 
   function clearConnection() {
+    if (frame) eventWindowInterrupted = true;
     connected = undefined;
     frame = undefined;
-    entities.clear();
+    entities = new Map();
     pending = false;
   }
 
   function requirePublisher(token: object) {
     if (connected !== token || disposed) throw new PlatformError("Game publisher is disconnected", 409);
-    if (options.canPublish(scope) !== true) {
+    const allowed = options.canPublish(scope) === true;
+    if (connected !== token || disposed) throw new PlatformError("Game publisher is disconnected", 409);
+    if (!allowed) {
       clearConnection();
       throw new PlatformError("Game publisher authorization changed", 403);
     }
   }
 
-  function requireEntities(candidate: Map<string, GameEntity>) {
+  function requireEntities(candidate: ReadonlyMap<string, GameEntity>) {
     for (const id of candidate.keys()) {
       if (options.canShareEntity(id, scope) !== true) throw new PlatformError("Game entity is not shared", 403);
     }
@@ -93,6 +120,8 @@ export function createLocalGameStream(options: LocalGameOptions) {
         if (pending) throw new PlatformError("Concurrent game publication is not supported", 409);
         frame = next;
         entities = candidate;
+        currentFrameHasEventGap = eventWindowInterrupted;
+        eventWindowInterrupted = false;
         highTick = next.tick;
         highTime = stamp;
         pending = true;
@@ -109,22 +138,36 @@ export function createLocalGameStream(options: LocalGameOptions) {
     dimension: three ? "3d" : "2d",
     now,
     authorize(actor) {
-      return !disposed && !!connected && options.canPublish(scope) === true && options.canObserve(actor, scope) === true;
+      const reading = activeObservation;
+      return !!reading && reading.actor === actor && authorizedFor(reading.token, actor);
     },
     async readState() {
+      const reading = activeObservation;
+      const token = reading?.token;
+      if (!reading || !isCurrent(token)) throw new PlatformError("Game stream authorization or connection changed", 403);
       const latest = frame;
-      if (!latest || !connected) throw new PlatformError("No game snapshot available", 409);
-      if (now() - gameTimestamp(latest.capturedAt) > MAX_AGE_MS) {
-        // Release backpressure even when the consumer woke too late for the sample.
-        pending = false;
-        throw new ValidationError("Game snapshot expired");
-      }
+      const currentEntities = entities;
+      const eventGap = currentFrameHasEventGap;
+      if (!latest) throw new PlatformError("No game snapshot available", 409);
       try {
-        requireEntities(entities);
+        if (now() - gameTimestamp(latest.capturedAt) > MAX_AGE_MS) {
+          throw new ValidationError("Game snapshot expired");
+        }
+        requireEntities(currentEntities);
       } catch (error) {
-        pending = false;
+        // Only release the mailbox for the sample this read attempted.
+        if (connected === token && frame === latest && pending) {
+          eventWindowInterrupted = true;
+          pending = false;
+        }
         throw error;
       }
+      if (!isCurrent(token) || frame !== latest || activeObservation !== reading) {
+        throw new PlatformError("Game stream authorization or connection changed", 403);
+      }
+      // Bind the final authorization and gap metadata to the snapshot actually
+      // read, not the frame present before host authorization callbacks.
+      reading.sample = { frame: latest, entities: currentEntities, eventGap, consumedPending: pending };
       pending = false;
       return {
         environmentId: scope.environmentId,
@@ -133,7 +176,7 @@ export function createLocalGameStream(options: LocalGameOptions) {
           ? { schemaVersion: 2, basis: scope.frame.basis }
           : { schemaVersion: 1, width: scope.frame.width, height: scope.frame.height }),
         tick: latest.tick, capturedAt: latest.capturedAt, paused: latest.paused, truncated: latest.truncated,
-        entities: [...entities.values()],
+        entities: [...currentEntities.values()],
         events: latest.events.map((event, index) => ({ ...event, id: `stream-${latest.tick}-${index}` })),
       };
     },
@@ -142,18 +185,50 @@ export function createLocalGameStream(options: LocalGameOptions) {
   const adapter: ReadOnlyEnvironmentAdapter = {
     descriptor: core.descriptor,
     async observe(request) {
-      const token = connected;
-      const observedEntities = entities;
-      const observation = await core.observe(request);
-      if (!token || token !== connected || options.canPublish(scope) !== true ||
-          options.canObserve(request.requestedBy, scope) !== true) {
-        throw new PlatformError("Game stream authorization or connection changed", 403);
+      const actor = request.requestedBy;
+      if (activeObservation) {
+        // Do not let a competing receiver read or replace the active sample
+        // binding. A different actor gets no information about the other read.
+        if (request.environmentId !== scope.environmentId || activeObservation.actor !== actor) {
+          throw new PlatformError("Game observation is not authorized", 403);
+        }
+        throw new PlatformError("Game observation already in flight", 409);
       }
-      requireEntities(observedEntities);
-      return {
-        ...observation,
-        metadata: { ...observation.metadata, sourceGameFrame: scope.frame.id, sourceGameUnit: scope.frame.unit },
-      };
+      const reading: ObservationRead = { token: connected, actor };
+      activeObservation = reading;
+      let delivered = false;
+      try {
+        const observation = await core.observe(request);
+        const actual = reading.sample;
+        if (!actual || !authorizedFor(reading.token, actor)) {
+          throw new PlatformError("Game stream authorization or connection changed", 403);
+        }
+        requireEntities(actual.entities);
+        // The host sharing callback can synchronously replace the connection.
+        if (!isCurrent(reading.token)) {
+          throw new PlatformError("Game stream authorization or connection changed", 403);
+        }
+        delivered = true;
+        return {
+          ...observation,
+          metadata: {
+            ...observation.metadata,
+            ...(actual.eventGap ? { eventsTruncated: true } : {}),
+            sourceGameFrame: scope.frame.id,
+            sourceGameUnit: scope.frame.unit,
+          },
+        };
+      } finally {
+        // The core releases the one-frame mailbox when it reads the sample.
+        // If that consumed frame is subsequently denied, reflect that missed
+        // event window in the next frame (or a newer pending frame). A replaced
+        // connection has its own gap handling in clearConnection().
+        if (!delivered && reading.sample?.consumedPending && isCurrent(reading.token)) {
+          if (frame === reading.sample.frame) eventWindowInterrupted = true;
+          else if (frame) currentFrameHasEventGap = true;
+        }
+        if (activeObservation === reading) activeObservation = undefined;
+      }
     },
   };
 

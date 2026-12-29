@@ -1,3 +1,4 @@
+import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membership-contract.js";
 import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import express, { NextFunction, Request, Response } from "express";
@@ -16,6 +17,8 @@ import { AdapterHealth, AdapterRegistry } from "./environment/registry.js";
 import { registerStructuralContextRoutes } from "./environment/context-api.js";
 import { STRUCTURAL_ACTION_RESOURCE_TYPE } from "./environment/verified-action-runner.js";
 import {
+  AccessDeniedError,
+  ConflictError,
   NotFoundError,
   PlatformError,
   RoomRole,
@@ -29,12 +32,14 @@ import {
   PermissionEffect,
   PrincipalType,
 } from "./platform/security.js";
-import { InMemoryPlatformStore } from "./platform/store.js";
+import { InMemoryPlatformStore, requiredText } from "./platform/store.js";
 import { loadLocalIdentity, type LocalIdentityProvider } from "./platform/local-identity.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 import { recommendRoomTemplates } from "./platform/room-recommendations.js";
+import { createPluginDescriptorRegistry, MAX_PLUGIN_MANIFEST_BYTES, parsePluginDescriptorManifest } from "./platform/plugin-descriptors.js";
 import { TaskHandoffQueue } from "./platform/task-handoff.js";
+import { registerMcpPermissionApi } from "./platform/mcp-permission-api.js";
 import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
 
 // Validate runtime settings before creating persistent stores, seeds, or managers.
@@ -83,7 +88,20 @@ export const policy =
 export const registry = new AdapterRegistry();
 export const acpManager = new ACPPlatformSessionManager(store);
 export const mcpManager = new McpPlatformManager(store);
-const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id));
+const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id), Date.now, task => {
+  const owner = store.getSessionInternal(task.recipientSessionId)?.ownerUserId;
+  const requestId = task.execution?.clientRequestId;
+  if (!owner || !requestId) return;
+  const active = acpManager.activePrompt(task.recipientSessionId, owner);
+  if (active?.clientRequestId !== requestId) return;
+  try { acpManager.cancelPrompt(task.recipientSessionId, owner, active.promptRunId); } catch {}
+}, store instanceof SQLitePlatformStore ? store : undefined);
+// Process-local cleanup receipts contain only the exact pre-removal session
+// IDs. Keep a bounded failure receipt until the owner explicitly retries.
+const pendingRoomRemovals = new Map<string,{ sessionIds: string[]; running?: Promise<boolean> }>();
+const MAX_PENDING_ROOM_REMOVALS=256;
+const roomRemovalKey=(roomId:string,memberId:string)=>JSON.stringify([roomId.trim(),memberId.trim()]);
+
 
 const chromiumBrowserAdapter = new ChromiumCdpBrowserAdapter();
 registry.register(chromiumBrowserAdapter);
@@ -153,6 +171,16 @@ function localProcessOperatorFrom(req: Request): string {
   return localIdentity ? platformOwnerFrom(req) : actorFrom(req);
 }
 
+function acpAuthorizationError(error: unknown): unknown {
+  if (!(error instanceof PlatformError) || (error.statusCode !== 401 && error.statusCode !== 403)) return error;
+  return new PlatformError(
+    error.statusCode === 401
+      ? "ACP sağlayıcı işlemi için doğrulanmış yerel kullanıcı kimliği gerekli."
+      : "ACP sağlayıcısını başlatmak için yerel operatör veya odada sahip/düzenleyici yetkisi gerekli.",
+    error.statusCode,
+  );
+}
+
 function param(req: Request, name: string): string {
   const value = req.params[name];
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
@@ -162,22 +190,40 @@ function param(req: Request, name: string): string {
 const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, import.meta.url));
 app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
 app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
+app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
+app.get("/ui/room-repositories.js", (_req, res) => res.sendFile(uiFile("room-repositories.js"), { cacheControl: false }));
 
 // Standalone message-only peer prototype. The runtime serves only this exact
 // browser-safe module closure, never a directory or arbitrary dist path.
 // Source and compiled entry points both resolve the project-level dist folder.
 const peerCsp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string; page?: boolean }>>> = {
+  "/messages-trio": { file: uiFile("trio.html"), mime: "text/html", page: true },
+  "/trio.js": { file: uiFile("trio.js"), mime: "text/javascript" },
+  "/trio.css": { file: uiFile("trio.css"), mime: "text/css" },
+  "/messages-group": { file: uiFile("messages.html"), mime: "text/html", page: true },
+  "/messages-group.js": { file: uiFile("messages-group.js"), mime: "text/javascript" },
+  "/messages": { file: uiFile("messages.html"), mime: "text/html", page: true },
+  "/messages.css": { file: uiFile("messages.css"), mime: "text/css" },
+  "/messages.js": { file: uiFile("messages.js"), mime: "text/javascript" },
   "/peer-room": { file: uiFile("peer-room.html"), mime: "text/html", page: true },
   "/peer-room.css": { file: uiFile("peer-room.css"), mime: "text/css" },
   "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },
   "/peer-group": { file: uiFile("peer-group.html"), mime: "text/html", page: true },
   "/peer-group-ui.js": { file: uiFile("peer-group-ui.js"), mime: "text/javascript" },
+  "/file-pair": { file: uiFile("file-pair.html"), mime: "text/html", page: true },
+  "/file-pair.css": { file: uiFile("file-pair.css"), mime: "text/css" },
+  "/file-pair-ui.js": { file: uiFile("file-pair-ui.js"), mime: "text/javascript" },
+  "/device-setup": { file: uiFile("device-setup.html"), mime: "text/html", page: true },
+  "/device-setup.js": { file: uiFile("device-setup.js"), mime: "text/javascript" },
+  "/device-setup.css": { file: uiFile("device-setup.css"), mime: "text/css" },
 };
 const peerModules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
-  "peer-owner-group.js", "peer-group-controller.js",
+  "peer-owner-group.js", "peer-group-controller.js", "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js",
+  "peer-file-share-contract.js", "peer-file-wire-contract.js", "peer-file-sender.js", "experimental-file-receiver-v4.js",
+  "device-proof-vault.js", "device-provisioning-proof.js", "device-grant-client.js",
 ] as const;
 function servePeerAsset(route: string, file: string, mime: string, page = false): void {
   app.get(route, (req, res, next) => {
@@ -238,10 +284,22 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
       "POST /api/workspaces/:workspaceId/room-template-recommendations",
       "GET /api/workspaces/:workspaceId/rooms",
+      "GET /api/workspaces/:workspaceId/room-overview",
       "POST /api/workspaces/:workspaceId/rooms",
+      "POST /api/rooms/:roomId/clone-empty",
+      "GET /api/workspaces/:workspaceId/members",
+      "GET /api/rooms/:roomId/profile",
+      "PATCH /api/rooms/:roomId/profile",
+      "GET /api/rooms/:roomId/repositories",
+      "POST /api/rooms/:roomId/repositories",
+      "DELETE /api/rooms/:roomId/repositories/:linkId",
+      "GET /api/rooms/:roomId/members",
       "POST /api/rooms/:roomId/members",
+      "DELETE /api/rooms/:roomId/members/:memberUserId",
       "GET /api/rooms/:roomId/sessions",
+      "GET /api/rooms/:roomId/session-summaries",
       "POST /api/rooms/:roomId/sessions",
+      "POST /api/sessions/:sessionId/move",
       "PATCH /api/sessions/:sessionId/status",
       "PATCH /api/sessions/:sessionId/messaging",
       "POST /api/messages",
@@ -249,6 +307,9 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/sessions/:sessionId/handoffs",
       "POST /api/sessions/:sessionId/handoffs",
       "POST /api/sessions/:sessionId/handoffs/:taskId/decision",
+      "POST /api/sessions/:sessionId/handoffs/:taskId/execute",
+      "POST /api/sessions/:sessionId/handoffs/:taskId/cancel-execution",
+      "GET /api/sessions/:sessionId/handoffs/:taskId/execution",
       "POST /api/rooms/:roomId/grants",
       "GET /api/rooms/:roomId/grants",
       "DELETE /api/grants/:grantId",
@@ -260,6 +321,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/adapters/:adapterId/health",
       "POST /api/coordinates/convert",
       "GET /api/acp/providers",
+      "GET /api/rooms/:roomId/mcp/catalog",
+      "GET /api/rooms/:roomId/mcp/servers/:serverId/catalog",
       "GET /api/rooms/:roomId/mcp/servers",
       "POST /api/rooms/:roomId/mcp/servers",
       "DELETE /api/rooms/:roomId/mcp/servers/:serverId",
@@ -267,6 +330,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/mcp/servers/:serverId/room-template-recommendations",
       "POST /api/rooms/:roomId/mcp/servers/:serverId/tools/:toolName/call",
       "POST /api/acp/sessions",
+      "POST /api/acp/sessions/:sessionId/start",
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
       "GET /api/acp/sessions/:sessionId/active-prompt",
@@ -315,11 +379,48 @@ app.post(
   }
 );
 
+// Explicit byte-only manifest preview. A disposable registry supplies only
+// the existing declared-metadata recommender; this route never persists it.
+const MAX_PLUGIN_MANIFEST_PREVIEW_BYTES = MAX_PLUGIN_MANIFEST_BYTES - 128;
+const PLUGIN_DESCRIPTOR_ID = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+app.post("/api/rooms/:roomId/plugin-manifest-preview", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const roomId = requiredText("room_id", param(req, "roomId"), 128);
+  const room = store.getRoom(roomId, actor);
+  store.requireRoomRole(roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+  store.requireWorkspaceRole(room.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.getPrototypeOf(body) !== Object.prototype ||
+      Object.keys(body).sort().join(",") !== "manifestBase64url,pluginId" ||
+      typeof body.pluginId !== "string" || !PLUGIN_DESCRIPTOR_ID.test(body.pluginId) ||
+      typeof body.manifestBase64url !== "string" || body.manifestBase64url.length < 1 ||
+      body.manifestBase64url.length > Math.ceil(MAX_PLUGIN_MANIFEST_PREVIEW_BYTES * 4 / 3) ||
+      !/^[A-Za-z0-9_-]+$/.test(body.manifestBase64url)) {
+    throw new ValidationError("Invalid selected plugin manifest preview input.");
+  }
+  const bytes = Buffer.from(body.manifestBase64url, "base64url");
+  if (bytes.length < 1 || bytes.length > MAX_PLUGIN_MANIFEST_PREVIEW_BYTES ||
+      bytes.toString("base64url") !== body.manifestBase64url) {
+    throw new ValidationError("Invalid selected plugin manifest preview input.");
+  }
+  const manifest = parsePluginDescriptorManifest(bytes);
+  if (manifest.descriptor.pluginId !== body.pluginId) {
+    throw new ValidationError("Selected plugin ID does not match the supplied manifest.");
+  }
+  const previewRegistry = createPluginDescriptorRegistry();
+  previewRegistry.register(manifest.descriptor, 0);
+  const recommendations = previewRegistry.reader.recommend({
+    pluginIds: [body.pluginId], expectedCatalogRevision: 1,
+  });
+  res.set("Cache-Control", "no-store").json({ roomId, pluginId: body.pluginId, manifest, recommendations });
+});
+
 app.post(
   "/api/workspaces/:workspaceId/room-templates/:templateId/instantiate",
   (req: Request, res: Response) => {
     const actor = actorFrom(req);
-    const workspaceId = param(req, "workspaceId");
+    const workspaceId = param(req, "workspaceId").trim();
     const selection = /^([a-z][a-z0-9-]*)(?:@([1-9][0-9]*))?$/.exec(param(req, "templateId"));
     const template = selection
       ? getRoomTemplate(selection[1], selection[2] === undefined ? undefined : Number(selection[2]))
@@ -335,20 +436,37 @@ app.post(
     );
 
     const templateVersionId = `${template.templateId}@${template.version}`;
-    const rooms = store.createRooms(
-      template.rooms.map((room) => ({
-        workspaceId,
-        actorUserId: actor,
-        name: room.name,
-        options: { templateId: templateVersionId },
-      }))
-    );
+    const roomKeys: unknown = req.body?.roomKeys;
+    let selectedRooms = template.rooms;
+    if (roomKeys !== undefined) {
+      if (!Array.isArray(roomKeys) || roomKeys.length === 0 || roomKeys.length > template.rooms.length) {
+        throw new ValidationError("roomKeys must be a nonempty array of room keys from the selected template.");
+      }
+      const requested = new Set(roomKeys);
+      selectedRooms = template.rooms.filter((room) => requested.has(room.key));
+      if (selectedRooms.length !== roomKeys.length) {
+        throw new ValidationError("roomKeys must contain unique, known room keys from the selected template.");
+      }
+    }
+    const idempotencyKey: unknown = req.body?.idempotencyKey;
+    if (idempotencyKey !== undefined) {
+      if (typeof idempotencyKey !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(idempotencyKey)) {
+        throw new ValidationError("Invalid room template idempotencyKey.");
+      }
+      if (Object.keys(req.body).some((key) => key !== "idempotencyKey" && key !== "roomKeys")) {
+        throw new ValidationError("Keyed room template requests accept only idempotencyKey and roomKeys.");
+      }
+    }
+    const { rooms, replayed } = store.instantiateTemplate({
+      workspaceId, actorUserId: actor, templateVersionId, selectedRooms,
+      idempotencyKey: idempotencyKey as string | undefined,
+    });
 
-    res.status(201).json({
+    res.status(replayed ? 200 : 201).json({
       templateId: templateVersionId,
       requiredResources: [...template.requiredResources],
       rooms,
-      capabilityHints: template.rooms.map((room) => ({
+      capabilityHints: selectedRooms.map((room) => ({
         roomKey: room.key,
         recommendedAgentRole: room.recommendedAgentRole,
         capabilities: [...room.capabilityHints],
@@ -380,6 +498,29 @@ app.post("/api/workspaces", (req: Request, res: Response) => {
   res.status(201).json({ workspace });
 });
 
+function readMemberships(req: Request, res: Response, scope: LocalMembershipScope): void {
+  const actor = actorFrom(req);
+  const { actorId, limit, offset } = req.query;
+  if (Object.keys(req.query).some(key => key !== "actorId" && key !== "limit" && key !== "offset") ||
+      (actorId !== undefined && typeof actorId !== "string") ||
+      [limit, offset].some(value => value !== undefined &&
+        (typeof value !== "string" || !/^(?:0|[1-9][0-9]{0,15})$/.test(value)))) {
+    throw new ValidationError("Invalid local membership query");
+  }
+  res.set("Cache-Control", "no-store").json(store.listLocalMemberships(scope, actor, {
+    actorId, limit: limit === undefined ? undefined : Number(limit),
+    offset: offset === undefined ? undefined : Number(offset),
+  }));
+}
+
+app.get("/api/workspaces/:workspaceId/members", (req: Request, res: Response) => {
+  readMemberships(req, res, { kind: "workspace", id: param(req, "workspaceId") });
+});
+
+app.get("/api/rooms/:roomId/members", (req: Request, res: Response) => {
+  readMemberships(req, res, { kind: "room", id: param(req, "roomId") });
+});
+
 app.post("/api/workspaces/:workspaceId/members", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { memberUserId, role } = req.body ?? {};
@@ -400,6 +541,40 @@ app.get("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
   })) });
 });
 
+app.get("/api/workspaces/:workspaceId/room-overview", (req: Request, res: Response) => {
+  const workspaceId = param(req, "workspaceId").trim();
+  const actor = actorFrom(req);
+  const rooms = store.listRooms(workspaceId, actor);
+  const rawOffset = req.query.offset;
+  if (rawOffset !== undefined && (typeof rawOffset !== "string" ||
+      !/^(?:0|[1-9][0-9]{0,15})$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset)))) {
+    throw new ValidationError("Room overview offset must be a nonnegative safe integer.");
+  }
+  const offset = Number(rawOffset ?? 0);
+  const page = rooms.slice(offset, offset + 20);
+  const roles = new Set(Object.values(RoomRole));
+  const catalog = new Set(listRoomTemplates().map((template) => `${template.templateId}@${template.version}`));
+  res.json({
+    workspaceId,
+    source: "local-platform-registry",
+    rooms: page.map(({ roomId, name, templateId }) => {
+      const selfRole = store.requireRoomRole(roomId, actor, roles);
+      const sessions = store.listRoomSessions(roomId, actor);
+      return {
+        roomId,
+        name,
+        selfRole,
+        templateId,
+        templateInCatalog: templateId === null ? null : catalog.has(templateId),
+        sessionCount: sessions.length,
+        sessions: sessions.slice(0, 10).map(({ sessionId, provider, status }) => ({ sessionId, provider, status })),
+        sessionsTruncated: sessions.length > 10,
+      };
+    }),
+    nextOffset: offset + page.length < rooms.length ? offset + page.length : null,
+  });
+});
+
 app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { name, templateId, roomId } = req.body ?? {};
@@ -410,10 +585,76 @@ app.post("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => 
   res.status(201).json({ room });
 });
 
+// Create one independently owned blank room from a selected source room.
+// The operation ID is also the new room ID: the rooms table's unique key
+// makes a lost POST non-replayable, while an exact room-list readback can
+// resolve uncertainty without storing any source-room contents.
+app.post("/api/rooms/:roomId/clone-empty", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const sourceRoomId = requiredText("room_id", param(req, "roomId"), 128);
+  const body = req.body;
+  if (Object.keys(req.query).length || !body || typeof body !== "object" || Array.isArray(body) || Object.getPrototypeOf(body) !== Object.prototype ||
+      Object.keys(body).sort().join(",") !== "name,operationId" ||
+      typeof body.operationId !== "string" || !/^room_[a-f0-9]{32}$/.test(body.operationId) ||
+      typeof body.name !== "string") {
+    throw new ValidationError("Invalid blank room clone request.");
+  }
+  const name = requiredText("name", body.name, 120);
+  if (/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(name)) {
+    throw new ValidationError("Invalid room name.");
+  }
+  const source = store.getRoom(sourceRoomId, actor);
+  store.requireRoomRole(sourceRoomId, actor, new Set([RoomRole.OWNER]));
+  if (source.ownerUserId !== actor) throw new AccessDeniedError("Room owner required.");
+  store.requireWorkspaceRole(source.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+  let templateId: string | null = null;
+  const selection = typeof source.templateId === "string"
+    ? /^([a-z][a-z0-9-]*)@([1-9][0-9]*)$/.exec(source.templateId) : null;
+  if (selection) {
+    const version = Number(selection[2]);
+    const template = Number.isSafeInteger(version) ? getRoomTemplate(selection[1], version) : undefined;
+    if (template) templateId = `${template.templateId}@${template.version}`;
+  }
+  const room = store.createRoom(source.workspaceId, actor, name, { roomId: body.operationId, templateId });
+  res.status(201).json({ operationId: body.operationId, room });
+});
+
+app.get("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store").json(store.getRoomProfile(param(req, "roomId"), actorFrom(req)));
+});
+
+app.patch("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store").json(store.updateRoomProfile(param(req, "roomId"), actorFrom(req), req.body));
+});
+
+// Explicit room-shared repository metadata only. No GitHub access or grants.
+app.get("/api/rooms/:roomId/repositories", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (Object.keys(req.query).length) throw new ValidationError("Repository catalog accepts no query parameters.");
+  res.json({links:store.listRoomRepositories(param(req,"roomId"),actorFrom(req))});
+});
+app.post("/api/rooms/:roomId/repositories", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (Object.keys(req.query).length) throw new ValidationError("Repository catalog accepts no query parameters.");
+  const result=store.addRoomRepository(param(req,"roomId"),actorFrom(req),req.body);
+  res.status(result.created?201:200).json(result);
+});
+app.delete("/api/rooms/:roomId/repositories/:linkId", (req: Request, res: Response) => {
+  res.set("Cache-Control", "no-store");
+  if (Object.keys(req.query).length || (req.body!==undefined &&
+      (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length)))
+    throw new ValidationError("Repository removal accepts only the exact link id.");
+  res.json(store.removeRoomRepository(param(req,"roomId"),actorFrom(req),param(req,"linkId")));
+});
+
 app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { memberUserId, role } = req.body ?? {};
   const roomId = param(req, "roomId");
+  store.requireRoomRole(roomId,actor,new Set([RoomRole.OWNER]));
+  if (typeof memberUserId==="string" && pendingRoomRemovals.has(roomRemovalKey(roomId,memberUserId))) {
+    throw new PlatformError("Room member cleanup is unresolved. Explicitly retry the removal before re-adding.",409);
+  }
   store.addRoomMember(roomId, actor, memberUserId, role as RoomRole);
   if (role === RoomRole.VIEWER) {
     // First commit the role/consent barrier, then retire that user's room
@@ -428,6 +669,45 @@ app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
   res.status(204).send();
 });
 
+app.delete("/api/rooms/:roomId/members/:memberUserId", async (req:Request,res:Response)=>{
+  const actor=actorFrom(req);
+  const roomId=requiredText("room_id",param(req,"roomId"),128);
+  const member=param(req,"memberUserId");
+  if(!LOCAL_MEMBER_ID.test(member) || Object.keys(req.query).length!==0 ||
+    (req.body!==undefined && (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length!==0))) {
+    throw new ValidationError("Room membership removal accepts only the selected local member.");
+  }
+  store.requireRoomRole(roomId,actor,new Set([RoomRole.OWNER]));
+  const key=roomRemovalKey(roomId,member);
+  let receipt=pendingRoomRemovals.get(key);
+  if(receipt && store.isRoomMember(roomId,member)) {
+    // Defensive barrier if an internal caller bypassed the re-add route.
+    throw new PlatformError("Membership changed during previous cleanup; no new sessions were stopped.",409);
+  }
+  if(!receipt){
+    if(pendingRoomRemovals.size>=MAX_PENDING_ROOM_REMOVALS) throw new PlatformError("Room removal cleanup capacity reached.",429);
+    // Authorization/consent/grants commit synchronously before any process
+    // stop awaits. SQLite DELETE and grant revocation are one transaction.
+    const removal=store.removeRoomMember(roomId,actor,member);
+    receipt={sessionIds:removal.affectedSessionIds};
+    pendingRoomRemovals.set(key,receipt);
+  }
+  if(!receipt.running) {
+    for(const id of receipt.sessionIds) handoffs.revoke(id);
+    // Explicit stop retry is scoped to captured IDs, and parallel duplicates
+    // join the same receipt instead of starting another cleanup.
+    const selected=receipt;
+    selected.running=Promise.allSettled(selected.sessionIds.map(id=>acpManager.stopSession(id,actor))).then(outcomes=>{
+      const complete=outcomes.every(outcome=>outcome.status==="fulfilled");
+      if(complete)pendingRoomRemovals.delete(key);
+      else selected.running=undefined;
+      return complete;
+    });
+  }
+  if(!await receipt.running) throw new PlatformError("Room membership removed; one or more old sessions could not yet be stopped. Explicitly retry cleanup.",503);
+  res.status(204).send();
+});
+
 // --- Agent Sessions & Opt-In Messaging ---
 
 app.get("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
@@ -435,6 +715,77 @@ app.get("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   const sessions = store.listRoomSessions(param(req, "roomId"), actor);
   res.json({ sessions: sessions.map(session => ({
     ...session, canResume: acpManager.canResume(session, actor),
+  })) });
+});
+
+// Explicit room-scoped bulk stop. The caller supplies the complete exact
+// selection; this endpoint never discovers sessions or starts/resumes agents.
+app.post("/api/rooms/:roomId/acp/stop-selected", async (req: Request, res: Response) => {
+  const actor = actorFrom(req).trim();
+  const roomId = requiredText("room_id", param(req, "roomId"), 128);
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).sort().join(",") !== "confirm,permission,sessionIds" ||
+      body.permission !== "stop-selected-sessions" || body.confirm !== true ||
+      !Array.isArray(body.sessionIds) || body.sessionIds.length < 1 || body.sessionIds.length > 50 ||
+      !body.sessionIds.every((id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 128 && id.trim() === id) ||
+      new Set(body.sessionIds).size !== body.sessionIds.length || Object.keys(req.query).length !== 0) {
+    throw new ValidationError("Bulk stop requires explicit confirmation and 1–50 unique exact session IDs.");
+  }
+  const selectedIds = body.sessionIds as string[];
+  const results: { sessionId: string; outcome: "stopped" | "already_stopped" | "unverified" | "denied" }[] = [];
+  let dispatchAllowed = true;
+  // Serial dispatch keeps authority checks fresh and bounds process pressure.
+  for (const sessionId of selectedIds) {
+    if (!dispatchAllowed) {
+      results.push({ sessionId, outcome: "denied" });
+      continue;
+    }
+    const current = store.getSessionInternal(sessionId.trim());
+    if (!current || current.roomId !== roomId) {
+      results.push({ sessionId, outcome: "denied" });
+      continue;
+    }
+    try {
+      // Match the individual stop contract: a session owner may stop their
+      // own session; any room operation first requires current membership,
+      // and another user's session requires current room-owner role.
+      store.requireRoomRole(roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]));
+      if (current.ownerUserId !== actor) store.requireRoomRole(roomId, actor, new Set([RoomRole.OWNER]));
+    } catch {
+      results.push({ sessionId, outcome: "denied" });
+      dispatchAllowed = false;
+      continue;
+    }
+    const alreadyStopped = current.status === SessionStatus.STOPPED;
+    try {
+      // Even a terminal record goes through the manager: it must revoke any
+      // prior resume grant and reconcile an outstanding stop fence.
+      const stopped = await acpManager.stopSession(sessionId, actor, { permanent: true });
+      if (stopped.status === SessionStatus.STOPPED && !stopped.messagingEnabled) {
+        handoffs.revoke(sessionId);
+        results.push({ sessionId, outcome: alreadyStopped ? "already_stopped" : "stopped" });
+      } else {
+        results.push({ sessionId, outcome: "unverified" });
+      }
+    } catch (error) {
+      results.push({ sessionId, outcome: error instanceof PlatformError && error.statusCode === 403 ? "denied" : "unverified" });
+      if (error instanceof PlatformError && error.statusCode === 403) dispatchAllowed = false;
+    }
+  }
+  res.json({ roomId, results });
+});
+
+// Minimal, room-authorized SDK projection. Do not send other owners' labels,
+// identity, timestamps, consent or private configuration through this route.
+app.get("/api/rooms/:roomId/session-summaries", (req: Request, res: Response) => {
+  const actor = actorFrom(req).trim();
+  const sessions = store.listRoomSessions(param(req, "roomId"), actor);
+  if (sessions.length > 1_000) throw new PlatformError("Room session summary capacity exceeded. Use room overview.", 413);
+  res.set("Cache-Control", "no-store");
+  res.json({ sessions: sessions.map(({ sessionId, roomId, provider, status, ownerUserId, label }) => ({
+    sessionId, roomId, provider, status, ownedBySelf: ownerUserId === actor,
+    ...(ownerUserId === actor ? { label } : {}),
   })) });
 });
 
@@ -449,6 +800,18 @@ app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
     { sessionId }
   );
   res.status(201).json({ session });
+});
+
+app.post("/api/sessions/:sessionId/move", (req: Request, res: Response) => {
+  const actor = actorFrom(req);
+  const body = req.body;
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).length !== 1 || typeof body.destinationRoomId !== "string") {
+    throw new ValidationError("The move requires only destinationRoomId.");
+  }
+  const result = store.moveCreatedAgentSession(param(req, "sessionId"), actor, body.destinationRoomId);
+  handoffs.revoke(result.sourceSession.sessionId);
+  res.status(201).json(result);
 });
 
 app.patch("/api/sessions/:sessionId/status", async (req: Request, res: Response) => {
@@ -470,9 +833,24 @@ app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) =>
     const owned = store.getAgentSession(param(req, "sessionId"), actor);
     acpManager.assertNotStopping(owned.sessionId);
   }
-  const session = store.setAgentMessaging(param(req, "sessionId"), actor, enabled);
-  if (!session.messagingEnabled) handoffs.revoke(session.sessionId);
-  res.json({ session });
+  const sessionId = param(req, "sessionId");
+  if (enabled === false) {
+    try {
+      const session = store.withdrawAgentMessagingConsent(sessionId, actor);
+      handoffs.suppressConsentWithdrawal(session.sessionId, true);
+      res.json({ session });
+    } catch (error) {
+      // Only a validated explicit owner withdrawal can install this fence.
+      // Hide/cancel local tasks without issuing another durable write if the
+      // atomic transaction rolled back; return its sanitized non-success.
+      if (error instanceof PlatformError && error.statusCode === 503 && store.hasPendingMessagingWithdrawal(sessionId.trim())) {
+        handoffs.suppressConsentWithdrawal(sessionId.trim(), false);
+      }
+      throw error;
+    }
+    return;
+  }
+  res.json({ session: store.setAgentMessaging(sessionId, actor, enabled) });
 });
 
 app.post("/api/messages", (req: Request, res: Response) => {
@@ -493,19 +871,127 @@ app.post("/api/messages", (req: Request, res: Response) => {
 });
 
 app.get("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
-  res.json({ tasks: handoffs.list(param(req, "sessionId"), actorFrom(req)) });
+  const sessionId = param(req, "sessionId").trim();
+  const tasks = handoffs.list(sessionId, actorFrom(req));
+  const { state, direction, limit, offset } = req.query;
+  if (state === undefined && direction === undefined && limit === undefined && offset === undefined) {
+    res.json({ tasks });
+    return;
+  }
+  if (state !== undefined && (typeof state !== "string" ||
+    !["offered", "accepted", "completed", "declined", "withdrawn", "cancelled", "unverified"].includes(state))) {
+    throw new ValidationError("Unknown handoff state.");
+  }
+  if (direction !== undefined && direction !== "sent" && direction !== "received") {
+    throw new ValidationError("Handoff direction must be sent or received.");
+  }
+  if (limit !== undefined && (typeof limit !== "string" || !/^(?:[1-9]|[1-4][0-9]|50)$/.test(limit))) {
+    throw new ValidationError("Handoff limit must be an integer from 1 to 50.");
+  }
+  if (offset !== undefined && (typeof offset !== "string" || !/^(?:0|[1-9][0-9]{0,2})$/.test(offset) || Number(offset) > 256)) {
+    throw new ValidationError("Handoff offset must be an integer from 0 to 256.");
+  }
+
+  const start = Number(offset ?? 0);
+  const end = start + Number(limit ?? 50);
+  const matching = tasks.filter((task) =>
+    (state === undefined || task.state === state) &&
+    (direction !== "sent" || task.senderSessionId === sessionId) &&
+    (direction !== "received" || task.recipientSessionId === sessionId)
+  );
+  res.json({ tasks: matching.slice(start, end), nextOffset: end < matching.length ? end : null });
 });
 
 app.post("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
   const actor = actorFrom(req);
-  const { recipientSessionId, body } = req.body ?? {};
-  res.status(201).json({ task: handoffs.offer(param(req, "sessionId"), recipientSessionId, actor, body) });
+  const { recipientSessionId, body, idempotencyKey } = req.body ?? {};
+  const { task, created } = handoffs.offer(param(req, "sessionId"), recipientSessionId, actor, body, idempotencyKey);
+  res.status(created ? 201 : 200).json({ task });
 });
 
 app.post("/api/sessions/:sessionId/handoffs/:taskId/decision", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { decision, result } = req.body ?? {};
   res.json({ task: handoffs.decide(param(req, "sessionId"), actor, param(req, "taskId"), decision, result) });
+});
+
+app.post("/api/sessions/:sessionId/handoffs/:taskId/execute", async (req: Request, res: Response) => {
+  const sessionId = param(req, "sessionId");
+  const actor = actorFrom(req);
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+      Object.keys(req.body).some(key => key !== "expectedBody" && key !== "clientRequestId")) {
+    throw new ValidationError("Handoff execution accepts only selected content and its request ID.");
+  }
+  const { expectedBody, clientRequestId } = req.body ?? {};
+  let reserved;
+  try {
+    reserved = handoffs.beginExecution(sessionId, actor, param(req, "taskId"), expectedBody, clientRequestId);
+  } catch (error) {
+    if (error instanceof NotFoundError) {
+      try {
+        const prior = handoffs.readExecutionRecord(sessionId, actor, param(req, "taskId"));
+        if (prior) throw new ConflictError(`Prior handoff execution is ${prior.status}; automatic retry is blocked.`);
+      } catch (recordError) {
+        if (recordError instanceof ConflictError) throw recordError;
+      }
+    }
+    throw error;
+  }
+  if (!reserved.created) {
+    res.status(reserved.task.execution?.status === "running" ? 202 : 200).json({ task: reserved.task, started: false });
+    return;
+  }
+  let correlatedRunId: string | undefined;
+  try {
+    const pending = acpManager.prompt(sessionId, actor, expectedBody, clientRequestId);
+    // Attach immediately: durable correlation or membership can fail before
+    // await below, and the provider can reject later. Never expose/leave an
+    // unhandled provider rejection or wait indefinitely for an unbound run.
+    void pending.catch(() => undefined);
+    const active = acpManager.activePrompt(sessionId, actor);
+    if (!active || active.clientRequestId !== clientRequestId) {
+      throw new PlatformError("Handoff ACP execution could not be correlated.", 502);
+    }
+    correlatedRunId = active.promptRunId;
+    handoffs.attachPromptRun(sessionId, actor, param(req, "taskId"), clientRequestId, correlatedRunId);
+    const outcome = await pending;
+    const task = handoffs.finishExecution(sessionId, actor, param(req, "taskId"), clientRequestId, outcome);
+    res.json({ task, started: true });
+  } catch {
+    // Best effort only, and never cancel a newer or different user's run.
+    // This neither proves cancellation nor reverses any provider effects.
+    if (correlatedRunId) {
+      try {
+        const active = acpManager.activePrompt(sessionId, actor);
+        if (active?.promptRunId === correlatedRunId && active.clientRequestId === clientRequestId) {
+          acpManager.cancelPrompt(sessionId, actor, correlatedRunId);
+        }
+      } catch { /* revoked access or already ended */ }
+    }
+    // The queue handles local invalidation first. A subsequent durable write
+    // may fail too; preserve the same sanitized, unknown-result contract.
+    try { handoffs.failExecution(sessionId, actor, param(req, "taskId"), clientRequestId); } catch { /* unknown */ }
+    throw new PlatformError("Handoff ACP execution outcome is unverified.", 502);
+  }
+});
+
+app.get("/api/sessions/:sessionId/handoffs/:taskId/execution", (req: Request, res: Response) => {
+  res.json({ execution: handoffs.readExecutionRecord(param(req, "sessionId"), actorFrom(req), param(req, "taskId")) });
+});
+
+app.post("/api/sessions/:sessionId/handoffs/:taskId/cancel-execution", (req: Request, res: Response) => {
+  const sessionId = param(req, "sessionId");
+  const actor = actorFrom(req);
+  if (!req.body || typeof req.body !== "object" || Array.isArray(req.body) || Object.keys(req.body).length !== 0) {
+    throw new ValidationError("Handoff cancellation accepts an empty request body.");
+  }
+  const cancellation = handoffs.executionCancellationTarget(sessionId, actor, param(req, "taskId"));
+  const active = acpManager.activePrompt(sessionId, actor);
+  if (!active) throw new ConflictError("No matching active handoff execution.");
+  if (active.promptRunId !== cancellation.promptRunId || active.clientRequestId !== cancellation.clientRequestId) throw new ConflictError("No matching active handoff execution.");
+  const result = acpManager.cancelPrompt(sessionId, actor, cancellation.promptRunId);
+  handoffs.markExecutionCancellationRequested(sessionId, actor, param(req, "taskId"), cancellation.clientRequestId, cancellation.promptRunId);
+  res.status(202).json({ taskId: param(req, "taskId"), ...result });
 });
 
 app.get("/api/sessions/:sessionId/messages", (req: Request, res: Response) => {
@@ -619,6 +1105,41 @@ app.post("/api/actions/:actionId/finish", (req: Request, res: Response) => {
 });
 
 // --- Local MCP stdio servers ---
+// Minimal browser catalog projections. Do not send launch commands, args,
+// cwd, env keys, serverInfo, raw tool schemas/descriptions or arbitrary errors.
+const MCP_CATALOG_ROLES = new Set([RoomRole.OWNER, RoomRole.EDITOR, RoomRole.VIEWER]);
+function mcpCatalogProjectionError(error: unknown): never {
+  const status = error instanceof PlatformError && [400,401,403,404,409,429,503].includes(error.statusCode)
+    ? error.statusCode : 502;
+  throw new PlatformError("Local MCP catalog unavailable or unauthorized.", status);
+}
+app.get("/api/rooms/:roomId/mcp/catalog", (req: Request, res: Response) => {
+  try {
+    const actor = actorFrom(req);
+    const roomId = param(req, "roomId");
+    const role = store.requireRoomRole(roomId, actor, MCP_CATALOG_ROLES);
+    const servers = mcpManager.listServers(roomId, actor)
+      .filter(server => server.state === "connected")
+      .map(({ serverId, name }) => ({ serverId, name }));
+    res.set("Cache-Control", "no-store").json({ roomId, role, servers });
+  } catch (error) { mcpCatalogProjectionError(error); }
+});
+app.get("/api/rooms/:roomId/mcp/servers/:serverId/catalog", async (req: Request, res: Response) => {
+  try {
+    const actor = actorFrom(req);
+    const roomId = param(req, "roomId"), serverId = param(req, "serverId");
+    if (!/^mcp_[a-f0-9]{32}$/.test(serverId)) throw new ValidationError("Invalid MCP server identifier.");
+    store.requireRoomRole(roomId, actor, MCP_CATALOG_ROLES);
+    const catalog = await mcpManager.readCatalog(roomId, serverId, actor);
+    // Membership can change while metadata is refreshed; return only the
+    // current exact room role after the async operation.
+    const role = store.requireRoomRole(roomId, actor, MCP_CATALOG_ROLES);
+    res.set("Cache-Control", "no-store").json({
+      roomId, serverId, role, catalogRevision: catalog.catalogRevision,
+      toolNames: catalog.tools.map(({ name }) => name), executionRequiresGrant: true,
+    });
+  } catch (error) { mcpCatalogProjectionError(error); }
+});
 app.get("/api/rooms/:roomId/mcp/servers", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   res.json({ servers: mcpManager.listServers(param(req, "roomId"), actor) });
@@ -719,8 +1240,14 @@ app.post(
       return;
     }
 
+    const permissionScope = {
+      roomId, actorUserId: actor, principalType: PrincipalType.SESSION,
+      principalId: session.sessionId, resourceType: "mcp_tool", resourceId, operation: "call",
+    };
+    let dispatchFence: string | undefined;
     let result: Awaited<ReturnType<typeof mcpManager.callTool>>;
     try {
+      const requestFence=policy.capturePermissionFence(permissionScope);
       result = await mcpManager.callTool(
         roomId,
         serverId,
@@ -741,6 +1268,8 @@ app.post(
           if (!decision.allowed) {
             throw new PlatformError("MCP permission changed before dispatch; tool was not invoked.", 403);
           }
+          dispatchFence = policy.capturePermissionFence(permissionScope);
+          if(dispatchFence!==requestFence)throw new PlatformError("MCP permission changed before dispatch; tool was not invoked.",403);
           return undefined;
         },
         revision
@@ -757,6 +1286,39 @@ app.post(
         errorCode: outcomeUnknown ? "mcp_outcome_unknown" :
           deniedBeforeDispatch ? "mcp_dispatch_denied" : "mcp_tool_failed",
       });
+      throw error;
+    }
+    // A remote tool can return after a local grant, membership, or session
+    // has been revoked. Dispatch already happened; never expose result content
+    // under a stale authorization, and never imply the tool was cancelled.
+    try {
+      if (runtimeDraining) throw new PlatformError("Runtime is shutting down.", 503);
+      acpManager.assertNotStopping(session.sessionId);
+      const decision = policy.authorizeAction({
+        roomId,
+        actorUserId: actor,
+        principalType: PrincipalType.SESSION,
+        principalId: session.sessionId,
+        resourceType: "mcp_tool",
+        resourceId,
+        operation: "call",
+      });
+      if (!decision.allowed || dispatchFence === undefined ||
+          policy.capturePermissionFence(permissionScope) !== dispatchFence) {
+        throw new PlatformError("MCP result access denied.", 403);
+      }
+    } catch (error) {
+      policy.finishAction({
+        actionId: action.actionId,
+        actorUserId: actor,
+        status: ActionStatus.UNVERIFIED,
+        errorCode: "mcp_result_access_denied",
+      });
+      // Do not return provider output, even if it reported an error, and do
+      // not return the action record to an actor who may have lost membership.
+      if (error instanceof PlatformError) {
+        throw new PlatformError("MCP result withheld because current access could not be verified.", 403);
+      }
       throw error;
     }
     // If persisting after a successful dispatch fails, do not mislabel the
@@ -840,17 +1402,41 @@ app.get("/api/acp/providers", (_req: Request, res: Response) => {
 });
 
 app.post("/api/acp/sessions", async (req: Request, res: Response) => {
-  const actor = localProcessOperatorFrom(req);
-  const { roomId, provider, label, workingDirectory, resumeFromSessionId } = req.body ?? {};
-  const outcome = await acpManager.startSession({
-    roomId: roomId ?? defaultRoom.roomId,
-    actorUserId: actor,
-    provider: provider ?? "gemini",
-    label: label ?? "ACP Agent Session",
-    workingDirectory,
-    resumeFromSessionId,
-  });
-  res.status(201).json(outcome);
+  try {
+    const actor = localProcessOperatorFrom(req);
+    const { roomId, provider, label, workingDirectory, resumeFromSessionId } = req.body ?? {};
+    const outcome = await acpManager.startSession({
+      roomId: roomId ?? defaultRoom.roomId,
+      actorUserId: actor,
+      provider: provider ?? "gemini",
+      label: label ?? "ACP Agent Session",
+      workingDirectory,
+      resumeFromSessionId,
+    });
+    res.status(201).json(outcome);
+  } catch (error) { throw acpAuthorizationError(error); }
+});
+
+app.post("/api/acp/sessions/:sessionId/start", async (req: Request, res: Response) => {
+  try {
+    const actor = localProcessOperatorFrom(req);
+    const body = req.body;
+    if (body !== undefined && (!body || typeof body !== "object" || Array.isArray(body) ||
+        Object.keys(body).length !== 0)) {
+      throw new ValidationError("Starting an existing ACP configuration does not accept overrides.");
+    }
+    const session = await acpManager.startExistingSession(param(req, "sessionId"), actor);
+    res.status(201).json({ session });
+  } catch (error) {
+    const localized = acpAuthorizationError(error);
+    if (localized !== error) throw localized;
+    // This surface only exposes configuration state, never private command,
+    // working directory, upstream ID or spawn diagnostics.
+    if (error instanceof PlatformError && error.statusCode === 503) {
+      throw new PlatformError("Mevcut ACP yapılandırması başlatılamadı. Oturum durumunu ve yerel sağlayıcı kurulumunu kontrol edin; özel tanılar gösterilmedi.", 503);
+    }
+    throw error;
+  }
 });
 
 app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Response) => {
@@ -999,11 +1585,12 @@ const structuralContextApi = registerStructuralContextRoutes(app, {
   },
 });
 
-// Recommendations read only an already registered room's catalog; never invoke a tool.
+registerMcpPermissionApi(app, { actorFrom, store, policy, manager: mcpManager });
+
 registerMcpRoomRecommendationApi(app, {
   actorFrom,
   requireRoomRole: (roomId, actor, allowed) => store.requireRoomRole(roomId, actor, allowed),
-  listTools: (roomId, serverId, actor) => mcpManager.listTools(roomId, serverId, actor),
+  readCatalog: (roomId, serverId, actor) => mcpManager.readCatalog(roomId, serverId, actor),
 });
 
 // Error handler

@@ -1,0 +1,2728 @@
+
+> universal-ai-platform@0.2.0 test
+> node --import tsx --test src/tests/*.test.ts
+
+TAP version 13
+# Subtest: host-owned preflight never probes implicitly; fixed provider basenames and guidance match launcher
+ok 1 - host-owned preflight never probes implicitly; fixed provider basenames and guidance match launcher
+  ---
+  duration_ms: 1.627481
+  ...
+# Subtest: explicit host metadata fixture uses real bounded lstat/access without executing or reading candidate contents
+ok 2 - explicit host metadata fixture uses real bounded lstat/access without executing or reading candidate contents
+  ---
+  duration_ms: 1.623275
+  ...
+# Subtest: preflight is confined to current host operator capability; denied or revoked access never returns metadata
+ok 3 - preflight is confined to current host operator capability; denied or revoked access never returns metadata
+  ---
+  duration_ms: 0.63992
+  ...
+# Subtest: bounded conventional candidate order and uncertainty are explicit, errors and raw host returns never leak
+ok 4 - bounded conventional candidate order and uncertainty are explicit, errors and raw host returns never leak
+  ---
+  duration_ms: 0.376665
+  ...
+# Subtest: request/config only accept exact own-data fields; malformed IDs, arbitrary paths, identities, getters and proxies rejected before inspection
+ok 5 - request/config only accept exact own-data fields; malformed IDs, arbitrary paths, identities, getters and proxies rejected before inspection
+  ---
+  duration_ms: 0.64035
+  ...
+# Subtest: miswired synchronous callback returning rejected native promise fails closed without unhandled rejection
+ok 6 - miswired synchronous callback returning rejected native promise fails closed without unhandled rejection
+  ---
+  duration_ms: 5.17436
+  ...
+# (node:55321) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: ACP rejects invalid provider identifiers before creating a session
+ok 7 - ACP rejects invalid provider identifiers before creating a session
+  ---
+  duration_ms: 3.164338
+  ...
+# Subtest: ACP starts independent child processes, performs a prompt, streams events, and stops
+ok 8 - ACP starts independent child processes, performs a prompt, streams events, and stops
+  ---
+  duration_ms: 74.62048
+  ...
+# Subtest: owner-approved handoff reaches a real ACP stdio session only after acceptance and completes its lifecycle
+ok 9 - owner-approved handoff reaches a real ACP stdio session only after acceptance and completes its lifecycle
+  ---
+  duration_ms: 64.744792
+  ...
+# Subtest: ACP permission requests are owner-controlled and fail closed by default
+ok 10 - ACP permission requests are owner-controlled and fail closed by default
+  ---
+  duration_ms: 52.86006
+  ...
+# Subtest: ACP sessions become failed when the provider process exits unexpectedly
+ok 11 - ACP sessions become failed when the provider process exits unexpectedly
+  ---
+  duration_ms: 37.560255
+  ...
+# Subtest: ACP rejects oversized newline-free stdout and marks the session failed
+ok 12 - ACP rejects oversized newline-free stdout and marks the session failed
+  ---
+  duration_ms: 99.491676
+  ...
+# Subtest: ACP sessions cannot select a working directory outside the configured root
+ok 13 - ACP sessions cannot select a working directory outside the configured root
+  ---
+  duration_ms: 1.207922
+  ...
+# Subtest: ACP ignores updates carrying a different session ID
+ok 14 - ACP ignores updates carrying a different session ID
+  ---
+  duration_ms: 32.650889
+  ...
+# Subtest: ACP manager shutdown stops all sessions and rejects new sessions
+ok 15 - ACP manager shutdown stops all sessions and rejects new sessions
+  ---
+  duration_ms: 67.108673
+  ...
+# Subtest: room owner can stop a real ACP process but cannot impersonate its lifecycle or read its events
+ok 16 - room owner can stop a real ACP process but cannot impersonate its lifecycle or read its events
+  ---
+  duration_ms: 46.352572
+  ...
+# Subtest: stopping an ACP while its working directory resolves prevents child startup
+ok 17 - stopping an ACP while its working directory resolves prevents child startup
+  ---
+  duration_ms: 2.564438
+  ...
+# Subtest: ACP capacity reserves concurrent starts and enforces room and global limits
+ok 18 - ACP capacity reserves concurrent starts and enforces room and global limits
+  ---
+  duration_ms: 65.957582
+  ...
+# Subtest: ACP capacity releases failed startup and exited provider slots, and bounds configuration
+ok 19 - ACP capacity releases failed startup and exited provider slots, and bounds configuration
+  ---
+  duration_ms: 84.561138
+  ...
+# Subtest: a downgraded ACP owner cannot approve a pending request or dispatch a new prompt
+ok 20 - a downgraded ACP owner cannot approve a pending request or dispatch a new prompt
+  ---
+  duration_ms: 38.518283
+  ...
+# Subtest: malformed ACP JSON-RPC kills only the offending fixture, not the host or sibling
+ok 21 - malformed ACP JSON-RPC kills only the offending fixture, not the host or sibling
+  ---
+  duration_ms: 131.946335
+  ...
+# Subtest: ACP cancels only the matching active prompt; provider confirms and session is reusable
+ok 22 - ACP cancels only the matching active prompt; provider confirms and session is reusable
+  ---
+  duration_ms: 53.034066
+  ...
+# Subtest: ACP cancellation revokes outstanding permissions without granting them
+ok 23 - ACP cancellation revokes outstanding permissions without granting them
+  ---
+  duration_ms: 41.25003
+  ...
+# Subtest: ACP never marks an ignored cancellation as a confirmed cancellation
+ok 24 - ACP never marks an ignored cancellation as a confirmed cancellation
+  ---
+  duration_ms: 433.79681
+  ...
+# Subtest: ACP prompt correlation nonce is optional, validated, private and cleared between runs
+ok 25 - ACP prompt correlation nonce is optional, validated, private and cleared between runs
+  ---
+  duration_ms: 32.430808
+  ...
+# Subtest: ACP resume loads only the original owner's stopped room session, once
+ok 26 - ACP resume loads only the original owner's stopped room session, once
+  ---
+  duration_ms: 59.090187
+  ...
+# Subtest: ACP resume requires negotiated support and provider IDs must be own properties
+ok 27 - ACP resume requires negotiated support and provider IDs must be own properties
+  ---
+  duration_ms: 29.415549
+  ...
+# Subtest: a forced ACP stop by the room owner cannot be undone through resume
+ok 28 - a forced ACP stop by the room owner cannot be undone through resume
+  ---
+  duration_ms: 29.954693
+  ...
+# Subtest: a failed BUSY status write does not wedge the managed prompt slot
+ok 29 - a failed BUSY status write does not wedge the managed prompt slot
+  ---
+  duration_ms: 33.715156
+  ...
+# Subtest: ACP cancels outstanding and same-chunk late permission requests at prompt completion
+ok 30 - ACP cancels outstanding and same-chunk late permission requests at prompt completion
+  ---
+  duration_ms: 40.581728
+  ...
+# Subtest: ACP transient downgrade and re-promotion do not resurrect a permission or disclose the prompt result
+ok 31 - ACP transient downgrade and re-promotion do not resurrect a permission or disclose the prompt result
+  ---
+  duration_ms: 40.7361
+  ...
+# Subtest: ACP refuses ambiguous, oversized and empty provider option IDs without showing approval cards
+ok 32 - ACP refuses ambiguous, oversized and empty provider option IDs without showing approval cards
+  ---
+  duration_ms: 41.85617
+  ...
+# Subtest: ACP cancels excess pending permission requests and releases capacity
+ok 33 - ACP cancels excess pending permission requests and releases capacity
+  ---
+  duration_ms: 40.837311
+  ...
+# Subtest: ACP terminates duplicate outstanding provider RPC IDs without affecting siblings
+ok 34 - ACP terminates duplicate outstanding provider RPC IDs without affecting siblings
+  ---
+  duration_ms: 64.836479
+  ...
+# Subtest: ACP large event data is replaced by a bounded marker and small nested updates are copied
+ok 35 - ACP large event data is replaced by a bounded marker and small nested updates are copied
+  ---
+  duration_ms: 39.037325
+  ...
+# Subtest: ACP starts exactly one fresh moved configuration and never revives its retired source
+ok 36 - ACP starts exactly one fresh moved configuration and never revives its retired source
+  ---
+  duration_ms: 81.140241
+  ...
+# Subtest: ACP existing startup rechecks continuous room authorization after provider spawn
+ok 37 - ACP existing startup rechecks continuous room authorization after provider spawn
+  ---
+  duration_ms: 273.508256
+  ...
+# Subtest: ACP existing startup failure is visible and frees capacity without exposing provider error payload
+ok 38 - ACP existing startup failure is visible and frees capacity without exposing provider error payload
+  ---
+  duration_ms: 58.996466
+  ...
+# Subtest: ACP missing provider command gives a safe install diagnostic and never reports ready
+ok 39 - ACP missing provider command gives a safe install diagnostic and never reports ready
+  ---
+  duration_ms: 9.452703
+  ...
+# Subtest: ACP provider authorization rejection is actionable without exposing provider error details
+ok 40 - ACP provider authorization rejection is actionable without exposing provider error details
+  ---
+  duration_ms: 31.210617
+  ...
+# Subtest: ACP starts a persisted moved configuration after local store restart with fresh runtime state
+ok 41 - ACP starts a persisted moved configuration after local store restart with fresh runtime state
+  ---
+  duration_ms: 53.728743
+  ...
+# Subtest: ACP startup auth loss during handshake blocks a subsequent session/new dispatch
+ok 42 - ACP startup auth loss during handshake blocks a subsequent session/new dispatch
+  ---
+  duration_ms: 259.019487
+  ...
+# Subtest: visibility transition yields deterministic digest without private data
+ok 43 - visibility transition yields deterministic digest without private data
+  ---
+  duration_ms: 3.351849
+  ...
+# Subtest: hidden and enabled transitions require both explicit booleans
+ok 44 - hidden and enabled transitions require both explicit booleans
+  ---
+  duration_ms: 0.496064
+  ...
+# Subtest: same state already meeting goal is not success; contrary state is failed
+ok 45 - same state already meeting goal is not success; contrary state is failed
+  ---
+  duration_ms: 0.220731
+  ...
+# Subtest: absence and duplicate identities never prove hidden, even with nontruncated metadata
+ok 46 - absence and duplicate identities never prove hidden, even with nontruncated metadata
+  ---
+  duration_ms: 0.176776
+  ...
+# Subtest: adapter, target environment and navigation-origin mismatch fail closed
+ok 47 - adapter, target environment and navigation-origin mismatch fail closed
+  ---
+  duration_ms: 0.151718
+  ...
+# Subtest: invalid, stale, pre-completion and replayed timestamps fail closed
+ok 48 - invalid, stale, pre-completion and replayed timestamps fail closed
+  ---
+  duration_ms: 0.225889
+  ...
+# Subtest: fresh structural evidence rather than visual or stale evidence is required
+ok 49 - fresh structural evidence rather than visual or stale evidence is required
+  ---
+  duration_ms: 0.148473
+  ...
+# Subtest: position change uses identical explicit local coordinate frame and minimum distance
+ok 50 - position change uses identical explicit local coordinate frame and minimum distance
+  ---
+  duration_ms: 0.597477
+  ...
+# Subtest: frame resize, offset or scale changes cannot prove position change
+ok 51 - frame resize, offset or scale changes cannot prove position change
+  ---
+  duration_ms: 1.002253
+  ...
+# Subtest: action verification refuses same-origin document replacement and unknown identity
+ok 52 - action verification refuses same-origin document replacement and unknown identity
+  ---
+  duration_ms: 0.408693
+  ...
+# Subtest: 3D position threshold verifies only same-world finite AABB displacement
+ok 53 - 3D position threshold verifies only same-world finite AABB displacement
+  ---
+  duration_ms: 0.437116
+  ...
+# Subtest: 3D verification refuses replacement world, missing identity, changed frame and resized bounds
+ok 54 - 3D verification refuses replacement world, missing identity, changed frame and resized bounds
+  ---
+  duration_ms: 0.316906
+  ...
+# Subtest: host-owned game-state API evidence needs exact 3D scope and advancing tick
+ok 55 - host-owned game-state API evidence needs exact 3D scope and advancing tick
+  ---
+  duration_ms: 0.374772
+  ...
+# Subtest: 2D movement uses exact world units and own API evidence, not viewport or 3D
+ok 56 - 2D movement uses exact world units and own API evidence, not viewport or 3D
+  ---
+  duration_ms: 1.471718
+  ...
+# Subtest: 2D movement rejects mixed, missing, resized and ambiguous geometry
+ok 57 - 2D movement rejects mixed, missing, resized and ambiguous geometry
+  ---
+  duration_ms: 0.294722
+  ...
+# Subtest: local movement cannot be verified from a relocated resize or a mixed world rectangle
+ok 58 - local movement cannot be verified from a relocated resize or a mixed world rectangle
+  ---
+  duration_ms: 0.148613
+  ...
+# Subtest: trusted host application samples verify explicit application conditions but not generic structural ones
+ok 59 - trusted host application samples verify explicit application conditions but not generic structural ones
+  ---
+  duration_ms: 21.841956
+  ...
+# Subtest: discovery uses one fixed read-only GET and only returns allowlisted registry fields
+ok 60 - discovery uses one fixed read-only GET and only returns allowlisted registry fields
+  ---
+  duration_ms: 16.834588
+  ...
+# Subtest: discovery rejects malformed, contradictory or duplicate known entries and limits envelope size
+ok 61 - discovery rejects malformed, contradictory or duplicate known entries and limits envelope size
+  ---
+  duration_ms: 15.750952
+  ...
+# Subtest: discovery does not redirect or leak error body, and honors body limit, abort, timeout
+ok 62 - discovery does not redirect or leak error body, and honors body limit, abort, timeout
+  ---
+  duration_ms: 305.366345
+  ...
+# (node:55865) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: actual runtime GET /api/adapters owner gate, registration health and no target probe
+ok 63 - actual runtime GET /api/adapters owner gate, registration health and no target probe
+  ---
+  duration_ms: 193.982176
+  ...
+# Subtest: register isolates descriptor and nested fields from later plugin mutations
+ok 64 - register isolates descriptor and nested fields from later plugin mutations
+  ---
+  duration_ms: 2.510236
+  ...
+# Subtest: returned registrations are deeply frozen, detached lists cannot corrupt registry
+ok 65 - returned registrations are deeply frozen, detached lists cannot corrupt registry
+  ---
+  duration_ms: 0.297827
+  ...
+# Subtest: rejects malformed descriptors, sparse arrays, duplicate or invalid capabilities and malformed metadata
+ok 66 - rejects malformed descriptors, sparse arrays, duplicate or invalid capabilities and malformed metadata
+  ---
+  duration_ms: 0.994963
+  ...
+# Subtest: trusted extension IDs, names, metadata and capability matching remain available locally
+ok 67 - trusted extension IDs, names, metadata and capability matching remain available locally
+  ---
+  duration_ms: 0.470546
+  ...
+# Subtest: health reports replace immutable snapshot without changing descriptor or old status
+ok 68 - health reports replace immutable snapshot without changing descriptor or old status
+  ---
+  duration_ms: 0.410987
+  ...
+# Subtest: duplicate registration is rejected; explicit unregister/re-register starts a new independent health snapshot
+ok 69 - duplicate registration is rejected; explicit unregister/re-register starts a new independent health snapshot
+  ---
+  duration_ms: 0.320962
+  ...
+# Subtest: a reentrant health report cannot bring back a removed adapter registration
+ok 70 - a reentrant health report cannot bring back a removed adapter registration
+  ---
+  duration_ms: 0.227742
+  ...
+# (node:55884) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: owner-only local registry HTTP retains diagnostics, rejects invalid filters and does not observe
+ok 71 - owner-only local registry HTTP retains diagnostics, rejects invalid filters and does not observe
+  ---
+  duration_ms: 240.213221
+  ...
+# (node:55903) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: catalog UI controls have labels, live recommendation status and no inline script
+ok 72 - catalog UI controls have labels, live recommendation status and no inline script
+  ---
+  duration_ms: 40.878224
+  ...
+# Subtest: dashboard shows versioned catalogue and declared recommendation, creates exactly selected version only on click
+ok 73 - dashboard shows versioned catalogue and declared recommendation, creates exactly selected version only on click
+  ---
+  duration_ms: 57.841244
+  ...
+# Subtest: invalid declarations are not sent; changed identity clears data and prevents stale actions
+ok 74 - invalid declarations are not sent; changed identity clears data and prevents stale actions
+  ---
+  duration_ms: 14.89006
+  ...
+# Subtest: viewer may see recommendations but cannot create rooms; server permission check remains authoritative
+ok 75 - viewer may see recommendations but cannot create rooms; server permission check remains authoritative
+  ---
+  duration_ms: 14.977923
+  ...
+# Subtest: role snapshots reveal only the caller role and refresh safely after demotion
+ok 76 - role snapshots reveal only the caller role and refresh safely after demotion
+  ---
+  duration_ms: 12.528398
+  ...
+# Subtest: workspace editor and room viewer roles are independent and room list hides other rooms
+ok 77 - workspace editor and room viewer roles are independent and room list hides other rooms
+  ---
+  duration_ms: 14.908168
+  ...
+# Subtest: lists local Chromium page targets without exposing URL paths or titles
+ok 78 - lists local Chromium page targets without exposing URL paths or titles
+  ---
+  duration_ms: 16.702129
+  ...
+# Subtest: observes accessibility roles and viewport geometry without collecting page values
+ok 79 - observes accessibility roles and viewport geometry without collecting page values
+  ---
+  duration_ms: 3.353642
+  ...
+# Subtest: labels and page title are included only when explicitly opted in
+ok 80 - labels and page title are included only when explicitly opted in
+  ---
+  duration_ms: 1.137877
+  ...
+# Subtest: requires an explicit target when multiple browser tabs are available
+ok 81 - requires an explicit target when multiple browser tabs are available
+  ---
+  duration_ms: 0.910996
+  ...
+# Subtest: rejects non-loopback DevTools endpoints before making a network request
+ok 82 - rejects non-loopback DevTools endpoints before making a network request
+  ---
+  duration_ms: 0.208382
+  ...
+# Subtest: rejects target WebSocket URLs that do not point to loopback
+ok 83 - rejects target WebSocket URLs that do not point to loopback
+  ---
+  duration_ms: 0.670886
+  ...
+# Subtest: does not accept requests for visual evidence
+ok 84 - does not accept requests for visual evidence
+  ---
+  duration_ms: 0.182664
+  ...
+# Subtest: does not follow HTTP redirects from the local DevTools endpoint
+ok 85 - does not follow HTTP redirects from the local DevTools endpoint
+  ---
+  duration_ms: 0.235013
+  ...
+# Subtest: rejects same-origin document navigation during sampling
+ok 86 - rejects same-origin document navigation during sampling
+  ---
+  duration_ms: 2.116816
+  ...
+# Subtest: observation has an opaque document fingerprint not raw loader or URL
+ok 87 - observation has an opaque document fingerprint not raw loader or URL
+  ---
+  duration_ms: 1.302824
+  ...
+# Subtest: missing top-level loader fails closed
+ok 88 - missing top-level loader fails closed
+  ---
+  duration_ms: 0.948473
+  ...
+# Subtest: document scoped element IDs cannot target a replacement document
+ok 89 - document scoped element IDs cannot target a replacement document
+  ---
+  duration_ms: 1.622505
+  ...
+# Subtest: CDP captures only allowlisted notification kinds during a sample, never params
+ok 90 - CDP captures only allowlisted notification kinds during a sample, never params
+  ---
+  duration_ms: 0.85343
+  ...
+# Subtest: CDP event flood caps recorded notifications and reports truncation
+ok 91 - CDP event flood caps recorded notifications and reports truncation
+  ---
+  duration_ms: 1.885098
+  ...
+# Subtest: explicit CDP fallback is separate from structural observe and does not expose pixels
+ok 92 - explicit CDP fallback is separate from structural observe and does not expose pixels
+  ---
+  duration_ms: 3.132941
+  ...
+# Subtest: CDP fallback refuses navigation before capture, and rejects navigation after without decoding
+ok 93 - CDP fallback refuses navigation before capture, and rejects navigation after without decoding
+  ---
+  duration_ms: 2.262135
+  ...
+# Subtest: CDP fallback rejects forged/oversized PNG header before decoder and honors revocation
+ok 94 - CDP fallback rejects forged/oversized PNG header before decoder and honors revocation
+  ---
+  duration_ms: 2.064317
+  ...
+# Subtest: CDP fallback refuses stale scroll or missing viewport fingerprint without taking screenshot
+ok 95 - CDP fallback refuses stale scroll or missing viewport fingerprint without taking screenshot
+  ---
+  duration_ms: 1.656175
+  ...
+# Subtest: rejects mixed viewport geometry when scrolling during an accessibility sample
+ok 96 - rejects mixed viewport geometry when scrolling during an accessibility sample
+  ---
+  duration_ms: 0.848242
+  ...
+# Subtest: missing AX children and ambiguous node identities lower coverage without fabricating element IDs
+ok 97 - missing AX children and ambiguous node identities lower coverage without fabricating element IDs
+  ---
+  duration_ms: 2.480402
+  ...
+# Subtest: an invalid CDP quad keeps the element and withholds its geometry
+ok 98 - an invalid CDP quad keeps the element and withholds its geometry
+  ---
+  duration_ms: 1.817136
+  ...
+# Subtest: HTTPS provider exchanges only bounded SDP, stores hashes not plaintext tokens, and closes both peers
+ok 99 - HTTPS provider exchanges only bounded SDP, stores hashes not plaintext tokens, and closes both peers
+  ---
+  duration_ms: 34.693503
+  ...
+# Subtest: atomic one-use guest ticket survives concurrent handler instances over shared storage
+ok 100 - atomic one-use guest ticket survives concurrent handler instances over shared storage
+  ---
+  duration_ms: 13.939865
+  ...
+# Subtest: operator-issued room grant is hashed, short-lived, one-use and atomically consumed by a successful create
+ok 101 - operator-issued room grant is hashed, short-lived, one-use and atomically consumed by a successful create
+  ---
+  duration_ms: 10.736809
+  ...
+# Subtest: HTTP provider exposes only scoped create status metadata for safe local guidance
+ok 102 - HTTP provider exposes only scoped create status metadata for safe local guidance
+  ---
+  duration_ms: 1.804076
+  ...
+# Subtest: operator can revoke a scoped grant and expired grants fail closed and clean up
+ok 103 - operator can revoke a scoped grant and expired grants fail closed and clean up
+  ---
+  duration_ms: 9.63752
+  ...
+# Subtest: issuing a grant before its missed alarm records expiry, prunes retention and bounds audit to 256
+ok 104 - issuing a grant before its missed alarm records expiry, prunes retention and bounds audit to 256
+  ---
+  duration_ms: 4.320643
+  ...
+# Subtest: grant issue budget is durable and old direct operator create remains compatible
+ok 105 - grant issue budget is durable and old direct operator create remains compatible
+  ---
+  duration_ms: 12.014246
+  ...
+# Subtest: operator provisioning fail-closed and exact route/body/authorization checks
+ok 106 - operator provisioning fail-closed and exact route/body/authorization checks
+  ---
+  duration_ms: 2.709675
+  ...
+# Subtest: bounded request stream, content encoding, JSON shape and non-data fields rejected
+ok 107 - bounded request stream, content encoding, JSON shape and non-data fields rejected
+  ---
+  duration_ms: 4.021783
+  ...
+# Subtest: network SDP subset rejects unknown attributes and candidate extension values
+ok 108 - network SDP subset rejects unknown attributes and candidate extension values
+  ---
+  duration_ms: 0.881423
+  ...
+# Subtest: strict origin allows only configured browser origin and validates preflight
+ok 109 - strict origin allows only configured browser origin and validates preflight
+  ---
+  duration_ms: 4.276251
+  ...
+# Subtest: TTL expires without extension; alarm removes signaling metadata and tolerates repeat invocation
+ok 110 - TTL expires without extension; alarm removes signaling metadata and tolerates repeat invocation
+  ---
+  duration_ms: 5.195581
+  ...
+# Subtest: room, provision and global admission caps fail closed, authorized close can clear an exhausted room
+ok 111 - room, provision and global admission caps fail closed, authorized close can clear an exhausted room
+  ---
+  duration_ms: 5.73901
+  ...
+# Subtest: client refuses insecure endpoints and malformed/redirect responses, and rejects arbitrary fields before network
+ok 112 - client refuses insecure endpoints and malformed/redirect responses, and rejects arbitrary fields before network
+  ---
+  duration_ms: 0.795033
+  ...
+# Subtest: actual local HTTP loopback provider exercises request/response wire with no deploy
+ok 113 - actual local HTTP loopback provider exercises request/response wire with no deploy
+  ---
+  duration_ms: 31.906241
+  ...
+# Subtest: Worker entry forwards only exact HTTPS routes to fixed private DO and fails closed without binding/secret
+ok 114 - Worker entry forwards only exact HTTPS routes to fixed private DO and fails closed without binding/secret
+  ---
+  duration_ms: 4.276567
+  ...
+# Subtest: actual peer-negotiation and encrypted message layer use HTTP signaling only over fake RTC transport
+ok 115 - actual peer-negotiation and encrypted message layer use HTTP signaling only over fake RTC transport
+  ---
+  duration_ms: 113.573403
+  ...
+# Subtest: non-close flood cannot monopolize close admission; invalid close remains bounded and missing auth is cheap
+ok 116 - non-close flood cannot monopolize close admission; invalid close remains bounded and missing auth is cheap
+  ---
+  duration_ms: 3.424067
+  ...
+# Subtest: network parser accepts only the bare Chromium extmap-allow-mixed flag, never arbitrary payload
+ok 117 - network parser accepts only the bare Chromium extmap-allow-mixed flag, never arbitrary payload
+  ---
+  duration_ms: 0.365358
+  ...
+# Subtest: Worker limits grant, revoke, create and join per client before forwarding, without consuming close admission
+ok 118 - Worker limits grant, revoke, create and join per client before forwarding, without consuming close admission
+  ---
+  duration_ms: 0.705268
+  ...
+# Subtest: revision continuity detects gaps, rollback and source replacement
+ok 119 - revision continuity detects gaps, rollback and source replacement
+  ---
+  duration_ms: 1.826501
+  ...
+# Subtest: contiguous event sequence reports numeric gaps and rejects reordered or replayed evidence
+ok 120 - contiguous event sequence reports numeric gaps and rejects reordered or replayed evidence
+  ---
+  duration_ms: 1.057737
+  ...
+# Subtest: unknown counter semantics and tick-based samples never claim a sequence gap
+ok 121 - unknown counter semantics and tick-based samples never claim a sequence gap
+  ---
+  duration_ms: 0.33339
+  ...
+# Subtest: scope reset clears revision and replay state before the next authorized observation
+ok 122 - scope reset clears revision and replay state before the next authorized observation
+  ---
+  duration_ms: 0.210356
+  ...
+# Subtest: selected local geometry supports a structural response and preserves clipping as evidence only
+ok 123 - selected local geometry supports a structural response and preserves clipping as evidence only
+  ---
+  duration_ms: 3.318129
+  ...
+# Subtest: missing target, wrong evidence reference and absent selection cannot justify visual review
+ok 124 - missing target, wrong evidence reference and absent selection cannot justify visual review
+  ---
+  duration_ms: 0.738588
+  ...
+# Subtest: visual review is only an explicit hint for missing bounds on a reviewable local surface
+ok 125 - visual review is only an explicit hint for missing bounds on a reviewable local surface
+  ---
+  duration_ms: 2.077186
+  ...
+# Subtest: world 2D and 3D geometry are never inferred to be local or visually reviewable
+ok 126 - world 2D and 3D geometry are never inferred to be local or visually reviewable
+  ---
+  duration_ms: 0.634582
+  ...
+# Subtest: new document or world demands a fresh structural selection despite valid-looking geometry
+ok 127 - new document or world demands a fresh structural selection despite valid-looking geometry
+  ---
+  duration_ms: 1.039249
+  ...
+# Subtest: stale and future samples require refresh, event gaps never establish target history
+ok 128 - stale and future samples require refresh, event gaps never establish target history
+  ---
+  duration_ms: 0.649865
+  ...
+# Subtest: the same opt-in helper accepts a validated TypeScript client response over loopback
+ok 129 - the same opt-in helper accepts a validated TypeScript client response over loopback
+  ---
+  duration_ms: 33.735817
+  ...
+# Subtest: malformed selected numeric evidence is uncertain for every goal, never a visual hint
+ok 130 - malformed selected numeric evidence is uncertain for every goal, never a visual hint
+  ---
+  duration_ms: 1.578038
+  ...
+# Subtest: world-only evidence must be finite, unambiguously dimensional and not claim a screen projection
+ok 131 - world-only evidence must be finite, unambiguously dimensional and not claim a screen projection
+  ---
+  duration_ms: 0.642324
+  ...
+# Subtest: contradictory diagnostic claims or mismatched geometry never justify sufficiency
+ok 132 - contradictory diagnostic claims or mismatched geometry never justify sufficiency
+  ---
+  duration_ms: 0.956666
+  ...
+# Subtest: malformed sample envelopes and selection identity are ValidationError, not arbitrary exceptions
+ok 133 - malformed sample envelopes and selection identity are ValidationError, not arbitrary exceptions
+  ---
+  duration_ms: 0.712599
+  ...
+# Subtest: selected evidence contradictions in delta do not establish observed presence
+ok 134 - selected evidence contradictions in delta do not establish observed presence
+  ---
+  duration_ms: 0.500151
+  ...
+# Subtest: valid host world diagnoses and document-local geometry remain useful without claiming a projection
+ok 135 - valid host world diagnoses and document-local geometry remain useful without claiming a projection
+  ---
+  duration_ms: 1.920661
+  ...
+# Subtest: one selected projection index preserves 64-target order, diagnosis equivalence, privacy and detached geometry across samples
+ok 136 - one selected projection index preserves 64-target order, diagnosis equivalence, privacy and detached geometry across samples
+  ---
+  duration_ms: 9.18409
+  ...
+# Subtest: invalid unselected geometry, duplicate identities/selection, and detached-clone duplicate leave no reusable partial index
+ok 137 - invalid unselected geometry, duplicate identities/selection, and detached-clone duplicate leave no reusable partial index
+  ---
+  duration_ms: 1.081742
+  ...
+# Subtest: watch is lazy and coalesces four bounded quiet polls into a reference-only checkpoint
+ok 138 - watch is lazy and coalesces four bounded quiet polls into a reference-only checkpoint
+  ---
+  duration_ms: 4.747324
+  ...
+# Subtest: meaningful selected changes, event gap and document boundaries remain visible
+ok 139 - meaningful selected changes, event gap and document boundaries remain visible
+  ---
+  duration_ms: 1.838248
+  ...
+# Subtest: deadline cancels an in-flight observation and iterator return cancels a wait
+ok 140 - deadline cancels an in-flight observation and iterator return cancels a wait
+  ---
+  duration_ms: 0.595022
+  ...
+# Subtest: existing loopback fixture detects a manual observe interleave and stops without forwarding that delta
+ok 141 - existing loopback fixture detects a manual observe interleave and stops without forwarding that delta
+  ---
+  duration_ms: 306.849925
+  ...
+# Subtest: HTTP owner rejection stops the iterator even if access is restored
+ok 142 - HTTP owner rejection stops the iterator even if access is restored
+  ---
+  duration_ms: 257.917223
+  ...
+# Subtest: HTTP cancellation and disconnection leave no polling or duplicate requests
+ok 143 - HTTP cancellation and disconnection leave no polling or duplicate requests
+  ---
+  duration_ms: 305.598263
+  ...
+# Subtest: deadline emits one final authorized quiet reference but explicit cancellation emits nothing
+ok 144 - deadline emits one final authorized quiet reference but explicit cancellation emits nothing
+  ---
+  duration_ms: 1.145228
+  ...
+# Subtest: coordinate conversion uses explicit scale and screen offset
+ok 145 - coordinate conversion uses explicit scale and screen offset
+  ---
+  duration_ms: 1.174512
+  ...
+# Subtest: unknown screen offsets and game-world coordinates are never guessed
+ok 146 - unknown screen offsets and game-world coordinates are never guessed
+  ---
+  duration_ms: 0.494262
+  ...
+# Subtest: adapter registry filters capabilities and validates health reports
+ok 147 - adapter registry filters capabilities and validates health reports
+  ---
+  duration_ms: 0.901964
+  ...
+# Subtest: screen offsets are explicit; non-screen frames never silently assume screen origin
+ok 148 - screen offsets are explicit; non-screen frames never silently assume screen origin
+  ---
+  duration_ms: 0.396685
+  ...
+# Subtest: rejects invalid runtime enum/null inputs rather than guessing coordinates
+ok 149 - rejects invalid runtime enum/null inputs rather than guessing coordinates
+  ---
+  duration_ms: 0.440581
+  ...
+# Subtest: center origin and reversed axes round trip and normalize rectangles
+ok 150 - center origin and reversed axes round trip and normalize rectangles
+  ---
+  duration_ms: 0.211167
+  ...
+# Subtest: coordinate overflow never serializes infinity as null
+ok 151 - coordinate overflow never serializes infinity as null
+  ---
+  duration_ms: 0.182023
+  ...
+# Subtest: 3D world geometry never enters a 2D rectangle or screen frame
+ok 152 - 3D world geometry never enters a 2D rectangle or screen frame
+  ---
+  duration_ms: 3.24534
+  ...
+# Subtest: pure Z movement is detected; mutation of earlier returned world geometry cannot alter stored baseline
+ok 153 - pure Z movement is detected; mutation of earlier returned world geometry cannot alter stored baseline
+  ---
+  duration_ms: 5.380693
+  ...
+# Subtest: invalid basis, geometry, scope, dimension and missing Z or depth fail closed
+ok 154 - invalid basis, geometry, scope, dimension and missing Z or depth fail closed
+  ---
+  duration_ms: 3.379851
+  ...
+# Subtest: 3D host transport parser requires explicit opt-in prefix
+ok 155 - 3D host transport parser requires explicit opt-in prefix
+  ---
+  duration_ms: 0.277616
+  ...
+# Subtest: 3D world boundary prevents entity continuity and revocation denies further reads
+ok 156 - 3D world boundary prevents entity continuity and revocation denies further reads
+  ---
+  duration_ms: 0.69968
+  ...
+# Subtest: bounded game state is world-local and contains no raw personal attributes
+ok 157 - bounded game state is world-local and contains no raw personal attributes
+  ---
+  duration_ms: 4.594544
+  ...
+# Subtest: moving game entity produces geometry delta; events are count-only and scope-bound
+ok 158 - moving game entity produces geometry delta; events are count-only and scope-bound
+  ---
+  duration_ms: 2.291147
+  ...
+# Subtest: new world identity ends continuity and old world cannot replay
+ok 159 - new world identity ends continuity and old world cannot replay
+  ---
+  duration_ms: 0.862113
+  ...
+# Subtest: rejects invalid, stale, forged scope, duplicate, oversized and future game snapshots
+ok 160 - rejects invalid, stale, forged scope, duplicate, oversized and future game snapshots
+  ---
+  duration_ms: 1.231768
+  ...
+# Subtest: only authorized caller may sample and revocation during read prevents result
+ok 161 - only authorized caller may sample and revocation during read prevents result
+  ---
+  duration_ms: 0.384176
+  ...
+# Subtest: same-tick game evidence accepts event reordering and rejects changed events
+ok 162 - same-tick game evidence accepts event reordering and rejects changed events
+  ---
+  duration_ms: 6.814344
+  ...
+# Subtest: uses filtered deltas through the normal structural context entry point
+ok 163 - uses filtered deltas through the normal structural context entry point
+  ---
+  duration_ms: 17.018344
+  ...
+# Subtest: one-slot backpressure preserves the accepted baseline and rejects competing registration
+ok 164 - one-slot backpressure preserves the accepted baseline and rejects competing registration
+  ---
+  duration_ms: 2.558198
+  ...
+# Subtest: connection replacement requires fresh full state and retires old port
+ok 165 - connection replacement requires fresh full state and retires old port
+  ---
+  duration_ms: 1.571638
+  ...
+# Subtest: actor, world and object authorization stays isolated and survives no in-flight reconnect
+ok 166 - actor, world and object authorization stays isolated and survives no in-flight reconnect
+  ---
+  duration_ms: 1.069405
+  ...
+# Subtest: rejects malformed, oversized, private, unknown and invalid geometry fields
+ok 167 - rejects malformed, oversized, private, unknown and invalid geometry fields
+  ---
+  duration_ms: 0.916205
+  ...
+# Subtest: expired mailbox recovers, gaps and event replay cannot advance it
+ok 168 - expired mailbox recovers, gaps and event replay cannot advance it
+  ---
+  duration_ms: 0.535844
+  ...
+# Subtest: converts existing Godot V1 and Bedrock/Godot V2 samples without carrying raw fields
+ok 169 - converts existing Godot V1 and Bedrock/Godot V2 samples without carrying raw fields
+  ---
+  duration_ms: 1.065819
+  ...
+# Subtest: local pipe frames split UTF-8 and CRLF, drops other logs and cancels the source on early exit
+ok 170 - local pipe frames split UTF-8 and CRLF, drops other logs and cancels the source on early exit
+  ---
+  duration_ms: 10.500014
+  ...
+# Subtest: delta cannot exceed aggregate entity capacity or conflict with a removal
+ok 171 - delta cannot exceed aggregate entity capacity or conflict with a removal
+  ---
+  duration_ms: 7.822066
+  ...
+# Subtest: a dropped pending frame retains the high-water mark across reconnect
+ok 172 - a dropped pending frame retains the high-water mark across reconnect
+  ---
+  duration_ms: 0.527532
+  ...
+# Subtest: fresh reconnect flags an incomplete event window without hiding current geometry
+ok 173 - fresh reconnect flags an incomplete event window without hiding current geometry
+  ---
+  duration_ms: 0.730356
+  ...
+# Subtest: a reconnect during the final entity authorization cannot return the retired observation
+ok 174 - a reconnect during the final entity authorization cannot return the retired observation
+  ---
+  duration_ms: 0.524847
+  ...
+# Subtest: a reconnect while reading entities preserves the replacement mailbox
+ok 175 - a reconnect while reading entities preserves the replacement mailbox
+  ---
+  duration_ms: 0.421772
+  ...
+# Subtest: Godot transport accepts one bounded prefixed object only
+ok 176 - Godot transport accepts one bounded prefixed object only
+  ---
+  duration_ms: 2.013562
+  ...
+# Subtest: parse success never skips game adapter contract or permission checks
+ok 177 - parse success never skips game adapter contract or permission checks
+  ---
+  duration_ms: 0.702925
+  ...
+# (node:56122) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: SQLite handoff execution ledger is at-most-once across restart and keeps no prompt or response text
+ok 178 - SQLite handoff execution ledger is at-most-once across restart and keeps no prompt or response text
+  ---
+  duration_ms: 101.277996
+  ...
+# (node:56164) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: accepted handoff executes only for recipient owner, records task/run identity, retries safely and cancels on request or revocation
+ok 179 - accepted handoff executes only for recipient owner, records task/run identity, retries safely and cancels on request or revocation
+  ---
+  duration_ms: 776.94815
+  ...
+# (node:56215) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: loopback handoff capacity is scoped to originating user and room, retaining authorized retry proof and revocation
+ok 180 - loopback handoff capacity is scoped to originating user and room, retaining authorized retry proof and revocation
+  ---
+  duration_ms: 344.641571
+  ...
+# Subtest: host selector, Context routes and typed client exchange only selected structural evidence
+ok 181 - host selector, Context routes and typed client exchange only selected structural evidence
+  ---
+  duration_ms: 39.635048
+  ...
+# Subtest: loopback owner and host scope, entity revocation, reset and stale data are isolated
+ok 182 - loopback owner and host scope, entity revocation, reset and stale data are isolated
+  ---
+  duration_ms: 38.772454
+  ...
+# Subtest: host scope loss during a live HTTP observation suppresses state and leaves a fresh baseline
+ok 183 - host scope loss during a live HTTP observation suppresses state and leaves a fresh baseline
+  ---
+  duration_ms: 7.762707
+  ...
+# Subtest: entity policy isolates two owners and seals pre-revocation references after regrant
+ok 184 - entity policy isolates two owners and seals pre-revocation references after regrant
+  ---
+  duration_ms: 61.740349
+  ...
+# Subtest: registry host fixture supplies scoped selected geometry, delta, diagnosis and payload-free events
+ok 185 - registry host fixture supplies scoped selected geometry, delta, diagnosis and payload-free events
+  ---
+  duration_ms: 11.276639
+  ...
+# Subtest: host reader requires explicit authorization and suppresses in-flight revoked output
+ok 186 - host reader requires explicit authorization and suppresses in-flight revoked output
+  ---
+  duration_ms: 1.081423
+  ...
+# Subtest: invalid scope, timestamps, coordinates, revision and size cannot replace an accepted snapshot
+ok 187 - invalid scope, timestamps, coordinates, revision and size cannot replace an accepted snapshot
+  ---
+  duration_ms: 2.706601
+  ...
+# Subtest: replacement views rotate element references and block replay of retired views
+ok 188 - replacement views rotate element references and block replay of retired views
+  ---
+  duration_ms: 0.589635
+  ...
+# Subtest: host reader exception messages do not escape the adapter
+ok 189 - host reader exception messages do not escape the adapter
+  ---
+  duration_ms: 0.222794
+  ...
+# Subtest: entity filter runs before hidden fields and rejects a rolled-back sharing revision
+ok 190 - entity filter runs before hidden fields and rejects a rolled-back sharing revision
+  ---
+  duration_ms: 0.334221
+  ...
+# Subtest: selected deltas keep equivalent selected geometry and diagnosis with a bounded JSON cost
+ok 191 - selected deltas keep equivalent selected geometry and diagnosis with a bounded JSON cost
+  ---
+  duration_ms: 3.359421
+  ...
+# Subtest: RPC envelopes reject nonobject, batches, wrong versions, ambiguous responses and unsafe error values
+ok 192 - RPC envelopes reject nonobject, batches, wrong versions, ambiguous responses and unsafe error values
+  ---
+  duration_ms: 1.625729
+  ...
+# Subtest: source server enforces token identity and workspace isolation
+ok 193 - source server enforces token identity and workspace isolation
+  ---
+  duration_ms: 518.176878
+  ...
+# Subtest: compiled server enforces token identity and workspace isolation
+ok 194 - compiled server enforces token identity and workspace isolation
+  ---
+  duration_ms: 1313.084303
+  ...
+# Subtest: unsafe runtime configuration aborts before database and workspace creation
+ok 195 - unsafe runtime configuration aborts before database and workspace creation
+  ---
+  duration_ms: 1364.863513
+  ...
+# Subtest: dashboard token mode derives identity from real local API and rejects stale responses
+ok 196 - dashboard token mode derives identity from real local API and rejects stale responses
+  ---
+  duration_ms: 457.596052
+  ...
+# Subtest: secure local identity is opt-in and canonical hash interoperates
+ok 197 - secure local identity is opt-in and canonical hash interoperates
+  ---
+  duration_ms: 1.277236
+  ...
+# Subtest: local credentials resolve only configured actors and supported loopback peers
+ok 198 - local credentials resolve only configured actors and supported loopback peers
+  ---
+  duration_ms: 0.895825
+  ...
+# Subtest: missing, malformed or conflicting bearer and spoofed identity fail closed
+ok 199 - missing, malformed or conflicting bearer and spoofed identity fail closed
+  ---
+  duration_ms: 0.422885
+  ...
+# Subtest: reject proxy hints even if transport is loopback
+ok 200 - reject proxy hints even if transport is loopback
+  ---
+  duration_ms: 0.30026
+  ...
+# Subtest: invalid config, duplicate actor or fingerprint, unsafe combinations are fatal
+ok 201 - invalid config, duplicate actor or fingerprint, unsafe combinations are fatal
+  ---
+  duration_ms: 0.721062
+  ...
+# Subtest: configuration errors never reflect candidate values
+ok 202 - configuration errors never reflect candidate values
+  ---
+  duration_ms: 0.172549
+  ...
+# Subtest: real local HTTP request raw headers preserve duplicate credential rejection
+ok 203 - real local HTTP request raw headers preserve duplicate credential rejection
+  ---
+  duration_ms: 29.094282
+  ...
+# (node:56464) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: ACP SDK exercises the actual loopback workflow with a mock stdio provider
+ok 204 - ACP SDK exercises the actual loopback workflow with a mock stdio provider
+  ---
+  duration_ms: 519.716252
+  ...
+# Subtest: ACP SDK rejects mis-scoped responses and projects away provider and runtime internals
+ok 205 - ACP SDK rejects mis-scoped responses and projects away provider and runtime internals
+  ---
+  duration_ms: 19.276412
+  ...
+# Subtest: ACP decision SDK never posts an ambiguous choice and audit rejects mixed-room success responses
+ok 206 - ACP decision SDK never posts an ambiguous choice and audit rejects mixed-room success responses
+  ---
+  duration_ms: 8.135717
+  ...
+# (node:56527) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: typed room client works against the real local routes with explicit side effects
+ok 207 - typed room client works against the real local routes with explicit side effects
+  ---
+  duration_ms: 304.341096
+  ...
+# Subtest: room client rejects redirects, unsafe destinations and invalid or oversized responses
+ok 208 - room client rejects redirects, unsafe destinations and invalid or oversized responses
+  ---
+  duration_ms: 116.485133
+  ...
+# Subtest: room client rejects extra fields, reflected credentials and mixed or mis-scoped success responses
+ok 209 - room client rejects extra fields, reflected credentials and mixed or mis-scoped success responses
+  ---
+  duration_ms: 11.486345
+  ...
+# (node:56557) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: MCP SDK reads safe summaries and calls only a revision-pinned tool with existing session authorization
+ok 210 - MCP SDK reads safe summaries and calls only a revision-pinned tool with existing session authorization
+  ---
+  duration_ms: 253.674631
+  ...
+# Subtest: MCP SDK rejects mis-scoped or unverified-looking fake successes and bounds arguments locally
+ok 211 - MCP SDK rejects mis-scoped or unverified-looking fake successes and bounds arguments locally
+  ---
+  duration_ms: 10.50381
+  ...
+# (node:56587) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: exact MCP permission decisions authorize only the named live ACP session and tool
+ok 212 - exact MCP permission decisions authorize only the named live ACP session and tool
+  ---
+  duration_ms: 295.197906
+  ...
+# Subtest: MCP permission SDK rejects mixed scopes, altered effects and ambiguous summaries
+ok 213 - MCP permission SDK rejects mixed scopes, altered effects and ambiguous summaries
+  ---
+  duration_ms: 8.047855
+  ...
+# (node:56628) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: workspace setup SDK uses actual bearer auth and starts only the explicitly selected configuration
+ok 214 - workspace setup SDK uses actual bearer auth and starts only the explicitly selected configuration
+  ---
+  duration_ms: 281.249269
+  ...
+# Subtest: workspace setup SDK rejects escaped scope, incoherent roles, leaked fields and incomplete creates
+ok 215 - workspace setup SDK rejects escaped scope, incoherent roles, leaked fields and incomplete creates
+  ---
+  duration_ms: 28.836355
+  ...
+# (node:56658) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: manual MCP/context panel has labelled controls, live statuses, keyboard-accessible text output
+ok 216 - manual MCP/context panel has labelled controls, live statuses, keyboard-accessible text output
+  ---
+  duration_ms: 32.955135
+  ...
+# Subtest: peer preview is an explicit local navigation link, not automatic connection, and static palette has accessible contrast
+ok 217 - peer preview is an explicit local navigation link, not automatic connection, and static palette has accessible contrast
+  ---
+  duration_ms: 12.225963
+  ...
+# Subtest: dashboard lists actual registered MCP server, selects exact ID, reads recommendation only and clears room results
+ok 218 - dashboard lists actual registered MCP server, selects exact ID, reads recommendation only and clears room results
+  ---
+  duration_ms: 75.173062
+  ...
+# Subtest: dashboard context reset uses integrated owner route, never sends labels/visual/title; non-owner denied
+ok 219 - dashboard context reset uses integrated owner route, never sends labels/visual/title; non-owner denied
+  ---
+  duration_ms: 16.158854
+  ...
+# Subtest: manual context observation through actual route helper displays only derived delta/diagnostic fields and blocks stale results
+ok 220 - manual context observation through actual route helper displays only derived delta/diagnostic fields and blocks stale results
+  ---
+  duration_ms: 22.339338
+  ...
+# Subtest: registration requires all authentication/lookup dependencies
+ok 221 - registration requires all authentication/lookup dependencies
+  ---
+  duration_ms: 1.463947
+  ...
+# Subtest: anonymous and outsider denied without lookup; same-room server lookup enforced
+ok 222 - anonymous and outsider denied without lookup; same-room server lookup enforced
+  ---
+  duration_ms: 46.523723
+  ...
+# Subtest: malformed body and caller-forged catalogs rejected before lookup
+ok 223 - malformed body and caller-forged catalogs rejected before lookup
+  ---
+  duration_ms: 21.572716
+  ...
+# Subtest: authorized owner's and viewer's fake MCP recommendations remain unverified and read-only
+ok 224 - authorized owner's and viewer's fake MCP recommendations remain unverified and read-only
+  ---
+  duration_ms: 14.44322
+  ...
+# Subtest: redact raw tool metadata/name and server error details
+ok 225 - redact raw tool metadata/name and server error details
+  ---
+  duration_ms: 3.591819
+  ...
+# Subtest: membership is rechecked after asynchronous listTools
+ok 226 - membership is rechecked after asynchronous listTools
+  ---
+  duration_ms: 4.049366
+  ...
+# Subtest: revision-bound recommendation rejects stale review after actual fixture catalog notification
+ok 227 - revision-bound recommendation rejects stale review after actual fixture catalog notification
+  ---
+  duration_ms: 48.817444
+  ...
+# Subtest: permission review uses unknown for mixed unrecognized hints and never grants tool access
+ok 228 - permission review uses unknown for mixed unrecognized hints and never grants tool access
+  ---
+  duration_ms: 2.368473
+  ...
+# Subtest: MCP classifier accepts exact canonical capability and fixed aliases as unverified candidates
+ok 229 - MCP classifier accepts exact canonical capability and fixed aliases as unverified candidates
+  ---
+  duration_ms: 2.409004
+  ...
+# Subtest: name matching is case-sensitive and exact; description, schema, annotations and embedded pseudo claims are ignored
+ok 230 - name matching is case-sensitive and exact; description, schema, annotations and embedded pseudo claims are ignored
+  ---
+  duration_ms: 0.395033
+  ...
+# Subtest: explicit declarations require exact advertised names; provenance preserved even for duplicate hint, unknowns explicit
+ok 231 - explicit declarations require exact advertised names; provenance preserved even for duplicate hint, unknowns explicit
+  ---
+  duration_ms: 0.50016
+  ...
+# Subtest: classifier order and evidence identifiers deterministic and scoped to source server
+ok 232 - classifier order and evidence identifiers deterministic and scoped to source server
+  ---
+  duration_ms: 0.584046
+  ...
+# Subtest: reject malformed, ambiguous or over-broad catalog/declarations instead of silent truncation
+ok 233 - reject malformed, ambiguous or over-broad catalog/declarations instead of silent truncation
+  ---
+  duration_ms: 2.587762
+  ...
+# Subtest: classify actual local fixture tools/list without any tool call or state mutation
+ok 234 - classify actual local fixture tools/list without any tool call or state mutation
+  ---
+  duration_ms: 34.830449
+  ...
+# (node:56759) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: MCP listing keeps owner launch config private from editor and viewer over real HTTP
+ok 235 - MCP listing keeps owner launch config private from editor and viewer over real HTTP
+  ---
+  duration_ms: 86.337553
+  ...
+# Subtest: MCP starts a local stdio server, negotiates, lists tools, calls tools and stops
+ok 236 - MCP starts a local stdio server, negotiates, lists tools, calls tools and stops
+  ---
+  duration_ms: 43.673226
+  ...
+# Subtest: MCP registration is owner-only
+ok 237 - MCP registration is owner-only
+  ---
+  duration_ms: 0.736736
+  ...
+# Subtest: MCP rejects unsafe working directories and invalid command arguments before spawning
+ok 238 - MCP rejects unsafe working directories and invalid command arguments before spawning
+  ---
+  duration_ms: 1.62579
+  ...
+# Subtest: MCP environment passthrough exposes names but not secret values
+ok 239 - MCP environment passthrough exposes names but not secret values
+  ---
+  duration_ms: 28.96603
+  ...
+# Subtest: MCP shutdown closes servers and rejects a registration racing with shutdown
+ok 240 - MCP shutdown closes servers and rejects a registration racing with shutdown
+  ---
+  duration_ms: 29.938199
+  ...
+# Subtest: malformed MCP RPC cannot crash host or sibling and does not expose provider error
+ok 241 - malformed MCP RPC cannot crash host or sibling and does not expose provider error
+  ---
+  duration_ms: 111.516917
+  ...
+# Subtest: MCP catalog refresh discards snapshots invalidated during discovery
+ok 242 - MCP catalog refresh discards snapshots invalidated during discovery
+  ---
+  duration_ms: 30.34618
+  ...
+# Subtest: MCP rapidly invalidated catalogs fail closed instead of dispatching stale tools
+ok 243 - MCP rapidly invalidated catalogs fail closed instead of dispatching stale tools
+  ---
+  duration_ms: 28.844047
+  ...
+# Subtest: MCP rejects duplicate and ambiguous tool identifiers at registration
+ok 244 - MCP rejects duplicate and ambiguous tool identifiers at registration
+  ---
+  duration_ms: 50.429443
+  ...
+# Subtest: MCP returned catalog cannot mutate the manager's private cached permissions surface
+ok 245 - MCP returned catalog cannot mutate the manager's private cached permissions surface
+  ---
+  duration_ms: 27.545048
+  ...
+# Subtest: MCP initial catalog observes change notifications before registration completes
+ok 246 - MCP initial catalog observes change notifications before registration completes
+  ---
+  duration_ms: 30.165259
+  ...
+# Subtest: MCP removal during an in-flight catalog read prevents returning obsolete metadata
+ok 247 - MCP removal during an in-flight catalog read prevents returning obsolete metadata
+  ---
+  duration_ms: 40.131403
+  ...
+# Subtest: MCP canonical room identifiers share one registration quota and one server listing
+ok 248 - MCP canonical room identifiers share one registration quota and one server listing
+  ---
+  duration_ms: 201.953991
+  ...
+# Subtest: failed MCP startup keeps its reservation until its actual process closes
+ok 249 - failed MCP startup keeps its reservation until its actual process closes
+  ---
+  duration_ms: 1531.68415
+  ...
+# Subtest: MCP idle change notifications mark the catalog stale without unsolicited discovery
+ok 250 - MCP idle change notifications mark the catalog stale without unsolicited discovery
+  ---
+  duration_ms: 133.887306
+  ...
+# Subtest: browser-native room API completes signaling, encrypted Web Crypto handshake and display-only messaging; owner close shuts peer and mailbox
+ok 251 - browser-native room API completes signaling, encrypted Web Crypto handshake and display-only messaging; owner close shuts peer and mailbox
+  ---
+  duration_ms: 133.00699
+  ...
+# Subtest: browser-native and existing Node host room APIs interoperate at room level in both roles
+ok 252 - browser-native and existing Node host room APIs interoperate at room level in both roles
+  ---
+  duration_ms: 249.57164
+  ...
+# Subtest: browser room cancellation before guest joins rejects ready and revokes the one-time ticket
+ok 253 - browser room cancellation before guest joins rejects ready and revokes the one-time ticket
+  ---
+  duration_ms: 1.662754
+  ...
+# Subtest: browser room blocks known disconnection and closes on unhealed loss
+ok 254 - browser room blocks known disconnection and closes on unhealed loss
+  ---
+  duration_ms: 155.744355
+  ...
+# Subtest: closed owner exposes one fresh-room recovery; old invite is rejected and sibling room stays isolated
+ok 255 - closed owner exposes one fresh-room recovery; old invite is rejected and sibling room stays isolated
+  ---
+  duration_ms: 229.487912
+  ...
+# Subtest: typed peer SDK uses opt-in STUN/TURN while keeping endpoint details, credentials and text off signaling
+ok 256 - typed peer SDK uses opt-in STUN/TURN while keeping endpoint details, credentials and text off signaling
+  ---
+  duration_ms: 110.586381
+  ...
+# Subtest: main pair controller wired to the peer SDK wrapper applies relay-only to its actual RTC factory
+ok 257 - main pair controller wired to the peer SDK wrapper applies relay-only to its actual RTC factory
+  ---
+  duration_ms: 2.278309
+  ...
+# Subtest: selected ICE path reports actual candidate types without copying addresses, URLs, or unselected pairs
+ok 258 - selected ICE path reports actual candidate types without copying addresses, URLs, or unselected pairs
+  ---
+  duration_ms: 0.234181
+  ...
+# Subtest: browser session with real Web Crypto exchanges encrypted v1 records with both browser and Node session
+ok 259 - browser session with real Web Crypto exchanges encrypted v1 records with both browser and Node session
+  ---
+  duration_ms: 49.950564
+  ...
+# Subtest: browser async inbound records are serialized; bounded burst is received in order and overflow fails closed
+ok 260 - browser async inbound records are serialized; bounded burst is received in order and overflow fails closed
+  ---
+  duration_ms: 16.801038
+  ...
+# Subtest: browser concurrent sends and transport backpressure do not consume a second nonce; pending send is retired on close
+ok 261 - browser concurrent sends and transport backpressure do not consume a second nonce; pending send is retired on close
+  ---
+  duration_ms: 12.073154
+  ...
+# Subtest: browser session rejects malformed/replayed frames, never exposes them as messages
+ok 262 - browser session rejects malformed/replayed frames, never exposes them as messages
+  ---
+  duration_ms: 22.199072
+  ...
+# Subtest: browser timeout or closed transport invalidates pending handshake
+ok 263 - browser timeout or closed transport invalidates pending handshake
+  ---
+  duration_ms: 30.024858
+  ...
+# Subtest: connectivity gate throwing after encryption retires session rather than leaving a nonce gap
+ok 264 - connectivity gate throwing after encryption retires session rather than leaving a nonce gap
+  ---
+  duration_ms: 5.856307
+  ...
+# Subtest: RTCDataChannel adapter confirms both keys, exchanges display-only text and closes room on owner departure
+ok 265 - RTCDataChannel adapter confirms both keys, exchanges display-only text and closes room on owner departure
+  ---
+  duration_ms: 21.353679
+  ...
+# Subtest: backpressure and invalid local input do not advance sequence numbers; a failed write closes
+ok 266 - backpressure and invalid local input do not advance sequence numbers; a failed write closes
+  ---
+  duration_ms: 4.594593
+  ...
+# Subtest: replayed hello never marks a session ready; handshake timeout closes the endpoint
+ok 267 - replayed hello never marks a session ready; handshake timeout closes the endpoint
+  ---
+  duration_ms: 40.88942
+  ...
+# Subtest: unexpected controls, malformed and oversized records and replays fail closed
+ok 268 - unexpected controls, malformed and oversized records and replays fail closed
+  ---
+  duration_ms: 12.461733
+  ...
+# Subtest: reject unreliable channel configuration and close before handshake on transport loss
+ok 269 - reject unreliable channel configuration and close before handshake on transport loss
+  ---
+  duration_ms: 0.482134
+  ...
+# Subtest: control packets have an authenticated kind, old display-only open does not consume them
+ok 270 - control packets have an authenticated kind, old display-only open does not consume them
+  ---
+  duration_ms: 0.517616
+  ...
+# Subtest: v4 offer contract accepts only bounded, canonical synthetic file metadata
+ok 271 - v4 offer contract accepts only bounded, canonical synthetic file metadata
+  ---
+  duration_ms: 1.06572
+  ...
+# Subtest: v4 chunk contract binds exact transfer, order and chunk byte length
+ok 272 - v4 chunk contract binds exact transfer, order and chunk byte length
+  ---
+  duration_ms: 0.329464
+  ...
+# Subtest: legacy text and sharing contracts do not accept file metadata or chunks
+ok 273 - legacy text and sharing contracts do not accept file metadata or chunks
+  ---
+  duration_ms: 23.493548
+  ...
+# Subtest: owner explicit invite holds a fixed HTTPS origin, provision used once and secrets removed on ready
+ok 274 - owner explicit invite holds a fixed HTTPS origin, provision used once and secrets removed on ready
+  ---
+  duration_ms: 2.963657
+  ...
+# Subtest: only explicit ready recipients receive messages, guest inbound private and text is never forwarded
+ok 275 - only explicit ready recipients receive messages, guest inbound private and text is never forwarded
+  ---
+  duration_ms: 1.424948
+  ...
+# Subtest: partial result labels transport acceptance, per-peer revoke purges history and close clears all
+ok 276 - partial result labels transport acceptance, per-peer revoke purges history and close clears all
+  ---
+  duration_ms: 1.01279
+  ...
+# Subtest: stale invite resolving after close cannot update new group or expose secrets
+ok 277 - stale invite resolving after close cannot update new group or expose secrets
+  ---
+  duration_ms: 0.48657
+  ...
+# Subtest: group host-only remains default; explicit temporary TLS TURN is local and fixed for every invite
+ok 278 - group host-only remains default; explicit temporary TLS TURN is local and fixed for every invite
+  ---
+  duration_ms: 1.561112
+  ...
+# Subtest: opt-in TURN uses a detached TLS relay-only configuration and rejects invalid credentials
+ok 279 - opt-in TURN uses a detached TLS relay-only configuration and rejects invalid credentials
+  ---
+  duration_ms: 1.282695
+  ...
+# Subtest: direct-preferred advertises only explicit temporary TLS TURN and allows browser-selected direct candidates
+ok 280 - direct-preferred advertises only explicit temporary TLS TURN and allows browser-selected direct candidates
+  ---
+  duration_ms: 0.975213
+  ...
+# Subtest: STUN is opt-in, bounded and host-validated; it is never enabled by host-only or relay-only modes
+ok 281 - STUN is opt-in, bounded and host-validated; it is never enabled by host-only or relay-only modes
+  ---
+  duration_ms: 0.594982
+  ...
+# Subtest: two peers exchange encrypted display-only messages over an ordered MessagePort
+ok 282 - two peers exchange encrypted display-only messages over an ordered MessagePort
+  ---
+  duration_ms: 5.809015
+  ...
+# Subtest: invite is high entropy, bounded, expires, and never appears in the hello
+ok 283 - invite is high entropy, bounded, expires, and never appears in the hello
+  ---
+  duration_ms: 0.690006
+  ...
+# Subtest: handshake rejects wrong room, wrong secret, reflected role and tampered proof
+ok 284 - handshake rejects wrong room, wrong secret, reflected role and tampered proof
+  ---
+  duration_ms: 0.754752
+  ...
+# Subtest: unauthenticated, reflected, out-of-order and replayed packets never advance receive state
+ok 285 - unauthenticated, reflected, out-of-order and replayed packets never advance receive state
+  ---
+  duration_ms: 1.104838
+  ...
+# Subtest: fresh handshakes separate keys and reject prior-connection frames
+ok 286 - fresh handshakes separate keys and reject prior-connection frames
+  ---
+  duration_ms: 1.040251
+  ...
+# Subtest: messages accept only bounded text; command-shaped text remains inert display data
+ok 287 - messages accept only bounded text; command-shaped text remains inert display data
+  ---
+  duration_ms: 0.725298
+  ...
+# Subtest: host negotiation exchanges complete SDP; encrypted session attaches before data delivery and owner departure closes signaling
+ok 288 - host negotiation exchanges complete SDP; encrypted session attaches before data delivery and owner departure closes signaling
+  ---
+  duration_ms: 127.579687
+  ...
+# Subtest: owner close before join revokes ticket; timeout disposes a pending owner and abort signal is supported
+ok 289 - owner close before join revokes ticket; timeout disposes a pending owner and abort signal is supported
+  ---
+  duration_ms: 55.334441
+  ...
+# Subtest: malformed remote SDP is rejected before the peer connection receives it
+ok 290 - malformed remote SDP is rejected before the peer connection receives it
+  ---
+  duration_ms: 3.540833
+  ...
+# Subtest: reject additional channels instead of exposing them to the host
+ok 291 - reject additional channels instead of exposing them to the host
+  ---
+  duration_ms: 2.027252
+  ...
+# Subtest: data-only SDP parser bounds candidate count, fields, ports and authentication attributes
+ok 292 - data-only SDP parser bounds candidate count, fields, ports and authentication attributes
+  ---
+  duration_ms: 0.466109
+  ...
+# Subtest: host room API binds private invite to signaling slot and only reports cryptographically confirmed ready
+ok 293 - host room API binds private invite to signaling slot and only reports cryptographically confirmed ready
+  ---
+  duration_ms: 114.892057
+  ...
+# Subtest: owner room timeout and explicit close never leave pending room ready promises
+ok 294 - owner room timeout and explicit close never leave pending room ready promises
+  ---
+  duration_ms: 54.284366
+  ...
+# Subtest: representative modern non-trickle WebRTC SDP accepts mDNS, TCP and privacy-redacted relay candidates without external STUN defaults
+ok 295 - representative modern non-trickle WebRTC SDP accepts mDNS, TCP and privacy-redacted relay candidates without external STUN defaults
+  ---
+  duration_ms: 0.575063
+  ...
+# Subtest: temporary disconnect blocks room messages, recovery resumes, persistent outage closes both peers
+ok 296 - temporary disconnect blocks room messages, recovery resumes, persistent outage closes both peers
+  ---
+  duration_ms: 256.844849
+  ...
+# Subtest: failed ICE closes promptly even when peer connection still reports connected
+ok 297 - failed ICE closes promptly even when peer connection still reports connected
+  ---
+  duration_ms: 104.370695
+  ...
+# Subtest: invalid disconnect deadline is rejected before constructing transport
+ok 298 - invalid disconnect deadline is rejected before constructing transport
+  ---
+  duration_ms: 0.431238
+  ...
+# Subtest: non-trickle browser negotiation closes its mailbox when ICE produced no candidates
+ok 299 - non-trickle browser negotiation closes its mailbox when ICE produced no candidates
+  ---
+  duration_ms: 3.487643
+  ...
+# Subtest: an established room blocks a direct ICE checking transition without a preceding disconnect
+ok 300 - an established room blocks a direct ICE checking transition without a preceding disconnect
+  ---
+  duration_ms: 257.6352
+  ...
+# Subtest: abort inside RTC factory closes the peer before allocating or consuming signaling capabilities
+ok 301 - abort inside RTC factory closes the peer before allocating or consuming signaling capabilities
+  ---
+  duration_ms: 3.654743
+  ...
+# Subtest: established owner retires signaling mailbox immediately while encrypted peer traffic continues
+ok 302 - established owner retires signaling mailbox immediately while encrypted peer traffic continues
+  ---
+  duration_ms: 109.795725
+  ...
+# Subtest: mailbox retirement failure does not block local transport, explicit close retries once
+ok 303 - mailbox retirement failure does not block local transport, explicit close retries once
+  ---
+  duration_ms: 104.702453
+  ...
+# (node:57253) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: slow mailbox retirement never delays transport readiness; explicit owner close shares pending request
+ok 304 - slow mailbox retirement never delays transport readiness; explicit owner close shares pending request
+  ---
+  duration_ms: 104.516865
+  ...
+# Subtest: default adaptive polling bounds a five-minute pending owner invitation to 62 polls
+ok 305 - default adaptive polling bounds a five-minute pending owner invitation to 62 polls
+  ---
+  duration_ms: 7.905281
+  ...
+# Subtest: adaptive wait detects a guest answer at the next capped poll, without extra requests
+ok 306 - adaptive wait detects a guest answer at the next capped poll, without extra requests
+  ---
+  duration_ms: 2.017818
+  ...
+# Subtest: explicit polling stays fixed; owner close and guest abort cancel pending sleep; errors do not retry
+ok 307 - explicit polling stays fixed; owner close and guest abort cancel pending sleep; errors do not retry
+  ---
+  duration_ms: 1.716215
+  ...
+# Subtest: invalid polling caps reject before creating any RTC transport
+ok 308 - invalid polling caps reject before creating any RTC transport
+  ---
+  duration_ms: 0.256605
+  ...
+# Subtest: owner creates separate invitations and explicitly fans out only to selected ready peers
+ok 309 - owner creates separate invitations and explicitly fans out only to selected ready peers
+  ---
+  duration_ms: 2.949145
+  ...
+# Subtest: guest sender identity comes only from paired channel; never automatically forwarded
+ok 310 - guest sender identity comes only from paired channel; never automatically forwarded
+  ---
+  duration_ms: 0.495343
+  ...
+# Subtest: fanout reports partial failure, duplicate recipients and peer busy independently
+ok 311 - fanout reports partial failure, duplicate recipients and peer busy independently
+  ---
+  duration_ms: 0.730837
+  ...
+# Subtest: capacity, duplicate IDs and owner closure are fail-closed; all live peers retire
+ok 312 - capacity, duplicate IDs and owner closure are fail-closed; all live peers retire
+  ---
+  duration_ms: 0.718458
+  ...
+# Subtest: owner close aborts pending invite; late result is closed and invitation is never returned
+ok 313 - owner close aborts pending invite; late result is closed and invitation is never returned
+  ---
+  duration_ms: 0.397076
+  ...
+# Subtest: owner close attempts every peer even when one cleanup throws
+ok 314 - owner close attempts every peer even when one cleanup throws
+  ---
+  duration_ms: 0.371468
+  ...
+# Subtest: removed pending invites retain capacity and identity until late provider work is closed
+ok 315 - removed pending invites retain capacity and identity until late provider work is closed
+  ---
+  duration_ms: 0.601843
+  ...
+# Subtest: removed ready peer retains capacity until its asynchronous transport cleanup settles
+ok 316 - removed ready peer retains capacity until its asynchronous transport cleanup settles
+  ---
+  duration_ms: 0.384658
+  ...
+# Subtest: selected ICE diagnostics are coarse, validated and never include provider addresses or credentials
+ok 317 - selected ICE diagnostics are coarse, validated and never include provider addresses or credentials
+  ---
+  duration_ms: 1.33319
+  ...
+# Subtest: create status guidance is bounded and the controller explains a rejected grant without reflecting response text
+ok 318 - create status guidance is bounded and the controller explains a rejected grant without reflecting response text
+  ---
+  duration_ms: 1.716295
+  ...
+# Subtest: selected ICE stats cannot block the ready state and a late result after close is discarded
+ok 319 - selected ICE stats cannot block the ready state and a late result after close is discarded
+  ---
+  duration_ms: 7.634164
+  ...
+# Subtest: a hung optional selected-path stats query times out without changing readiness
+ok 320 - a hung optional selected-path stats query times out without changing readiness
+  ---
+  duration_ms: 1053.195885
+  ...
+# Subtest: UI keeps the host-only ICE default and forwards explicit temporary TURN policy only to the local SDK
+ok 321 - UI keeps the host-only ICE default and forwards explicit temporary TURN policy only to the local SDK
+  ---
+  duration_ms: 4.94535
+  ...
+# Subtest: UI reports only sanitized selected ICE path after readiness and clears it on close
+ok 322 - UI reports only sanitized selected ICE path after readiness and clears it on close
+  ---
+  duration_ms: 1.954472
+  ...
+# Subtest: UI owner provisioning uses scoped create grant only in the one-time provider; ready gate and private invite lifetime
+ok 323 - UI owner provisioning uses scoped create grant only in the one-time provider; ready gate and private invite lifetime
+  ---
+  duration_ms: 2.137907
+  ...
+# Subtest: public room UI controller rejects the reusable legacy operator secret
+ok 324 - public room UI controller rejects the reusable legacy operator secret
+  ---
+  duration_ms: 0.202815
+  ...
+# Subtest: guest joins without provisioning token, transcript is bounded and remote teardown clears it
+ok 325 - guest joins without provisioning token, transcript is bounded and remote teardown clears it
+  ---
+  duration_ms: 0.990286
+  ...
+# Subtest: stale asynchronous room adoption and callbacks cannot replace a newer room
+ok 326 - stale asynchronous room adoption and callbacks cannot replace a newer room
+  ---
+  duration_ms: 0.682214
+  ...
+# Subtest: pending send cannot insert stale text after room close/rejoin; reject concurrent sends
+ok 327 - pending send cannot insert stale text after room close/rejoin; reject concurrent sends
+  ---
+  duration_ms: 2.532439
+  ...
+# Subtest: invalid origin and input never call provider or expose token/invite in errors
+ok 328 - invalid origin and input never call provider or expose token/invite in errors
+  ---
+  duration_ms: 0.496345
+  ...
+# Subtest: failure reports stay generic even when provider error contains secret
+ok 329 - failure reports stay generic even when provider error contains secret
+  ---
+  duration_ms: 0.388704
+  ...
+# Subtest: explicit v2 consent, dedicated binding, direction, bounded requests and encrypted replay
+ok 330 - explicit v2 consent, dedicated binding, direction, bounded requests and encrypted replay
+  ---
+  duration_ms: 12.94328
+  ...
+# Subtest: legacy never upgrades, including valid-looking sharing text, or accepts v2
+ok 331 - legacy never upgrades, including valid-looking sharing text, or accepts v2
+  ---
+  duration_ms: 8.35781
+  ...
+# Subtest: authenticated scope mismatch, wrong connection, tamper and expired capability fail closed
+ok 332 - authenticated scope mismatch, wrong connection, tamper and expired capability fail closed
+  ---
+  duration_ms: 8.630088
+  ...
+# Subtest: revocation invalidates in-flight receive, oversized and excessive requests retire capability
+ok 333 - revocation invalidates in-flight receive, oversized and excessive requests retire capability
+  ---
+  duration_ms: 7.84431
+  ...
+# (node:57317) ExperimentalWarning: The MockTimers API is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: live scope expires without fallback, parallel consent cannot race
+ok 334 - live scope expires without fallback, parallel consent cannot race
+  ---
+  duration_ms: 6.960413
+  ...
+# Subtest: dedicated trio refuses v2, wrong role, duplicate delivery, altered epoch and old session
+ok 335 - dedicated trio refuses v2, wrong role, duplicate delivery, altered epoch and old session
+  ---
+  duration_ms: 7.247264
+  ...
+# Subtest: trio revoke during active delivery invalidates keys and no private fallback remains
+ok 336 - trio revoke during active delivery invalidates keys and no private fallback remains
+  ---
+  duration_ms: 2.140522
+  ...
+# Subtest: trio rejects legacy text on the actual guest to owner direction and rejects expired admission
+ok 337 - trio rejects legacy text on the actual guest to owner direction and rejects expired admission
+  ---
+  duration_ms: 2.541483
+  ...
+# (node:57335) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: source and compiled server serve only the exact browser SDK allowlist with isolated CSP
+ok 338 - source and compiled server serve only the exact browser SDK allowlist with isolated CSP
+  ---
+  duration_ms: 126.52764
+  ...
+# Subtest: served browser module graph is self-contained and initializes without any remote requests or stored credentials
+ok 339 - served browser module graph is self-contained and initializes without any remote requests or stored credentials
+  ---
+  duration_ms: 128.469107
+  ...
+# Subtest: messaging page uses isolated peer headers and the existing controller in source and build
+ok 340 - messaging page uses isolated peer headers and the existing controller in source and build
+  ---
+  duration_ms: 43.193917
+  ...
+# Subtest: trio entry is isolated, opt-in and uses only the SDK in source and build
+ok 341 - trio entry is isolated, opt-in and uses only the SDK in source and build
+  ---
+  duration_ms: 24.494256
+  ...
+# Subtest: trio create requires two distinct scoped grants before either room is provisioned
+ok 342 - trio create requires two distinct scoped grants before either room is provisioned
+  ---
+  duration_ms: 0.383375
+  ...
+# Subtest: browser Web Crypto v1 interoperates both directions with Node v1, for either role and invitation generator
+ok 343 - browser Web Crypto v1 interoperates both directions with Node v1, for either role and invitation generator
+  ---
+  duration_ms: 21.940449
+  ...
+# Subtest: v1 confirmation and close packets interoperate without allowing command-shaped display data to become controls
+ok 344 - v1 confirmation and close packets interoperate without allowing command-shaped display data to become controls
+  ---
+  duration_ms: 4.324097
+  ...
+# Subtest: browser rejects tampered, wrong role/room, out-of-order and replayed frames without consuming valid sequence
+ok 345 - browser rejects tampered, wrong role/room, out-of-order and replayed frames without consuming valid sequence
+  ---
+  duration_ms: 4.584729
+  ...
+# Subtest: browser single-use handshake rejects wrong invite, role, expiry, proof and abort during async operations
+ok 346 - browser single-use handshake rejects wrong invite, role, expiry, proof and abort during async operations
+  ---
+  duration_ms: 4.041925
+  ...
+# Subtest: browser refuses concurrent encrypt/decrypt operations so nonce/receive order never overlaps; close invalidates pending work
+ok 347 - browser refuses concurrent encrypt/decrypt operations so nonce/receive order never overlaps; close invalidates pending work
+  ---
+  duration_ms: 3.116256
+  ...
+# Subtest: new browser handshake nonces separate prior channel keys even after replayed hello
+ok 348 - new browser handshake nonces separate prior channel keys even after replayed hello
+  ---
+  duration_ms: 4.020122
+  ...
+# Subtest: workspace and room membership checks keep unrelated users out
+ok 349 - workspace and room membership checks keep unrelated users out
+  ---
+  duration_ms: 2.992069
+  ...
+# Subtest: agent sessions remain private and messages require both sessions to opt in
+ok 350 - agent sessions remain private and messages require both sessions to opt in
+  ---
+  duration_ms: 0.740161
+  ...
+# Subtest: room batch creation rolls back when one room cannot be created
+ok 351 - room batch creation rolls back when one room cannot be created
+  ---
+  duration_ms: 0.489144
+  ...
+# Subtest: session lifecycle rejects invalid transitions
+ok 352 - session lifecycle rejects invalid transitions
+  ---
+  duration_ms: 0.183456
+  ...
+# Subtest: wildcard resource grants authorize matching resources and explicit deny still wins
+ok 353 - wildcard resource grants authorize matching resources and explicit deny still wins
+  ---
+  duration_ms: 0.742635
+  ...
+# Subtest: room viewer downgrade withdraws both incoming/outgoing messaging and does not reactivate old consent
+ok 354 - room viewer downgrade withdraws both incoming/outgoing messaging and does not reactivate old consent
+  ---
+  duration_ms: 0.511368
+  ...
+# Subtest: bounded message page cursors are exclusive and owner-scoped
+ok 355 - bounded message page cursors are exclusive and owner-scoped
+  ---
+  duration_ms: 7.979392
+  ...
+# Subtest: action permission fence detects transient room role and session activity loss, not unrelated state
+ok 356 - action permission fence detects transient room role and session activity loss, not unrelated state
+  ---
+  duration_ms: 0.990265
+  ...
+# Subtest: generic metadata reuses room recommendations with declared video/research hints and separate permission review
+ok 357 - generic metadata reuses room recommendations with declared video/research hints and separate permission review
+  ---
+  duration_ms: 3.926411
+  ...
+# Subtest: registration and returned snapshots are detached, deeply immutable and scoped to one host
+ok 358 - registration and returned snapshots are detached, deeply immutable and scoped to one host
+  ---
+  duration_ms: 0.671357
+  ...
+# Subtest: explicit revision fences prevent stale mutation/recommendation; duplicates do not overwrite
+ok 359 - explicit revision fences prevent stale mutation/recommendation; duplicates do not overwrite
+  ---
+  duration_ms: 0.713961
+  ...
+# Subtest: metadata validation rejects executable/path/schemas/credentials, malformed/wildcard aliases and non-data input without executing getters
+ok 360 - metadata validation rejects executable/path/schemas/credentials, malformed/wildcard aliases and non-data input without executing getters
+  ---
+  duration_ms: 1.001462
+  ...
+# Subtest: registry bounds reject whole registrations, namespaces aliases without collisions, and capacity is reclaimable
+ok 361 - registry bounds reject whole registrations, namespaces aliases without collisions, and capacity is reclaimable
+  ---
+  duration_ms: 3.97228
+  ...
+# (node:57434) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: room profile requires owner and current workspace write access, including after a stale read
+ok 362 - room profile requires owner and current workspace write access, including after a stale read
+  ---
+  duration_ms: 64.600645
+  ...
+# Subtest: profile rejects extra authority fields, control characters, invalid revisions and overlong values
+ok 363 - profile rejects extra authority fields, control characters, invalid revisions and overlong values
+  ---
+  duration_ms: 22.553959
+  ...
+# Subtest: game template is data only, keyed retry does not duplicate rooms or undo a rename
+ok 364 - game template is data only, keyed retry does not duplicate rooms or undo a rename
+  ---
+  duration_ms: 15.617903
+  ...
+# Subtest: canonical v2 database retains receipts through v4; profiles survive backup, restart and write failure
+ok 365 - canonical v2 database retains receipts through v4; profiles survive backup, restart and write failure
+  ---
+  duration_ms: 36.151401
+  ...
+# Subtest: catalog supplies eight versioned, distinct room workflows and preserves software v1
+ok 366 - catalog supplies eight versioned, distinct room workflows and preserves software v1
+  ---
+  duration_ms: 1.435223
+  ...
+# Subtest: catalog results are defensive copies; nested edits do not affect results
+ok 367 - catalog results are defensive copies; nested edits do not affect results
+  ---
+  duration_ms: 0.14051
+  ...
+# Subtest: matching uses unique exact metadata, evidence and explicit missing resources, not confidence
+ok 368 - matching uses unique exact metadata, evidence and explicit missing resources, not confidence
+  ---
+  duration_ms: 0.784918
+  ...
+# Subtest: ranking and evidence are deterministic and unknown or absent declarations never guess
+ok 369 - ranking and evidence are deterministic and unknown or absent declarations never guess
+  ---
+  duration_ms: 0.840892
+  ...
+# Subtest: rejects malformed, excessive, duplicate or natural-language metadata
+ok 370 - rejects malformed, excessive, duplicate or natural-language metadata
+  ---
+  duration_ms: 0.608624
+  ...
+# (node:57453) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: recommendation HTTP endpoint enforces explicit identity and workspace membership
+ok 371 - recommendation HTTP endpoint enforces explicit identity and workspace membership
+  ---
+  duration_ms: 50.039278
+  ...
+# Subtest: recommendation HTTP provides catalog context for each room with partial capability evidence
+ok 372 - recommendation HTTP provides catalog context for each room with partial capability evidence
+  ---
+  duration_ms: 3.511759
+  ...
+# Subtest: recommendation HTTP does not bind, create, launch, grant or execute
+ok 373 - recommendation HTTP does not bind, create, launch, grant or execute
+  ---
+  duration_ms: 3.769806
+  ...
+# Subtest: explicit version pin can instantiate selected catalog item; unknown version or viewer cannot
+ok 374 - explicit version pin can instantiate selected catalog item; unknown version or viewer cannot
+  ---
+  duration_ms: 7.782456
+  ...
+# Subtest: keyed room instantiation replays one atomic batch after rechecking actor and workspace access
+ok 375 - keyed room instantiation replays one atomic batch after rechecking actor and workspace access
+  ---
+  duration_ms: 24.612839
+  ...
+# Subtest: room overview HTTP exposes bounded local metadata only for rooms visible to the caller
+ok 376 - room overview HTTP exposes bounded local metadata only for rooms visible to the caller
+  ---
+  duration_ms: 8.87123
+  ...
+# Subtest: room instantiation selects catalog rooms and replays canonical selections
+ok 377 - room instantiation selects catalog rooms and replays canonical selections
+  ---
+  duration_ms: 17.444293
+  ...
+# (node:57472) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: room removal revokes only selected actor/room grants, consent and old authority; private history stays private
+ok 378 - room removal revokes only selected actor/room grants, consent and old authority; private history stays private
+  ---
+  duration_ms: 9.908717
+  ...
+# Subtest: removal synchronously blocks old live ACP even if a trusted store caller re-adds before cleanup
+ok 379 - removal synchronously blocks old live ACP even if a trusted store caller re-adds before cleanup
+  ---
+  duration_ms: 36.297029
+  ...
+# Subtest: SQLite room removal transaction rolls back membership, consent and grants together and persists scoped revocation
+ok 380 - SQLite room removal transaction rolls back membership, consent and grants together and persists scoped revocation
+  ---
+  duration_ms: 88.64802
+  ...
+# Subtest: loopback DELETE scopes removal and cleanup, blocks re-add while unresolved, explicit retry targets old sessions only
+ok 381 - loopback DELETE scopes removal and cleanup, blocks re-add while unresolved, explicit retry targets old sessions only
+  ---
+  duration_ms: 419.11465
+  ...
+# (node:57557) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: runtime structural permissions can be granted by owner but generic begin and authorize cannot fabricate host actions
+ok 382 - runtime structural permissions can be granted by owner but generic begin and authorize cannot fabricate host actions
+  ---
+  duration_ms: 77.359799
+  ...
+# Subtest: MCP generic begin and finish restrictions are preserved while ordinary authorize works
+ok 383 - MCP generic begin and finish restrictions are preserved while ordinary authorize works
+  ---
+  duration_ms: 13.626515
+  ...
+# Subtest: actual server route reads registered fake MCP catalog with membership gate and no tool invocation
+ok 384 - actual server route reads registered fake MCP catalog with membership gate and no tool invocation
+  ---
+  duration_ms: 57.482917
+  ...
+# Subtest: a downgraded requester cannot finalize an ordinary action, and audit limits select recent entries
+ok 385 - a downgraded requester cannot finalize an ordinary action, and audit limits select recent entries
+  ---
+  duration_ms: 0.74666
+  ...
+# Subtest: canonical workspace aliases work and escaping links cause no outside writes
+ok 386 - canonical workspace aliases work and escaping links cause no outside writes
+  ---
+  duration_ms: 8.604401
+  ...
+# (node:57605) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: health endpoint reports runtime state
+ok 387 - health endpoint reports runtime state
+  ---
+  duration_ms: 24.851467
+  ...
+# Subtest: ACP start authorization errors are actionable and do not launch a provider
+ok 388 - ACP start authorization errors are actionable and do not launch a provider
+  ---
+  duration_ms: 14.338843
+  ...
+# Subtest: development identity is rejected unless explicitly enabled
+ok 389 - development identity is rejected unless explicitly enabled
+  ---
+  duration_ms: 3.204849
+  ...
+# Subtest: production rejects caller-supplied identity
+ok 390 - production rejects caller-supplied identity
+  ---
+  duration_ms: 1.921683
+  ...
+# Subtest: adapter health updates require the identity gate
+ok 391 - adapter health updates require the identity gate
+  ---
+  duration_ms: 2.723376
+  ...
+# Subtest: development identity mode rejects requests without an explicit actor
+ok 392 - development identity mode rejects requests without an explicit actor
+  ---
+  duration_ms: 1.968473
+  ...
+# Subtest: adapter health updates are restricted to the platform owner
+ok 393 - adapter health updates are restricted to the platform owner
+  ---
+  duration_ms: 2.365499
+  ...
+# Subtest: production startup and all network-exposed development modes are blocked
+ok 394 - production startup and all network-exposed development modes are blocked
+  ---
+  duration_ms: 0.348292
+  ...
+# Subtest: software development room template creates three rooms without granting tools
+ok 395 - software development room template creates three rooms without granting tools
+  ---
+  duration_ms: 6.925752
+  ...
+# Subtest: room template instantiation requires workspace membership
+ok 396 - room template instantiation requires workspace membership
+  ---
+  duration_ms: 2.808243
+  ...
+# Subtest: malformed JSON returns 400 instead of an internal server error
+ok 397 - malformed JSON returns 400 instead of an internal server error
+  ---
+  duration_ms: 2.562264
+  ...
+# Subtest: oversized JSON returns 413
+ok 398 - oversized JSON returns 413
+  ---
+  duration_ms: 4.856297
+  ...
+# Subtest: native desktop observation stays disabled until explicitly enabled
+ok 399 - native desktop observation stays disabled until explicitly enabled
+  ---
+  duration_ms: 1.844177
+  ...
+# Subtest: MCP tool execution is denied until the agent session has an exact room grant
+ok 400 - MCP tool execution is denied until the agent session has an exact room grant
+  ---
+  duration_ms: 52.170276
+  ...
+# Subtest: MCP server registration is restricted to the room owner
+ok 401 - MCP server registration is restricted to the room owner
+  ---
+  duration_ms: 1.866881
+  ...
+# Subtest: only an explicit actor header is accepted, not query or body identities
+ok 402 - only an explicit actor header is accepted, not query or body identities
+  ---
+  duration_ms: 12.506525
+  ...
+# Subtest: local HTTP rejects hostile or mismatched Host and cross-site Origin before routing
+ok 403 - local HTTP rejects hostile or mismatched Host and cross-site Origin before routing
+  ---
+  duration_ms: 11.174726
+  ...
+# Subtest: host-local observations and adapter inspection require default workspace owner
+ok 404 - host-local observations and adapter inspection require default workspace owner
+  ---
+  duration_ms: 21.302792
+  ...
+# Subtest: revoking MCP permission during catalog refresh prevents dispatch; regrant=false
+ok 405 - revoking MCP permission during catalog refresh prevents dispatch; regrant=false
+  ---
+  duration_ms: 61.66403
+  ...
+# Subtest: revoking MCP permission during catalog refresh prevents dispatch; regrant=true
+ok 406 - revoking MCP permission during catalog refresh prevents dispatch; regrant=true
+  ---
+  duration_ms: 67.671768
+  ...
+# Subtest: MCP result authorization fence: revoked
+ok 407 - MCP result authorization fence: revoked
+  ---
+  duration_ms: 60.735967
+  ...
+# Subtest: MCP result authorization fence: regranted
+ok 408 - MCP result authorization fence: regranted
+  ---
+  duration_ms: 60.689437
+  ...
+# Subtest: MCP result authorization fence: transient-deny
+ok 409 - MCP result authorization fence: transient-deny
+  ---
+  duration_ms: 83.776086
+  ...
+# Subtest: MCP result authorization fence: session-recovered
+ok 410 - MCP result authorization fence: session-recovered
+  ---
+  duration_ms: 46.785946
+  ...
+# Subtest: MCP result authorization fence: unrelated-grant
+ok 411 - MCP result authorization fence: unrelated-grant
+  ---
+  duration_ms: 55.911067
+  ...
+# Subtest: local dashboard serves separated assets with CSP and accessible labels
+ok 412 - local dashboard serves separated assets with CSP and accessible labels
+  ---
+  duration_ms: 7.929508
+  ...
+# Subtest: dashboard controllers create and navigate actual local rooms, then isolate an actor switch
+ok 413 - dashboard controllers create and navigate actual local rooms, then isolate an actor switch
+  ---
+  duration_ms: 23.963735
+  ...
+# Subtest: integrated structural-context routes enforce platform owner, allowlist and privacy fields
+ok 414 - integrated structural-context routes enforce platform owner, allowlist and privacy fields
+  ---
+  duration_ms: 18.669592
+  ...
+# Subtest: HTTP viewer downgrade stops only that member's room sessions and pages private messages
+ok 415 - HTTP viewer downgrade stops only that member's room sessions and pages private messages
+  ---
+  duration_ms: 7.382266
+  ...
+# Subtest: coordinate endpoint rejects ungrounded and malformed geometry with 400
+ok 416 - coordinate endpoint rejects ungrounded and malformed geometry with 400
+  ---
+  duration_ms: 9.812552
+  ...
+# Subtest: local task handoff requires same-room bilateral opt-in and an explicit recipient decision
+ok 417 - local task handoff requires same-room bilateral opt-in and an explicit recipient decision
+  ---
+  duration_ms: 20.895121
+  ...
+# Subtest: handoff HTTP pages authorized tasks by state and direction
+ok 418 - handoff HTTP pages authorized tasks by state and direction
+  ---
+  duration_ms: 25.542784
+  ...
+# Subtest: HTTP moves only the owner's unstarted agent configuration into an authorized room
+ok 419 - HTTP moves only the owner's unstarted agent configuration into an authorized room
+  ---
+  duration_ms: 12.849188
+  ...
+# Subtest: local membership SDK pages owner-only scope and verifies explicit changes without creating room grants
+ok 420 - local membership SDK pages owner-only scope and verifies explicit changes without creating room grants
+  ---
+  duration_ms: 17.68189
+  ...
+# Subtest: room viewer cleanup failure returns observed role but no verified completion or retry
+ok 421 - room viewer cleanup failure returns observed role but no verified completion or retry
+  ---
+  duration_ms: 5.319261
+  ...
+# (node:57712) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: SIGTERM preserves an in-flight MCP outcome; replay and client forgery never execute or finalize it
+ok 422 - SIGTERM preserves an in-flight MCP outcome; replay and client forgery never execute or finalize it
+  ---
+  duration_ms: 3509.831581
+  ...
+# Subtest: signaling mailbox exchanges one data-channel offer and answer, not room messages
+ok 423 - signaling mailbox exchanges one data-channel offer and answer, not room messages
+  ---
+  duration_ms: 5.147463
+  ...
+# Subtest: joining is one time and capabilities are role- and connection-scoped
+ok 424 - joining is one time and capabilities are role- and connection-scoped
+  ---
+  duration_ms: 1.096405
+  ...
+# Subtest: reject arbitrary messages, encrypted frames, secret fields and non-data-channel SDP
+ok 425 - reject arbitrary messages, encrypted frames, secret fields and non-data-channel SDP
+  ---
+  duration_ms: 0.950206
+  ...
+# Subtest: mailbox TTL, close and connection cap bound the in-memory state
+ok 426 - mailbox TTL, close and connection cap bound the in-memory state
+  ---
+  duration_ms: 0.463566
+  ...
+# (node:57778) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: SQLite authorization inserts exactly one audit without replaying historical rows
+ok 427 - SQLite authorization inserts exactly one audit without replaying historical rows
+  ---
+  duration_ms: 26.406009
+  ...
+# (node:57797) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: verified snapshot captures committed live WAL, restores rooms/messages/actions/audit independently
+ok 428 - verified snapshot captures committed live WAL, restores rooms/messages/actions/audit independently
+  ---
+  duration_ms: 50.969875
+  ...
+# Subtest: backup and restore refuse overwrite, source alias, dangling symlinks and stale SQLite sidecars
+ok 429 - backup and restore refuse overwrite, source alias, dangling symlinks and stale SQLite sidecars
+  ---
+  duration_ms: 6.661365
+  ...
+# Subtest: reject corrupt, unsupported-version, incomplete and unknown-schema databases without publishing
+ok 430 - reject corrupt, unsupported-version, incomplete and unknown-schema databases without publishing
+  ---
+  duration_ms: 25.827411
+  ...
+# Subtest: foreign-key violations fail snapshot validation even when SQLite integrity passes
+ok 431 - foreign-key violations fail snapshot validation even when SQLite integrity passes
+  ---
+  duration_ms: 6.455356
+  ...
+# (node:57815) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: SQLite restores rooms, sessions, messages, grants, actions, and audit after restart
+ok 432 - SQLite restores rooms, sessions, messages, grants, actions, and audit after restart
+  ---
+  duration_ms: 25.145969
+  ...
+# Subtest: interrupted actions become unverified once, retaining idempotency across restarts
+ok 433 - interrupted actions become unverified once, retaining idempotency across restarts
+  ---
+  duration_ms: 14.741298
+  ...
+# Subtest: failed persistence rolls back the action reservation and audit, allowing a safe retry
+ok 434 - failed persistence rolls back the action reservation and audit, allowing a safe retry
+  ---
+  duration_ms: 2.655264
+  ...
+# Subtest: SQLite rejects unknown or unversioned schemas without stamping or rebuilding them
+ok 435 - SQLite rejects unknown or unversioned schemas without stamping or rebuilding them
+  ---
+  duration_ms: 8.083649
+  ...
+# Subtest: SQLite store close truly closes the minimum-runtime handle and is idempotent
+ok 436 - SQLite store close truly closes the minimum-runtime handle and is idempotent
+  ---
+  duration_ms: 1.36691
+  ...
+# Subtest: SQLite store close tolerates already closed publicly exposed database
+ok 437 - SQLite store close tolerates already closed publicly exposed database
+  ---
+  duration_ms: 1.237927
+  ...
+# Subtest: SQLite commits a viewer downgrade and consent withdrawal atomically
+ok 438 - SQLite commits a viewer downgrade and consent withdrawal atomically
+  ---
+  duration_ms: 11.45685
+  ...
+# Subtest: SQLite runtime rejects an unexpected trigger before replay or recovery writes
+ok 439 - SQLite runtime rejects an unexpected trigger before replay or recovery writes
+  ---
+  duration_ms: 6.003968
+  ...
+# Subtest: SQLite writer lease prevents duplicate recovery and releases after close
+ok 440 - SQLite writer lease prevents duplicate recovery and releases after close
+  ---
+  duration_ms: 7.342762
+  ...
+# Subtest: SQLite role continuity invalidates old process-local permission fence even after promotion
+ok 441 - SQLite role continuity invalidates old process-local permission fence even after promotion
+  ---
+  duration_ms: 3.847793
+  ...
+# Subtest: SQLite moves an unstarted agent atomically and preserves both statuses on reopen
+ok 442 - SQLite moves an unstarted agent atomically and preserves both statuses on reopen
+  ---
+  duration_ms: 11.698853
+  ...
+# Subtest: owner-only structural context HTTP endpoints deny anonymous and outsider requests without adapter calls
+ok 443 - owner-only structural context HTTP endpoints deny anonymous and outsider requests without adapter calls
+  ---
+  duration_ms: 44.976202
+  ...
+# Subtest: HTTP observation passes only structural flags and returns delta and diagnosis with no raw data
+ok 444 - HTTP observation passes only structural flags and returns delta and diagnosis with no raw data
+  ---
+  duration_ms: 13.191122
+  ...
+# Subtest: HTTP validation rejects extra flags, missing scope, malformed IDs, excessive/duplicate diagnosis targets before observing
+ok 445 - HTTP validation rejects extra flags, missing scope, malformed IDs, excessive/duplicate diagnosis targets before observing
+  ---
+  duration_ms: 21.732036
+  ...
+# Subtest: contexts are isolated by actor and target, and reset affects only the exact scope
+ok 446 - contexts are isolated by actor and target, and reset affects only the exact scope
+  ---
+  duration_ms: 14.238283
+  ...
+# Subtest: in-flight overlap returns conflict; reset invalidates stale async result and reserves slot until settlement
+ok 447 - in-flight overlap returns conflict; reset invalidates stale async result and reserves slot until settlement
+  ---
+  duration_ms: 11.656248
+  ...
+# Subtest: revocation during observation prevents response and discards cached baseline
+ok 448 - revocation during observation prevents response and discards cached baseline
+  ---
+  duration_ms: 8.287875
+  ...
+# Subtest: idle retention is time-bounded and actor/total capacity fails closed
+ok 449 - idle retention is time-bounded and actor/total capacity fails closed
+  ---
+  duration_ms: 270.746835
+  ...
+# Subtest: timeout retains bounded work slot until actual settlement and never commits late results
+ok 450 - timeout retains bounded work slot until actual settlement and never commits late results
+  ---
+  duration_ms: 58.442606
+  ...
+# Subtest: adapter failures are sanitized, incompatible observations rejected, and disabled adapter baselines can be reset
+ok 451 - adapter failures are sanitized, incompatible observations rejected, and disabled adapter baselines can be reset
+  ---
+  duration_ms: 8.087105
+  ...
+# Subtest: event summaries use the existing owner-only scope and never expose event payloads
+ok 452 - event summaries use the existing owner-only scope and never expose event payloads
+  ---
+  duration_ms: 6.674535
+  ...
+# Subtest: owner can request only selected coordinate geometry; invalid/unauthorized requests never observe
+ok 453 - owner can request only selected coordinate geometry; invalid/unauthorized requests never observe
+  ---
+  duration_ms: 11.792803
+  ...
+# Subtest: HTTP selected deltas omit unrelated identities before applying the output limit
+ok 454 - HTTP selected deltas omit unrelated identities before applying the output limit
+  ---
+  duration_ms: 18.83547
+  ...
+# Subtest: HTTP event summary flags observation gaps beyond the event lookback
+ok 455 - HTTP event summary flags observation gaps beyond the event lookback
+  ---
+  duration_ms: 5.450277
+  ...
+# Subtest: typed client observes selected geometry, diagnoses and deltas through the owner route and resets
+ok 456 - typed client observes selected geometry, diagnoses and deltas through the owner route and resets
+  ---
+  duration_ms: 11.437151
+  ...
+# Subtest: typed bearer client keeps selected 3D world coordinates separate
+ok 457 - typed bearer client keeps selected 3D world coordinates separate
+  ---
+  duration_ms: 2.417306
+  ...
+# Subtest: client requires explicit local origin and exactly one recognized auth mode
+ok 458 - client requires explicit local origin and exactly one recognized auth mode
+  ---
+  duration_ms: 1.927903
+  ...
+# Subtest: client leaves redirects untouched and never exposes server error text or bearer credentials
+ok 459 - client leaves redirects untouched and never exposes server error text or bearer credentials
+  ---
+  duration_ms: 22.210088
+  ...
+# Subtest: client rejects malformed, unscoped, credential-bearing and oversized JSON responses
+ok 460 - client rejects malformed, unscoped, credential-bearing and oversized JSON responses
+  ---
+  duration_ms: 14.431373
+  ...
+# Subtest: client applies abort and timeout even while waiting for response bytes
+ok 461 - client applies abort and timeout even while waiting for response bytes
+  ---
+  duration_ms: 72.808942
+  ...
+# Subtest: client rejects contradictory delta history and impossible bounded event summaries
+ok 462 - client rejects contradictory delta history and impossible bounded event summaries
+  ---
+  duration_ms: 20.373008
+  ...
+# Subtest: structural delta reports changed fields without exporting labels, raw attributes, metadata or event payloads
+ok 463 - structural delta reports changed fields without exporting labels, raw attributes, metadata or event payloads
+  ---
+  duration_ms: 2.035504
+  ...
+# Subtest: known page-origin changes avoid element identity continuity claims
+ok 464 - known page-origin changes avoid element identity continuity claims
+  ---
+  duration_ms: 0.309625
+  ...
+# Subtest: label and attribute-only differences do not appear in output
+ok 465 - label and attribute-only differences do not appear in output
+  ---
+  duration_ms: 0.20638
+  ...
+# Subtest: rejects mixed scope, stale snapshots and duplicate identities
+ok 466 - rejects mixed scope, stale snapshots and duplicate identities
+  ---
+  duration_ms: 0.470496
+  ...
+# Subtest: bounded delta output explicitly reports truncation
+ok 467 - bounded delta output explicitly reports truncation
+  ---
+  duration_ms: 3.510477
+  ...
+# Subtest: absence means not observed with unknown coverage rather than deleted or hidden
+ok 468 - absence means not observed with unknown coverage rather than deleted or hidden
+  ---
+  duration_ms: 0.34003
+  ...
+# Subtest: local geometry distinguishes inside, outside, partly clipped, and empty rectangles without physical offset
+ok 469 - local geometry distinguishes inside, outside, partly clipped, and empty rectangles without physical offset
+  ---
+  duration_ms: 0.384317
+  ...
+# Subtest: center-origin reversed axes use declared local frame rather than screen pixels
+ok 470 - center-origin reversed axes use declared local frame rather than screen pixels
+  ---
+  duration_ms: 0.212068
+  ...
+# Subtest: hidden and disabled indications stay distinct from geometry, and unsupported geometry remains unknown
+ok 471 - hidden and disabled indications stay distinct from geometry, and unsupported geometry remains unknown
+  ---
+  duration_ms: 0.497316
+  ...
+# Subtest: context session keeps separate scope and previous sample and commits only successful updates
+ok 472 - context session keeps separate scope and previous sample and commits only successful updates
+  ---
+  duration_ms: 1.317857
+  ...
+# Subtest: session consumes actual CDP adapter's read-only observations over fake transport
+ok 473 - session consumes actual CDP adapter's read-only observations over fake transport
+  ---
+  duration_ms: 16.938405
+  ...
+# Subtest: same-origin replacement and missing document IDs do not compare elements
+ok 474 - same-origin replacement and missing document IDs do not compare elements
+  ---
+  duration_ms: 0.399128
+  ...
+# Subtest: context summarizes bounded fresh known events without payloads, and suppresses replay
+ok 475 - context summarizes bounded fresh known events without payloads, and suppresses replay
+  ---
+  duration_ms: 0.776695
+  ...
+# Subtest: context event projection always bounds per-sample input
+ok 476 - context event projection always bounds per-sample input
+  ---
+  duration_ms: 0.87307
+  ...
+# Subtest: explicit geometry targets opt in to bounded numeric facts without labels or screen guesses
+ok 477 - explicit geometry targets opt in to bounded numeric facts without labels or screen guesses
+  ---
+  duration_ms: 0.453651
+  ...
+# Subtest: 3D world geometry stays separate from 2D, invalid selections do not advance sample
+ok 478 - 3D world geometry stays separate from 2D, invalid selections do not advance sample
+  ---
+  duration_ms: 0.309525
+  ...
+# Subtest: geometry diagnosis names missing, invalid, unsupported and world-only evidence separately
+ok 479 - geometry diagnosis names missing, invalid, unsupported and world-only evidence separately
+  ---
+  duration_ms: 0.222444
+  ...
+# Subtest: session distinguishes observed disappearance, document replacement and world replacement
+ok 480 - session distinguishes observed disappearance, document replacement and world replacement
+  ---
+  duration_ms: 0.53949
+  ...
+# Subtest: handoff retry is scoped, returns one task, and preserves latest decision without sharing key
+ok 481 - handoff retry is scoped, returns one task, and preserves latest decision without sharing key
+  ---
+  duration_ms: 4.186822
+  ...
+# Subtest: consent revocation blocks replay and old key cannot resurrect a revoked handoff
+ok 482 - consent revocation blocks replay and old key cannot resurrect a revoked handoff
+  ---
+  duration_ms: 0.496875
+  ...
+# Subtest: retry keys reject invalid input, and revoked key tombstones have a fixed bound and expire
+ok 483 - retry keys reject invalid input, and revoked key tombstones have a fixed bound and expire
+  ---
+  duration_ms: 2.217107
+  ...
+# Subtest: direct consent loss invalidates completed handoff and result even after immediate opt-in
+ok 484 - direct consent loss invalidates completed handoff and result even after immediate opt-in
+  ---
+  duration_ms: 0.436105
+  ...
+# Subtest: provider failure, reconnect and fresh consent cannot resurrect a pending handoff
+ok 485 - provider failure, reconnect and fresh consent cannot resurrect a pending handoff
+  ---
+  duration_ms: 0.295083
+  ...
+# Subtest: role loss or snapshot restore invalidates handoffs; normal busy states and unrelated consent do not
+ok 486 - role loss or snapshot restore invalidates handoffs; normal busy states and unrelated consent do not
+  ---
+  duration_ms: 0.648943
+  ...
+# Subtest: one originating owner cannot evade task quota with other sessions or rooms; authorized results still replay at capacity
+ok 487 - one originating owner cannot evade task quota with other sessions or rooms; authorized results still replay at capacity
+  ---
+  duration_ms: 8.27784
+  ...
+# Subtest: room quota limits multiple senders without evicting existing task proof; revoked markers remain room-scoped
+ok 488 - room quota limits multiple senders without evicting existing task proof; revoked markers remain room-scoped
+  ---
+  duration_ms: 19.796031
+  ...
+# Subtest: global bounds remain enforced across independent owners and rooms; no eviction on capacity failure
+ok 489 - global bounds remain enforced across independent owners and rooms; no eviction on capacity failure
+  ---
+  duration_ms: 48.848341
+  ...
+# (node:57905) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: template receipt and original batch survive SQLite restart and independent backup/restore
+ok 490 - template receipt and original batch survive SQLite restart and independent backup/restore
+  ---
+  duration_ms: 43.226517
+  ...
+# Subtest: template receipt persistence failure rolls back both the room batch and the retry key
+ok 491 - template receipt persistence failure rolls back both the room batch and the retry key
+  ---
+  duration_ms: 2.63931
+  ...
+# Subtest: template retry TTL is fixed and capacity fails closed without eviction
+ok 492 - template retry TTL is fixed and capacity fails closed without eviction
+  ---
+  duration_ms: 8.997174
+  ...
+# Subtest: canonical v1 backup remains v1 and existing runtime data migrates atomically through v4
+ok 493 - canonical v1 backup remains v1 and existing runtime data migrates atomically through v4
+  ---
+  duration_ms: 19.464009
+  ...
+# Subtest: lists only visible desktop windows without leaking window labels
+ok 494 - lists only visible desktop windows without leaking window labels
+  ---
+  duration_ms: 1.62644
+  ...
+# Subtest: observes native accessibility roles and window-relative geometry without sensitive values
+ok 495 - observes native accessibility roles and window-relative geometry without sensitive values
+  ---
+  duration_ms: 1.120076
+  ...
+# Subtest: includes desktop and element labels only after explicit opt-in
+ok 496 - includes desktop and element labels only after explicit opt-in
+  ---
+  duration_ms: 0.308563
+  ...
+# Subtest: requires an explicit desktop window and does not choose the active window automatically
+ok 497 - requires an explicit desktop window and does not choose the active window automatically
+  ---
+  duration_ms: 0.549495
+  ...
+# Subtest: does not provide screenshots or visual observation
+ok 498 - does not provide screenshots or visual observation
+  ---
+  duration_ms: 0.21993
+  ...
+# Subtest: rejects missing desktop windows and malformed helper payloads
+ok 499 - rejects missing desktop windows and malformed helper payloads
+  ---
+  duration_ms: 0.33294
+  ...
+# Subtest: rejects visual and malformed element records instead of guessing
+ok 500 - rejects visual and malformed element records instead of guessing
+  ---
+  duration_ms: 0.25303
+  ...
+# Subtest: does not infer false visibility or enabled state when Touchpoint has no state evidence
+ok 501 - does not infer false visibility or enabled state when Touchpoint has no state evidence
+  ---
+  duration_ms: 1.766816
+  ...
+# Subtest: desktop observation rejects invalid extents and ambiguous duplicate identities
+ok 502 - desktop observation rejects invalid extents and ambiguous duplicate identities
+  ---
+  duration_ms: 0.917677
+  ...
+# Subtest: desktop contradictory visibility remains unknown and local clipping is reported
+ok 503 - desktop contradictory visibility remains unknown and local clipping is reported
+  ---
+  duration_ms: 3.040682
+  ...
+# Subtest: Touchpoint distinguishes unavailable element enumeration from an explicit empty list
+ok 504 - Touchpoint distinguishes unavailable element enumeration from an explicit empty list
+  ---
+  duration_ms: 1.11311
+  ...
+# Subtest: Touchpoint rejects unscoped elements when the sidecar returns multiple windows
+ok 505 - Touchpoint rejects unscoped elements when the sidecar returns multiple windows
+  ---
+  duration_ms: 0.226269
+  ...
+# Subtest: default deny and wrong actor prevent observation and dispatch
+ok 506 - default deny and wrong actor prevent observation and dispatch
+  ---
+  duration_ms: 3.093812
+  ...
+# Subtest: actual authorized policy records successful observed transition and digest
+ok 507 - actual authorized policy records successful observed transition and digest
+  ---
+  duration_ms: 25.320271
+  ...
+# Subtest: concurrent replay is never dispatched; changed expectation conflicts with reused key
+ok 508 - concurrent replay is never dispatched; changed expectation conflicts with reused key
+  ---
+  duration_ms: 20.325156
+  ...
+# Subtest: grant is bound to exact adapter, environment, target and expectation
+ok 509 - grant is bound to exact adapter, environment, target and expectation
+  ---
+  duration_ms: 0.594712
+  ...
+# Subtest: revocation during before collection cancels dispatch
+ok 510 - revocation during before collection cancels dispatch
+  ---
+  duration_ms: 9.199393
+  ...
+# Subtest: revocation after dispatch forbids after capture and leaves unknown outcome
+ok 511 - revocation after dispatch forbids after capture and leaves unknown outcome
+  ---
+  duration_ms: 12.852844
+  ...
+# Subtest: revocation during second capture suppresses recorded evidence
+ok 512 - revocation during second capture suppresses recorded evidence
+  ---
+  duration_ms: 20.248481
+  ...
+# Subtest: timeout or cancellation before dispatch does not dispatch
+ok 513 - timeout or cancellation before dispatch does not dispatch
+  ---
+  duration_ms: 10.673593
+  ...
+# Subtest: dispatch timeout or exception is unknown even if adapter later changes state
+ok 514 - dispatch timeout or exception is unknown even if adapter later changes state
+  ---
+  duration_ms: 1075.234695
+  ...
+# Subtest: already satisfied, stale or missing before evidence prevent dispatch
+ok 515 - already satisfied, stale or missing before evidence prevent dispatch
+  ---
+  duration_ms: 18.080761
+  ...
+# Subtest: explicit contrary after state is failed; missing after state is unverified
+ok 516 - explicit contrary after state is failed; missing after state is unverified
+  ---
+  duration_ms: 39.906201
+  ...
+# Subtest: finish persistence failure propagates and reserved action prevents retry
+ok 517 - finish persistence failure propagates and reserved action prevents retry
+  ---
+  duration_ms: 20.878506
+  ...
+# Subtest: monotonic deadline prevents a microtask-only pre-capture from dispatching after timeout
+ok 518 - monotonic deadline prevents a microtask-only pre-capture from dispatching after timeout
+  ---
+  duration_ms: 15.654796
+  ...
+# Subtest: adapter reusing a previously returned object cannot rewrite before-state evidence
+ok 519 - adapter reusing a previously returned object cannot rewrite before-state evidence
+  ---
+  duration_ms: 20.335915
+  ...
+# Subtest: host-only world movement verifies synthetic 3D snapshot and rejects missing world precondition
+ok 520 - host-only world movement verifies synthetic 3D snapshot and rejects missing world precondition
+  ---
+  duration_ms: 29.328554
+  ...
+# Subtest: transient room downgrade during pre-capture cancels host action even if re-promoted
+ok 521 - transient room downgrade during pre-capture cancels host action even if re-promoted
+  ---
+  duration_ms: 9.15623
+  ...
+# Subtest: transient grant revoke/regrant after dispatch cannot publish a result
+ok 522 - transient grant revoke/regrant after dispatch cannot publish a result
+  ---
+  duration_ms: 17.923996
+  ...
+# Subtest: transient room downgrade during second capture suppresses evidence; unrelated permission is stable
+ok 523 - transient room downgrade during second capture suppresses evidence; unrelated permission is stable
+  ---
+  duration_ms: 38.840759
+  ...
+# Subtest: 2D world verification requires its own permission and valid pre-dispatch world frame
+ok 524 - 2D world verification requires its own permission and valid pre-dispatch world frame
+  ---
+  duration_ms: 29.034082
+  ...
+# Subtest: local movement host refuses mixed geometry before dispatch, even if invalid world part would be projected away
+ok 525 - local movement host refuses mixed geometry before dispatch, even if invalid world part would be projected away
+  ---
+  duration_ms: 0.737779
+  ...
+# Subtest: host application verification runs only with its distinct grant and trusted local fixture
+ok 526 - host application verification runs only with its distinct grant and trusted local fixture
+  ---
+  duration_ms: 29.936263
+  ...
+# Subtest: host verification copies only selected target geometry and current evidence, preserving ambiguity
+ok 527 - host verification copies only selected target geometry and current evidence, preserving ambiguity
+  ---
+  duration_ms: 30.627656
+  ...
+# Subtest: visual fallback requires owner permission and explicit opt-in; no capture for resolved structure
+ok 528 - visual fallback requires owner permission and explicit opt-in; no capture for resolved structure
+  ---
+  duration_ms: 2.460378
+  ...
+# Subtest: visual delta reports coarse changed cells without sharing pixels or identities
+ok 529 - visual delta reports coarse changed cells without sharing pixels or identities
+  ---
+  duration_ms: 3.52056
+  ...
+# Subtest: visual baseline is detached, resets on surface change and explicit reset
+ok 530 - visual baseline is detached, resets on surface change and explicit reset
+  ---
+  duration_ms: 1.5043
+  ...
+# Subtest: rejects unbounded, stale, wrong-scope or transparent frame inputs
+ok 531 - rejects unbounded, stale, wrong-scope or transparent frame inputs
+  ---
+  duration_ms: 0.962927
+  ...
+# Subtest: concurrent capture and reset/revocation never expose late visual state
+ok 532 - concurrent capture and reset/revocation never expose late visual state
+  ---
+  duration_ms: 0.34594
+  ...
+1..532
+# tests 532
+# suites 0
+# pass 532
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 42842.260092

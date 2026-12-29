@@ -237,7 +237,7 @@ test("SQLite rejects unknown or unversioned schemas without stamping or rebuildi
   try {
     const cases = [
       { name: "unversioned", setup: "CREATE TABLE legacy (value TEXT); INSERT INTO legacy VALUES ('keep');", error: /unversioned/ },
-      { name: "future", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (2, 'future');", error: /schema version/ },
+      { name: "future", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (4, 'future');", error: /schema version/ },
       { name: "incomplete", setup: "CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT); INSERT INTO schema_migrations VALUES (1, 'old');", error: /Incomplete/ },
     ];
     for (const item of cases) {
@@ -254,7 +254,7 @@ test("SQLite rejects unknown or unversioned schemas without stamping or rebuildi
           assert.equal(verify.prepare("SELECT value FROM legacy").get()?.value, "keep");
         } else {
           assert.equal(verify.prepare("SELECT version FROM schema_migrations").get()?.version,
-            item.name === "future" ? 2 : 1);
+            item.name === "future" ? 4 : 1);
         }
       } finally {
         verify.close();
@@ -328,6 +328,71 @@ test("SQLite writer lease prevents duplicate recovery and releases after close",
     assert.equal(writer.listWorkspacesForUser("owner").find(item => item.workspaceId === workspace.workspaceId)?.name, "Lease fixture");
   } finally {
     writer.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("SQLite role continuity invalidates old process-local permission fence even after promotion",()=>{
+ const store=new SQLitePlatformStore(":memory:");
+ try{
+   const policy=new SQLiteActionPolicy(store,store.database);
+   const ws=store.createWorkspace("continuity","alice"),room=store.createRoom(ws.workspaceId,"alice","room");
+   store.addWorkspaceMember(ws.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+   const scope={roomId:room.roomId,actorUserId:"bob",principalType:PrincipalType.USER,principalId:"bob",resourceType:"local_resource",resourceId:"fixture",operation:"review"};
+   policy.grantActionPermission({...scope,actorUserId:"alice"});
+   const fence=policy.capturePermissionFence(scope);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+   assert.equal(policy.capturePermissionFence(scope),fence);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+   store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+   assert.notEqual(policy.capturePermissionFence(scope),fence);
+   const promoted=policy.capturePermissionFence(scope);
+   // Rollback/restore cannot resurrect any in-flight pre-rollback authorization.
+   assert.throws(()=>store.addRoomMember(room.roomId,"bob","missing",RoomRole.EDITOR));
+   assert.notEqual(policy.capturePermissionFence(scope),promoted);
+ }finally{store.close();}
+});
+
+test("SQLite moves an unstarted agent atomically and preserves both statuses on reopen", () => {
+  const directory = mkdtempSync(join(tmpdir(), "uap-sqlite-move-"));
+  const path = join(directory, "platform.sqlite");
+  const store = new SQLitePlatformStore(path);
+  try {
+    const workspace = store.createWorkspace("Move", "alice");
+    const source = store.createRoom(workspace.workspaceId, "alice", "Source");
+    const target = store.createRoom(workspace.workspaceId, "alice", "Target", { roomId: "move_target" });
+    const original = store.createAgentSession(source.roomId, "alice", "local", "Move label");
+
+    // Reject the destination insert after the source update has run in the transaction.
+    store.database.exec(`
+      CREATE TEMP TRIGGER fail_move_insert BEFORE INSERT ON agent_sessions
+      WHEN NEW.room_id = 'move_target' BEGIN SELECT RAISE(ABORT, 'fixture move failure'); END
+    `);
+    assert.throws(() => store.moveCreatedAgentSession(original.sessionId, "alice", target.roomId), /fixture move failure/);
+    assert.deepEqual(store.getAgentSession(original.sessionId, "alice"), original);
+    assert.deepEqual(store.listRoomSessions(target.roomId, "alice"), []);
+    assert.equal(store.database.prepare("SELECT status FROM agent_sessions WHERE session_id = ?").get(original.sessionId)?.status,
+      SessionStatus.CREATED);
+    assert.equal(store.database.prepare("SELECT COUNT(*) AS count FROM agent_sessions WHERE room_id = ?").get(target.roomId)?.count, 0);
+    store.database.exec("DROP TRIGGER fail_move_insert");
+
+    const moved = store.moveCreatedAgentSession(original.sessionId, "alice", target.roomId);
+    assert.notEqual(moved.session.sessionId, original.sessionId);
+    store.close();
+    const reopened = new SQLitePlatformStore(path);
+    try {
+      assert.deepEqual(reopened.getAgentSession(original.sessionId, "alice"), moved.sourceSession);
+      assert.deepEqual(reopened.listRoomSessions(target.roomId, "alice"), [moved.session]);
+      assert.equal(moved.sourceSession.status, SessionStatus.STOPPED);
+      assert.equal(moved.session.status, SessionStatus.CREATED);
+      assert.equal(moved.session.messagingEnabled, false);
+      assert.throws(() => reopened.moveCreatedAgentSession(original.sessionId, "alice", target.roomId), /unstarted/);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    store.close();
     rmSync(directory, { recursive: true, force: true });
   }
 });

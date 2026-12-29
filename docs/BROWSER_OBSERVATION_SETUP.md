@@ -23,7 +23,7 @@ Start-Process -FilePath $chrome -ArgumentList @(
 
 If chrome.exe is not in PATH, use the installed Chrome executable's full path. Keep the custom profile path and do not change the debugging address to 0.0.0.0.
 
-The platform reads http://127.0.0.1:9222/json/list and requires the target's WebSocket endpoint to remain on loopback and the same port. The observer rejects a non-loopback endpoint.
+The platform reads http://127.0.0.1:9222/json/list and requires the target's WebSocket address to match the configured loopback hostname and port and the exact `/devtools/page/<target-id>` route. A different loopback host, browser-level socket, page-ID mismatch, credentials, query or fragment is rejected before connecting. Duplicate usable identities make the list ambiguous and are rejected; the UTF-8 response is capped at 1,000,000 bytes while streaming and cancelled on failure. The observer does not follow redirects or infer authority to access another page.
 
 ## 2. Configure and start the platform
 
@@ -108,6 +108,30 @@ Automated tests exercise the CDP message flow with a fake local target and a fak
 CDP `Page.getFrameTree` ile örneklemenin öncesinde ve sonrasında ana frame/loader kimliğini alır. Başka belgeye geçiş veya HTTP(S) dışına yönelme örneklemeyi reddeder; aynı origin'deki yeni belge de eski eleman kimlikleriyle eşlenmez. Raw loader, frame ve URL yerine yalnız SHA-256 belge parmak izi adapter metadata içinde kullanılır; bağlam API'si bu değeri dışarı vermez. Eylem doğrulaması böyle bir sınırda `unverified` döner. Bu top-level belge kontrolü, iframe/SPA değişikliklerinin tamamını veya kesintisiz olay gözlemini garanti etmez. Kaynak: https://chromedevtools.github.io/devtools-protocol/tot/Page/#method-getFrameTree ; https://chromedevtools.github.io/devtools-protocol/tot/Page/#type-Frame
 
 Eleman kimlikleri yeni belgede yeniden üretilen opak `cdp:<sha256>` referanslarıdır; eski backend ID yeniden kullanılsa bile eski referans yeni belgeyle eşleşmez. AX `hidden`/`disabled` boolean değerleri bildirilmediyse `visible`/`enabled` null (bilinmiyor), true varsayılmaz.
+
+### Örnek içi AX/box tutarlılık kontrolü
+
+Yapısal gözlem CDP erişilebilirlik ağacını ve box model'lerini ayrı
+çağrılarda okur, bu nedenle tek atomik DOM snapshot değildir. Gerçek yerel
+fixture'da AX okumasından sonra buton disabled olup x konumu değiştiğinde
+eski adapter, yeni koordinatla eski enabled bilgisini döndürebiliyordu;
+üstelik Accessibility.nodesUpdated bildirimi alınmadı.
+
+Box model okumalarından sonra bir kez daha aynı bounded AX tree metodu
+çağrılır. Yalnız döndürülen seçili opak element kimlikleri, role,
+visible/enabled, izinli state alanları ve yalnız opt-in label ile seçim
+sayısı/kapsama bayrakları karşılaştırılır. Algılanan uyumsuzlukta 409
+retry döner ve karışık semantic/geometry örneği dışarı verilmez.
+Mevcut document/viewport kontrolleri korunur. Bu ek iç AX okuması yeni
+bir veri erişim yöntemi değildir; backend aynı AX tree alanlarını yeniden
+getirebilir, fakat ham label/value/metadata karşılaştırılmaz/aktarılmaz,
+label yalnız açık opt-in ile kontrol edilir.
+
+Bu bounded ikinci okuma geometriyi yeniden ölçmez; yalnız koordinatı
+değişen fakat AX semantiği aynı kalan element, çok hızlı move-and-return
+(ABA) ve son AX okumasından sonraki değişiklikler hâlâ mümkün. Gerçek
+atomiklik, sürekli izleme, OS focus/window visibility veya fiziksel DPI
+doğruluğu iddiası yok. Hızla değişen sayfalarda retry gerekebilir.
 
 ### Sınırlı olay örneklemesi
 Yalnız açık, yetkilendirilmiş ve read-only CDP örnek bağlantısı sırasında dört tanınmış Page/DOM/AX bildiriminin türü kaydedilir. Ham parametreler saklanmaz, 256 olay sınırı ve `eventsTruncated` vardır. WebSocket kapandığında toplama biter; uzun süreli event stream, iframe ve Windows kapsamı henüz yok.

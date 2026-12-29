@@ -16,6 +16,8 @@ export interface McpCapabilityDeclaration {
 export interface McpRoomClassificationInput {
   readonly serverId: string;
   readonly tools: readonly McpToolDefinition[];
+  /** v1 remains the default for existing API consumers. v2 is explicit opt-in. */
+  readonly rulesetVersion?: 1 | 2;
   /** Caller-supplied claims; name must refer to an advertised tool. */
   readonly declarations?: readonly McpCapabilityDeclaration[];
   readonly resources?: readonly string[];
@@ -34,7 +36,7 @@ export interface McpRoomCapabilityCandidate {
 }
 export interface McpRoomClassification {
   readonly source: "mcp-tools-list-metadata";
-  readonly rulesetVersion: 1;
+  readonly rulesetVersion: 1 | 2;
   readonly serverId: string;
   readonly verified: false;
   readonly candidates: readonly McpRoomCapabilityCandidate[];
@@ -87,6 +89,16 @@ const KNOWN_ALIASES = new Map<string, string>([
   ["prepare_report", "report.prepare"],
 ]);
 
+// v2 extends, rather than changes, the previously published v1 ruleset.
+// These exact aliases are from the inspected Filesystem MCP interface; a
+// tool's name is still only a candidate, never provenance or a grant.
+const FILESYSTEM_ALIASES_V2 = new Map<string, string>([
+  ["read_text_file", "document.read"],
+  ["read_file", "document.read"], // upstream's deprecated text alias
+  ["read_multiple_files", "document.read"],
+  ["read_media_file", "media.read"],
+]);
+
 function plain(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(value))) {
@@ -127,7 +139,9 @@ function recommendationToolId(serverId: string, name: string): string {
 
 export function classifyMcpToolCatalog(raw: unknown): McpRoomClassification {
   const input = plain(raw, "MCP classification input");
-  keys(input, ["serverId", "tools", "declarations", "resources"], "MCP classification input");
+  keys(input, ["serverId", "tools", "declarations", "resources", "rulesetVersion"], "MCP classification input");
+  const rulesetVersion = input.rulesetVersion === undefined ? 1 : input.rulesetVersion;
+  if (rulesetVersion !== 1 && rulesetVersion !== 2) throw new ValidationError("unsupported MCP classification ruleset version");
   if (typeof input.serverId !== "string" || !SERVER_ID.test(input.serverId)) {
     throw new ValidationError("serverId must be a bounded identifier");
   }
@@ -177,7 +191,7 @@ export function classifyMcpToolCatalog(raw: unknown): McpRoomClassification {
       hints.add(capability);
     };
     if (supported.has(name)) add(name, "exact-canonical-name");
-    const alias = KNOWN_ALIASES.get(name);
+    const alias = KNOWN_ALIASES.get(name) ?? (rulesetVersion === 2 ? FILESYSTEM_ALIASES_V2.get(name) : undefined);
     if (alias && supported.has(alias)) add(alias, "exact-known-alias");
     for (const declared of declarations.get(name) ?? []) add(declared, "caller-declaration");
     if (hints.size > MAX_CAPABILITIES_PER_TOOL) {
@@ -190,7 +204,7 @@ export function classifyMcpToolCatalog(raw: unknown): McpRoomClassification {
     throw new ValidationError("matching tools exceed recommendation input limit; provide a smaller catalog subset");
   }
   return {
-    source:"mcp-tools-list-metadata", rulesetVersion:1, serverId, verified:false,
+    source:"mcp-tools-list-metadata", rulesetVersion, serverId, verified:false,
     candidates, unclassifiedToolNames, unknownDeclaredCapabilities:[...unknownDeclaredCapabilities].sort(),
     recommendationInput:{tools:recommendationTools,resources},
     toolsExecuted:false, permissionsGranted:false, roomsCreated:false,

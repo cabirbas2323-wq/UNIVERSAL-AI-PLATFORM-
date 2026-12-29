@@ -1,7 +1,7 @@
 // Root server must expose only the documented module allowlist at /peer-sdk/.
 // No fallback endpoint, token, remote script, AI action or persistence.
 import { PeerRoomController } from "/peer-sdk/peer-room-controller.js";
-import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-browser-room.js";
+import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-sdk.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
 const byId = id => document.getElementById(id);
@@ -10,7 +10,24 @@ const guestInvite = byId("guest-invite"), ownerInvite = byId("owner-invite");
 const ownerFields = byId("owner-fields"), guestFields = byId("guest-fields");
 const connect = byId("connect"), disconnect = byId("disconnect"), transcript = byId("transcript");
 const message = byId("message"), send = byId("send"), msgForm = byId("message-form");
+const iceMode = byId("ice-mode"), iceFields = byId("ice-fields");
 const roleInputs = [...setup.querySelectorAll('input[name="role"]')];
+function updateIceFields() {
+  const enabled = iceMode.value !== "host-only";
+  iceFields.hidden = !enabled;
+  const relayOnly = iceMode.value === "relay-only";
+  byId("stun-url").hidden = relayOnly;
+  byId("turn-url").required = relayOnly;
+  byId("turn-user").required = relayOnly;
+  byId("turn-secret").required = relayOnly;
+}
+function readIcePolicy() {
+  if (iceMode.value === "host-only") return undefined;
+  const url=byId("turn-url").value.trim(), username=byId("turn-user").value.trim(), credential=byId("turn-secret").value;
+  const hasTurn=!!(url||username||credential), relays=hasTurn?[{url,username,credential,expiresAt:Date.now()+15*60_000}]:[];
+  const stun=iceMode.value==="direct-preferred"?byId("stun-url").value.trim():"";
+  return { mode: iceMode.value, relays, ...(stun?{stunUrls:[stun]}:{}) };
+}
 function role() { return roleInputs.find(input => input.checked)?.value || "owner"; }
 function updateRole() {
   const owner = role() === "owner";
@@ -27,6 +44,8 @@ function render(view) {
   origin.disabled = working;
   roleInputs.forEach(input => { input.disabled = working; });
   provision.disabled = working; guestInvite.disabled = working;
+  iceMode.disabled = working;
+  for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).disabled = working;
   connect.disabled = working; disconnect.disabled = !working;
   message.disabled = view.state !== "ready" || view.sending;
   send.disabled = message.disabled;
@@ -34,6 +53,11 @@ function render(view) {
     idle:"Bağlantı bekleniyor", connecting:"Sinyal ve şifreli onay bekleniyor",
     ready:"Şifreli oturum hazır", closed:"Oda kapandı, geçmiş temizlendi",
   })[view.state];
+  const path = view.icePath;
+  byId("ice-status").textContent = view.state !== "ready" ? "" : !path
+    ? "Şifreli oturum hazır; seçili ağ yolu tarayıcı tarafından doğrulanamadı."
+    : path.kind === "relay" ? "Şifreli oturum hazır · TURN rölesi seçildi" + (path.localRelayProtocol ? " (" + path.localRelayProtocol + ")" : "")
+      : "Şifreli oturum hazır · doğrudan eşler arası yol seçildi";
   byId("error").hidden = !view.error;
   byId("error").textContent = view.error;
   byId("invite-section").hidden = !view.invite;
@@ -56,20 +80,26 @@ const controller = new PeerRoomController({
   createOwner: createBrowserOwnerPeerRoom, joinGuest: joinBrowserGuestPeerRoom, render,
 });
 roleInputs.forEach(input => input.addEventListener("change", updateRole));
+iceMode.addEventListener("change", updateIceFields);
 updateRole();
+updateIceFields();
 setup.addEventListener("submit", event => {
   event.preventDefault();
   const endpoint = origin.value;
   if (role() === "owner") {
     const secret = provision.value;
+    const ice = readIcePolicy();
     provision.value = "";
     guestInvite.value = "";
-    void controller.create(endpoint, secret);
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    void controller.create(endpoint, secret, ice);
   } else {
     const invite = guestInvite.value;
+    const ice = readIcePolicy();
     guestInvite.value = "";
     provision.value = "";
-    void controller.join(endpoint, invite);
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    void controller.join(endpoint, invite, ice);
   }
 });
 disconnect.addEventListener("click", () => controller.close());

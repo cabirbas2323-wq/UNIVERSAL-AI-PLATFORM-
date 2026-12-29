@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>UAP · Deneysel cihaz onayı</title>
+<link rel="stylesheet" href="/device-setup.css">
+<script type="module" src="/device-setup.js"></script>
+</head>
+<body>
+<header><a href="/#settings">Universal AI Platform</a><button type="button" id="theme">Açık tema</button></header>
+<main>
+<h1>Deneysel yerel cihaz onayı</h1>
+<p class="note">Bu ekran yalnızca operatörün ayrı kanaldan onayladığı, varsayılan kapalı staging Worker özelliği içindir. İnsan veya AI hesabı doğrulamaz. Mevcut canlı Cloudflare pilotunu değiştirmez.</p>
+<section aria-labelledby="origin-title">
+<h2 id="origin-title">1. Güvenilir sinyal servisi</h2>
+<label for="device-origin">Tam HTTPS origin (sonunda / olmadan)</label>
+<input id="device-origin" type="url" maxlength="253" autocomplete="off" spellcheck="false" placeholder="https://sinyal.example">
+<p>Origin'i operatörünüzle güvenilir kanaldan doğrulayın. Bu alan değiştiğinde önceki seçim temizlenir; ağ isteği otomatik gönderilmez.</p>
+<div class="row"><button id="read-device" type="button">Yerel kaydı oku</button><button id="create-device" type="button">Yeni yerel anahtar oluştur</button></div>
+</section>
+<section aria-labelledby="public-title" id="public-device" hidden>
+<h2 id="public-title">2. Operatöre yalnızca açık anahtar</h2>
+<p>Bu tarayıcıdaki anahtar çıkarılamaz CryptoKey olarak yerel IndexedDB'de tutulur. Aynı-origin zararlı bir uygulama onu kullanabilir; OS güvenlik garantisi yoktur.</p>
+<label for="public-identity">Onaya gönderilecek açık SPKI ve parmak izi</label>
+<textarea id="public-identity" readonly rows="5" spellcheck="false"></textarea>
+<button type="button" id="copy-public">Açık bilgiyi kopyala</button>
+<p id="public-copy-status" role="status" aria-live="polite"></p>
+</section>
+<section aria-labelledby="bind-title" id="bind-device" hidden>
+<h2 id="bind-title">3. Onaylanmış cihaz kimliğini eşleştir</h2>
+<label for="approved-id">Operatörden aldığınız 32 karakter cihaz kimliği</label>
+<input id="approved-id" maxlength="32" autocomplete="off" spellcheck="false">
+<label class="check"><input id="approval-confirm" type="checkbox"> Operatörün bu origin ve açık anahtarı ayrı kanaldan onayladığını teyit ettim.</label>
+<button type="button" id="bind-approved">Yerel olarak eşleştir</button>
+<p>Yerel eşleştirme sunucudan onay alındığının kanıtı değildir. Sonraki imzalı istek, operatörün onayını sunucu tarafında denetler.</p>
+</section>
+<section aria-labelledby="grant-title" id="grant-device" hidden>
+<h2 id="grant-title">4. Tek kullanımlık oda kodu</h2>
+<p id="bound-id"></p>
+<button type="button" id="request-grant">Kısa oda kodu iste</button>
+<div id="grant-result" hidden>
+<label for="short-grant">Kısa ömürlü tek create kodu</label>
+<input id="short-grant" type="password" readonly autocomplete="off" spellcheck="false">
+<p id="grant-expiry"></p>
+<button type="button" id="copy-grant">Kodu özel panoya kopyala</button>
+<button type="button" id="show-grant">Kodu göster</button>
+<button type="button" id="clear-grant">Ekrandaki kodu temizle</button>
+<p>Bu kodu yalnız güvendiğiniz UAP mesajlaşma ekranının oda oluşturma alanında kullanın. URL, sohbet, log veya paylaşım dosyasına koymayın. Pano geçmişi/eşitleme varsa dikkat edin. Temizlemek sunucu iznini iptal etmez.</p>
+<a href="/messages" target="_blank" rel="noopener noreferrer">Mesajlaşmayı ayrı aç</a>
+</div>
+</section>
+<section id="forget-device" hidden aria-labelledby="forget-title">
+<h2 id="forget-title">Yerel anahtarı unut</h2>
+<label class="check"><input type="checkbox" id="forget-confirm"> Bu yerel anahtarı silmek istediğimi anladım; sunucudaki cihaz yetkisi ayrıca operatörce iptal edilmelidir.</label>
+<button type="button" id="forget-local" class="danger">Yerel anahtarı unut</button>
+</section>
+<p id="device-status" role="status" aria-live="polite" aria-atomic="true">Henüz yerel kayıt seçilmedi. Ağ isteği gönderilmedi.</p>
+</main>
+</body>
+</html>

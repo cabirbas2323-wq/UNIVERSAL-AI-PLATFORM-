@@ -8,6 +8,7 @@ import { prepareOwnerNegotiation, joinGuestNegotiation, type NegotiationOptions 
 import type { PeerRole } from "./peer-messages.js";
 import type { PeerSessionState, PeerCloseReason } from "./peer-data-channel.js";
 import type { PrivateRoomInvite } from "./peer-room.js";
+import { readConnectedPeerIcePath, type SelectedPeerIcePath } from "./peer-ice-path.js";
 
 export interface BrowserRoomOptions extends Omit<NegotiationOptions, "onChannel" | "onClosed"> {
   onMessage: (message: Readonly<{ text: string; sender: PeerRole }>) => void;
@@ -22,6 +23,8 @@ export interface BrowserPeerRoom {
   readonly ready: Promise<void>;
   /** Rejects concurrent sends; callers must await each send. */
   send(text: string): Promise<void>;
+  /** Current selected path, with no address or credential data. */
+  getSelectedIcePath?(): Promise<SelectedPeerIcePath | null>;
   close(): Promise<void>;
 }
 export interface BrowserOwnerPeerRoom extends BrowserPeerRoom {
@@ -40,16 +43,19 @@ function validate(value: unknown, now: number): PrivateRoomInvite {
 }
 class BrowserRoomLifecycle {
   readonly role: PeerRole;
-  readonly #options: BrowserRoomOptions;
+  readonly #options: Pick<BrowserRoomOptions, "crypto" | "now" | "handshakeTimeoutMs" | "onMessage" | "onState">;
   readonly #ready: Promise<void>;
   #resolved!: () => void;
   #rejected!: () => void;
   #session?: BrowserPeerDataSession;
+  #connection?: RTCPeerConnection;
   #transportClose?: () => Promise<void>;
   #closed = false;
   #transportAvailable = true;
   constructor(role: PeerRole, options: BrowserRoomOptions) {
-    this.role = role; this.#options = options;
+    this.role = role;
+    const { crypto, now, handshakeTimeoutMs, onMessage, onState } = options;
+    this.#options = { crypto, now, handshakeTimeoutMs, onMessage, onState };
     this.#ready = new Promise((resolve, reject) => {
       this.#resolved = resolve;
       this.#rejected = () => reject(new Error("Peer room unavailable, expired or unauthorized."));
@@ -73,6 +79,13 @@ class BrowserRoomLifecycle {
     this.#session.start();
   }
   setTransportAvailable(available: boolean): void { this.#transportAvailable = available; }
+  setConnection(connection: RTCPeerConnection): void { this.#connection = connection; }
+  async getSelectedIcePath(): Promise<SelectedPeerIcePath | null> {
+    const connection = this.#connection;
+    if (!connection || this.#closed) return null;
+    const path = await readConnectedPeerIcePath(connection);
+    return !this.#closed && this.#connection === connection ? path : null;
+  }
   setTransportClose(close: () => Promise<void>): void {
     this.#transportClose = close;
     if (this.#closed) void close().catch(() => {});
@@ -96,33 +109,36 @@ class BrowserRoomLifecycle {
   api(): BrowserPeerRoom {
     const self = this;
     return { role: self.role, get state() { return self.state; }, ready: self.#ready,
-      send: text => self.send(text), close: () => self.close() };
+      send: text => self.send(text), getSelectedIcePath: () => self.getSelectedIcePath(), close: () => self.close() };
   }
 }
 export async function createBrowserOwnerPeerRoom(options: BrowserRoomOptions): Promise<BrowserOwnerPeerRoom> {
   const room = new BrowserRoomLifecycle("owner", options);
+  const { now, crypto, onTransportAvailability } = options;
   let invitation = "";
   const owner = await prepareOwnerNegotiation({ ...options,
-    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+    onTransportAvailability: available => { room.setTransportAvailable(available); try { onTransportAvailability?.(available); } catch {} },
     onChannel: (channel, context) => {
-      invitation = createBrowserPeerInvitation(context.connectionId, (options.now ?? Date.now)(), options.crypto ?? globalThis.crypto);
+      invitation = createBrowserPeerInvitation(context.connectionId, (now ?? Date.now)(), crypto ?? globalThis.crypto);
       room.attach(channel, invitation);
     },
     onClosed: () => { void room.transportClosed(); },
   });
   room.setTransportClose(() => owner.close());
+  void owner.ready.then(endpoint => room.setConnection(endpoint.connection), () => {});
   void owner.ready.catch(() => room.transportClosed());
   try {
     const invite = validate({ v: 1, ...owner.join, invitation }, (options.now ?? Date.now)());
-    return { ...room.api(), get state() { return room.state; }, invite, signalingExpiresAt: owner.expiresAt };
+    return { ...room.api(), get state() { return room.state; }, getSelectedIcePath: () => room.getSelectedIcePath(), invite, signalingExpiresAt: owner.expiresAt };
   } catch { await room.close(); fail(); }
 }
 export async function joinBrowserGuestPeerRoom(input: unknown, options: BrowserRoomOptions): Promise<BrowserPeerRoom> {
   const { connectionId, ticket, invitation } = validate(input, (options.now ?? Date.now)());
   const room = new BrowserRoomLifecycle("guest", options);
+  const { onTransportAvailability } = options;
   const endpoint = await joinGuestNegotiation({ connectionId, ticket }, {
     ...options,
-    onTransportAvailability: available => { room.setTransportAvailable(available); try { options.onTransportAvailability?.(available); } catch {} },
+    onTransportAvailability: available => { room.setTransportAvailable(available); try { onTransportAvailability?.(available); } catch {} },
     onChannel: (channel, context) => {
       if (context.connectionId !== connectionId) fail();
       room.attach(channel, invitation);
@@ -130,5 +146,6 @@ export async function joinBrowserGuestPeerRoom(input: unknown, options: BrowserR
     onClosed: () => { void room.transportClosed(); },
   });
   room.setTransportClose(() => endpoint.close());
+  room.setConnection(endpoint.connection);
   return room.api();
 }

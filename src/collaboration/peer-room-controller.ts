@@ -3,12 +3,17 @@
  */
 import type { SignalingProvider } from "./signaling.js";
 import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "./peer-browser-room.js";
+import { peerRtcConfig, type PeerIcePolicy } from "./peer-ice-config.js";
+import { validCreateGrantToken } from "./http-signaling-protocol.js";
+import type { SelectedPeerIcePath } from "./peer-sdk.js";
+import { httpSignalingGuidance } from "./http-signaling.js";
+
+type UiRoomOptions = BrowserRoomOptions & { readonly ice?: PeerIcePolicy };
 
 const MAX_TEXT = 4000;
 const MAX_TRANSCRIPT_COUNT = 100;
 const MAX_TRANSCRIPT_CHARS = 100_000;
 const MAX_INVITE = 2048;
-const PROVISION_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export type RoomView = Readonly<{
   state: "idle" | "connecting" | "ready" | "closed";
   role: "owner" | "guest" | null;
@@ -16,15 +21,15 @@ export type RoomView = Readonly<{
   transcript: readonly Readonly<{ sender: "owner" | "guest"; text: string }>[];
   sending: boolean;
   error: string;
+  icePath: SelectedPeerIcePath | null;
 }>;
 export interface PeerRoomDependencies {
   provider: (endpoint: string, provisionToken?: string) => SignalingProvider;
-  createOwner: (options: BrowserRoomOptions) => Promise<BrowserOwnerPeerRoom>;
-  joinGuest: (invite: unknown, options: BrowserRoomOptions) => Promise<BrowserPeerRoom>;
+  createOwner: (options: UiRoomOptions) => Promise<BrowserOwnerPeerRoom>;
+  joinGuest: (invite: unknown, options: UiRoomOptions) => Promise<BrowserPeerRoom>;
   render: (view: RoomView) => void;
 }
 type Transcript = { sender: "owner" | "guest"; text: string };
-const genericError = "Bağlantı kurulamadı veya kapandı. Yeni bir davetle tekrar deneyin.";
 function endpoint(value: string): string {
   let url: URL;
   try { url = new URL(value.trim()); } catch { throw new Error("Geçerli bir HTTPS sinyal adresi girin."); }
@@ -35,6 +40,24 @@ function endpoint(value: string): string {
 function validateText(value: unknown): value is string {
   return typeof value === "string" && value.length <= MAX_TEXT && value.trim().length > 0;
 }
+function safeIcePath(value: unknown): SelectedPeerIcePath | null {
+  if (typeof value !== "object" || value === null) return null;
+  const item=value as Record<string,unknown>;
+  const kind=item.kind,local=item.local,remote=item.remote,protocol=item.localRelayProtocol;
+  const candidate=(v:unknown)=>v==="host"||v==="srflx"||v==="prflx"||v==="relay";
+  if ((kind!=="direct"&&kind!=="relay")||!candidate(local)||!candidate(remote)||
+      (protocol!==null&&protocol!=="tls"&&protocol!=="tcp"&&protocol!=="udp")) return null;
+  return {kind,local,remote,localRelayProtocol:protocol};
+}
+/** Human-readable, deliberately coarse path summary; never expose addresses or ICE credentials. */
+export function selectedIcePathSummary(value: unknown): string {
+  const path = safeIcePath(value);
+  if (!path) return "Bağlantı yolu doğrulanamadı";
+  if (path.kind === "direct") return "Doğrudan P2P yolu doğrulandı";
+  return path.localRelayProtocol
+    ? `TURN rölesi doğrulandı (${path.localRelayProtocol.toUpperCase()})`
+    : "TURN rölesi doğrulandı";
+}
 export class PeerRoomController {
   readonly #deps: PeerRoomDependencies;
   #state: RoomView["state"] = "idle";
@@ -43,6 +66,8 @@ export class PeerRoomController {
   #transcript: Transcript[] = [];
   #error = "";
   #sending = false;
+  #icePath: SelectedPeerIcePath | null = null;
+  #iceMode: PeerIcePolicy["mode"] = "host-only";
   #generation = 0;
   #abort?: AbortController;
   #room?: BrowserPeerRoom;
@@ -52,13 +77,14 @@ export class PeerRoomController {
   }
   get view(): RoomView {
     return { state: this.#state, role: this.#role, invite: this.#invite, sending: this.#sending,
-      error: this.#error, transcript: this.#transcript.map(m => ({ ...m })) };
+      error: this.#error, icePath: this.#icePath, transcript: this.#transcript.map(m => ({ ...m })) };
   }
   #render(): void { try { this.#deps.render(this.view); } catch {} }
   #live(generation: number): boolean { return generation === this.#generation && !this.#abort?.signal.aborted; }
   #clear(state: RoomView["state"], error = ""): void {
     this.#state = state; this.#role = null; this.#invite = ""; this.#transcript = [];
     this.#sending = false; this.#error = error;
+    this.#icePath = null;
   }
   #retire(state: RoomView["state"], error = ""): void {
     const room = this.#room;
@@ -77,6 +103,11 @@ export class PeerRoomController {
     this.#state = "connecting"; this.#role = role; this.#render();
     return this.#generation;
   }
+  #connectionHelp(): string {
+    if(this.#iceMode==="relay-only")return "Bağlantı kurulamadı veya kapandı. TLS TURN adresi/erişimi ve geçici credential süresini operatörle doğrulayın; relay-only modunda doğrudan bağlantıya geçiş yoktur.";
+    if(this.#iceMode==="direct-preferred")return "Bağlantı kurulamadı veya kapandı. Açıkça girdiğiniz STUN/TLS TURN adresi ve varsa geçici TURN credential süresini, iki uçta da kontrol edin.";
+    return "Bağlantı kurulamadı veya kapandı. İki uç aynı yerel ağda değilse operatörden geçici TLS TURN bilgisi alın ve her cihazda açıkça seçin.";
+  }
   #append(message: Transcript): void {
     if (!validateText(message.text) || (message.sender !== "owner" && message.sender !== "guest")) return;
     this.#transcript.push({ ...message });
@@ -86,45 +117,61 @@ export class PeerRoomController {
     }
     this.#render();
   }
-  #options(generation: number, provider: SignalingProvider): BrowserRoomOptions {
+  #options(generation: number, provider: SignalingProvider, ice?: PeerIcePolicy): UiRoomOptions {
     return {
       signaling: provider, signal: this.#abort!.signal,
+      ice,
       onMessage: message => {
         if (this.#live(generation) && this.#state === "ready" && message.sender !== this.#role) this.#append({ ...message });
       },
       onState: state => {
         if (!this.#live(generation)) return;
-        if (state === "closed") this.#retire("closed", genericError);
+        if (state === "closed") this.#retire("closed", this.#connectionHelp());
         // Only the room.ready promise authorizes the UI ready state. An early
         // transport-open or stale SDK callback cannot enable sending.
       },
     };
+  }
+  #observeIcePath(generation: number, room: BrowserPeerRoom, getPath: () => Promise<SelectedPeerIcePath | null>): void {
+    const timedOut = Symbol("ice-stats-timeout");
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<typeof timedOut>(resolve => {
+      timer = setTimeout(() => resolve(timedOut), 1_000);
+    });
+    void Promise.race([Promise.resolve().then(() => getPath.call(room)), timeout]).then(path => {
+      if (path === timedOut || !this.#live(generation) || this.#room !== room || this.#state !== "ready") return;
+      this.#icePath = safeIcePath(path);
+      this.#render();
+    }).catch(() => {}).finally(() => { if (timer !== undefined) clearTimeout(timer); });
   }
   async #adopt(generation: number, pending: Promise<BrowserPeerRoom>, origin: string): Promise<void> {
     try {
       const room = await pending;
       if (!this.#live(generation)) { await room.close(); return; }
       this.#room = room;
-      if (room.role !== this.#role) { this.#retire("closed", genericError); return; }
+      if (room.role !== this.#role) { this.#retire("closed", this.#connectionHelp()); return; }
       if (room.role === "owner") {
         const invitation = JSON.stringify({ v: 1, origin, invite: (room as BrowserOwnerPeerRoom).invite });
-        if (!invitation || invitation.length > MAX_INVITE) { this.#retire("closed", genericError); return; }
+        if (!invitation || invitation.length > MAX_INVITE) { this.#retire("closed", this.#connectionHelp()); return; }
         this.#invite = invitation;
         this.#render();
       }
       await room.ready;
       if (!this.#live(generation)) { await room.close(); return; }
-      if (room.state !== "ready") { this.#retire("closed", genericError); return; }
+      if (room.state !== "ready") { this.#retire("closed", this.#connectionHelp()); return; }
+      const getPath = (room as BrowserPeerRoom & {getSelectedIcePath?:()=>Promise<SelectedPeerIcePath|null>}).getSelectedIcePath;
       this.#state = "ready"; this.#invite = ""; this.#error = ""; this.#render();
-    } catch {
-      if (this.#live(generation)) this.#retire("closed", genericError);
+      if (typeof getPath === "function") this.#observeIcePath(generation, room, getPath);
+    } catch (error) {
+      if (this.#live(generation)) this.#retire("closed", httpSignalingGuidance(error) ?? this.#connectionHelp());
     }
   }
-  async create(origin: string, token: string): Promise<void> {
+  async create(origin: string, token: string, ice?: PeerIcePolicy): Promise<void> {
     let url: string;
-    try { url = endpoint(origin); } catch (e) { this.#retire("idle", (e as Error).message); return; }
-    if (!PROVISION_TOKEN.test(token)) { this.#retire("idle", "Operatörün verdiği geçerli kurulum anahtarı gerekli."); return; }
+    try { url = endpoint(origin); peerRtcConfig(ice); } catch (e) { this.#retire("idle", (e as Error).message); return; }
+    if (!validCreateGrantToken(token)) { this.#retire("idle", "Operatörün verdiği, tek oda için kısa ömürlü create kodu gerekli. Global operatör secret'ını bu forma girmeyin."); return; }
     const generation = this.#begin("owner");
+    this.#iceMode=ice?.mode??"host-only";
     // Keep only a tokenless provider for repeated requests. The provisioning
     // provider and secret are released after the one create call; no storage.
     const { provider } = this.#deps;
@@ -145,15 +192,16 @@ export class PeerRoomController {
         poll: cap => ordinary.poll(cap),
         close: cap => ordinary.close(cap),
       };
-      await this.#adopt(generation, this.#deps.createOwner(this.#options(generation, provisioning)), url);
+      await this.#adopt(generation, this.#deps.createOwner(this.#options(generation, provisioning, ice)), url);
     } catch {
-      if (this.#live(generation)) this.#retire("closed", genericError);
+      if (this.#live(generation)) this.#retire("closed", this.#connectionHelp());
     } finally { oneTimeToken = undefined; }
   }
-  async join(origin: string, rawInvite: string): Promise<void> {
+  async join(origin: string, rawInvite: string, ice?: PeerIcePolicy): Promise<void> {
     let url: string, invitation: unknown;
     try {
       url = endpoint(origin);
+      peerRtcConfig(ice);
       if (!rawInvite.length || rawInvite.length > MAX_INVITE) throw new Error("Davet kodu geçersiz veya çok uzun.");
       try {
         const parsed: unknown = JSON.parse(rawInvite);
@@ -172,8 +220,9 @@ export class PeerRoomController {
     } catch (e) { this.#retire("idle", (e as Error).message); return; }
     rawInvite = "";
     const generation = this.#begin("guest");
-    try { await this.#adopt(generation, this.#deps.joinGuest(invitation, this.#options(generation, this.#deps.provider(url))), url); }
-    catch { if (this.#live(generation)) this.#retire("closed", genericError); }
+    this.#iceMode=ice?.mode??"host-only";
+    try { await this.#adopt(generation, this.#deps.joinGuest(invitation, this.#options(generation, this.#deps.provider(url), ice)), url); }
+    catch { if (this.#live(generation)) this.#retire("closed", this.#connectionHelp()); }
   }
   async send(text: string): Promise<boolean> {
     if (!validateText(text) || this.#state !== "ready" || !this.#room || !this.#role || this.#sending) return false;

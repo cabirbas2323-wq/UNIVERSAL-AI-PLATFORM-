@@ -6,10 +6,13 @@ const maxEvents = 128;
 const opaqueId = /^[A-Za-z0-9:_-]{1,120}$/;
 const roles = new Set(["player", "npc", "obstacle", "object", "zone"]);
 
-function readEntity(entity, dimensionId) {
+function readEntity(entity, dimensionId, canShare) {
   try {
     if (!entity.isValid || entity.dimension.id !== dimensionId) return null;
     const { center, extent } = entity.getAABB();
+    // Before requesting location, stop if the geometry read revealed a lost
+    // entity, a changed dimension, or withdrawn publication consent.
+    if (!entity.isValid || entity.dimension.id !== dimensionId || canShare(entity) !== true) return null;
     const { x, y, z } = entity.location;
     const values = [center.x, center.y, center.z, extent.x, extent.y, extent.z, x, y, z];
     if (values.some(value => !Number.isFinite(value) || Math.abs(value) > 1e9) ||
@@ -19,6 +22,9 @@ function readEntity(entity, dimensionId) {
       width: 2 * extent.x, height: 2 * extent.y, depth: 2 * extent.z,
     };
     if (Object.values(bounds).some(value => Math.abs(value) > 1e9)) return null;
+    // Successful API reads need not prove that the entity remained usable
+    // or in this owner's selected dimension throughout capture.
+    if (!entity.isValid || entity.dimension.id !== dimensionId) return null;
     return { bounds, position: [x, y, z] };
   } catch {
     // An entity can become invalid between Script API reads.
@@ -72,8 +78,10 @@ export function createBedrockPublisher({ environmentId, instanceId, dimensionId,
         continue;
       }
 
-      const state = readEntity(entity, dimensionId);
-      if (!state) {
+      const state = readEntity(entity, dimensionId, canShare);
+      // Recheck explicit publication consent before projecting any entity or
+      // event. A withheld sample cannot bridge subsequent movement continuity.
+      if (!state || canShare(entity) !== true) {
         truncated = true;
         continue;
       }

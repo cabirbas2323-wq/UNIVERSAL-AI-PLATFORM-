@@ -1,14 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { PeerRoomController, type PeerRoomDependencies, type RoomView } from "../collaboration/peer-room-controller.js";
+import { PeerRoomController, selectedIcePathSummary, type PeerRoomDependencies, type RoomView } from "../collaboration/peer-room-controller.js";
 import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "../collaboration/peer-browser-room.js";
 import type { PrivateRoomInvite } from "../collaboration/peer-room.js";
 import type { SignalingProvider } from "../collaboration/signaling.js";
+import type { PeerIcePolicy } from "../collaboration/peer-ice-config.js";
+import { HttpSignalingStatusError, httpSignalingGuidance } from "../collaboration/http-signaling.js";
 
-const token = "A".repeat(43);
+const token = "uapg1_" + "A".repeat(43);
 const invite: PrivateRoomInvite = { v: 1, connectionId: "a".repeat(32), ticket: "B".repeat(43), invitation: "private-invite-test" };
 const url = "https://signaling.example";
+test("selected ICE diagnostics are coarse, validated and never include provider addresses or credentials", () => {
+  assert.equal(selectedIcePathSummary(null), "Bağlantı yolu doğrulanamadı");
+  assert.equal(selectedIcePathSummary({kind:"direct",local:"srflx",remote:"host",localRelayProtocol:null}), "Doğrudan P2P yolu doğrulandı");
+  assert.equal(selectedIcePathSummary({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls",url:"turns:private.example",credential:"secret"}), "TURN rölesi doğrulandı (TLS)");
+  assert.equal(selectedIcePathSummary({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls",address:"203.0.113.8"}).includes("203.0.113.8"), false);
+});
 const wrappedInvite = JSON.stringify({ v: 1, origin: url, invite });
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (reason: Error) => void;
@@ -41,7 +49,7 @@ function provider(): SignalingProvider {
 function setup(overrides: Partial<PeerRoomDependencies> = {}) {
   const views: RoomView[] = [];
   const providers: (string | undefined)[] = [];
-  let ownerOptions!: BrowserRoomOptions, guestOptions!: BrowserRoomOptions;
+  let ownerOptions!: BrowserRoomOptions & {ice?:PeerIcePolicy}, guestOptions!: BrowserRoomOptions & {ice?:PeerIcePolicy};
   let ownerRoom = new FakeRoom("owner"), guestRoom = new FakeRoom("guest");
   const controller = new PeerRoomController({
     provider: (origin, secret) => { assert.equal(origin, url); providers.push(secret); return provider(); },
@@ -53,7 +61,72 @@ function setup(overrides: Partial<PeerRoomDependencies> = {}) {
   return { controller, views, providers, get ownerOptions() { return ownerOptions; }, get guestOptions() { return guestOptions; },
     get ownerRoom() { return ownerRoom; }, get guestRoom() { return guestRoom; } };
 }
-test("UI owner provisioning uses secret only in the one-time provider; ready gate and private invite lifetime", async () => {
+test("create status guidance is bounded and the controller explains a rejected grant without reflecting response text", async () => {
+  const rejected = new HttpSignalingStatusError("create", 403);
+  const guidance = httpSignalingGuidance(rejected);
+  assert.match(guidance ?? "", /güncel Worker sürümünü/);
+  assert.equal(httpSignalingGuidance(new HttpSignalingStatusError("join",403)), null);
+  const p = setup({provider:(_origin, secret)=>({ ...provider(), create:async()=>{
+    if(secret)throw new HttpSignalingStatusError("create",403);
+    return provider().create();
+  }})});
+  await p.controller.create(url, token);
+  assert.equal(p.controller.view.error, guidance);
+});
+test("selected ICE stats cannot block the ready state and a late result after close is discarded", async () => {
+  const result=deferred<unknown>();
+  let roomRef!:FakeRoom & {getSelectedIcePath:()=>Promise<unknown>};
+  const p=setup({createOwner:async options=>{
+    roomRef=Object.assign(new FakeRoom("owner"),{getSelectedIcePath:()=>result.promise});
+    await options.signaling.create();return roomRef as BrowserOwnerPeerRoom;
+  }});
+  const pending=p.controller.create(url,token);await delay(0);roomRef.markReady();
+  await Promise.race([pending,delay(100).then(()=>{throw new Error("RTC stats blocked room readiness");})]);
+  assert.equal(p.controller.view.state,"ready");
+  p.controller.close();
+  result.resolve({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
+  await delay(0);
+  assert.equal(p.controller.view.state,"closed");
+  assert.equal(p.controller.view.icePath,null);
+});
+test("a hung optional selected-path stats query times out without changing readiness",async()=>{
+  let roomRef!:FakeRoom & {getSelectedIcePath:()=>Promise<unknown>};
+  const p=setup({createOwner:async options=>{
+    roomRef=Object.assign(new FakeRoom("owner"),{getSelectedIcePath:()=>new Promise(()=>{})});
+    await options.signaling.create();return roomRef as BrowserOwnerPeerRoom;
+  }});
+  const pending=p.controller.create(url,token);await delay(0);roomRef.markReady();await pending;
+  await delay(1_050);
+  assert.equal(p.controller.view.state,"ready");
+  assert.equal(p.controller.view.icePath,null);
+  p.controller.close();
+});
+test("UI keeps the host-only ICE default and forwards explicit temporary TURN policy only to the local SDK", async () => {
+  const p = setup(), relay = {url:"turns:relay.example:5349?transport=tcp",username:"ephemeral-user",
+    credential:"ephemeral-secret",expiresAt:Date.now()+10*60_000};
+  const pending=p.controller.create(url,token,{mode:"direct-preferred",relays:[relay],stunUrls:["stun:stun.example:3478"]});
+  await delay(0);
+  assert.deepEqual(p.ownerOptions.ice,{mode:"direct-preferred",relays:[relay],stunUrls:["stun:stun.example:3478"]});
+  assert.equal(JSON.stringify(p.ownerOptions.signaling).includes(relay.credential),false);
+  p.ownerRoom.markReady(); await pending; p.controller.close();
+  const guest=setup(), joining=guest.controller.join(url,wrappedInvite,{mode:"direct-preferred",relays:[relay]});
+  assert.deepEqual(guest.guestOptions.ice,{mode:"direct-preferred",relays:[relay]});
+  guest.guestRoom.markReady(); await joining; guest.controller.close();
+  const defaults=setup(), owner=defaults.controller.create(url,token); await delay(0);
+  assert.equal(defaults.ownerOptions.ice,undefined);
+  defaults.ownerRoom.markReady(); await owner; defaults.controller.close();
+});
+test("UI reports only sanitized selected ICE path after readiness and clears it on close", async () => {
+  let roomRef!:FakeRoom;
+  const p=setup({createOwner:async options=>{const room=new FakeRoom("owner") as FakeRoom & {getSelectedIcePath:()=>Promise<unknown>};roomRef=room;
+    room.getSelectedIcePath=async()=>({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls",address:"203.0.113.77",url:"turns:private"});
+    await options.signaling.create();return room as BrowserOwnerPeerRoom;}});
+  const pending=p.controller.create(url,token);await delay(0);roomRef.markReady();await pending;
+  await delay(0);
+  assert.deepEqual(p.controller.view.icePath,{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
+  p.controller.close();assert.equal(p.controller.view.icePath,null);
+});
+test("UI owner provisioning uses scoped create grant only in the one-time provider; ready gate and private invite lifetime", async () => {
   const p = setup();
   const pending = p.controller.create(url, token);
   await delay(0);
@@ -81,6 +154,12 @@ test("UI owner provisioning uses secret only in the one-time provider; ready gat
   assert.equal(p.controller.view.invite, "");
   assert.equal(p.ownerOptions.signal?.aborted, true);
   assert.equal(p.ownerRoom.closeCount, 1);
+});
+test("public room UI controller rejects the reusable legacy operator secret", async () => {
+  const p=setup();
+  await p.controller.create(url,"A".repeat(43));
+  assert.deepEqual(p.providers,[]);
+  assert.match(p.controller.view.error,/Global operatör secret/);
 });
 test("guest joins without provisioning token, transcript is bounded and remote teardown clears it", async () => {
   const p = setup(), pending = p.controller.join(url, wrappedInvite);
@@ -136,6 +215,8 @@ test("invalid origin and input never call provider or expose token/invite in err
     assert.equal(p.controller.view.state, "idle");
   }
   await p.controller.create(url, "invalid");
+  await p.controller.create(url,token,{mode:"direct-preferred",stunUrls:["stun:user@bad.example"]});
+  assert.equal(p.providers.length,0,"invalid ICE endpoint is rejected before signaling");
   await p.controller.join(url, "not json");
   await p.controller.join(url, "x".repeat(2049));
   await p.controller.join("https://wrong.example", wrappedInvite);
@@ -147,7 +228,10 @@ test("invalid origin and input never call provider or expose token/invite in err
 });
 test("failure reports stay generic even when provider error contains secret", async () => {
   const p = setup({ createOwner: async () => { throw new Error(token + " private data"); } });
-  await p.controller.create(url, token);
+  const relay={url:"turns:relay.example:5349?transport=tcp",username:"secret-user",credential:"fixture-turn-secret",expiresAt:Date.now()+60_000};
+  await p.controller.create(url, token,{mode:"relay-only",relays:[relay]});
   assert.equal(p.controller.view.state, "closed");
   assert.equal(JSON.stringify(p.views).includes(token), false);
+  assert.match(p.controller.view.error,/relay-only modunda doğrudan bağlantıya geçiş yoktur/);
+  assert.doesNotMatch(JSON.stringify(p.controller.view),/secret-user|fixture-turn-secret|relay\.example/);
 });

@@ -119,6 +119,9 @@ test("actual server route reads registered fake MCP catalog with membership gate
       assert.equal(response.headers.get("cache-control"), "no-store");
       const result = await response.json() as Record<string, unknown>;
       assert.equal(result.source, "mcp-tools-list-metadata");
+      assert.equal(result.catalogRevision, 0);
+      assert.ok(Array.isArray(result.permissionReview) && result.permissionReview.every(item => item.requiresSeparateAuthorization === true && item.verified === false));
+      assert.equal((await post(endpoint, {...body, expectedCatalogRevision: 1}, actor)).status, 409);
       assert.equal(result.verified, false);
       assert.ok(Array.isArray(result.candidates) && result.candidates.length > 0);
       for (const key of ["toolsExecuted", "permissionsGranted", "roomsCreated", "resourcesBound", "agentSessionsCreated"]) assert.equal(result[key], false);

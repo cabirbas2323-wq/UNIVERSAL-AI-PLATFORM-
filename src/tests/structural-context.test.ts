@@ -230,13 +230,14 @@ test("context summarizes bounded fresh known events without payloads, and suppre
   const ev=(eventId:string,eventType:string,occurredAt:string)=>({eventId,eventType,occurredAt,schemaVersion:1 as const,payload:{secret:"private event"}});
   const t0="2026-01-01T00:00:00.000Z", t1="2026-01-01T00:00:01.000Z",t2="2026-01-01T00:00:02.000Z";
   const first=session.accept(observation({capturedAt:t0,metadata:{eventCoverage:"sample_only"},events:[ev("private-id","page_loaded",t0),ev("private-id","page_loaded",t0),ev("other","private-unknown",t0),ev("future","document_updated",t2)]}));
-  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[{kind:"page_loaded",count:1}],truncated:false});
+  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[],truncated:false,
+    sourceRevision:null,sourceContinuity:"unknown",eventOrder:"unknown",sequenceGap:"unknown",staleEvents:false,duplicateEvents:true});
   assert.equal(first.sampleSequence,1);
   const second=session.accept(observation({observationId:"o2",capturedAt:t1,events:[ev("private-id","page_loaded",t1),ev("stale","window_activated",t0),ev("new","viewport_resized",t1)]}));
   assert.deepEqual(second.eventSummary.counts,[{kind:"viewport_resized",count:1}]);
   assert.equal(second.eventSummary.coverage,"unknown");
   assert.equal(second.sampleSequence,2);
-  assert.doesNotMatch(JSON.stringify([first,second]),/private|secret|future|stale/);
+  assert.doesNotMatch(JSON.stringify([first,second]),/private|secret|"future"|"stale"/);
   assert.throws(()=>session.accept(observation({observationId:"o2",capturedAt:t2})),ValidationError);
   session.reset();
   const after=session.accept(observation({capturedAt:t1,events:[ev("private-id","page_loaded",t1)]}));
@@ -247,5 +248,72 @@ test("context event projection always bounds per-sample input",()=>{
   const session=new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
   const sample=observation();
   const update=session.accept({...sample,events:Array.from({length:300},(_,i)=>({eventId:"event"+i,eventType:"document_updated",occurredAt:sample.capturedAt,schemaVersion:1,payload:{}}))});
-  assert.deepEqual(update.eventSummary,{coverage:"unknown",counts:[{kind:"document_updated",count:256}],truncated:true});
+  assert.deepEqual(update.eventSummary,{coverage:"unknown",counts:[{kind:"document_updated",count:256}],truncated:true,
+    sourceRevision:null,sourceContinuity:"unknown",eventOrder:"unknown",sequenceGap:"unknown",staleEvents:false,duplicateEvents:false});
+});
+
+test("explicit geometry targets opt in to bounded numeric facts without labels or screen guesses", () => {
+  const session = new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
+  const source = observation({
+    elements: [node("selected", {label:"private label",attributes:{secret:"raw"},bounds:{x:-10,y:20,width:50,height:25}}),
+      node("not-selected",{bounds:{x:777,y:0,width:10,height:10}}),
+      node("unknown-frame",{frameId:"missing"}), node("invalid",{bounds:{x:NaN,y:0,width:10,height:10}})],
+  });
+  assert.equal(session.accept(source).geometry, undefined);
+  const update = session.accept({...source,observationId:"o2"}, [], ["selected","unknown-frame","invalid","absent"]);
+  assert.deepEqual(update.geometry, [
+    {elementId:"selected",presence:"observed",local2D:{frame:{frameId:"v",space:"viewport",width:800,height:600,unit:"dip",origin:"top_left",xAxis:"positive_right",yAxis:"positive_down",scaleFactor:2,screenOffsetX:null,screenOffsetY:null},bounds:{x:-10,y:20,width:50,height:25}},world3D:null},
+    {elementId:"unknown-frame",presence:"observed",local2D:null,world3D:null},
+    {elementId:"invalid",presence:"observed",local2D:null,world3D:null},
+    {elementId:"absent",presence:"not_observed",local2D:null,world3D:null},
+  ]);
+  assert.doesNotMatch(JSON.stringify(update.geometry),/private|secret|raw|777|not-selected/);
+});
+test("3D world geometry stays separate from 2D, invalid selections do not advance sample", () => {
+  const session = new StructuralContextSession({adapterId:"adapter",environmentId:"tab"});
+  const world = {frameId:"world",basis:"right_handed_y_up" as const,unit:"world" as const,bounds:{x:2,y:3,z:-5,width:1,height:2,depth:3}};
+  const sample = observation({elements:[node("entity",{frameId:null,bounds:null,worldGeometry3D:world})]});
+  for (const ids of [["entity","entity"],[""],Array.from({length:65},(_,i)=>String(i))]) {
+    assert.throws(()=>session.accept(sample,[],ids),ValidationError);
+  }
+  const result = session.accept(sample,[],["entity"]);
+  assert.equal(result.sampleSequence,1);assert.equal(result.delta,null);
+  assert.deepEqual(result.geometry,[{elementId:"entity",presence:"observed",local2D:null,world3D:world}]);
+  world.bounds.x=999;
+  assert.equal(result.geometry?.[0].world3D?.bounds.x,2);
+});
+
+test("geometry diagnosis names missing, invalid, unsupported and world-only evidence separately", () => {
+  const world = new CoordinateFrame({ frameId: "v", space: CoordinateSpace.GAME_WORLD, width: 800, height: 600 });
+  const cases = [
+    { frames: [baseFrame], elements: [node("button", { bounds: null })], reason: "bounds_unreported" },
+    { frames: [baseFrame], elements: [node("button", { bounds: { x: 0, y: 0, width: -1, height: 2 } })], reason: "bounds_invalid" },
+    { frames: [], elements: [node("button")], reason: "frame_unavailable" },
+    { frames: [new CoordinateFrame({ ...baseFrame, space: CoordinateSpace.CUSTOM })], elements: [node("button")], reason: "frame_unsupported" },
+    { frames: [world], elements: [node("button")], reason: "world_geometry_only" },
+  ];
+  for (const { reason, ...snapshot } of cases) {
+    const finding = diagnoseStructuralElement(observation(snapshot), "button").findings.find(f => f.code === "geometry_unavailable");
+    assert.equal(finding?.geometryIssue, reason);
+    assert.equal(finding?.basis, "unknown");
+  }
+});
+
+test("session distinguishes observed disappearance, document replacement and world replacement", () => {
+  const cases = [
+    { previous: { documentIdentity: "a".repeat(64) }, current: { documentIdentity: "b".repeat(64) }, expected: "document_boundary" },
+    { previous: { worldIdentity: "a".repeat(64) }, current: { worldIdentity: "b".repeat(64) }, expected: "world_boundary" },
+    { previous: {}, current: {}, expected: "no_longer_observed" },
+  ];
+  for (const { previous, current, expected } of cases) {
+    const session = new StructuralContextSession({ adapterId: "adapter", environmentId: "tab" });
+    session.accept(observation({ metadata: previous }));
+    const update = session.accept(observation({
+      observationId: "o2", elements: [], metadata: { ...current, elementsTruncated: true, windowVisible: false },
+    }), ["button"]);
+    assert.equal(update.diagnoses[0].continuity, expected);
+    assert.deepEqual(update.diagnoses[0].findings.map(f => f.code),
+      ["window_reported_hidden", "not_observed", "observation_bounded_or_unknown"]);
+    assert.doesNotMatch(JSON.stringify(update.diagnoses), /a{64}|b{64}/);
+  }
 });

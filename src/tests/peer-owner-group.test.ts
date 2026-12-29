@@ -74,3 +74,32 @@ test("owner close attempts every peer even when one cleanup throws",async()=>{
  await assert.rejects(()=>group.close(),/cleanups could not be confirmed/);
  assert.equal(count,2);assert.equal(group.closed,true);assert.deepEqual(group.list(),[]);
 });
+test("removed pending invites retain capacity and identity until late provider work is closed",async()=>{
+ let release:(r:BrowserOwnerPeerRoom)=>void=()=>{},calls=0,closes=0;
+ const room:BrowserOwnerPeerRoom={role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"z",ticket:"z",invitation:"z"},signalingExpiresAt:1,send:async()=>{},close:async()=>{closes++;}};
+ const group=new BrowserOwnerPeerGroup({maxMembers:1,onGuestMessage:()=>{},createOwner:()=>{
+   calls++;return calls===1?new Promise(r=>release=r):Promise.resolve(room);
+ }});
+ const pending=group.invite("old",fakeSignaling);
+ assert.equal(await group.remove("old"),true);assert.deepEqual(group.list(),[]);
+ await assert.rejects(()=>group.invite("new",fakeSignaling));
+ await assert.rejects(()=>group.invite("old",fakeSignaling));
+ assert.equal(calls,1);
+ release(room);await assert.rejects(()=>pending);
+ assert.equal(closes,1);
+ await group.invite("new",fakeSignaling);assert.equal(calls,2);
+ await group.close();
+});
+test("removed ready peer retains capacity until its asynchronous transport cleanup settles",async()=>{
+ let release:()=>void=()=>{},calls=0;
+ const group=new BrowserOwnerPeerGroup({maxMembers:1,onGuestMessage:()=>{},createOwner:async()=>{
+   const first=++calls===1;
+   return {role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"z",ticket:"z",invitation:"z"},signalingExpiresAt:1,send:async()=>{},close:async()=>{if(first)await new Promise<void>(r=>release=r);}};
+ }});
+ await group.invite("old",fakeSignaling);
+ const removed=group.remove("old");await Promise.resolve();assert.deepEqual(group.list(),[]);
+ await assert.rejects(()=>group.invite("new",fakeSignaling));
+ await assert.rejects(()=>group.invite("old",fakeSignaling));assert.equal(calls,1);
+ release();assert.equal(await removed,true);
+ await group.invite("new",fakeSignaling);assert.equal(calls,2);await group.close();
+});

@@ -8,6 +8,7 @@ import {fileURLToPath,pathToFileURL} from "node:url";
 const root=fileURLToPath(new URL("../",import.meta.url));
 const mod=process.env.PLAYWRIGHT_MODULE, exe=process.env.CHROMIUM_EXECUTABLE_PATH;
 if(!mod || !isAbsolute(mod) || !exe || !isAbsolute(exe)) throw Error("Trusted absolute Playwright and Chromium paths required");
+if(process.env.UAP_ISOLATED_CHROMIUM==="1"&&process.env.UAP_RTC_LOOPBACK!=="1")throw Error("Isolated loopback opt-in required for fixture browser.");
 const {chromium}=await import(pathToFileURL(mod).href);
 const tmp=mkdtempSync(join(tmpdir(),"uap-cancel-browser-")),bin=join(tmp,"bin");
 let child,browser,ended;
@@ -28,7 +29,7 @@ try {
   let port;for(let i=0;i<200&&!port;i++){port=/listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(logs)?.[1];if(!port)await new Promise(r=>setTimeout(r,25));}
   assert.ok(port,error);
   const origin="http://127.0.0.1:"+port;
-  browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:exe});
+  browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:exe});
   const page=await browser.newPage({viewport:{width:320,height:900}});
   const errors=[],posts=[];page.on("pageerror",e=>errors.push(e.message));
   page.on("request",r=>{if(r.method()==="POST"&&r.url().endsWith("/cancel-prompt"))posts.push(r.postDataJSON());});
@@ -45,7 +46,7 @@ try {
     }
     return route.continue();
   });
-  await page.goto(origin+"/");
+  await page.goto(origin+"/#settings");
   const el=id=>page.locator("#"+id);
   const text=(id,part)=>page.waitForFunction(([i,p])=>document.getElementById(i).textContent.includes(p),[id,part]);
   await el("actor").fill("browser_cancel_owner");await el("connect").click();await text("status","Çalışma alanları yüklendi");

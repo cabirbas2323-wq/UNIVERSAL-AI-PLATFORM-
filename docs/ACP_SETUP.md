@@ -60,14 +60,28 @@ Official bridge: https://github.com/agentclientprotocol/claude-agent-acp
 
 ## 3. Check which providers are installed
 
-In a second PowerShell terminal:
+From the repository root in a second terminal (Windows, Linux or macOS),
+when you trust your PATH directories and symbolic-link targets to be local:
 
 ~~~powershell
-Get-Command gemini, codex-acp, claude-agent-acp -ErrorAction SilentlyContinue |
-  Select-Object Name, Source
+node scripts/acp-provider-doctor.mjs --trusted-local-path
 ~~~
 
-An empty result means that command is not available in the current PATH. Close and reopen PowerShell after changing the global npm PATH.
+This opt-in doctor checks only the fixed candidate names using filesystem
+metadata. It never starts a provider, installs software, reads credentials or
+checks a remote account. Use `--json` for a shareable report containing no
+PATH entries, file paths or raw filesystem errors. The doctor does not prove
+physical filesystem locality or actual shell command selection: do not run
+it with untrusted or network-mounted PATH entries/link targets. The explicit
+`--trusted-local-path` flag is required before scanning.
+
+A detected candidate means neither the executable's authenticity nor actual
+launch, version, login, ACP protocol compatibility or provider availability
+has been verified. Multiple candidates are ambiguous; missing or invalid
+candidates may need local installation/PATH repair. An indeterminate result
+is not evidence of absence. Close and reopen your terminal after changing
+its PATH. See [Turkish doctor guidance](ACP_PROVIDER_PREFLIGHT_TR.md#kullanıcı-için-yerel-path-doktoru)
+for precise candidate/status semantics.
 
 The provider catalog endpoint describes supported launch profiles; it does not guarantee that a provider CLI is installed or authenticated:
 
@@ -146,13 +160,53 @@ $decisionRequest = @{
 Invoke-RestMethod @decisionRequest
 ~~~
 
-Use `reject-once` to reject the request. Requests expire to cancelled by default. Persistent "always allow" choices are not accepted by the platform.
+Use `reject-once` to reject the request. Requests expire to cancelled by default, including outstanding requests when the current prompt returns. A request belongs only to its currently active prompt; a room role or session-authority change also invalidates it even if the role is restored before the response arrives. The platform cannot retract content already disclosed or guarantee that an external provider operation has been undone. Persistent "always allow" choices are not accepted by the platform. To keep requests bounded and unambiguous, at most 16 permission requests may be outstanding per session; excess requests are cancelled. At most 32 options are accepted, each with a unique nonempty exact ID (up to 128 characters). Ambiguous duplicate outstanding JSON-RPC request IDs terminate the offending local process. Oversized location payloads are omitted with a truncation marker; the platform does not silently shorten approval IDs.
 
 ## 7. Stop the session
 
 ~~~powershell
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$sessionId/stop" -Headers $headers
 ~~~
+
+### Seçili oturumları oda içinde toplu durdurma
+
+`POST /api/rooms/:roomId/acp/stop-selected`, istemcinin açıkça seçtiği 1–50
+oturum kimliğini aynı oda içinde işler. Gövde tam olarak `permission:
+"stop-selected-sessions"`, `confirm: true` ve `sessionIds` alanlarını içermelidir.
+Tekrarlanan, boşlukla farklılaştırılmış veya 50'den fazla kimlik reddedilir.
+Sunucu oturum taramaz; tüm oturumları durdurma, otomatik başlatma/devam ettirme,
+zamanlayıcı veya istem/yeniden çalıştırma davranışı yoktur.
+
+Her kimlik için güncel oda eşleşmesi ve var olan ACP durdurma yetkisi kontrol
+edilir: oda üyeleri kendi oturumunu, oda sahibi ise odadaki başka bir üyenin
+oturumunu durdurabilir. Oda dışındaki ve yetkisiz kimlikler `denied` döner;
+oda dışı kimlikten gizli oturum bilgisi verilmez. İstek sıralı çalışır; bu,
+kapasiteyi sınırlar ve her durdurma çağrısından önce yetkiyi tekrar kontrol
+etmeye imkân verir. Yetki geri çekilirse sonraki sağlayıcı çağrıları yapılmaz.
+
+Yanıt her seçili kimlik için tam bir sonuç içerir: `stopped` yalnızca ACP
+sağlayıcı kapanışı ve kalıcı `STOPPED` durumu doğrulandığında; `already_stopped`
+ACP yöneticisi tekrar çağrılıp temizleme ve önceki resume yetkisinin iptali
+doğrulandıktan sonra, önceden terminal durumdaysa; `unverified` sağlayıcı kapanışı veya durum kaydı
+doğrulanamadıysa; `denied` güncel erişim reddedildiyse kullanılır. `unverified`
+sonucu için aynı kimlikle açık bir stop retry yapılabilir. Bu retry yalnızca
+temizleme yapar; resume izni üretmez ve bir istemi tekrar çalıştırmaz. HTTP
+sonucu dışındaki çağrı hataları da başarı sayılmaz. Bu uç nokta işletim sistemi
+duraklatması sağlamaz; mevcut ACP yöneticisinin kalıcı stop/close doğrulamasını
+kullanır. Tekil `stopAcpSession` çağrılarının olağan resume davranışı değişmez.
+
+SDK örneği:
+
+```ts
+const receipt = await client.stopSelectedAcpSessions(roomId, selectedSessionIds, true);
+```
+
+Bu API bir kontrol sözleşmesidir; son kullanıcı onay arayüzü uygulama katmanının
+sorumluluğundadır.
+
+## Start an existing unstarted configuration
+
+A room session created as configuration (including the new destination ID returned by an unstarted-session move) can be explicitly launched using `POST /api/acp/sessions/:sessionId/start` with an empty JSON object. Only its current owner with a room owner/editor role may start it, and bearer mode independently requires the host's local process operator. The provider and room are taken from the configuration, with the destination room's default working directory. Command, provider, path, resume and identity overrides are not accepted. This launches a new provider session: it does not copy a moved source's messages, event history, permissions or provider session ID. The source's terminal ID is never restarted. Concurrent starts and moves reject while CONNECTING; role or authority changes during startup block a not-yet-dispatched new/load after the handshake and prevent READY, even if access is restored. A failed startup requires a new configuration (or the existing separate resume flow where eligible), not reopening a FAILED/STOPPED ID. The success response contains only the configuration session, not provider process or path details.
 
 ## Runtime boundaries
 
@@ -161,6 +215,9 @@ Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:3000/api/acp/sessions/$ses
 - The child process receives common runtime variables and an allowlist of credentials for its selected provider.
 - This is not an OS sandbox. The provider process runs with the platform server's operating-system account privileges and may be able to access files beyond its working directory.
 - Provider CLIs may have their own sandbox and permission settings. Configure and test those separately.
+- Event history retains at most 200 updates per live session; updates exceeding 16 KiB are replaced by a small `truncated: true` marker. A bounded text response is retained separately. This is not a complete provider audit log.
+- On Windows, explicit stop attempts `taskkill /T` against a live root before closing stdin, avoiding an EOF-before-tree-enumeration race. The separate native Windows `scripts/acp-mcp-windows-tree-smoke.mjs` exercises a synthetic live parent and background helper with PID-existence and heartbeat checks. This is best-effort local cleanup, not a job-object sandbox or a guarantee for detached/already-orphaned processes.
+- The native Windows npm-shim smoke (`node scripts/acp-windows-shim-smoke.mjs`, after build, Windows only) is separate from the portable loopback test. It uses isolated PATH and synthetic .cmd, no provider override or credentials. It reports bounded command-resolution, shim invocation, Node invocation, ACP prompt/stop and cleanup flags only. The earlier Windows SDK PATH fixture failed; a Windows run of this standalone check is required before claiming built-in npm shim launch works.
 - CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini account smoke tests must be performed on the machine where those CLIs are installed.
 
 Generic PATCH /api/sessions/:sessionId/status cannot change the state of an ACP session managed by this running runtime, except requesting stopped (which delegates to real process shutdown). Both the session owner and room owner may stop a session; private prompts, events and permission approvals remain restricted to the session owner. A stopped request waits for local process closure. A manual session record is not a live provider process.
@@ -192,3 +249,101 @@ doğrular; farklı bir eşzamanlı istemi iptal etmez. Bağlantı/kimlik değiş
 önceki istemin kontrolü ve sonucu temizlenir. İstem tamamlanmadan iptal başarısı
 gösterilmez. API istemcileri bu isteğe bağlı korelasyon alanını kullanabilir;
 server tarafından oluşturulan `promptRunId` ayrı kalır.
+
+### Prompt failure and resume safety
+
+If a prompt fails, permission decisions are closed before shutdown. The local
+provider process is stopped even if persisting the failed state also fails.
+An unresolved state write or shutdown leaves the session blocked until an
+explicit stop reconciles it; a failed cleanup is not reported as successful.
+Provider and persistence exception text is not exposed by the prompt failure
+response. Only a confirmed process close frees its live capacity slot.
+
+An eligible session-owner stop can create a short-lived, one-use resume grant
+only after its terminal STOPPED state has committed. The grant is bound to the
+continuous room/session authority revision. A downgrade followed by promotion
+never restores the old grant, and a room-owner forced stop also revokes an
+already-stopped grant or vetoes one from a concurrent graceful stop. A fresh
+provider session remains possible when the owner has valid permissions. These
+are local runtime safeguards, not proof that a remote provider erased old data.
+
+Explicit stop closes the permission window before persisting consent
+revocation. A failed consent write cannot postpone local provider shutdown.
+If the provider closes and the final `STOPPED` transaction also confirms
+messaging disabled, that terminal state reconciles the earlier failure; it does
+not create a resume grant from uncertain consent continuity. Otherwise the
+runtime returns a bounded error and retains the stopping fence until an
+explicit retry confirms terminal state. This runtime fence is process-local;
+it is not a durable OS-level containment or remote-side cancellation guarantee.
+
+### Accepted task handoff execution safety
+
+An execution attachment is restricted to the recipient session owner and its
+exact UUID prompt run ID. A terminal provider response must match that run
+and use a defined ACP v1 stop reason before any completion metadata is
+written (see the [ACP v1 prompt turn specification](https://agentclientprotocol.com/protocol/v1/prompt-turn#stop-reasons)).
+An unknown provider reason is not copied to response or durable metadata;
+previous-version malformed receipt metadata is returned as unverified with
+the raw field omitted. `completed` indicates a verified end of the correlated
+provider turn, not independent proof that the requested task succeeded; the
+stop reason, including refusal or limits, remains important.
+
+Live receipt reads re-check the same authority/consent/stop fences as the
+local task. Cancellation and local suppression do not wait for a durable
+revocation/failure write that might fail. When storage is unavailable, bounded
+process-local revocation markers keep affected receipts hidden; a session-wide
+failed cleanup blocks new handoffs in that scope until consent revocation is
+retried (or the bounded receipt window expires). Exact expired/invalidated task
+receipt cleanup is retried on receipt access. An execution with unrecorded
+failure stays unverified locally; an idempotent read can reconcile a stale
+running/reserved ledger record without ever rerunning the prompt. No prompt or
+response text is placed in the durable record by these paths. A restart still
+recovers reserved/running executions as unverified. The extra local revocation
+markers cannot survive a crash if their durable revocation never committed;
+these safeguards do not claim durable retroactive erasure or remote cancellation.
+
+Room member removal tombstones the member's durable handoff receipts in both
+sender and recipient directions inside the same SQLite membership/consent/
+permission-revocation transaction. A restart before in-process queue cleanup
+and later re-add cannot resurrect those receipts. Other members/rooms retain
+their own relevant receipts, and normal shutdown still recovers unfinished
+executions as unverified. The transaction must commit before removal succeeds;
+this does not erase previously shared data or guarantee external process
+cancellation after abrupt host loss. An explicit editor-to-viewer room-role downgrade likewise checks the prior
+role and tombstones only the affected member's same-room durable receipts
+inside its role/consent snapshot transaction. A new or unchanged viewer,
+editor reaffirmation, and ordinary shutdown are not downgrade events.
+Explicit user opt-out via the messaging route uses a distinct owner-validated
+operation. SQLite commits disabled messaging and same-session handoff
+receipt tombstones atomically before applying memory state. Internal false
+state transitions and graceful stopAll/restart retain their existing recovery
+semantics. A failed explicit write returns sanitized 503, not a durable
+withdrawal confirmation: the last committed session projection can remain
+unchanged. A process-local pending-withdrawal fence blocks both-direction
+messages, handoffs, receipt/result access and re-enabling until the owner
+successfully retries the explicit withdrawal. Local task suppression and
+correlated cancellation do not issue a second durable write after rollback.
+This fence cannot guarantee persistence after abrupt process loss when the
+transaction failed; retry is required. Explicit provider stop semantics are
+unchanged, and previous external effects are not erased.
+
+
+### Shared provider shutdown attempt and explicit retry
+
+Startup failure cleanup, prompt failure cleanup, protocol-abort cleanup and
+explicit stop share one bounded in-flight process-close attempt per managed
+ACP client. Concurrent callers wait for that same actual close, rather than
+a separate shorter timer. The first permanent stop fence also rejects held
+RPC requests, whose cleanup then waits on that same bounded attempt; it does
+not wait for the original long prompt/startup RPC deadline or claim a
+provider-confirmed result after closing the response window. If termination
+is not confirmed, the session remains fenced and its live capacity reserved; a later explicit stop retry
+can escalate termination again. A retry after any previously unresolved
+stop/authority fence is cleanup-only and cannot mint a resume grant, including
+an owner retry of an earlier room-owner-forced stop. This does not guarantee
+containment of independently detached descendants or remote provider effects;
+Windows tree termination remains best effort, and confirmed local close is
+still required before reporting STOPPED. Each process-close deadline removes
+its own waiter immediately on timeout; confirmed child close drains every
+remaining waiter, so repeated uncertain cleanup attempts do not retain old
+close observers indefinitely.

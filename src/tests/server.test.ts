@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { request } from "node:http";
+import { LocalRoomClient } from "../sdk/local-room-client.js";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 process.env.NODE_ENV = "test";
 delete process.env.UAP_TOUCHPOINT_ENABLED;
 
-const { app, assertRuntimeConfiguration, mcpManager, store, policy } = await import("../server.js");
+const { app, assertRuntimeConfiguration, acpManager, mcpManager, store, policy } = await import("../server.js");
 const { SessionStatus, WorkspaceRole } = await import("../platform/models.js");
 const { fileURLToPath } = await import("node:url");
 const fakeMcpServerPath = fileURLToPath(new URL("./fixtures/fake-mcp-server.mjs", import.meta.url));
@@ -35,6 +36,18 @@ test("health endpoint reports runtime state", async () => {
   const payload = (await response.json()) as { status: string; storage: string };
   assert.equal(payload.status, "ok");
   assert.equal(payload.storage, "in_memory");
+});
+
+test("ACP start authorization errors are actionable and do not launch a provider", async () => {
+  const response = await fetch(`${baseUrl}/api/acp/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-actor-user-id": "provider-outsider" },
+    body: JSON.stringify({ roomId: "room_default", provider: "gemini", label: "Denied fixture" }),
+  });
+  assert.equal(response.status, 403);
+  const payload = await response.json() as { error: string };
+  assert.match(payload.error, /ACP sağlayıcısını başlatmak için/);
+  assert.doesNotMatch(payload.error, /provider-outsider|PATH|credential|token/i);
 });
 
 test("development identity is rejected unless explicitly enabled", async () => {
@@ -426,9 +439,11 @@ test("host-local observations and adapter inspection require default workspace o
   assert.equal(invalid.status, 400);
 });
 
-test("revoking MCP permission during catalog refresh prevents dispatch", { timeout: 12000 }, async () => {
+for (const regrant of [false,true]) {
+test("revoking MCP permission during catalog refresh prevents dispatch; regrant="+regrant, { timeout: 12000 }, async () => {
   const headers = { "x-actor-user-id": "user_owner", "content-type": "application/json" };
   const roomUrl = baseUrl + "/api/rooms/room_default";
+  const key="revoked-during-catalog-refresh-"+regrant;
   let serverId = "";
   let workingDirectory = "";
   async function post(url: string, body: unknown, expected: number) {
@@ -465,27 +480,28 @@ test("revoking MCP permission during catalog refresh prevents dispatch", { timeo
     await post(toolBase + "add-tool/call", {
       sessionId: session.sessionId, arguments: { delayCatalog: true },
     }, 200);
-    await waitUntil(() => existsSync(join(workingDirectory, "catalog-refresh.started")));
     const pending = fetch(toolBase + "echo/call", {
       method: "POST", headers, signal: AbortSignal.timeout(6000),
       body: JSON.stringify({
         sessionId: session.sessionId, arguments: { text: "hold-open" },
-        idempotencyKey: "revoked-during-catalog-refresh",
+        idempotencyKey: key,
       }),
     }).then(response => ({ response }), error => ({ error }));
+    await waitUntil(() => existsSync(join(workingDirectory, "catalog-refresh.started")));
     await waitUntil(() => policy.exportSnapshot().actions.some(action =>
-      action.idempotencyKey === "revoked-during-catalog-refresh" && action.status === "running"
+      action.idempotencyKey === key && action.status === "running"
     ));
     const revoked = await fetch(baseUrl + "/api/grants/" + echoGrant.grant.grantId, {
       method: "DELETE", headers,
     });
     assert.equal(revoked.status, 200);
+    if(regrant)await grant("echo");
     writeFileSync(join(workingDirectory, "catalog-refresh.release"), "release");
     const outcome = await pending;
     assert.ok("response" in outcome, "Request must complete without dispatch");
     assert.equal(outcome.response.status, 403, await outcome.response.text());
     const action = policy.exportSnapshot().actions.find(item =>
-      item.idempotencyKey === "revoked-during-catalog-refresh"
+      item.idempotencyKey === key
     );
     assert.equal(action?.status, "cancelled");
     assert.equal(action?.errorCode, "mcp_dispatch_denied");
@@ -495,6 +511,80 @@ test("revoking MCP permission during catalog refresh prevents dispatch", { timeo
     if (serverId) await fetch(roomUrl + "/mcp/servers/" + serverId, { method: "DELETE", headers });
   }
 });
+
+}
+
+for (const mode of ["revoked", "regranted", "transient-deny", "session-recovered", "unrelated-grant"] as const) {
+ test("MCP result authorization fence: "+mode, {timeout: 12000}, async () => {
+  const headers = {"x-actor-user-id":"user_owner","content-type":"application/json"};
+  const roomUrl = baseUrl + "/api/rooms/room_default";
+  let serverId = "", workingDirectory = "";
+  const post = (url:string, body:unknown) => fetch(url,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(6000)});
+  try {
+    const registration = await post(roomUrl+"/mcp/servers",{name:"Result race",command:process.execPath,args:[fakeMcpServerPath]});
+    assert.equal(registration.status,201);
+    ({serverId,workingDirectory} = (await registration.json()).server);
+    const session = store.createAgentSession("room_default","user_owner","mock","Result race");
+    store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.READY);
+    const grantBody = {principalType:"session",principalId:session.sessionId,resourceType:"mcp_tool",
+      resourceId:serverId+":echo",operation:"call",effect:"allow"};
+    const grant = await post(roomUrl+"/grants",grantBody);
+    assert.equal(grant.status,201);
+    const grantId = (await grant.json()).grant.grantId;
+    const callUrl = roomUrl+"/mcp/servers/"+serverId+"/tools/echo/call";
+    const body = {sessionId:session.sessionId,arguments:{text:"delayed-private-result"},idempotencyKey:"result-race-"+session.sessionId};
+    const pending = post(callUrl,body);
+    const start = Date.now();
+    while (!existsSync(join(workingDirectory,"delayed-result.started"))) {
+      if (Date.now()-start>3000) throw new Error("Tool did not receive request");
+      await new Promise(r=>setTimeout(r,10));
+    }
+    if (mode === "revoked" || mode === "regranted") {
+      assert.equal((await fetch(baseUrl+"/api/grants/"+grantId,{method:"DELETE",headers})).status,200);
+      if (mode === "regranted") assert.equal((await post(roomUrl+"/grants",grantBody)).status,201);
+    } else if (mode === "transient-deny") {
+      const denial = await post(roomUrl+"/grants",{...grantBody,effect:"deny"});
+      assert.equal(denial.status,201);
+      const denialId = (await denial.json()).grant.grantId;
+      assert.equal((await fetch(baseUrl+"/api/grants/"+denialId,{method:"DELETE",headers})).status,200);
+    } else if(mode==="session-recovered") {
+      // Synthetic runtime lifecycle only, no real provider account/process.
+      store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.FAILED);
+      store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.CONNECTING);
+      store.updateAgentSessionStatus(session.sessionId,"user_owner",SessionStatus.READY);
+    } else {
+      const unrelated = await post(roomUrl+"/grants",{...grantBody,resourceId:serverId+":fail"});
+      assert.equal(unrelated.status,201);
+    }
+    writeFileSync(join(workingDirectory,"delayed-result.release"),"release");
+    const blocked = await pending;
+    if (mode === "unrelated-grant") {
+      assert.equal(blocked.status,200);
+      assert.equal((await blocked.json()).result.content[0].text,"private fixture result");
+      return;
+    }
+    assert.equal(blocked.status,403);
+    const output = await blocked.text();
+    assert.ok(output.includes("withheld"));
+    assert.ok(!output.includes("private fixture result"));
+    const action = policy.exportSnapshot().actions.find(a=>a.idempotencyKey===body.idempotencyKey);
+    assert.equal(action?.status,"unverified");
+    assert.equal(action?.errorCode,"mcp_result_access_denied");
+    if (mode === "revoked") assert.equal((await post(roomUrl+"/grants",grantBody)).status,201);
+    const retry = await post(callUrl,body);
+    assert.equal(retry.status,409);
+    assert.ok(!(await retry.text()).includes("private fixture result"));
+    const fresh = await post(callUrl,{sessionId:session.sessionId,arguments:{text:"fresh"},idempotencyKey:body.idempotencyKey+"-new"});
+    assert.equal(fresh.status,200);
+    assert.equal((await fresh.json()).result.content[0].text,"echo: fresh");
+  } finally {
+    if (workingDirectory) writeFileSync(join(workingDirectory,"delayed-result.release"),"release");
+    if (serverId) await fetch(roomUrl+"/mcp/servers/"+serverId,{method:"DELETE",headers});
+  }
+});
+
+}
 
 test("local dashboard serves separated assets with CSP and accessible labels", async () => {
   const response = await fetch(baseUrl + "/", { headers: { accept: "text/html" } });
@@ -669,12 +759,16 @@ test("local task handoff requires same-room bilateral opt-in and an explicit rec
       headers: { "x-actor-user-id": actor, "content-type": "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     });
-  const offer = { recipientSessionId: recipient.sessionId, body: "Review the approved local fixture." };
+  const offer = { recipientSessionId: recipient.sessionId, body: "Review the approved local fixture.", idempotencyKey: "fixture-request-1" };
   assert.equal((await api(sender, sender.ownerUserId, offer)).status, 403);
   for (const session of [sender, recipient]) store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
   const offered = await api(sender, sender.ownerUserId, offer);
   assert.equal(offered.status, 201);
   const id = (await offered.json()).task.taskId;
+  const duplicate = await api(sender, sender.ownerUserId, offer);
+  assert.equal(duplicate.status, 200);
+  assert.equal((await duplicate.json()).task.taskId, id);
+  assert.equal((await api(sender, sender.ownerUserId, {...offer, body: "Changed"})).status,409);
   const route = "/" + id + "/decision";
   assert.equal((await api(recipient, sender.ownerUserId)).status, 403);
   assert.equal((await api(sender, sender.ownerUserId, { decision: "accept" }, route)).status, 403);
@@ -691,11 +785,234 @@ test("local task handoff requires same-room bilateral opt-in and an explicit rec
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Unavailable" }, route)).status, 404);
   store.setAgentMessaging(sender.sessionId, sender.ownerUserId, true);
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Old task" }, route)).status, 404);
-  const fresh = (await (await api(sender, sender.ownerUserId, offer)).json()).task;
+  assert.equal((await api(sender, sender.ownerUserId, offer)).status,409);
+  const fresh = (await (await api(sender, sender.ownerUserId, {...offer, idempotencyKey: "fixture-request-2"})).json()).task;
   const freshRoute = "/" + fresh.taskId + "/decision";
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "accept" }, freshRoute)).status, 200);
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Fixture reviewed" }, freshRoute)).status, 200);
   assert.equal((await api(recipient, recipient.ownerUserId, { decision: "complete", result: "Replay" }, freshRoute)).status, 409);
   const inbox = await api(sender, sender.ownerUserId);
   assert.equal((await inbox.json()).tasks[0].result, "Fixture reviewed");
+  // Provider failure/reconnect can change the store independently of HTTP
+  // revocation hooks. An old result must not reappear after fresh opt-in.
+  store.updateAgentSessionStatus(recipient.sessionId, recipient.ownerUserId, SessionStatus.FAILED);
+  store.updateAgentSessionStatus(recipient.sessionId, recipient.ownerUserId, SessionStatus.CONNECTING);
+  store.updateAgentSessionStatus(recipient.sessionId, recipient.ownerUserId, SessionStatus.READY);
+  store.setAgentMessaging(recipient.sessionId, recipient.ownerUserId, true);
+  for (const session of [sender, recipient]) {
+    assert.deepEqual(await (await api(session,session.ownerUserId)).json(), {tasks:[]});
+  }
+  assert.equal((await api(sender,sender.ownerUserId,{...offer,idempotencyKey:"fixture-request-2"})).status,409);
+  assert.equal((await api(recipient,recipient.ownerUserId,{decision:"complete",result:"Old"},freshRoute)).status,404);
+  assert.equal((await api(sender,sender.ownerUserId,{...offer,idempotencyKey:"fixture-request-3"})).status,201);
+});
+
+test("handoff HTTP pages authorized tasks by state and direction", async () => {
+  const { RoomRole } = await import("../platform/models.js");
+  const owner = "handoff-page-owner";
+  const peer = "handoff-page-peer";
+  const workspace = store.createWorkspace("Handoff paging", owner);
+  const room = store.createRoom(workspace.workspaceId, owner, "Task room");
+  store.addWorkspaceMember(workspace.workspaceId, owner, peer, WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId, owner, peer, RoomRole.EDITOR);
+  const sender = store.createAgentSession(room.roomId, owner, "local", "Sender");
+  const recipient = store.createAgentSession(room.roomId, peer, "local", "Recipient");
+  for (const session of [sender, recipient]) {
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.READY);
+    store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
+  }
+
+  const api = (session: typeof sender, suffix = "", body?: object, actor = session.ownerUserId) =>
+    fetch(`${baseUrl}/api/sessions/${session.sessionId}/handoffs${suffix}`, {
+      method: body ? "POST" : "GET",
+      headers: { "x-actor-user-id": actor, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+  const offer = (target: typeof sender, key: string) => ({
+    recipientSessionId: target.sessionId, body: key, idempotencyKey: key,
+  });
+  const firstOffer = offer(recipient, "paging-one");
+  const completedOffer = offer(recipient, "paging-completed");
+  const secondOffer = offer(recipient, "paging-two");
+  const incomingOffer = offer(sender, "paging-incoming");
+  const tasks = [];
+  for (const [session, body] of [
+    [sender, firstOffer], [sender, completedOffer], [sender, secondOffer], [recipient, incomingOffer],
+  ] as const) {
+    const response = await api(session, "", body);
+    assert.equal(response.status, 201);
+    tasks.push((await response.json()).task);
+  }
+  const [first, completed, second, incoming] = tasks;
+  const decision = `/${completed.taskId}/decision`;
+  assert.equal((await api(recipient, decision, { decision: "accept" })).status, 200);
+  const finish = await api(recipient, decision, { decision: "complete", result: "Private result" });
+  assert.equal(finish.status, 200);
+  const finishedTask = (await finish.json()).task;
+
+  assert.deepEqual(await (await api(sender)).json(), { tasks: [first, finishedTask, second, incoming] });
+  const query = "?state=offered&direction=sent&limit=1";
+  assert.deepEqual(await (await api(sender, query)).json(), { tasks: [first], nextOffset: 1 });
+  assert.deepEqual(await (await api(sender, query + "&offset=1")).json(), { tasks: [second], nextOffset: null });
+  assert.deepEqual(await (await api(sender, query + "&offset=256")).json(), { tasks: [], nextOffset: null });
+  assert.deepEqual(await (await api(sender, "?direction=received")).json(), { tasks: [incoming], nextOffset: null });
+  assert.deepEqual(await (await api(recipient, "?direction=received&state=completed")).json(), {
+    tasks: [finishedTask], nextOffset: null,
+  });
+  assert.equal((await api(sender, query, undefined, peer)).status, 403);
+  for (const invalid of [
+    "?state=unknown", "?state=offered&state=accepted", "?direction=owner",
+    "?limit=0", "?limit=51", "?limit=1e0", "?limit=1&limit=2", "?offset=-1", "?offset=257",
+  ]) {
+    assert.equal((await api(sender, invalid)).status, 400, invalid);
+  }
+
+  // Store-side revocation and re-consent bypass the HTTP revoke hook.
+  store.setAgentMessaging(recipient.sessionId, peer, false);
+  assert.deepEqual(await (await api(sender, query)).json(), { tasks: [], nextOffset: null });
+  store.setAgentMessaging(recipient.sessionId, peer, true);
+  assert.deepEqual(await (await api(sender, "?state=completed")).json(), { tasks: [], nextOffset: null });
+  assert.deepEqual(await (await api(recipient, "?direction=received")).json(), { tasks: [], nextOffset: null });
+  assert.equal((await api(sender, "", completedOffer)).status, 409);
+});
+
+test("HTTP moves only the owner's unstarted agent configuration into an authorized room", async () => {
+  const { RoomRole } = await import("../platform/models.js");
+  const { PrincipalType } = await import("../platform/security.js");
+  const owner = "move-workspace-owner";
+  const actor = "move-session-owner";
+  const workspace = store.createWorkspace("Move workspace", owner);
+  const source = store.createRoom(workspace.workspaceId, owner, "Source");
+  const target = store.createRoom(workspace.workspaceId, owner, "Target");
+  const otherWorkspace = store.createWorkspace("Other move workspace", actor);
+  const foreign = store.createRoom(otherWorkspace.workspaceId, actor, "Foreign target");
+  store.addWorkspaceMember(workspace.workspaceId, owner, actor, WorkspaceRole.EDITOR);
+  store.addRoomMember(source.roomId, owner, actor, RoomRole.EDITOR);
+  store.addRoomMember(target.roomId, owner, actor, RoomRole.VIEWER);
+  const session = store.createAgentSession(source.roomId, actor, "local", "Move label");
+  const move = (sessionId: string, destinationRoomId: string, user = actor, extra = {}) =>
+    fetch(`${baseUrl}/api/sessions/${sessionId}/move`, {
+      method: "POST",
+      headers: { "x-actor-user-id": user, "content-type": "application/json" },
+      body: JSON.stringify({ destinationRoomId, ...extra }),
+    });
+
+  assert.equal((await move(session.sessionId, target.roomId)).status, 403);
+  store.addRoomMember(target.roomId, owner, actor, RoomRole.EDITOR);
+  assert.equal((await move(session.sessionId, target.roomId, owner)).status, 403);
+  store.addRoomMember(source.roomId, owner, actor, RoomRole.VIEWER);
+  assert.equal((await move(session.sessionId, target.roomId)).status, 403);
+  store.addRoomMember(source.roomId, owner, actor, RoomRole.EDITOR);
+  assert.equal((await move(session.sessionId, foreign.roomId)).status, 400);
+  assert.equal((await move(session.sessionId, source.roomId)).status, 400);
+  assert.equal((await move(session.sessionId, target.roomId, actor, { sessionId: "caller-chosen" })).status, 400);
+
+  const unavailable = store.createAgentSession(source.roomId, actor, "local", "Started");
+  for (const status of [SessionStatus.CONNECTING, SessionStatus.READY, SessionStatus.BUSY, SessionStatus.FAILED, SessionStatus.STOPPED]) {
+    store.updateAgentSessionStatus(unavailable.sessionId, actor, status);
+    assert.equal((await move(unavailable.sessionId, target.roomId)).status, 409);
+  }
+  assert.equal(store.getAgentSession(session.sessionId, actor).status, SessionStatus.CREATED);
+  assert.deepEqual(store.listRoomSessions(target.roomId, actor), []);
+
+  const grant = policy.grantActionPermission({
+    roomId: source.roomId, actorUserId: owner, principalType: PrincipalType.SESSION,
+    principalId: session.sessionId, resourceType: "fixture", resourceId: "sample", operation: "read",
+  });
+  const policyBeforeMove = policy.exportSnapshot();
+  assert.ok(policyBeforeMove.grants.some((entry) => entry.grantId === grant.grantId));
+  const replies = await Promise.all([move(session.sessionId, target.roomId), move(session.sessionId, target.roomId)]);
+  assert.deepEqual(replies.map((response) => response.status).sort(), [201, 409]);
+  const result = await replies.find((response) => response.status === 201)!.json();
+  assert.equal(result.sourceSession.sessionId, session.sessionId);
+  assert.equal(result.sourceSession.roomId, source.roomId);
+  assert.equal(result.sourceSession.status, SessionStatus.STOPPED);
+  assert.equal(result.sourceSession.messagingEnabled, false);
+  assert.notEqual(result.session.sessionId, session.sessionId);
+  assert.deepEqual(result.session, {
+    ...session,
+    sessionId: result.session.sessionId, roomId: target.roomId,
+    createdAt: result.session.createdAt, updatedAt: result.session.updatedAt,
+  });
+  assert.deepEqual(store.listRoomSessions(target.roomId, actor), [result.session]);
+  assert.deepEqual(policy.exportSnapshot(), policyBeforeMove);
+  assert.ok(store.exportSnapshot().messages.every((message) =>
+    message.senderSessionId !== result.session.sessionId && message.recipientSessionId !== result.session.sessionId
+  ));
+});
+
+test("local membership SDK pages owner-only scope and verifies explicit changes without creating room grants", async () => {
+  const ownerId = "membership-owner", memberId = "membership-viewer", outsider = "membership-outsider";
+  const ws = store.createWorkspace("Membership fixture", ownerId);
+  const room = store.createRoom(ws.workspaceId, ownerId, "Membership room");
+  const otherWs = store.createWorkspace("Separate fixture", outsider);
+  store.addWorkspaceMember(ws.workspaceId, ownerId, "private@example.invalid", WorkspaceRole.VIEWER);
+  const client = (actorId: string) => new LocalRoomClient({ baseUrl, auth: { mode: "development", actorId } });
+  const owner = client(ownerId);
+  const wsScope = { kind: "workspace", id: ws.workspaceId } as const;
+  const roomScope = { kind: "room", id: room.roomId } as const;
+  assert.deepEqual(await owner.setMembershipRole(wsScope, memberId, "viewer"),
+    { scope: wsScope, actorId: memberId, requestedRole: "viewer", observedRole: "viewer", status: "verified" });
+  const first = await owner.listMemberships(wsScope, { limit: 1 });
+  const next = await owner.listMemberships(wsScope, { limit: 1, offset: first.nextOffset! });
+  assert.deepEqual(first, { scope: wsScope, members: [{ actorId: ownerId, role: "owner" }], nextOffset: 1 });
+  assert.deepEqual(next, { scope: wsScope, members: [{ actorId: memberId, role: "viewer" }], nextOffset: null });
+  assert.doesNotMatch(JSON.stringify([first, next]), /example.invalid|ownerUserId|session|credential/i);
+  const wire=await fetch(baseUrl+"/api/workspaces/"+ws.workspaceId+"/members?limit=1",{
+    headers:{"x-actor-user-id":ownerId},
+  });
+  assert.equal(wire.status,200);
+  assert.equal(wire.headers.get("cache-control"),"no-store");
+  assert.deepEqual(await wire.json(),first);
+  await assert.rejects(owner.setMembershipRole(wsScope,memberId+"\n","editor"),{code:"input"});
+  assert.equal((await owner.listMemberships(wsScope,{actorId:memberId})).members[0].role,"viewer");
+  assert.deepEqual((await owner.listMemberships(roomScope, { actorId: memberId })).members, []);
+  await assert.rejects(client(memberId).listMemberships(wsScope), { status: 403 });
+  await assert.rejects(client(memberId).listMemberships(roomScope), { status: 403 });
+  await assert.rejects(owner.listMemberships({ kind: "workspace", id: otherWs.workspaceId }), { status: 403 });
+  await assert.rejects(owner.setMembershipRole(roomScope, outsider, "editor"), { status: 403 });
+  await assert.rejects(owner.setMembershipRole(wsScope, ownerId, "viewer"), { status: 400 });
+  assert.equal((await owner.setMembershipRole(roomScope, memberId, "viewer")).status, "verified");
+  await assert.rejects(client(memberId).setMembershipRole(roomScope, memberId, "editor"), { status: 403 });
+  await assert.rejects(owner.listMemberships(wsScope, { limit: 51 }), { code: "input" });
+});
+
+test("room viewer cleanup failure returns observed role but no verified completion or retry", async t => {
+  const ownerId = "cleanup-owner", memberId = "cleanup-member";
+  const ws = store.createWorkspace("Cleanup fixture", ownerId);
+  const room = store.createRoom(ws.workspaceId, ownerId, "Target room");
+  const otherRoom = store.createRoom(ws.workspaceId, ownerId, "Other room");
+  const { RoomRole } = await import("../platform/models.js");
+  store.addWorkspaceMember(ws.workspaceId, ownerId, memberId, WorkspaceRole.EDITOR);
+  store.addRoomMember(room.roomId, ownerId, memberId, RoomRole.EDITOR);
+  store.addRoomMember(otherRoom.roomId, ownerId, memberId, RoomRole.EDITOR);
+  const target = store.createAgentSession(room.roomId, memberId, "local", "Private targeted label");
+  const other = store.createAgentSession(otherRoom.roomId, memberId, "local", "Private other-room label");
+  const ownerSession = store.createAgentSession(room.roomId, ownerId, "local", "Private owner label");
+  for (const session of [target, other, ownerSession]) {
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.CONNECTING);
+    store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.READY);
+    store.setAgentMessaging(session.sessionId, session.ownerUserId, true);
+  }
+  const attempted: string[] = [];
+  const mock = t.mock.method(acpManager, "stopSession", async (id: string) => {
+    attempted.push(id);
+    throw new Error("private fixture cleanup detail");
+  });
+  const owner = new LocalRoomClient({ baseUrl, auth: { mode: "development", actorId: ownerId } });
+  const scope = { kind: "room", id: room.roomId } as const;
+  try {
+    const result = await owner.setMembershipRole(scope, memberId, "viewer");
+    assert.deepEqual(result, { scope, actorId: memberId, requestedRole: "viewer", observedRole: "viewer", status: "cleanup_unverified" });
+    assert.deepEqual(attempted, [target.sessionId]);
+    assert.equal(store.getAgentSession(target.sessionId, memberId).messagingEnabled, false);
+    for (const session of [other, ownerSession]) {
+      assert.equal(store.getAgentSession(session.sessionId, session.ownerUserId).messagingEnabled, true);
+      assert.equal(store.getAgentSession(session.sessionId, session.ownerUserId).status, SessionStatus.READY);
+    }
+    assert.doesNotMatch(JSON.stringify(result), /private|session/i);
+  } finally { mock.mock.restore(); }
+  assert.equal((await owner.setMembershipRole(scope, memberId, "editor")).status, "verified");
+  assert.equal(store.getAgentSession(target.sessionId, memberId).messagingEnabled, false);
 });

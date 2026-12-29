@@ -136,3 +136,21 @@ test("classify actual local fixture tools/list without any tool call or state mu
     rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100});
   }
 });
+
+test("opt-in v2 recognizes exact Filesystem MCP read aliases without changing legacy rules or granting access", () => {
+  const tools = [tool("read_text_file"),tool("read_file"),tool("read_multiple_files"),tool("read_media_file"),
+    tool("list_directory"),tool("write_file"),tool("read_text_file_backup"),tool("Read_Text_File")];
+  const legacy = classifyMcpToolCatalog({serverId:"fixture",tools});
+  assert.equal(legacy.rulesetVersion,1);
+  assert.deepEqual(legacy.candidates,[]);
+  const current = classifyMcpToolCatalog({serverId:"fixture",tools,rulesetVersion:2});
+  assert.equal(current.rulesetVersion,2);
+  assert.deepEqual(current.candidates.map(({toolName,capability})=>[toolName,capability]), [
+    ["read_file","document.read"], ["read_media_file","media.read"],
+    ["read_multiple_files","document.read"], ["read_text_file","document.read"],
+  ]);
+  assert.ok(current.candidates.every(item=>item.verified===false && item.source==="exact-known-alias"));
+  assert.ok(recommendRoomTemplates(current.recommendationInput).recommendations.some(item=>item.templateId==="research"));
+  assert.deepEqual([current.toolsExecuted,current.permissionsGranted,current.roomsCreated,current.resourcesBound,current.agentSessionsCreated],[false,false,false,false,false]);
+  assert.throws(()=>classifyMcpToolCatalog({serverId:"fixture",tools,rulesetVersion:999}),ValidationError);
+});

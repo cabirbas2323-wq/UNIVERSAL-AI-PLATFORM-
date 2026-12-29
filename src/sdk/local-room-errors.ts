@@ -1,0 +1,17 @@
+const MESSAGES = {
+  input: "Invalid local room client input.",
+  conflict: "That ACP permission or option is no longer available for this session.",
+  http: "Local room server rejected the request.",
+  redirect: "Local room server returned a redirect.",
+  timeout: "Local room request timed out.",
+  transport: "Local room server connection failed.",
+  response: "Invalid local room server JSON response.",
+  response_size: "Local room server response exceeded the size limit.",
+} as const;
+
+export class LocalRoomClientError extends Error {
+  constructor(readonly code: keyof typeof MESSAGES, readonly status?: number) {
+    super(MESSAGES[code]);
+    this.name = "LocalRoomClientError";
+  }
+}

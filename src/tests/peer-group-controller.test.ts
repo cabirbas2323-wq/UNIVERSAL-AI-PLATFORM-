@@ -4,8 +4,9 @@ import {PeerGroupController} from "../collaboration/peer-group-controller.js";
 import {BrowserOwnerPeerGroup,type OwnerGroupOptions} from "../collaboration/peer-owner-group.js";
 import type {BrowserOwnerPeerRoom,BrowserRoomOptions} from "../collaboration/peer-browser-room.js";
 import type {SignalingProvider} from "../collaboration/signaling.js";
-const origin="https://signal.example",token="A".repeat(43);
-function fixture(){
+import type {SelectedPeerIcePath} from "../collaboration/peer-ice-path.js";
+const origin="https://signal.example",token="uapg1_"+"A".repeat(43);
+function fixture(getPath:()=>Promise<SelectedPeerIcePath|null>=async()=>({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"})){
  const provision:string[]=[],entries:{opts:BrowserRoomOptions;ready:()=>void;sent:string[];close:()=>number;fail:()=>void}[]=[];
  let groupOptions:OwnerGroupOptions;
  const controller=new PeerGroupController({provider:(_origin,secret)=>{
@@ -20,17 +21,19 @@ function fixture(){
      let state:"connecting"|"ready"|"closed"="connecting",resolve:()=>void=()=>{},closed=0,fail=false;
      const ready=new Promise<void>(r=>resolve=r),sent:string[]=[];
      const room:BrowserOwnerPeerRoom={role:"owner",get state(){return state},ready,invite:{v:1,connectionId:String(entries.length+1).repeat(32),ticket:"T".repeat(43),invitation:"invite-secret-"+entries.length},signalingExpiresAt:9999,
-       send:async text=>{if(fail)throw Error("failure");sent.push(text);},close:async()=>{state="closed";closed++;}};
+       send:async text=>{if(fail)throw Error("failure");sent.push(text);},getSelectedIcePath:getPath,close:async()=>{state="closed";closed++;}};
      entries.push({opts,ready:()=>{state="ready";resolve();},sent,close:()=>closed,fail:()=>{fail=true;}});
      return room;
    }});
  }});
  return {controller,entries,provision,options:()=>groupOptions!};
 }
+async function until(condition:()=>boolean){for(let i=0;i<300;i++){if(condition())return;await new Promise(resolve=>setTimeout(resolve,5));}assert.fail("condition timed out");}
 test("owner explicit invite holds a fixed HTTPS origin, provision used once and secrets removed on ready",async()=>{
  const f=fixture(),c=f.controller;
  assert.equal(await c.add("http://signal.example",token),null);
  assert.equal(await c.add(origin,"bad"),null);
+ assert.equal(await c.add(origin,"A".repeat(43)),null,"public group UI rejects the reusable operator secret");
  assert.equal(f.provision.length,0);
  assert.equal(await c.add(origin,token),"misafir-1");
  assert.equal(JSON.parse(c.view.members[0].invite).origin,origin);
@@ -79,4 +82,87 @@ test("stale invite resolving after close cannot update new group or expose secre
  release({role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"z",ticket:"z",invitation:"secret"},signalingExpiresAt:1,send:async()=>{},close:async()=>{closed++;}});
  assert.equal(await pending,null);assert.equal(closed,1);
  assert.equal(c.view.active,false);assert.doesNotMatch(JSON.stringify(c.view),/secret|signal.example/);
+});
+test("group host-only remains default; explicit temporary TLS TURN is local and fixed for every invite",async()=>{
+ const f=fixture(),relay={url:"turns:relay.example:5349?transport=tcp",username:"temporary-user",credential:"private-turn-secret",expiresAt:Date.now()+10*60_000};
+ assert.equal(await f.controller.add(origin,token,{mode:"direct-preferred",stunUrls:["stun:user@bad.example"]}),null);
+ assert.match(f.controller.view.error,/STUN\/TLS TURN ayarı geçersiz/);assert.equal(f.provision.length,0);
+ assert.equal(await f.controller.add(origin,token,{mode:"relay-only",relays:[relay]}),"misafir-1");
+ assert.equal(f.options().roomOptions?.rtcConfig?.iceTransportPolicy,"relay");
+ assert.equal(JSON.stringify(f.entries[0].opts.signaling).includes(relay.credential),false);
+ assert.equal(await f.controller.add(origin,token),null,"group cannot silently change ICE config mid-flight");
+ assert.equal(await f.controller.add(origin,token,{mode:"relay-only",relays:[relay]}),"misafir-2");
+ assert.equal(f.options().roomOptions?.rtcConfig?.iceServers?.[0]?.urls,relay.url);
+ f.controller.close();
+ const defaults=fixture();await defaults.controller.add(origin,token);
+ assert.equal(defaults.options().roomOptions?.rtcConfig?.iceServers?.length,0);defaults.controller.close();
+});
+test("group rows show only each ready peer's sanitized selected path; a hung stats query does not block ready",async()=>{
+ const f=fixture(),c=f.controller;
+ await c.add(origin,token);f.entries[0].ready();
+ await until(()=>c.view.members[0]?.icePath==="relay-tls");
+ assert.equal(c.view.members[0].state,"ready");
+ assert.doesNotMatch(JSON.stringify({path:c.view.members[0].icePath}),/relay\.example|credential|candidate|address/);
+ c.close();
+ const never=new Promise<SelectedPeerIcePath|null>(()=>{});
+ const hung=fixture(()=>never),d=hung.controller;
+ await d.add(origin,token);hung.entries[0].ready();
+ await until(()=>d.view.members[0]?.state==="ready");
+ assert.equal(d.view.members[0].icePath,"unknown");
+ await new Promise(resolve=>setTimeout(resolve,1050));
+ assert.equal(d.view.members[0].state,"ready");assert.equal(d.view.members[0].icePath,"unknown");
+ d.close();
+});
+
+test("group keeps authenticated ready independent of a transient missing path, then reports only a fresh verified path",async()=>{
+ let reads=0;
+ const f=fixture(async()=>++reads===1?null:{kind:"direct",local:"host",remote:"host",localRelayProtocol:null}),c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();
+   await until(()=>c.view.members[0]?.state==="ready");
+   assert.equal(c.view.members[0].icePath,"unknown");
+   assert.equal(await c.send(["misafir-1"],"synthetic route diagnostic"),true);
+   await until(()=>c.view.members[0]?.icePath==="direct");
+   assert.equal(reads,2);
+ }finally{c.close();}
+});
+
+test("group path retry never reads a removed member",async()=>{
+ let reads=0;
+ const f=fixture(async()=>{reads++;return null;}),c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();
+   await until(()=>reads===1);
+   await c.remove("misafir-1");
+   await new Promise(resolve=>setTimeout(resolve,500));
+   assert.equal(reads,1);
+   assert.deepEqual(c.view.members,[]);
+ }finally{c.close();}
+});
+
+
+test("group leaves the selected path unknown after the bounded null-read budget",async()=>{
+ let reads=0;const f=fixture(async()=>{reads++;return null;}),c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();
+   await until(()=>reads===3);
+   await new Promise(resolve=>setTimeout(resolve,450));
+   assert.equal(reads,3);assert.equal(c.view.members[0].state,"ready");assert.equal(c.view.members[0].icePath,"unknown");
+ }finally{c.close();}
+});
+
+test("late selected path from a retired generation cannot label the same member ID in a fresh group",async()=>{
+ let reads=0,release:(path:SelectedPeerIcePath)=>void=()=>{};
+ const pending=new Promise<SelectedPeerIcePath>(r=>release=r);
+ const f=fixture(async()=>{const read=++reads;return read===1?null:read===2?pending:{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"};});
+ const c=f.controller;
+ try {
+   await c.add(origin,token);f.entries[0].ready();await until(()=>reads===2);
+   c.close();
+   assert.equal(await c.add(origin,token),"misafir-1");f.entries[1].ready();
+   await until(()=>c.view.members[0]?.icePath==="relay-tls");
+   release({kind:"direct",local:"host",remote:"host",localRelayProtocol:null});
+   await new Promise(resolve=>setTimeout(resolve,100));
+   assert.equal(c.view.members[0].icePath,"relay-tls");assert.equal(reads,3);
+ }finally{c.close();}
 });

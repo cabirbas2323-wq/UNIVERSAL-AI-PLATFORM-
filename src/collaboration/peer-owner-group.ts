@@ -5,6 +5,7 @@
 import { createBrowserOwnerPeerRoom, type BrowserOwnerPeerRoom, type BrowserRoomOptions } from "./peer-browser-room.js";
 import type { PrivateRoomInvite } from "./peer-room.js";
 import type { SignalingProvider } from "./signaling.js";
+import type { SelectedPeerIcePath } from "./peer-ice-path.js";
 
 const MAX_MEMBERS=8,MAX_TEXT=4000;
 const memberPattern=/^[A-Za-z0-9:_-]{1,80}$/;
@@ -23,13 +24,17 @@ export interface OwnerGroupOptions {
 }
 interface Entry {
   readonly memberId:string;readonly controller:AbortController;
-  state:OwnerGroupMemberState;room?:BrowserOwnerPeerRoom;busy:boolean;
+  state:OwnerGroupMemberState;room?:BrowserOwnerPeerRoom;busy:boolean;provisioning:boolean;
 }
 function validId(id:unknown):id is string{return typeof id==="string"&&memberPattern.test(id);}
 function validText(text:unknown):text is string{return typeof text==="string"&&text.trim().length>0&&text.length<=MAX_TEXT;}
 function fail():never{throw new Error("Owner group member unavailable, invalid or closed.");}
 export class BrowserOwnerPeerGroup {
   readonly #members=new Map<string,Entry>();
+  // A removed member is no longer visible or allowed to exchange messages.
+  // Its capacity remains reserved until pending provisioning/cleanup settles.
+  // Repeated invite/remove cannot create unbounded underlying connections.
+  readonly #reservations=new Set<string>();
   readonly #options:OwnerGroupOptions;
   readonly #cap:number;
   #closed=false;
@@ -41,6 +46,13 @@ export class BrowserOwnerPeerGroup {
   }
   get closed():boolean{return this.#closed;}
   list():readonly OwnerGroupMember[]{return [...this.#members.values()].map(e=>({memberId:e.memberId,state:e.state}));}
+  /** Reads only the current selected path for one ready member. */
+  async getSelectedIcePath(memberId:string):Promise<SelectedPeerIcePath|null>{
+    const entry=this.#members.get(memberId);
+    if(!entry||!this.#live(entry)||entry.state!=="ready"||entry.room?.state!=="ready")return null;
+    const room=entry.room,path=await room.getSelectedIcePath?.()??null;
+    return this.#live(entry)&&entry.room===room&&entry.state==="ready"?path:null;
+  }
   #live(entry:Entry):boolean{return !this.#closed&&!entry.controller.signal.aborted&&this.#members.get(entry.memberId)===entry;}
   #emit(entry:Entry,state:OwnerGroupMemberState):void{
     entry.state=state;try{this.#options.onMemberState?.({memberId:entry.memberId,state});}catch{}
@@ -48,13 +60,15 @@ export class BrowserOwnerPeerGroup {
   #retire(entry:Entry):Promise<void>{
     if(this.#members.get(entry.memberId)!==entry)return Promise.resolve();
     this.#members.delete(entry.memberId);entry.controller.abort();this.#emit(entry,"closed");
-    return entry.room?Promise.resolve().then(()=>entry.room!.close()):Promise.resolve();
+    const cleanup=entry.room?Promise.resolve().then(()=>entry.room!.close()):Promise.resolve();
+    return cleanup.finally(()=>{if(!entry.provisioning)this.#reservations.delete(entry.memberId);});
   }
   /** Each member has a separate secret/ticket/RTC session. Returned invitation
    * must only be given to that guest; it is never included in list()/events. */
   async invite(memberId:string,signaling:SignalingProvider):Promise<OwnerGroupInvitation>{
-    if(this.#closed||!validId(memberId)||this.#members.has(memberId)||this.#members.size>=this.#cap)fail();
-    const entry:Entry={memberId,controller:new AbortController(),state:"connecting",busy:false};
+    if(this.#closed||!validId(memberId)||this.#reservations.has(memberId)||this.#reservations.size>=this.#cap)fail();
+    const entry:Entry={memberId,controller:new AbortController(),state:"connecting",busy:false,provisioning:true};
+    this.#reservations.add(memberId);
     this.#members.set(memberId,entry);this.#emit(entry,"connecting");
     try{
       if(!this.#live(entry))fail();
@@ -75,6 +89,10 @@ export class BrowserOwnerPeerGroup {
       },()=>{if(this.#live(entry))void this.#retire(entry).catch(()=>{});});
       return {memberId,invite:{...room.invite},signalingExpiresAt:room.signalingExpiresAt};
     }catch(e){await this.#retire(entry).catch(()=>{});throw e;}
+    finally{
+      entry.provisioning=false;
+      if(this.#members.get(memberId)!==entry)this.#reservations.delete(memberId);
+    }
   }
   /** Revokes exactly this peer, destroys the mailbox/transport via room.close.
    * Unknown or already retired members are no-op; no other peer is affected. */

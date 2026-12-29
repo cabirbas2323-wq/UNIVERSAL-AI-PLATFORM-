@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,20 +8,22 @@ import test from "node:test";
 import { ACPPlatformSessionManager, type ProviderCommand } from "../adapters/acp.js";
 import { AccessDeniedError, RoomRole, SessionStatus, ValidationError, WorkspaceRole } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
+import { SQLitePlatformStore } from "../platform/sqlite.js";
+import { TaskHandoffQueue } from "../platform/task-handoff.js";
 
 const fakeAgentPath = fileURLToPath(
   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
 );
 
-function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false) {
+function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false, extraArgs: string[] = [], executable = process.execPath) {
   const directory = mkdtempSync(join(tmpdir(), "uap-acp-"));
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("ACP test workspace", "alice");
   const room = store.createRoom(workspace.workspaceId, "alice", "ACP test room");
   const command: ProviderCommand = {
     providerId: "gemini",
-    executable: process.execPath,
-    args: canLoad ? [fakeAgentPath, "--load-session"] : [fakeAgentPath],
+    executable,
+    args: [fakeAgentPath, ...(canLoad ? ["--load-session"] : []), ...extraArgs],
     installHint: "The fake ACP process is included in this test suite.",
   };
   const manager = new ACPPlatformSessionManager(store, {
@@ -59,6 +62,11 @@ test("ACP rejects invalid provider identifiers before creating a session", async
       }),
       ValidationError
     );
+    await assert.rejects(manager.startSession({
+      roomId: room.roomId, actorUserId: "alice", provider: "private-provider-id", label: "Private provider",
+    }), error => error instanceof ValidationError &&
+      /Desteklenmeyen ACP sağlayıcısı/.test(error.message) &&
+      !error.message.includes("private-provider-id"));
     assert.deepEqual(store.listRoomSessions(room.roomId, "alice"), []);
   } finally {
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -120,6 +128,58 @@ test("ACP starts independent child processes, performs a prompt, streams events,
     for (const sessionId of manager.managedSessionIds("alice")) {
       await manager.stopSession(sessionId, "alice");
     }
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
+});
+
+test("owner-approved handoff reaches a real ACP stdio session only after acceptance and completes its lifecycle", async () => {
+  const { directory, store, room, manager } = createManager();
+  try {
+    store.addWorkspaceMember(room.workspaceId, "alice", "bob", WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId, "alice", "bob", RoomRole.EDITOR);
+    const sender = await manager.startSession({
+      roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Task sender",
+    });
+    const recipient = await manager.startSession({
+      roomId: room.roomId, actorUserId: "bob", provider: "gemini", label: "Task receiver",
+    });
+    store.setAgentMessaging(sender.session.sessionId, "alice", true);
+    store.setAgentMessaging(recipient.session.sessionId, "bob", true);
+
+    const queue = new TaskHandoffQueue(store, (id) => manager.assertNotStopping(id));
+    const body = "Review only the synthetic fixture and report its result.";
+    const offered = queue.offer(sender.session.sessionId, recipient.session.sessionId, "alice", body, "approved-review-1");
+    assert.equal(offered.created, true);
+    assert.equal(offered.task.state, "offered");
+    assert.equal(manager.activePrompt(recipient.session.sessionId, "bob"), null,
+      "offering a task must not invoke an agent");
+    assert.throws(() => queue.decide(recipient.session.sessionId, "alice", offered.task.taskId, "accept"), AccessDeniedError,
+      "the sender cannot approve on behalf of the recipient owner");
+    assert.equal(queue.decide(recipient.session.sessionId, "bob", offered.task.taskId, "accept").state, "accepted");
+
+    const response = await manager.prompt(recipient.session.sessionId, "bob", body);
+    assert.equal(response.response, `fake reply: ${body}`);
+    assert.equal(response.stopReason, "end_turn");
+    assert.equal(response.session.status, SessionStatus.READY);
+    const completed = queue.decide(recipient.session.sessionId, "bob", offered.task.taskId, "complete", response.response);
+    assert.equal(completed.state, "completed");
+    assert.equal(completed.result, `fake reply: ${body}`);
+
+    const cancelOffer = queue.offer(sender.session.sessionId, recipient.session.sessionId, "alice", "hold-cancel", "approved-review-2");
+    assert.equal(queue.decide(recipient.session.sessionId, "bob", cancelOffer.task.taskId, "accept").state, "accepted");
+    const pending = manager.prompt(recipient.session.sessionId, "bob", cancelOffer.task.body);
+    void pending.catch(() => {});
+    await waitUntil(() => manager.activePrompt(recipient.session.sessionId, "bob") !== null);
+    const active = manager.activePrompt(recipient.session.sessionId, "bob")!;
+    assert.equal(manager.cancelPrompt(recipient.session.sessionId, "bob", active.promptRunId).verifiedCancelled, false);
+    const cancelled = await pending;
+    assert.equal(cancelled.stopReason, "cancelled");
+    assert.equal(cancelled.session.status, SessionStatus.READY);
+    assert.equal(manager.activePrompt(recipient.session.sessionId, "bob"), null);
+    assert.equal((await manager.stopSession(recipient.session.sessionId, "bob")).status, SessionStatus.STOPPED);
+    assert.equal((await manager.stopSession(sender.session.sessionId, "alice")).status, SessionStatus.STOPPED);
+  } finally {
+    await manager.stopAll();
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
@@ -273,7 +333,7 @@ test("ACP sessions cannot select a working directory outside the configured root
         label: "Unsafe directory",
         workingDirectory: "../outside",
       }),
-      /working_directory/
+      /çalışma alanı ayarı geçersiz/
     );
     const sessions = store.listRoomSessions(room.roomId, "alice");
     assert.equal(sessions.length, 1);
@@ -365,7 +425,7 @@ test("stopping an ACP while its working directory resolves prevents child startu
     const starting = manager.startSession({
       roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Race startup",
     });
-    const rejection = assert.rejects(starting, /stopped during startup/);
+    const rejection = assert.rejects(starting, /başlatma sırasında durduruldu/);
     const session = store.listRoomSessions(room.roomId, "alice")[0]!;
     assert.equal(session.status, SessionStatus.CONNECTING);
     const stopped = await manager.setSessionStatus(session.sessionId, "alice", SessionStatus.STOPPED);
@@ -408,7 +468,7 @@ test("ACP capacity releases failed startup and exited provider slots, and bounds
   try {
     assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 51 }), ValidationError);
     assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 1, maxSessionsPerRoom: 2 }), ValidationError);
-    await assert.rejects(manager.startSession({ ...input, workingDirectory: "../outside" }), /working_directory/);
+    await assert.rejects(manager.startSession({ ...input, workingDirectory: "../outside" }), /çalışma alanı ayarı geçersiz/);
     const a = await manager.startSession(input);
     await assert.rejects(manager.prompt(a.session.sessionId, "alice", "crash-now"), /ACP prompt failed/);
     const b = await manager.startSession(input);
@@ -617,5 +677,477 @@ test("a failed BUSY status write does not wedge the managed prompt slot", async 
   } finally {
     await manager.stopAll();
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("ACP cancels outstanding and same-chunk late permission requests at prompt completion", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"permission expiry"});
+    const id=session.sessionId;
+    const result=await manager.prompt(id,"alice","permission-across-completion");
+    assert.equal(result.stopReason,"end_turn");
+    assert.equal(manager.listPendingPermissions(id,"alice").length,0);
+    const audit=await manager.prompt(id,"alice","permission-completion-audit");
+    assert.deepEqual(JSON.parse(audit.response),["cancelled","cancelled"]);
+    const newPrompt=manager.prompt(id,"alice","ask-permission");
+    await waitUntil(()=>manager.listPendingPermissions(id,"alice").length===1);
+    const pending=manager.listPendingPermissions(id,"alice")[0]!;
+    manager.resolvePermissionRequest(id,"alice",pending.permissionId,"allow-once");
+    assert.equal((await newPrompt).response,"permission granted");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP transient downgrade and re-promotion do not resurrect a permission or disclose the prompt result", async () => {
+  const {directory,store,room,manager}=createManager();
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"bob",provider:"gemini",label:"review"});
+    const id=session.sessionId;
+    const prompt=manager.prompt(id,"bob","ask-permission"); void prompt.catch(()=>{});
+    await waitUntil(()=>manager.listPendingPermissions(id,"bob").length===1);
+    const permission=manager.listPendingPermissions(id,"bob")[0]!;
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    assert.deepEqual(manager.listPendingPermissions(id,"bob"),[]);
+    assert.throws(()=>manager.resolvePermissionRequest(id,"bob",permission.permissionId,"allow-once"),AccessDeniedError);
+    await assert.rejects(prompt,/authorization changed/);
+    assert.equal(store.getAgentSession(id,"bob").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.listSessionEvents(id,"bob"),[]);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP refuses ambiguous, oversized and empty provider option IDs without showing approval cards", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"invalid choices"});
+    for (const suffix of ["duplicate","long-id","many-options","empty-id"]) {
+      const result=await manager.prompt(session.sessionId,"alice","permission-shape-"+suffix);
+      assert.deepEqual(JSON.parse(result.response),{outcome:{outcome:"cancelled"}});
+      assert.deepEqual(manager.listPendingPermissions(session.sessionId,"alice"),[]);
+    }
+    const prompt=manager.prompt(session.sessionId,"alice","permission-shape-large-locations");
+    await waitUntil(()=>manager.listPendingPermissions(session.sessionId,"alice").length===1);
+    const [permission]=manager.listPendingPermissions(session.sessionId,"alice");
+    assert.deepEqual(permission.toolCall.locations,[]);
+    assert.equal(permission.toolCall.locationsTruncated,true);
+    (permission.toolCall.rawInput as {command:string}).command="mutated by caller";
+    assert.deepEqual(manager.listPendingPermissions(session.sessionId,"alice")[0].toolCall.rawInput,{command:"synthetic fixture"});
+    manager.resolvePermissionRequest(session.sessionId,"alice",permission.permissionId,"allow-once");
+    assert.equal(JSON.parse((await prompt).response).outcome.optionId,"allow-once");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP cancels excess pending permission requests and releases capacity", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"request burst"});
+    const id=session.sessionId;
+    const prompt=manager.prompt(id,"alice","permission-burst");
+    await waitUntil(()=>manager.listPendingPermissions(id,"alice").length===16);
+    const pending=manager.listPendingPermissions(id,"alice");
+    assert.equal(pending.length,16);
+    for (const p of pending) manager.resolvePermissionRequest(id,"alice",p.permissionId,"allow-once");
+    const results=JSON.parse((await prompt).response) as string[];
+    assert.equal(results.filter(x=>x==="selected").length,16);
+    assert.equal(results.filter(x=>x==="cancelled").length,4);
+    assert.deepEqual(manager.listPendingPermissions(id,"alice"),[]);
+    assert.equal((await manager.prompt(id,"alice","reused")).response,"fake reply: reused");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP terminates duplicate outstanding provider RPC IDs without affecting siblings", async () => {
+  const {directory,store,room,manager}=createManager();
+  try {
+    const args={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"fixture"};
+    const first=await manager.startSession(args);
+    const other=await manager.startSession(args);
+    await assert.rejects(manager.prompt(first.session.sessionId,"alice","permission-rpc-duplicate"),/invalid or oversized JSON-RPC/);
+    assert.equal(store.getAgentSession(first.session.sessionId,"alice").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.listPendingPermissions(first.session.sessionId,"alice"),[]);
+    assert.equal((await manager.prompt(other.session.sessionId,"alice","still live")).response,"fake reply: still live");
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP large event data is replaced by a bounded marker and small nested updates are copied", async () => {
+  const {directory,room,manager}=createManager();
+  try {
+    const {session}=await manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"event size"});
+    const id=session.sessionId;
+    assert.equal((await manager.prompt(id,"alice","large-session-event")).response,"fake reply: large-session-event");
+    const events=manager.listSessionEvents(id,"alice");
+    assert.deepEqual(events[0].update,{sessionUpdate:"tool_call",truncated:true});
+    (events[1].update.content as {text:string}).text="changed caller copy";
+    assert.equal((manager.listSessionEvents(id,"alice")[1].update.content as {text:string}).text,"fake reply: large-session-event");
+    assert.ok(Buffer.byteLength(JSON.stringify(events),"utf8")<2000);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP starts exactly one fresh moved configuration and never revives its retired source", async () => {
+  const {directory,store,room,manager}=createManager({maxSessions:1});
+  try {
+    const destination=store.createRoom(room.workspaceId,"alice","Destination");
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    store.addRoomMember(destination.roomId,"alice","bob",RoomRole.EDITOR);
+    const created=store.createAgentSession(room.roomId,"bob","gemini","Fresh config");
+    const moved=store.moveCreatedAgentSession(created.sessionId,"bob",destination.roomId);
+    assert.notEqual(moved.session.sessionId,created.sessionId);
+    await assert.rejects(manager.startExistingSession(created.sessionId,"bob"),{statusCode:409});
+    await assert.rejects(manager.startExistingSession(moved.session.sessionId,"alice"),{statusCode:403});
+    store.addRoomMember(destination.roomId,"alice","bob",RoomRole.VIEWER);
+    await assert.rejects(manager.startExistingSession(moved.session.sessionId,"bob"),{statusCode:403});
+    store.addRoomMember(destination.roomId,"alice","bob",RoomRole.EDITOR);
+    const first=manager.startExistingSession(moved.session.sessionId," bob ");
+    assert.equal(store.getAgentSession(moved.session.sessionId,"bob").status,SessionStatus.CONNECTING);
+    await assert.rejects(manager.startExistingSession(moved.session.sessionId,"bob"),{statusCode:409});
+    assert.throws(()=>store.moveCreatedAgentSession(moved.session.sessionId,"bob",room.roomId),{statusCode:409});
+    const ready=await first;
+    assert.equal(ready.sessionId,moved.session.sessionId);
+    assert.equal(ready.roomId,destination.roomId);
+    assert.equal(ready.messagingEnabled,false);
+    assert.equal(ready.status,SessionStatus.READY);
+    assert.deepEqual(manager.listSessionEvents(ready.sessionId,"bob"),[]);
+    assert.deepEqual(manager.listPendingPermissions(ready.sessionId,"bob"),[]);
+    assert.equal((await manager.prompt(ready.sessionId,"bob","fresh")).response,"fake reply: fresh");
+    assert.equal(store.listRoomSessions(destination.roomId,"bob").length,1);
+    assert.equal(store.getAgentSession(created.sessionId,"bob").status,SessionStatus.STOPPED);
+    await manager.stopSession(ready.sessionId,"bob");
+    await assert.rejects(manager.startExistingSession(ready.sessionId,"bob"),{statusCode:409});
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP existing startup rechecks continuous room authorization after provider spawn", async () => {
+  const {directory,store,room,manager}=createManager({maxSessions:1},false,["--slow-session-new"]);
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const config=store.createAgentSession(room.roomId,"bob","gemini","Authorization race");
+    const pending=manager.startExistingSession(config.sessionId,"bob"); void pending.catch(()=>{});
+    await waitUntil(()=>manager.managedSessionIds("bob").length===1);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    await assert.rejects(pending,/başlatma yetkisi değişti/);
+    assert.equal(store.getAgentSession(config.sessionId,"bob").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("bob"),[]);
+    await assert.rejects(manager.startExistingSession(config.sessionId,"bob"),{statusCode:409});
+    const fresh=store.createAgentSession(room.roomId,"bob","gemini","Fresh after failure");
+    assert.equal((await manager.startExistingSession(fresh.sessionId,"bob")).status,SessionStatus.READY);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP existing startup failure is visible and frees capacity without exposing provider error payload", async () => {
+  const {directory,store,room,manager}=createManager({maxSessions:1},false,["--fail-session-new"]);
+  try {
+    for(let i=0;i<2;i++){
+      const config=store.createAgentSession(room.roomId,"alice","gemini","Failed startup "+i);
+      await assert.rejects(manager.startExistingSession(config.sessionId,"alice"),error=>{
+        assert.equal((error as {statusCode:number}).statusCode,503);
+        assert.match((error as Error).message,/ACP başlatması doğrulanmadı/);
+        assert.doesNotMatch(String(error),/private fixture diagnostics/);
+        return true;
+      });
+      assert.equal(store.getAgentSession(config.sessionId,"alice").status,SessionStatus.FAILED);
+      assert.deepEqual(manager.managedSessionIds("alice"),[]);
+    }
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP missing provider command gives a safe install diagnostic and never reports ready", async () => {
+  const sensitiveExecutable = join(tmpdir(), "uap-private-workspace-marker", "missing-provider-command");
+  const {directory,store,room,manager}=createManager({},false,[],sensitiveExecutable);
+  try {
+    await assert.rejects(manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"Missing provider"}),error=>{
+      assert.equal((error as {statusCode:number}).statusCode,503);
+      assert.match((error as Error).message,/Gemini ACP komutu bulunamadı/);
+      assert.match((error as Error).message,/kurulu.*PATH/);
+      assert.doesNotMatch((error as Error).message,/uap-private-workspace-marker|missing-provider-command|ENOENT|spawn/);
+      return true;
+    });
+    const [failed]=store.listRoomSessions(room.roomId,"alice");
+    assert.equal(failed?.status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("alice"),[]);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP provider authorization rejection is actionable without exposing provider error details", async () => {
+  const {directory,store,room,manager}=createManager({},false,["--auth-fail"]);
+  try {
+    await assert.rejects(manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"Auth fixture"}),error=>{
+      assert.equal((error as {statusCode:number}).statusCode,503);
+      assert.match((error as Error).message,/yerel oturum açma veya erişim yetkisini doğrulamadı/);
+      assert.match((error as Error).message,/kendi CLI'sinde oturum aç/);
+      assert.doesNotMatch((error as Error).message,/synthetic-private-secret|synthetic\/private\/workspace|Unauthorized|api_key/);
+      return true;
+    });
+    const [failed]=store.listRoomSessions(room.roomId,"alice");
+    assert.equal(failed?.status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("alice"),[]);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP starts a persisted moved configuration after local store restart with fresh runtime state", async () => {
+  const directory=mkdtempSync(join(tmpdir(),"uap-acp-start-sqlite-"));
+  const path=join(directory,"state.sqlite");
+  let store=new SQLitePlatformStore(path);
+  let manager:ACPPlatformSessionManager|undefined;
+  try {
+    const workspace=store.createWorkspace("Persistent ACP configuration","alice");
+    const source=store.createRoom(workspace.workspaceId,"alice","Source");
+    const destination=store.createRoom(workspace.workspaceId,"alice","Destination");
+    const config=store.createAgentSession(source.roomId,"alice","gemini","Move after restart");
+    const moved=store.moveCreatedAgentSession(config.sessionId,"alice",destination.roomId);
+    store.close();
+    store=new SQLitePlatformStore(path);
+    manager=new ACPPlatformSessionManager(store,{
+      workspaceRoot:join(directory,"workspaces"),startupTimeoutMs:5_000,promptTimeoutMs:5_000,
+      providerCommands:{gemini:{providerId:"gemini",executable:process.execPath,args:[fakeAgentPath],installHint:"fixture"}},
+    });
+    const freshId=moved.session.sessionId;
+    assert.equal(store.getAgentSession(freshId,"alice").status,SessionStatus.CREATED);
+    await assert.rejects(manager.startExistingSession(config.sessionId,"alice"),{statusCode:409});
+    assert.deepEqual(manager.managedSessionIds("alice"),[]);
+    assert.equal((await manager.startExistingSession(freshId,"alice")).status,SessionStatus.READY);
+    assert.deepEqual(manager.listSessionEvents(freshId,"alice"),[]);
+    assert.equal((await manager.prompt(freshId,"alice","persisted")).response,"fake reply: persisted");
+    await manager.stopSession(freshId,"alice");
+    await manager.stopAll();
+    manager=undefined;
+    store.close();
+    store=new SQLitePlatformStore(path);
+    assert.equal(store.getAgentSession(freshId,"alice").status,SessionStatus.STOPPED);
+    assert.equal(store.getAgentSession(config.sessionId,"alice").status,SessionStatus.STOPPED);
+  } finally {
+    try { if(manager) await manager.stopAll(); } finally { store.close(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+  }
+});
+
+test("ACP startup auth loss during handshake blocks a subsequent session/new dispatch", async () => {
+  const {directory,store,room,manager}=createManager({},false,["--slow-initialize","--mark-session-new"]);
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const config=store.createAgentSession(room.roomId,"bob","gemini","Handshake race");
+    const pending=manager.startExistingSession(config.sessionId,"bob"); void pending.catch(()=>{});
+    await waitUntil(()=>manager.managedSessionIds("bob").length===1);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    await assert.rejects(pending,/başlatma yetkisi değişti/);
+    const marker=join(directory,"workspaces","room-"+createHash("sha256").update(room.roomId).digest("hex").slice(0,24),"session-new-marker");
+    assert.equal(existsSync(marker),false);
+    assert.equal(store.getAgentSession(config.sessionId,"bob").status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("bob"),[]);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP prompt failure still terminates its process when terminal status writes fail", async () => {
+  const {directory, store, room, manager}=createManager({maxSessions:2});
+  const input={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"fixture"};
+  const originalUpdate=store.updateAgentSessionStatus.bind(store);
+  try {
+    const failing=await manager.startSession(input);
+    const sibling=await manager.startSession(input);
+    const id=failing.session.sessionId;
+    // Inject failures *after* the provider has completed its prompt, then
+    // during failure-state persistence. Neither failure may skip cleanup.
+    store.updateAgentSessionStatus=(sessionId,actor,status)=>{
+      if(sessionId===id && (status===SessionStatus.READY || status===SessionStatus.FAILED)) {
+        throw new Error("synthetic-private-status-write-details");
+      }
+      return originalUpdate(sessionId,actor,status);
+    };
+    const outcome=await Promise.allSettled([manager.prompt(id,"alice","valid fixture prompt")]);
+    assert.equal(outcome[0].status,"rejected");
+    assert.ok(!manager.managedSessionIds("alice").includes(id),"failed persistence must not leave a live managed provider");
+    if(process.platform!=="win32" && failing.processId!==null) {
+      assert.throws(()=>process.kill(failing.processId!,0),{code:"ESRCH"});
+    }
+    const failure=outcome[0].reason;
+    assert.ok(failure instanceof Error && /ACP prompt failed/.test(failure.message) &&
+      !failure.message.includes("synthetic-private-status-write-details") &&
+      "statusCode" in failure && failure.statusCode===503);
+    assert.equal(manager.activePrompt(id,"alice"),null);
+    assert.deepEqual(manager.listPendingPermissions(id,"alice"),[]);
+    assert.throws(()=>manager.assertNotStopping(id),/stopping/);
+    // The confirmed-close reservation has been released; the unrelated
+    // provider remains usable and a replacement occupies the freed slot.
+    assert.equal((await manager.prompt(sibling.session.sessionId,"alice","sibling")).response,"fake reply: sibling");
+    const replacement=await manager.startSession(input);
+    await manager.stopSession(replacement.session.sessionId,"alice");
+    store.updateAgentSessionStatus=originalUpdate;
+    assert.equal((await manager.stopSession(id,"alice")).status,SessionStatus.STOPPED);
+    assert.doesNotThrow(()=>manager.assertNotStopping(id));
+  } finally {
+    store.updateAgentSessionStatus=originalUpdate;
+    await manager.stopAll();
+    rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+  }
+});
+
+test("ACP resume grants cannot survive loss and restoration of room authority", async () => {
+  const {directory,store,room,manager}=createManager({},true);
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const input={roomId:room.roomId,actorUserId:"bob",provider:"gemini",label:"resume fence"};
+    const active=await manager.startSession(input);
+    const stopped=await manager.stopSession(active.session.sessionId,"bob");
+    assert.equal(manager.canResume(stopped,"bob"),true);
+    // A no-op role assignment must not invalidate an uninterrupted grant.
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    assert.equal(manager.canResume(stopped,"bob"),true);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
+    assert.equal(manager.canResume(stopped,"bob"),false);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    assert.equal(manager.canResume(stopped,"bob"),false,"promotion must not revive the old remote session");
+    await assert.rejects(manager.startSession({...input,resumeFromSessionId:stopped.sessionId}),{statusCode:409});
+    // Fresh provider sessions remain possible after explicit restoration.
+    assert.equal((await manager.startSession(input)).session.status,SessionStatus.READY);
+  } finally {
+    await manager.stopAll();
+    rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+  }
+});
+
+test("ACP room owner revokes both previously stopped and concurrently retiring resume grants",async()=>{
+  const {directory,store,room,manager}=createManager({},true);
+  try {
+    store.addWorkspaceMember(room.workspaceId,"alice","bob",WorkspaceRole.EDITOR);
+    store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
+    const input={roomId:room.roomId,actorUserId:"bob",provider:"gemini",label:"force resume fence"};
+    const first=await manager.startSession(input);
+    const stopped=await manager.stopSession(first.session.sessionId,"bob");
+    assert.equal(manager.canResume(stopped,"bob"),true);
+    await manager.stopSession(stopped.sessionId,"alice");
+    assert.equal(manager.canResume(stopped,"bob"),false);
+    await assert.rejects(manager.startSession({...input,resumeFromSessionId:stopped.sessionId}),{statusCode:409});
+    const second=await manager.startSession(input);
+    const [ownerStopped,forcedStopped]=await Promise.all([
+      manager.stopSession(second.session.sessionId,"bob"),
+      manager.stopSession(second.session.sessionId,"alice"),
+    ]);
+    assert.equal(ownerStopped.status,SessionStatus.STOPPED);
+    assert.equal(forcedStopped.status,SessionStatus.STOPPED);
+    assert.equal(manager.canResume(ownerStopped,"bob"),false);
+    await assert.rejects(manager.startSession({...input,resumeFromSessionId:ownerStopped.sessionId}),{statusCode:409});
+  } finally {
+    await manager.stopAll();
+    rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+  }
+});
+
+test("ACP explicit stop closes a busy provider and cancels its pending permission even if consent persistence fails", async()=>{
+  const {directory,store,room,manager}=createManager({maxSessions:2});
+  const input={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"explicit stop fixture"};
+  const originalMessaging=store.setAgentMessaging.bind(store);
+  let outstanding:Promise<unknown>|undefined;
+  try {
+    const target=await manager.startSession(input);
+    const sibling=await manager.startSession(input);
+    const id=target.session.sessionId;
+    store.setAgentMessaging(id,"alice",true);
+    outstanding=manager.prompt(id,"alice","ask-permission");
+    void outstanding.catch(()=>{});
+    await waitUntil(()=>manager.listPendingPermissions(id,"alice").length===1);
+    const permissionId=manager.listPendingPermissions(id,"alice")[0].permissionId;
+    let failedConsentWrites=0;
+    store.setAgentMessaging=(sessionId,actor,enabled)=>{
+      if(sessionId===id && !enabled){ failedConsentWrites++; throw new Error("synthetic-private-consent-write-details"); }
+      return originalMessaging(sessionId,actor,enabled);
+    };
+    const [outcome]=await Promise.allSettled([manager.stopSession(id,"alice")]);
+    assert.equal(failedConsentWrites,1);
+    assert.ok(!manager.managedSessionIds("alice").includes(id),"consent-write failure must not leave target provider live");
+    if(process.platform!=="win32"&&target.processId!==null)assert.throws(()=>process.kill(target.processId!,0),{code:"ESRCH"});
+    assert.equal(outcome.status,"fulfilled","confirmed STOPPED commit can reconcile the earlier consent write");
+    assert.equal(outcome.value.status,SessionStatus.STOPPED);
+    assert.equal(outcome.value.messagingEnabled,false);
+    await assert.rejects(outstanding,/ACP prompt failed/);
+    assert.deepEqual(manager.listPendingPermissions(id,"alice"),[]);
+    assert.throws(()=>manager.resolvePermissionRequest(id,"alice",permissionId,"allow-once"),/not found/);
+    assert.equal(manager.activePrompt(id,"alice"),null);
+    assert.equal((await manager.prompt(sibling.session.sessionId,"alice","sibling")).response,"fake reply: sibling");
+    // The stopped process released its capacity reservation; it cannot
+    // wedge the sibling or replacement slot merely because consent failed.
+    await manager.startSession(input);
+  } finally {
+    store.setAgentMessaging=originalMessaging;
+    await manager.stopAll();
+    await outstanding?.catch(()=>{});
+    rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+  }
+});
+
+test("ACP explicit stop closes a provider despite both consent and terminal persistence failures, retaining the stop fence until retry",async()=>{
+  const {directory,store,room,manager}=createManager({maxSessions:1},true);
+  const input={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"stop state recovery fixture"};
+  const originalMessaging=store.setAgentMessaging.bind(store);
+  const originalUpdate=store.updateAgentSessionStatus.bind(store);
+  try {
+    const target=await manager.startSession(input);
+    const id=target.session.sessionId;
+    store.setAgentMessaging(id,"alice",true);
+    store.setAgentMessaging=(sessionId,actor,enabled)=>{
+      if(sessionId===id && !enabled)throw new Error("synthetic-private-consent-write-details");
+      return originalMessaging(sessionId,actor,enabled);
+    };
+    let failedStops=0;
+    store.updateAgentSessionStatus=(sessionId,actor,status)=>{
+      if(sessionId===id && status===SessionStatus.STOPPED){failedStops++;throw new Error("synthetic-private-stop-write-details");}
+      return originalUpdate(sessionId,actor,status);
+    };
+    const [outcome]=await Promise.allSettled([manager.stopSession(id,"alice")]);
+    assert.ok(!manager.managedSessionIds("alice").includes(id),"both failed writes must not leave the managed provider alive");
+    if(process.platform!=="win32"&&target.processId!==null)assert.throws(()=>process.kill(target.processId!,0),{code:"ESRCH"});
+    assert.equal(failedStops,1,"terminal reconciliation attempted after the failed consent write");
+    assert.equal(outcome.status,"rejected","uncommitted STOPPED state must not report success");
+    assert.ok(outcome.reason instanceof Error&&"statusCode" in outcome.reason&&outcome.reason.statusCode===503);
+    assert.ok(!outcome.reason.message.includes("synthetic-private"));
+    assert.equal(store.getAgentSession(id,"alice").status,SessionStatus.READY);
+    assert.throws(()=>manager.assertNotStopping(id),/stopping/);
+    assert.equal(manager.canResume(store.getAgentSession(id,"alice"),"alice"),false);
+    await assert.rejects(manager.prompt(id,"alice","blocked"),/stopping/);
+    // Capacity follows verified process closure, not an unavailable DB row.
+    const replacement=await manager.startSession(input);
+    await manager.stopSession(replacement.session.sessionId,"alice");
+    store.setAgentMessaging=originalMessaging;
+    store.updateAgentSessionStatus=originalUpdate;
+    const stopped=await manager.stopSession(id,"alice");
+    assert.equal(stopped.status,SessionStatus.STOPPED);
+    assert.equal(stopped.messagingEnabled,false);
+    assert.doesNotThrow(()=>manager.assertNotStopping(id));
+    assert.equal(manager.canResume(stopped,"alice"),false,"no old resume grant after uncertain persistence");
+    await assert.rejects(manager.startSession({...input,resumeFromSessionId:id}),{statusCode:409});
+  } finally {
+    store.setAgentMessaging=originalMessaging;
+    store.updateAgentSessionStatus=originalUpdate;
+    await manager.stopAll();
+    rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
+  }
+});
+
+test("ACP graceful stop with a failed consent write never mints a resume grant even if the final stop commits",async()=>{
+  const {directory,store,room,manager}=createManager({},true);
+  const input={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"revoke before resume fixture"};
+  const originalMessaging=store.setAgentMessaging.bind(store);
+  try {
+    const target=await manager.startSession(input);
+    const id=target.session.sessionId;
+    store.setAgentMessaging(id,"alice",true);
+    store.setAgentMessaging=(sessionId,actor,enabled)=>{
+      if(sessionId===id && !enabled)throw new Error("synthetic-private-consent-write-details");
+      return originalMessaging(sessionId,actor,enabled);
+    };
+    const [outcome]=await Promise.allSettled([manager.stopSession(id,"alice")]);
+    assert.equal(outcome.status,"fulfilled");
+    assert.equal(outcome.value.status,SessionStatus.STOPPED);
+    assert.equal(outcome.value.messagingEnabled,false);
+    assert.equal(manager.canResume(outcome.value,"alice"),false);
+    await assert.rejects(manager.startSession({...input,resumeFromSessionId:id}),{statusCode:409});
+  } finally {
+    store.setAgentMessaging=originalMessaging;
+    await manager.stopAll();
+    rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
   }
 });

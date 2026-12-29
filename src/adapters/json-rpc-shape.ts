@@ -5,7 +5,7 @@ export type RpcEnvelope =
   | {kind:"request"; id:RpcId; method:string; params:unknown}
   | {kind:"notification"; method:string; params:unknown}
   | {kind:"result"; id:RpcId; result:unknown}
-  | {kind:"error"; id:RpcId; code:number};
+  | {kind:"error"; id:RpcId; code:number; authenticationRejected:boolean};
 function record(v:unknown):v is Record<string,unknown>{return typeof v==="object"&&v!==null&&!Array.isArray(v);}
 function validId(v:unknown):v is RpcId {return (typeof v==="string"&&v.length>0&&v.length<=256)|| (typeof v==="number"&&Number.isSafeInteger(v));}
 export function decodeRpcEnvelope(line:string):RpcEnvelope {
@@ -22,6 +22,8 @@ export function decodeRpcEnvelope(line:string):RpcEnvelope {
   if(hasResult)return {kind:"result",id:parsed.id as RpcId,result:parsed.result};
   const error=parsed.error;
   if(!record(error)||typeof error.code!=="number"||!Number.isSafeInteger(error.code)||typeof error.message!=="string")return invalid();
-  // Error messages/data may contain secrets; never surface provider strings or coerce objects.
-  return {kind:"error",id:parsed.id as RpcId,code:error.code};
+  // Error messages/data may contain secrets. Keep only a bounded, coarse
+  // authentication hint; never return provider text or error data.
+  const authenticationRejected = /\b(?:unauthori[sz]ed|forbidden|not authenticated|not logged in|authentication (?:required|failed)|login required|sign[ -]?in required|credentials? required|api key required|401|403)\b/i.test(error.message.slice(0, 1024));
+  return {kind:"error",id:parsed.id as RpcId,code:error.code,authenticationRejected};
 }

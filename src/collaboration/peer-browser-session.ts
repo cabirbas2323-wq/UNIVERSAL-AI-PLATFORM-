@@ -161,8 +161,10 @@ export class BrowserPeerDataSession {
       const frame = await this.#channel.seal(text);
       if (this.state !== "ready") fail();
       // Nonce was consumed; dropping this encrypted frame would leave a sequence gap.
-      if (this.#options.canSend?.() === false) { this.#finish("transport"); fail(); }
-      try { this.#write({ type: "frame", value: frame }); }
+      try {
+        if (this.#options.canSend?.() === false) fail();
+        this.#write({ type: "frame", value: frame });
+      }
       catch { this.#finish("transport"); fail(); }
     } catch {
       if (this.#channel?.closed) this.#finish("transport");

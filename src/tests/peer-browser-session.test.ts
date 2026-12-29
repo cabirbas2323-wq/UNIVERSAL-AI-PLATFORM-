@@ -137,3 +137,26 @@ test("browser timeout or closed transport invalidates pending handshake", async 
   await delay(10);
   assert.equal(t2.sent.length, 0);
 });
+test("connectivity gate throwing after encryption retires session rather than leaving a nonce gap", async () => {
+  const wire = wires(), invitation = createBrowserPeerInvitation("gate-test", Date.now(), crypto);
+  let calls = 0;
+  const received: string[] = [];
+  const owner = new BrowserPeerDataSession({ invitation, role: "owner", transport: wire.owner, crypto,
+    onMessage: () => {}, canSend: () => {
+      if (++calls === 2) throw Error("connectivity unavailable");
+      return true;
+    } });
+  const guest = new PeerDataSession({ invitation, role: "guest", transport: wire.guest,
+    onMessage: m => received.push(m.text) });
+  try {
+    owner.start();guest.start();wire.owner.open();wire.guest.open();
+    await until(() => owner.state === "ready" && guest.state === "ready");
+    const before = wire.owner.sent.length;
+    await assert.rejects(owner.send("must not leave the device"));
+    assert.equal(owner.state, "closed");
+    await until(() => guest.state === "closed");
+    assert.equal(wire.owner.sent.length, before);
+    assert.deepEqual(received, []);
+    await assert.rejects(owner.send("never reuse the sequence"));
+  } finally { await owner.close(); guest.close(); }
+});

@@ -23,6 +23,8 @@ Alternatif koşullar:
 
 - `kind: "enabled", expected: false`: erişilebilirlik gözleminde etkinlik durumunun açıkça değişmesi.
 - `kind: "position_changed", minDistance: 5`: aynı doğrulanabilir yerel koordinat çerçevesinde elemanın dikdörtgen başlangıç noktasındaki Öklid uzaklığının en az beş yerel birim olması. Bu beş fiziksel ekran pikseli anlamına gelmez. Farklı ölçek/orijin/eksen/ekran ofseti ya da çözünürlükte sonuç doğrulanmaz.
+- `kind: "world_position_changed_2d", minDistance: 5`: aynı dünya kimliği, değişmemiş açık 2B `game_world` çerçevesi (world birimi, sağa/aşağı eksenleri, ölçek 1, ekran ofseti yok) ve aynı AABB boyutlarında X/Y Öklid hareketi. Yalnız `game-state-2d` adaptörünün artan gameTick ile iki taze API örneği kabul edilir; viewport veya 3B geometriye dönüşüm yok.
+- `kind: "world_position_changed", minDistance: 5`: aynı doğrulanabilir 3B dünya kimliği ve world frame içinde bildirilen AABB başlangıç noktasının X/Y/Z Öklid uzaklığı. Kutunun boyutları değişirse, dünya/çerçeve kimliği farklı veya bilinmiyorsa sonuç doğrulanamaz. Sağ-el Y-yukarı dünya birimidir; ekran pikseli, kamera projeksiyonu veya gerçek konumun bağımsız kanıtı değildir.
 
 ## Sonuçlar
 
@@ -34,12 +36,18 @@ Elemanın gözlemde bulunmaması, silindiğini veya gizlendiğini kanıtlamaz. Y
 
 Başlangıç ve bitişten önce/sonra farklı gözlem kimlikleri, aynı adaptör ve ortam, aynı eleman kimliği/rolü, yapısal kanıtın gözlem saatine eşit olması ve 60 saniyelik sınırlı tazelik aralıkları gerekir. İşlemin başlangıcı ve bitişiyle aynı milisaniyedeki gözlemler, sıralaması kesinleşmediğinden doğrulanmaz. Bilinen sayfa origin değişikliği veya origin bilgisinin kaybolması da doğrulamayı engeller. Aynı origin bile navigasyon veya kimlik tekrar kullanımını dışlamaz; adaptör kimlik sürekliliğini sağlamalıdır.
 
+3B dünya koşulu için güvenilir host seçtiğinde mevcut `game-state-3d` adaptörünün API kanıtı da kabul edilir; açık 3d boyut, aynı dünya kimliği ve kesin artan gameTick ile iki taze gözlem gerekir. 2B dünya koşulu yalnız açık `game-state-2d` API kanıtını kabul eder. Görünürlük, etkinlik ve ekran konum koşullarında yapısal kanıt şartı değişmez. İki örnekte yalnız bildirilen AABB hareketi doğrulanır; dış oyun komutu veya neden-sonuç garantisi yoktur.
+
 Çıktı yalnızca durum, sabit bir gerekçe kodu ve başarılı/başarısız doğrulama için SHA-256 parmak izi içerir. Etiketler, özel form verisi, başlıklar, ham metadata/olay içeriği veya keyfi güven yüzdesi aktarmaz. Parmak izi eylem kimliği, zaman penceresi, kapsam, gözlem kimlikleri ve ilgili minimal yapısal gerçekleri bağlar. Bu bir **imza veya kalıcı kanıt deposu değildir**.
 
 ## Güvenlik sınırı ve kalan işler
 
 SDK bir HTTP doğrulama servisi değildir. Uygulama geliştiricisi, mevcut oda/ajan izin denetimini ve ActionPolicy'yi ayrıca kullanmalıdır; eylem başladığında izin, bitişte gerçek adaptör gözlemi ve sonuç kaydı birlikte yetkili runtime tarafından yürütülmelidir. Kullanıcı tarafından gönderilmiş JSON gözlemi, eylem zamanı ya da rastgele evidenceRef güvenilir sayılmaz. Bu modül mevcut genel HTTP action-finish uç noktasını değiştirmez; MCP işlemlerine gerçek doğrulama eklemez.
 
-Gözlemlenen değişim, eylemin nedensellik kanıtı değildir. Başka kullanıcı/process aynı zamanda değişiklik yapabilir. Gerçek tarayıcı ve masaüstü üzerinde canlı aksiyon, ekran görüntüsü, oyun/3B koordinatları, arka plan olayları ve production yetkilendirme test edilmemiştir. Tek gözleme bağlı geçici durumun daha sonra korunacağına dair iddia yoktur.
+Gözlemlenen değişim, eylemin nedensellik kanıtı değildir. Başka kullanıcı/process aynı zamanda değişiklik yapabilir. Gerçek tarayıcı ve masaüstü üzerinde canlı aksiyon, dış oyun kontrolü, ekran görüntüsü, arka plan olayları ve production yetkilendirme test edilmemiştir. Yerel Godot 4.8 fixture kendi hareketinin başlangıç/bitişini kaydeder; gerçek motorun 6 birimlik bildirilen hem 2B hem 3B AABB hareketi 5 eşiğinde başarılı ve 7 eşiğinde başarısız doğrulanmıştır. Tek gözleme bağlı geçici durumun daha sonra korunacağına dair iddia yoktur.
 
 Test: `node --import tsx --test src/tests/action-verification.test.ts` ve tüm proje testleri. Testler sentetik yapısal gözlemlerle güvenlik sınırlarını denetler; gerçek eylem gerçekleştirmez.
+
+### Açık host-application API koşulları
+
+`application_visibility`, `application_enabled` ve `application_position_changed` ayrı izin kaynaklarıdır. Güvenilir host tarafından bağlanan `HostApplicationAdapter` API örneklerinde opak uygulama elemanı kimliği, aynı belge/görünüm ve paylaşım kapsamı, iki farklı revizyon kanıt referansı ve taze önce/sonra zaman penceresi gerekir. Yer değiştirme yalnız aynı uygulama-yerel frame, ölçek ve AABB boyutlarıyla ölçülür; ekran veya dünya projeksiyonu değildir. Referans hash'i imza değildir, host tarafından bildirilen durumu bağlar. Uygulama içinde gerçek eylemi yalnız açıkça yetkilendirilmiş host eyleyici sağlar; ürün kendi uygulama komutunu keşfetmez. Host fixture testi görünürlük ve konum değişimini doğrular, dış uygulama üzerinde otomasyon veya nedensellik kanıtı değildir.

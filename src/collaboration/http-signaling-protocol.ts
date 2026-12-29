@@ -1,7 +1,7 @@
 /** Browser/Worker-compatible wire validation. No Node runtime imports. */
 import { cleanDataChannelSignal, type DataChannelDescription } from "./peer-sdp.js";
 export const SIGNALING_BASE_PATH = "/v1/signaling";
-export const SIGNALING_ROUTES = ["create", "join", "publish", "poll", "close"] as const;
+export const SIGNALING_ROUTES = ["grant", "revoke-grant", "create", "join", "publish", "poll", "close"] as const;
 export type SignalingRoute = typeof SIGNALING_ROUTES[number];
 export const MAX_SIGNALING_JSON_BYTES = 40 * 1024;
 export const SIGNALING_TTL_MS = 5 * 60_000;
@@ -12,6 +12,15 @@ export function validConnectionId(value: unknown): value is string {
 export function validCapabilityToken(value: unknown): value is string {
   // 32 bytes = 43 base64url characters, with the final two bits necessarily 0.
   return typeof value === "string" && /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+}
+/** Scoped owner create grants use a distinct marker so public UI can reject the legacy operator secret. */
+export function validCreateGrantToken(value: unknown): value is string {
+  return typeof value === "string" && /^uapg1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(value);
+}
+/** Trio owns two independent signaling rooms, so each owner create needs a distinct bearer grant. */
+export function validDistinctCreateGrants(value: unknown): value is readonly [string, string] {
+  return Array.isArray(value) && value.length === 2 && validCreateGrantToken(value[0]) &&
+    validCreateGrantToken(value[1]) && value[0] !== value[1];
 }
 export function exactKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&

@@ -25,6 +25,7 @@ const registered=await manager.registerServer(room.roomId,"alice",{
   name:"fixture",command:process.execPath,args:[fixture],
 });
 let listCalls=0, forbiddenToolCalls=0;
+const actualCall = manager.callTool.bind(manager);
 manager.callTool=async () => { forbiddenToolCalls++; throw new Error("test forbids tool execution"); };
 const app=express();
 app.use(express.json({limit:"256kb"}));
@@ -35,15 +36,15 @@ registerMcpRoomRecommendationApi(app,{
     return actor;
   },
   requireRoomRole:(roomId,actor,roles)=>store.requireRoomRole(roomId,actor,roles),
-  listTools:async (roomId,serverId,actor)=>{
+  readCatalog:async (roomId,serverId,actor)=>{
     listCalls++;
     // Normal production wiring delegates exactly to the checked manager.
     if(serverId==="secret-error-fixture")throw new PlatformError("raw plugin secret TOKEN-123",503);
-    if(serverId==="redaction-fixture")return [
+    if(serverId==="redaction-fixture")return {catalogRevision:2,tools:[
       {name:"render_video",description:"raw description TOKEN-DESC",inputSchema:{secret:"TOKEN-SCHEMA"}},
       {name:"unclassified-TOKEN-NAME",description:"TOKEN-UNKNOWN",inputSchema:{}},
-    ];
-    return manager.listTools(roomId,serverId,actor);
+    ]};
+    return manager.readCatalog(roomId,serverId,actor);
   },
 });
 app.use((error:unknown,_req:Request,res:Response,_next:NextFunction)=>{
@@ -90,7 +91,7 @@ test("malformed body and caller-forged catalogs rejected before lookup",async()=
     {declarations:[{toolName:"echo",capabilities:["video.edit"]},{toolName:"echo",capabilities:["video.render"]}]},
     {resources:Array(65).fill("media-files")},
     {declarations:Array(201).fill({toolName:"echo",capabilities:[]})},
-    {resources:null},
+    {resources:null}, {rulesetVersion:null}, {rulesetVersion:"2"}, {rulesetVersion:3},
   ];
   for(const body of invalid)assert.equal((await post("alice",body)).status,400,JSON.stringify(body));
   assert.equal(listCalls,n);
@@ -104,17 +105,18 @@ test("authorized owner's and viewer's fake MCP recommendations remain unverified
   const priorGrants=policy.listActionPermissionGrants(room.roomId,"alice");
   const priorServers=manager.listServers(room.roomId,"alice");
   const body={declarations:[{toolName:"echo",capabilities:["document.read","other.custom"]}],resources:["research-question"]};
-  for(const actor of ["alice","bob"]){
-    const response=await post(actor,body);
+  for(const actor of ["alice","bob"]) for (const version of [1,2] as const){
+    const response=await post(actor,version===1?body:{...body,rulesetVersion:version});
     assert.equal(response.status,200);
     assert.equal(response.headers.get("cache-control"),"no-store");
     const result=await response.json() as {
-      source:string; verified:boolean; candidates:Array<{toolId:string;capability:string;source:string;verified:boolean}>;
+      source:string; rulesetVersion:1|2; verified:boolean; candidates:Array<{toolId:string;capability:string;source:string;verified:boolean}>;
       unknownDeclaredCapabilities:string[]; unclassifiedToolCount:number;
       recommendations:Array<{templateVersionId:string;missingDeclaredResources:string[]}>;
       toolsExecuted:boolean;permissionsGranted:boolean;roomsCreated:boolean;resourcesBound:boolean;agentSessionsCreated:boolean;
     };
     assert.equal(result.source,"mcp-tools-list-metadata");
+    assert.equal(result.rulesetVersion,version);
     assert.equal(result.verified,false);
     assert.ok(result.candidates.every(candidate=>candidate.source==="caller-declaration" && candidate.verified===false &&
       /^mcp\.[0-9a-f]{64}$/.test(candidate.toolId) && !("toolName" in candidate)));
@@ -155,7 +157,7 @@ test("membership is rechecked after asynchronous listTools",async()=>{
       if(!allowed)throw new PlatformError("membership revoked",403);
       return RoomRole.OWNER;
     },
-    listTools:async()=>{allowed=false;return [{name:"render_video",inputSchema:{}}];},
+    readCatalog:async()=>{allowed=false;return {tools:[{name:"render_video",inputSchema:{}}],catalogRevision:0};},
   });
   secondary.use((error:PlatformError,_req:Request,res:Response,_next:NextFunction)=>res.status(error.statusCode).json({error:error.message}));
   const listener=secondary.listen(0,"127.0.0.1");
@@ -171,4 +173,50 @@ test("membership is rechecked after asynchronous listTools",async()=>{
   } finally {
     await new Promise<void>((resolve,reject)=>listener.close(error=>error?reject(error):resolve()));
   }
+});
+
+test("revision-bound recommendation rejects stale review after actual fixture catalog notification",async()=>{
+  const fresh = await manager.registerServer(room.roomId,"alice",{name:"revision-fixture",command:process.execPath,args:[fixture]});
+  const url=endpoint(room.roomId,fresh.serverId);
+  try {
+    const prior=await (await post("alice",{declarations:[{toolName:"echo",capabilities:["document.read"]}]},url)).json() as any;
+    assert.equal(prior.catalogRevision,0);
+    assert.equal(prior.permissionReview[0].effectHint,"read_like_unverified");
+    assert.equal(prior.permissionReview[0].requiresSeparateAuthorization,true);
+    assert.equal(prior.permissionReview[0].verified,false);
+    const n=listCalls;
+    for(const revision of [-1,1.1,"0",null,Number.MAX_SAFE_INTEGER+1]){
+      assert.equal((await post("alice",{expectedCatalogRevision:revision},url)).status,400);
+    }
+    assert.equal(listCalls,n);
+    // Explicit fixture-only mutation, not performed by the recommendation API.
+    await actualCall(room.roomId,fresh.serverId,"add-tool",{},"alice",()=>undefined);
+    const catalog=await manager.readCatalog(room.roomId,fresh.serverId,"alice");
+    assert.ok(catalog.catalogRevision>prior.catalogRevision);
+    const stale=await post("alice",{expectedCatalogRevision:prior.catalogRevision},url);
+    assert.equal(stale.status,409);
+    assert.doesNotMatch(await stale.text(),/toolId|permissionReview|new-tool/);
+    const updated=await post("alice",{expectedCatalogRevision:catalog.catalogRevision,declarations:[{toolName:"new-tool",capabilities:["video.edit","media.read"]}]},url);
+    assert.equal(updated.status,200);
+    const plan=await updated.json() as any;
+    assert.equal(plan.catalogRevision,catalog.catalogRevision);
+    assert.deepEqual(plan.permissionReview.map((r:any)=>[r.effectHint,r.capabilities,r.requiresSeparateAuthorization,r.verified]),[
+      ["possible_write_or_execution",["media.read","video.edit"],true,false],
+    ]);
+    assert.equal(forbiddenToolCalls,0);
+    assert.doesNotMatch(JSON.stringify(plan),/new-tool/);
+  } finally {await manager.removeServer(room.roomId,fresh.serverId,"alice");}
+});
+test("permission review uses unknown for mixed unrecognized hints and never grants tool access",async()=>{
+  const before=policy.exportSnapshot();
+  const result=await post("bob",{declarations:[{toolName:"echo",capabilities:["document.read","custom.unknown"]}]});
+  assert.equal(result.status,200);
+  const plan=await result.json() as any;
+  assert.equal(plan.permissionReview.length,1);
+  assert.deepEqual(plan.permissionReview[0].capabilities,["custom.unknown","document.read"]);
+  assert.equal(plan.permissionReview[0].effectHint,"unknown");
+  assert.equal(plan.permissionReview[0].requiresSeparateAuthorization,true);
+  assert.equal(plan.permissionsGranted,false);
+  assert.deepEqual(policy.exportSnapshot(),before);
+  assert.equal(forbiddenToolCalls,0);
 });

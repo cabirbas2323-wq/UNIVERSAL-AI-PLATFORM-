@@ -27,20 +27,41 @@
         <label class="choice"><input type="radio" name="role" value="guest"> Misafir</label>
       </fieldset>
       <div id="owner-fields">
-        <label for="provision">Geçici kurulum anahtarı (operatör tarafından verilir)</label>
-        <input id="provision" type="password" minlength="43" maxlength="43" autocomplete="new-password" spellcheck="false" required>
-        <p class="subtle">AI hesabınızın parolası veya API anahtarı değildir. Yalnızca seçtiğiniz güvenilir HTTPS sinyal adresine oda açma isteğinde gider.</p>
+        <label for="provision">Tek oda için kısa ömürlü create kodu</label>
+        <input id="provision" type="password" minlength="49" maxlength="49" autocomplete="new-password" spellcheck="false" required>
+        <p class="subtle">Cloudflare global operator secret'ını buraya girmeyin. Kodu yetkili operatörden güvenli kanaldan alın; 5 dakika içinde bir kez kullanılır.</p>
       </div>
       <div id="guest-fields" hidden>
         <label for="guest-invite">Oda sahibinden adres içeren özel davet</label>
         <textarea id="guest-invite" maxlength="2048" rows="4" autocomplete="off" spellcheck="false"></textarea>
       </div>
+      <fieldset aria-describedby="ice-help">
+        <legend>Bağlantı izni (isteğe bağlı)</legend>
+        <label for="ice-mode">Ağ yolu</label>
+        <select id="ice-mode">
+          <option value="host-only" selected>Yalnız yerel ağ · uzak ICE servisi kapalı</option>
+          <option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option>
+          <option value="relay-only">Yalnız TLS TURN rölesi</option>
+        </select>
+        <div id="ice-fields" hidden>
+          <label for="stun-url">İsteğe bağlı STUN adresi (yalnız doğrudan modda)</label>
+          <input id="stun-url" type="text" maxlength="320" placeholder="stun:stun.example:3478" autocomplete="off" spellcheck="false">
+          <label for="turn-url">Geçici TLS TURN adresi</label>
+          <input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false">
+          <label for="turn-user">Geçici TURN kullanıcı adı</label>
+          <input id="turn-user" type="text" maxlength="256" autocomplete="off" spellcheck="false">
+          <label for="turn-secret">Geçici TURN parolası</label>
+          <input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false">
+        </div>
+        <p id="ice-help" class="subtle">Varsayılan yalnız yerel ağ adaylarını kullanır. STUN seçilirse dış servis IP adayınızı görebilir. TURN bilgisi bu sayfada bellekte kalır; her cihaz sahibi kendi kısa ömürlü TURN bilgisini kendi cihazında girer. STUN/TURN ayarları davete veya sinyal servisine gönderilmez. Seçim bağlantı IP metadatasını etkileyebilir.</p>
+      </fieldset>
       <div class="actions">
         <button id="connect" type="submit">Oda aç</button>
         <button id="disconnect" type="button" class="secondary" disabled>Odayı kapat / temizle</button>
       </div>
     </form>
     <p id="status" role="status" aria-live="polite">Hazır değil</p>
+    <p id="ice-status" class="subtle" aria-live="polite"></p>
     <p id="error" role="alert" hidden></p>
     <div id="invite-section" hidden>
       <h3>Tek kullanımlık özel davet</h3>

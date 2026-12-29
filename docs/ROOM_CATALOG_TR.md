@@ -42,7 +42,8 @@ curl -X POST http://127.0.0.1:3000/api/workspaces/ws_default/room-template-recom
 - Yinelenen yetenek ipuçları yalnızca bir kere sayılır. Araç kimlikleri eşleşen ipuçları için kanıt olarak gösterilir.
 - Boş/ilgisiz metadata için öneri dönmez.
 - Sıralama: eşleşen benzersiz ipuçlarının tüm ipuçlarına oranı, ardından eşleşme sayısı, ardından sabit kimlik sırası. Bu bir ölçülebilir kapsama oranıdır; güven yüzdesi değildir.
-- Bilinmeyen yetenekler `unmatchedDeclaredCapabilities` içinde döner. Eksik yetenek ve beyan edilen kaynaklar şablon/oda düzeyinde görünür.
+- Bilinmeyen yetenekler `unmatchedDeclaredCapabilities` içinde döner. Eksik yetenek ipuçları şablon ve oda düzeyinde, eksik kaynak beyanları şablon düzeyinde görünür.
+- Her oda kaydı `roomKey` ile birlikte katalogdaki `name`, `purpose` ve `recommendedAgentRole` alanlarını döndürür. Bağlı AI bu bilgileri aynı yanıtta yetenek eşleşmeleriyle birlikte değerlendirebilir. Önerilen ajan rolü, oda veya çalışma alanı üyelik yetkilerinden bağımsız bir katalog etiketidir.
 - Yanıtta `source: "caller-declared-metadata"` ve `verified: false` bulunur. `permissionsGranted`, `resourcesBound`, `agentSessionsCreated`, `roomsCreated` ve `toolsExecuted` her zaman `false` değerindedir.
 
 ## Güvenlik ve uygulanmamış noktalar

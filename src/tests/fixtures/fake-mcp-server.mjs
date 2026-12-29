@@ -29,6 +29,14 @@ let tools = [
 ];
 
 if (process.argv.includes("--duplicate-tools")) tools.push({ ...tools[0] });
+// Test-only slow startup cleanup, bounded by the manager's process-group
+// escalation. Independent safety timeout avoids a long-lived fixture.
+if (process.argv.includes("--slow-failed-startup")) {
+  tools.push({ ...tools[0] });
+  const timer = setInterval(() => {}, 1000);
+  process.on("SIGTERM", () => {});
+  setTimeout(() => { clearInterval(timer); process.exit(0); }, 8000).unref();
+}
 if (process.argv.includes("--ambiguous-tool")) tools.push({ ...tools[0], name: " echo " });
 
 function send(message) {
@@ -61,6 +69,7 @@ input.on("line", (line) => {
   if (message.method === "notifications/initialized") return;
 
   if (message.method === "tools/list" && message.id !== undefined) {
+    if (process.argv.includes("--count-catalog-reads")) appendFileSync("catalog-reads.log", "read\n");
     if (changeDuringCatalog || churnCatalog) {
       const snapshot = tools;
       changeDuringCatalog = false;
@@ -93,6 +102,17 @@ input.on("line", (line) => {
       if (args.text === "malformed-rpc-null") { send(null);return; }
       if (args.text === "malformed-rpc-error") {send({jsonrpc:"2.0",id:message.id,error:{code:{toString:"bad"},message:"private malformed error"}});return;}
       if (args.text === "malformed-rpc-mixed") {send({jsonrpc:"2.0",id:message.id,result:{content:[]},error:{code:-1,message:"private malformed error"}});return;}
+      if (args.text === "delayed-private-result") {
+        appendFileSync("delayed-result.started", "started\n");
+        const stopAt = Date.now() + 4000;
+        const timer = setInterval(() => {
+          if (existsSync("delayed-result.release") || Date.now() >= stopAt) {
+            clearInterval(timer);
+            result(message.id, { content: [{ type: "text", text: "private fixture result" }] });
+          }
+        }, 10);
+        return;
+      }
       // Test-only tool which deliberately receives but never responds.
       if (args.text === "hold-open") {
         appendFileSync("hold-open.started", "started\n");
@@ -121,7 +141,8 @@ input.on("line", (line) => {
           inputSchema: { type: "object", properties: {} }
         }];
       }
-      send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
+      const notifications = args.notifyBurst === true ? 25 : 1;
+      for (let i = 0; i < notifications; i++) send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" });
       result(message.id, {
         content: [{ type: "text", text: "tool added" }]
       });

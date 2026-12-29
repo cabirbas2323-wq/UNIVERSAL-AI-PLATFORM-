@@ -1,0 +1,304 @@
+import type { AgentSession, Room, RoomRole, SessionStatus } from "../platform/models.js";
+import type { McpCapabilityDeclaration, McpRoomCapabilityCandidate } from "../platform/mcp-room-classification.js";
+import type { RoomRecommendations } from "../platform/room-recommendations.js";
+import type { PluginDescriptorManifestReview, PluginRoomRecommendations } from "../platform/plugin-descriptors.js";
+import type { HANDOFF_STATES } from "./local-room-validation.js";
+
+export interface LocalAcpProvider {
+  providerId: string;
+}
+
+export interface LocalAcpSession {
+  sessionId: string;
+  roomId: string;
+  provider: string;
+  label: string;
+  status: SessionStatus;
+}
+
+export interface LocalPluginManifestPreview {
+  roomId: string;
+  pluginId: string;
+  manifest: PluginDescriptorManifestReview;
+  recommendations: PluginRoomRecommendations;
+}
+
+export type LocalAcpBulkStopOutcome = "stopped" | "already_stopped" | "unverified" | "denied";
+export interface LocalAcpBulkStopResult {
+  roomId: string;
+  results: { sessionId: string; outcome: LocalAcpBulkStopOutcome }[];
+}
+
+export interface LocalAcpPromptInput {
+  text: string;
+  clientRequestId: string;
+  timeoutMs?: number;
+}
+
+export interface LocalAcpPromptResult {
+  session: LocalAcpSession;
+  response: string;
+  stopReason: string;
+  promptRunId: string;
+  cancelRequested: boolean;
+}
+
+export interface LocalAcpActivePrompt {
+  promptRunId: string;
+  cancelRequested: boolean;
+  clientRequestId: string | null;
+}
+
+export interface LocalAcpCancellation {
+  promptRunId: string;
+  cancelRequested: true;
+  verifiedCancelled: false;
+}
+
+export interface LocalAcpEvent {
+  sequence: number;
+  occurredAt: string;
+  kind: string;
+}
+
+export interface LocalAcpPermission {
+  permissionId: string;
+  sessionId: string;
+  createdAt: string;
+  tool: { title: string; name: string; kind: string };
+  options: { optionId: string; name: string; kind: "allow_once" | "reject_once" }[];
+}
+
+export type LocalAcpPermissionDecision =
+  | { decision: "allow-once" | "reject-once"; optionId: string }
+  | { decision: "cancel"; optionId?: never };
+
+export interface LocalAcpPermissionReceipt {
+  permissionId: string;
+  decision: LocalAcpPermissionDecision["decision"];
+  recorded: true;
+}
+
+export type LocalActionState = "running" | "succeeded" | "failed" | "unverified" | "cancelled" | "denied";
+export type LocalAuditCategory = "permission.granted" | "permission.revoked" | "room.member_removed" | "action.started" |
+  "action.authorized" | `action.${Exclude<LocalActionState, "running">}` | "other";
+
+export interface LocalAuditActionObservation {
+  actionId: string;
+  status: LocalActionState;
+  observedAt: string;
+}
+
+export interface LocalRoomAudit {
+  roomId: string;
+  source: "room-audit-window";
+  events: { eventId: string; category: LocalAuditCategory; occurredAt: string; actionId?: string }[];
+  observedActions: LocalAuditActionObservation[];
+}
+
+export interface LocalMcpServer {
+  serverId: string;
+  roomId: string;
+  name: string;
+  state: "connecting" | "connected" | "failed" | "stopped";
+  protocolVersion?: string;
+  /** Last observed count; true catalogStale requires a fresh catalog read. */
+  toolCount: number;
+  catalogStale?: true;
+  createdAt: string;
+}
+
+export interface LocalMcpCatalog {
+  catalogRevision: number;
+  executionRequiresGrant: true;
+  toolNames: string[];
+}
+
+export type LocalMcpJson = null | boolean | number | string | readonly LocalMcpJson[] | LocalMcpObject;
+export interface LocalMcpObject {
+  readonly [key: string]: LocalMcpJson;
+}
+
+export interface LocalMcpCall {
+  sessionId: string;
+  expectedCatalogRevision: number;
+  idempotencyKey: string;
+  arguments?: LocalMcpObject;
+}
+
+export type LocalMcpOutcome =
+  | { outcome: "unverified"; verified: false; actionId: string; content: LocalMcpObject[]; structuredContent?: LocalMcpObject }
+  | { outcome: "failed"; verified: false; actionId: string };
+
+export interface McpRecommendationInput {
+  declarations?: readonly McpCapabilityDeclaration[];
+  resources?: readonly string[];
+  expectedCatalogRevision?: number;
+  /** Leave undefined for legacy v1; request v2 for Filesystem MCP name hints. */
+  rulesetVersion?: 1 | 2;
+}
+
+export interface McpRoomRecommendations extends Omit<RoomRecommendations, "source" | "unmatchedDeclaredCapabilities"> {
+  source: "mcp-tools-list-metadata";
+  rulesetVersion: 1 | 2;
+  catalogRevision: number;
+  candidates: readonly Omit<McpRoomCapabilityCandidate, "serverId" | "toolName">[];
+  permissionReview: readonly {
+    toolId: string;
+    capabilities: readonly string[];
+    effectHint: "possible_write_or_execution" | "read_like_unverified" | "unknown";
+    requiresSeparateAuthorization: true;
+    verified: false;
+  }[];
+  unclassifiedToolCount: number;
+  unknownDeclaredCapabilities: readonly string[];
+}
+
+export type LocalRoomAuth =
+  | { mode: "bearer"; token: string }
+  | { mode: "development"; actorId: string };
+
+export interface LocalRoomClientOptions {
+  baseUrl: string;
+  auth: LocalRoomAuth;
+  timeoutMs?: number;
+}
+
+export interface InstantiateRoomsInput {
+  roomKeys?: readonly string[];
+  idempotencyKey?: string;
+}
+
+export interface RoomInstantiation {
+  templateId: string;
+  requiredResources: string[];
+  rooms: Room[];
+  capabilityHints: { roomKey: string; recommendedAgentRole: string; capabilities: string[] }[];
+  resourcesBound: false;
+  agentSessionsCreated: false;
+  permissionsGranted: false;
+}
+
+export interface RoomOverviewPage {
+  workspaceId: string;
+  source: "local-platform-registry";
+  rooms: {
+    roomId: string;
+    name: string;
+    selfRole: RoomRole;
+    templateId: string | null;
+    templateInCatalog: boolean | null;
+    sessionCount: number;
+    sessions: Pick<AgentSession, "sessionId" | "provider" | "status">[];
+    sessionsTruncated: boolean;
+  }[];
+  nextOffset: number | null;
+}
+
+export interface SessionMove {
+  sourceSession: AgentSession & { status: SessionStatus.STOPPED; messagingEnabled: false };
+  session: AgentSession & { status: SessionStatus.CREATED; messagingEnabled: false };
+}
+
+export type HandoffState = (typeof HANDOFF_STATES)[number];
+export interface HandoffQuery {
+  state?: HandoffState;
+  direction?: "sent" | "received";
+  limit?: number;
+  offset?: number;
+}
+
+export interface HandoffTask {
+  taskId: string;
+  roomId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  body: string;
+  result?: string;
+  state: HandoffState;
+  expiresAt: number;
+  execution?: {
+    clientRequestId: string;
+    status: "running" | "completed" | "cancelled" | "unverified";
+    promptRunId?: string;
+    cancelRequested?: boolean;
+    stopReason?: string;
+    resultTruncated?: true;
+  };
+}
+
+export interface HandoffPage {
+  tasks: HandoffTask[];
+  nextOffset: number | null;
+}
+
+export interface HandoffOffer {
+  recipientSessionId: string;
+  body: string;
+  idempotencyKey?: string;
+}
+
+export type HandoffDecision =
+  | { decision: "accept" | "decline" | "withdraw"; result?: never }
+  | { decision: "complete"; result: string };
+
+export interface HandoffRunInput {
+  expectedBody: string;
+  clientRequestId: string;
+}
+
+export interface HandoffExecutionCancellation {
+  taskId: string;
+  promptRunId: string;
+  cancelRequested: true;
+  verifiedCancelled: false;
+}
+
+export interface HandoffExecutionReceipt {
+  taskId: string;
+  status: "running" | "completed" | "cancelled" | "unverified";
+  clientRequestId: string;
+  promptRunId?: string;
+  cancelRequested: boolean;
+  stopReason?: string;
+  expiresAt: number;
+}
+
+export interface LocalWorkspaceSummary {
+  workspaceId: string;
+  name: string;
+  selfRole: import("../platform/models.js").WorkspaceRole;
+}
+
+export interface LocalRoomSummary {
+  roomId: string;
+  workspaceId: string;
+  name: string;
+  templateId: string | null;
+  selfRole: RoomRole;
+}
+
+/** Readback-verified result of one explicit blank-room clone request. */
+export type LocalEmptyRoomCloneReceipt =
+  | { readonly status: "verified"; readonly operationId: string; readonly sourceRoomId: string;
+      readonly room: LocalRoomSummary & { readonly ownerUserId: string } }
+  | { readonly status: "unverified"; readonly operationId: string; readonly sourceRoomId: string; readonly room: null };
+
+export interface LocalSessionConfiguration extends Omit<LocalAcpSession, "status"> {
+  status: SessionStatus.CREATED;
+}
+
+
+/** Room-shared structural status. Labels of other owners are not projected. */
+export type LocalRoomSessionSummary = Omit<LocalAcpSession, "label"> & {
+  readonly ownedBySelf: boolean;
+  readonly label?: string;
+};
+
+/** Verification refers only to the immediate local metadata readback, not GitHub. */
+export type LocalRoomRepositoryAddReceipt =
+  | { readonly roomId:string; readonly status:"verified"; readonly link:import("../platform/room-repository-contract.js").RoomRepositoryLink; readonly created:boolean }
+  | { readonly roomId:string; readonly status:"unknown"; readonly link:null; readonly created:null };
+export type LocalRoomRepositoryRemoveReceipt =
+  | { readonly roomId:string; readonly linkId:string; readonly status:"verified"; readonly removed:boolean }
+  | { readonly roomId:string; readonly linkId:string; readonly status:"unknown"; readonly removed:null };

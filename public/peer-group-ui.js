@@ -5,8 +5,15 @@ import {HttpSignalingProvider} from "/peer-sdk/http-signaling.js";
 const byId=id=>document.getElementById(id);
 const origin=byId("origin"),provision=byId("provision"),message=byId("message"),members=byId("members");
 const recipients=byId("recipients"),send=byId("send"),invite=byId("invite"),close=byId("close");
+const iceMode=byId("ice-mode"),iceFields=byId("ice-fields");
 const selected=new Set();
-let current;
+let current,groupIcePolicy;
+function updateIceFields(){const enabled=iceMode.value!=="host-only",relayOnly=iceMode.value==="relay-only";iceFields.hidden=!enabled;
+ byId("stun-url").hidden=relayOnly;byId("turn-url").required=relayOnly;byId("turn-user").required=relayOnly;byId("turn-secret").required=relayOnly;}
+function readIcePolicy(){if(iceMode.value==="host-only")return undefined;
+ const url=byId("turn-url").value.trim(),username=byId("turn-user").value.trim(),credential=byId("turn-secret").value;
+ const relays=(url||username||credential)?[{url,username,credential,expiresAt:Date.now()+15*60_000}]:[],stun=iceMode.value==="direct-preferred"?byId("stun-url").value.trim():"";
+ return {mode:iceMode.value,relays,...(stun?{stunUrls:[stun]}:{})};}
 const label=(id)=>"Misafir "+id.replace(/^misafir-/,"");
 const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node;};
 function sendState(){const disabled=!current?.active||current.adding||current.sending||!selected.size;message.disabled=disabled;send.disabled=disabled;}
@@ -16,6 +23,8 @@ function render(view){
   const ready=new Set(view.members.filter(m=>m.state==="ready").map(m=>m.memberId));
   for(const id of selected)if(!ready.has(id))selected.delete(id);
   origin.disabled=view.active;provision.disabled=view.adding||view.sending;
+  iceMode.disabled=view.active||view.adding;
+  for(const id of ["stun-url","turn-url","turn-user","turn-secret"])byId(id).disabled=view.active||view.adding;
   invite.disabled=view.adding||view.sending||view.members.length>=8;close.disabled=!view.active;
   byId("status").textContent=view.active?view.members.length+" bağlantı · "+ready.size+" şifreli hazır":"Oda hazır değil";
   byId("error").hidden=!view.error;byId("error").textContent=view.error;
@@ -42,14 +51,18 @@ function render(view){
   }));
   const states={transport_accepted:"Yerel taşıma kabul etti",not_ready:"Hazır değil",busy:"Meşgul",failed:"Başarısız",closed:"Kapandı"};
   byId("send-results").replaceChildren(...view.results.map(result=>text("li",label(result.memberId)+": "+states[result.status])));
-  if(!view.active){origin.value="";provision.value="";message.value="";selected.clear();}
+  if(!view.active){origin.value="";provision.value="";message.value="";selected.clear();groupIcePolicy=undefined;}
   sendState();
   // Keep keyboard focus after replacing dynamic controls when still available.
   if(focusedId&&(/^(select|copy|remove|invite)-misafir-/.test(focusedId)))byId(focusedId)?.focus();
 }
 const controller=new PeerGroupController({provider:(endpoint,provisionToken)=>new HttpSignalingProvider({endpoint,provisionToken}),
   createGroup:options=>new BrowserOwnerPeerGroup(options),render});
-byId("setup").addEventListener("submit",event=>{event.preventDefault();const endpoint=origin.value,token=provision.value;provision.value="";void controller.add(endpoint,token);});
+iceMode.addEventListener("change",updateIceFields);updateIceFields();
+byId("setup").addEventListener("submit",event=>{event.preventDefault();const endpoint=origin.value,token=provision.value;
+  const ice=current?.active?groupIcePolicy:readIcePolicy();if(!current?.active)groupIcePolicy=ice;
+  provision.value="";for(const id of ["stun-url","turn-url","turn-user","turn-secret"])byId(id).value="";
+  void controller.add(endpoint,token,ice);});
 byId("message-form").addEventListener("submit",async event=>{event.preventDefault();const value=message.value;if(await controller.send([...selected],value)&&message.value===value)message.value="";if(!message.disabled)message.focus();});
 close.addEventListener("click",()=>{controller.close();origin.focus();});
 window.addEventListener("pagehide",()=>controller.close());

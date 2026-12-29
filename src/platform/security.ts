@@ -1,5 +1,6 @@
 /** Room-scoped action authorization, action records, and audit events. */
 
+import { createHash } from "node:crypto";
 import {
   AccessDeniedError,
   ConflictError,
@@ -128,7 +129,24 @@ export class ActionPolicy {
   private readonly actions = new Map<string, ActionRecord>();
   private readonly auditEvents: AuditEvent[] = [];
 
-  constructor(private readonly store: InMemoryPlatformStore) {}
+  constructor(private readonly store: InMemoryPlatformStore) {
+    // SQLite commits the equivalent targeted revocation before this
+    // notification; in-memory policy cannot later overwrite it with old grants.
+    store.observeRoomMemberRemoval(({roomId,memberUserId,affectedSessionIds,revokedAt,auditEvent}) => {
+      const sessions=new Set(affectedSessionIds);
+      for (const grant of this.grants.values()) {
+        if (grant.roomId===roomId && grant.revokedAt===null &&
+          (grant.principalType===PrincipalType.USER && grant.principalId===memberUserId ||
+           grant.principalType===PrincipalType.SESSION && sessions.has(grant.principalId))) {
+          grant.revokedAt=revokedAt;
+        }
+      }
+      // The SQLite event shares the membership transaction; memory sees
+      // the identical immutable receipt only after the commit. Absent-member
+      // cleanup retries carry no audit event.
+      if(auditEvent)this.auditEvents.push({...auditEvent,details:{...auditEvent.details}});
+    });
+  }
 
   exportSnapshot(): ActionPolicySnapshot {
     return {
@@ -294,7 +312,7 @@ export class ActionPolicy {
       resourceId,
       operation
     );
-    const auditEventId = this.audit(
+    const event = this.createAuditEvent(
       roomId,
       actorUserId,
       allowed ? "action.authorized" : "action.denied",
@@ -308,7 +326,48 @@ export class ActionPolicy {
         reason,
       }
     );
-    return { allowed, reason, auditEventId };
+    // This decision has no grant/action mutation. Commit its one audit event
+    // before publishing to memory or returning, so persistence failure leaves
+    // the existing policy state and audit history untouched.
+    this.persistAuthorizationAudit(event);
+    this.auditEvents.push(event);
+    return { allowed, reason, auditEventId: event.eventId };
+  }
+
+  /** Durable adapters may commit only this freshly constructed decision audit.
+   * Implementations must be synchronous and must not mutate the event or policy.
+   * Other mutation paths continue through their existing transaction boundaries.
+   */
+  protected persistAuthorizationAudit(_event: Readonly<AuditEvent>): void {}
+
+  /**
+   * Internal opaque snapshot of the relevant grant history for a dispatched
+   * operation. Include role/activity continuity, revoked grants and expiry state so temporary
+   * deny/re-allow or revoke/regrant cannot resurrect an in-flight result.
+   * Unrelated rooms, principals, resources and operations do not affect it.
+   * Not returned via the public authorization API.
+   */
+  capturePermissionFence(params: Omit<BeginActionInput, "idempotencyKey">): string {
+    const roomId = requiredText("room_id", params.roomId, 128);
+    const actorUserId = requiredText("actor_user_id", params.actorUserId, 128);
+    const principalType = validatePrincipalType(params.principalType);
+    const principalId = requiredText("principal_id", params.principalId, 128);
+    const resourceType = token("resource_type", params.resourceType);
+    const resourceId = requiredText("resource_id", params.resourceId, 256);
+    const operation = token("operation", params.operation);
+    this.validateActionActor(roomId, actorUserId, principalType, principalId);
+    const now = nowIso();
+    const relevant = this.relevantGrants(roomId, principalType, principalId, resourceType, resourceId, operation);
+    const active = relevant.filter(g => g.revokedAt === null && (g.expiresAt === null || g.expiresAt > now));
+    if (active.some(g => g.effect === PermissionEffect.DENY) || !active.some(g => g.effect === PermissionEffect.ALLOW)) {
+      throw new AccessDeniedError("Current action permission is not available.");
+    }
+    const fingerprint = relevant.sort((a,b) => a.grantId.localeCompare(b.grantId)).map(g => [
+      g.grantId, g.effect, g.revokedAt, g.expiresAt, g.expiresAt === null || g.expiresAt > now,
+    ]);
+    const authorityRevision=this.store.captureActionAuthorityRevision(roomId,actorUserId,
+      principalType===PrincipalType.SESSION ? principalId : undefined);
+    return createHash("sha256").update(JSON.stringify([authorityRevision,fingerprint])).digest("hex");
   }
 
   beginAction(params: BeginActionInput): ActionRecord {
@@ -518,6 +577,24 @@ export class ActionPolicy {
     }
   }
 
+  private relevantGrants(
+    roomId: string,
+    principalType: PrincipalType,
+    principalId: string,
+    resourceType: string,
+    resourceId: string,
+    operation: string,
+  ): ActionPermissionGrant[] {
+    return Array.from(this.grants.values()).filter(g =>
+      g.roomId === roomId &&
+      g.principalType === principalType &&
+      g.principalId === principalId &&
+      (g.resourceType === resourceType || g.resourceType === "*") &&
+      (g.resourceId === resourceId || g.resourceId === "*") &&
+      g.operation === operation
+    );
+  }
+
   private evaluate(
     roomId: string,
     principalType: PrincipalType,
@@ -527,17 +604,8 @@ export class ActionPolicy {
     operation: string
   ): { allowed: boolean; reason: string } {
     const now = nowIso();
-    const matching = Array.from(this.grants.values()).filter(
-      (g) =>
-        g.roomId === roomId &&
-        g.principalType === principalType &&
-        g.principalId === principalId &&
-        (g.resourceType === resourceType || g.resourceType === "*") &&
-        (g.resourceId === resourceId || g.resourceId === "*") &&
-        g.operation === operation &&
-        g.revokedAt === null &&
-        (g.expiresAt === null || g.expiresAt > now)
-    );
+    const matching = this.relevantGrants(roomId, principalType, principalId, resourceType, resourceId, operation)
+      .filter(g => g.revokedAt === null && (g.expiresAt === null || g.expiresAt > now));
     if (matching.some((g) => g.effect === PermissionEffect.DENY)) {
       return { allowed: false, reason: "explicit_deny" };
     }
@@ -547,13 +615,13 @@ export class ActionPolicy {
     return { allowed: false, reason: "no_matching_grant" };
   }
 
-  private audit(
+  private createAuditEvent(
     roomId: string,
     actorUserId: string,
     eventType: string,
     details: Record<string, unknown>
-  ): string {
-    const event: AuditEvent = {
+  ): AuditEvent {
+    return {
       eventId: newId("audit"),
       roomId,
       actorUserId,
@@ -561,6 +629,15 @@ export class ActionPolicy {
       details,
       createdAt: nowIso(),
     };
+  }
+
+  private audit(
+    roomId: string,
+    actorUserId: string,
+    eventType: string,
+    details: Record<string, unknown>
+  ): string {
+    const event = this.createAuditEvent(roomId, actorUserId, eventType, details);
     this.auditEvents.push(event);
     return event.eventId;
   }

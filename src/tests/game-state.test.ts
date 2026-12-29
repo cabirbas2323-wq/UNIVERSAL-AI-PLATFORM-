@@ -68,3 +68,16 @@ test("only authorized caller may sample and revocation during read prevents resu
   await assert.rejects(()=>adapter.observe(req),/in flight/);allowed=false;release(state());
   await assert.rejects(()=>pending,/authorization changed/);
 });
+
+test("same-tick game evidence accepts event reordering and rejects changed events", async () => {
+  const f = fixture();
+  const event = { id: "event-a", kind: "game_paused", tick: 1, occurredAt: new Date(t).toISOString() };
+  const move = { ...event, id: "event-b", kind: "entity_moved" };
+  f.set(state({ events: [event, move] }));
+  const first = await f.adapter.observe(req);
+  f.set(state({ events: [move, event] }));
+  const reordered = await f.adapter.observe(req);
+  assert.equal(reordered.evidence[0].reference, first.evidence[0].reference);
+  f.set(state({ events: [move, { ...event, kind: "game_resumed" }] }));
+  await assert.rejects(f.adapter.observe(req), /changed without a new tick/);
+});

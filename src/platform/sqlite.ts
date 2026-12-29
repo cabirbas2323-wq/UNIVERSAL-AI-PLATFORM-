@@ -10,15 +10,15 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
+import { ConflictError, PlatformError, RoomRole, SessionStatus, WorkspaceRole } from "./models.js";
 import type {
   AgentMessage,
   AgentSession,
   Room,
   Workspace,
 } from "./models.js";
-import { InMemoryPlatformStore, newId, nowIso } from "./store.js";
-import type { PlatformStoreSnapshot, RoomCreationInput } from "./store.js";
+import { InMemoryPlatformStore, newId, nowIso, TEMPLATE_RETRY_CAPACITY, TEMPLATE_RETRY_TTL_MS } from "./store.js";
+import type { PlatformStoreSnapshot, RoomCreationInput, TemplateInstantiationInput, TemplateInstantiationRetry, RoomMemberRemoval } from "./store.js";
 import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "./security.js";
 import type {
   ActionPermissionGrant,
@@ -28,11 +28,14 @@ import type {
   BeginActionInput,
   BeginActionResult,
 } from "./security.js";
+import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handoff-execution-ledger.js";
+import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, validateRoomRepositoryRecords, type RoomRepositoryLink,
+  type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
 type SqlRow = Record<string, unknown>;
 
-function queryRows<T extends object>(database: DatabaseSync, sql: string): T[] {
-  return database.prepare(sql).all() as T[];
+function queryRows<T extends object>(database: DatabaseSync, sql: string, ...parameters: import("node:sqlite").SQLInputValue[]): T[] {
+  return database.prepare(sql).all(...parameters) as T[];
 }
 
 function withTransaction<T>(database: DatabaseSync, operation: () => T): T {
@@ -65,20 +68,34 @@ function schemaSignature(database: DatabaseSync): string {
   ).all());
 }
 
-let canonicalSignature: string | undefined;
+const canonicalSignatures = new Map<number, string>();
+export const PLATFORM_SCHEMA_VERSION = 5 as const;
+export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
-export function matchesPlatformSchema(database: DatabaseSync): boolean {
+export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
+  let canonicalSignature = canonicalSignatures.get(version);
   if (canonicalSignature === undefined) {
     const reference = new DatabaseSync(":memory:", { allowExtension: false });
     try {
       createSchema(reference);
+      if (version >= 2) migrateSchemaV1ToV2(reference);
+      if (version >= 3) migrateSchemaV2ToV3(reference);
+      if (version >= 4) migrateSchemaV3ToV4(reference);
+      if (version >= 5) migrateSchemaV4ToV5(reference);
       canonicalSignature = schemaSignature(reference);
+      canonicalSignatures.set(version, canonicalSignature);
     } finally {
       reference.close();
     }
   }
   return schemaSignature(database) === canonicalSignature;
+}
+
+export function platformSchemaVersion(database: DatabaseSync): PlatformSchemaVersion | undefined {
+  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 6");
+  if (versions.length>=1 && versions.length<=PLATFORM_SCHEMA_VERSION && versions.every((row,i)=>row.version===i+1))
+    return versions.length as PlatformSchemaVersion;
 }
 
 function initializeSchema(database: DatabaseSync): void {
@@ -87,20 +104,28 @@ function initializeSchema(database: DatabaseSync): void {
   const objects = queryRows<{ name: string; type: string }>(database,
     "SELECT name, type FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'");
   const existing = new Set(objects.filter(row => row.type === "table").map(row => row.name));
+  let version: PlatformSchemaVersion | undefined;
   if (objects.length > 0) {
     if (!existing.has("schema_migrations")) {
       throw new Error("Unsupported unversioned SQLite database. Preserve it and use a new database path.");
     }
-    const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version");
-    if (versions.length !== 1 || versions[0]?.version !== 1) {
+    version = platformSchemaVersion(database);
+    if (version === undefined) {
       throw new Error("Unsupported SQLite schema version. Preserve it and use a compatible migration.");
     }
-    if (SCHEMA_TABLES.some(table => !existing.has(table))) {
-      throw new Error("Incomplete SQLite schema version 1. Preserve it for recovery.");
+    if (SCHEMA_TABLES.some(table => !existing.has(table)) ||
+        (version >= 2 && !existing.has("template_instantiation_retries")) ||
+        (version >= 3 && !existing.has("handoff_execution_records")) ||
+        (version >= 4 && !existing.has("room_profiles")) ||
+        (version >= 5 && !existing.has("room_repository_links"))) {
+      throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
-    if (!matchesPlatformSchema(database)) {
+    if (!matchesPlatformSchema(database, version)) {
       throw new Error("Unexpected SQLite schema objects. Preserve the database for recovery.");
     }
+    // Reject malformed catalog data before journal changes or startup recovery
+    // mutates unrelated existing rows. Backups can use the same read-only check.
+    if(version>=5)validateRoomRepositoryCatalog(database);
   }
   database.exec(`
     PRAGMA trusted_schema = OFF;
@@ -109,8 +134,18 @@ function initializeSchema(database: DatabaseSync): void {
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
   `);
-  if (objects.length > 0) return;
-  withTransaction(database, () => createSchema(database));
+  if (version === PLATFORM_SCHEMA_VERSION) {
+    recoverHandoffExecutionLedger(database, Date.now());
+    return;
+  }
+  withTransaction(database, () => {
+    if (version === undefined) createSchema(database);
+    if (version === undefined || version === 1) migrateSchemaV1ToV2(database);
+    if (version === undefined || version <= 2) migrateSchemaV2ToV3(database);
+    if (version === undefined || version <= 3) migrateSchemaV3ToV4(database);
+    if (version === undefined || version <= 4) migrateSchemaV4ToV5(database);
+    if (!matchesPlatformSchema(database)) throw new Error("Unexpected migrated SQLite schema.");
+  });
 }
 
 function createSchema(database: DatabaseSync): void {
@@ -226,6 +261,147 @@ function createSchema(database: DatabaseSync): void {
   `);
 }
 
+/** Add only the bounded receipt table; v1 data and constraints remain unchanged. */
+function migrateSchemaV1ToV2(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE template_instantiation_retries (
+      workspace_id TEXT NOT NULL REFERENCES workspaces(workspace_id) ON DELETE CASCADE,
+      actor_user_id TEXT NOT NULL CHECK (length(actor_user_id) BETWEEN 1 AND 128),
+      idempotency_key TEXT NOT NULL CHECK (length(idempotency_key) BETWEEN 1 AND 128),
+      selection_fingerprint TEXT NOT NULL CHECK (length(selection_fingerprint) BETWEEN 1 AND 2048 AND json_valid(selection_fingerprint)),
+      room_ids_json TEXT NOT NULL CHECK (length(room_ids_json) BETWEEN 1 AND 4096 AND json_valid(room_ids_json)),
+      workspace_role TEXT NOT NULL CHECK (workspace_role IN ('owner', 'editor')),
+      invalidated INTEGER NOT NULL CHECK (invalidated IN (0, 1)),
+      expires_at INTEGER NOT NULL CHECK (expires_at > 0),
+      PRIMARY KEY (workspace_id, actor_user_id, idempotency_key)
+    );
+
+    INSERT INTO schema_migrations(version, applied_at)
+    VALUES (2, datetime('now'));
+  `);
+}
+
+/** Persist only execution idempotency/terminal metadata; task and provider text stay in memory. */
+function migrateSchemaV2ToV3(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE handoff_execution_records (
+      task_id TEXT PRIMARY KEY CHECK (length(task_id) BETWEEN 1 AND 128),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      sender_session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+      recipient_session_id TEXT NOT NULL REFERENCES agent_sessions(session_id) ON DELETE CASCADE,
+      recipient_owner_user_id TEXT NOT NULL CHECK (length(recipient_owner_user_id) BETWEEN 1 AND 128),
+      client_request_id TEXT NOT NULL CHECK (length(client_request_id) = 36),
+      status TEXT NOT NULL CHECK (status IN ('reserved', 'running', 'completed', 'cancelled', 'unverified', 'revoked')),
+      prompt_run_id TEXT CHECK (prompt_run_id IS NULL OR length(prompt_run_id) = 36),
+      cancel_requested INTEGER NOT NULL CHECK (cancel_requested IN (0, 1)),
+      stop_reason TEXT CHECK (stop_reason IS NULL OR length(stop_reason) BETWEEN 1 AND 256),
+      expires_at INTEGER NOT NULL CHECK (expires_at > 0)
+    );
+    CREATE INDEX idx_handoff_execution_expiry ON handoff_execution_records(expires_at);
+    INSERT INTO schema_migrations(version, applied_at) VALUES (3, datetime('now'));
+  `);
+}
+
+// Existing rooms have an implicit empty description at revision zero.
+function migrateSchemaV3ToV4(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE room_profiles (
+      room_id TEXT PRIMARY KEY NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      description TEXT NOT NULL CHECK (length(description) <= 1000),
+      revision INTEGER NOT NULL CHECK (typeof(revision) = 'integer' AND revision BETWEEN 1 AND 9007199254740991)
+    );
+    INSERT INTO schema_migrations(version, applied_at) VALUES (4, datetime('now'));
+  `);
+}
+
+/** Additive metadata-only room repository catalog. Prior schema signatures
+ * and data are unchanged; no repository contents or credentials are stored. */
+function migrateSchemaV4ToV5(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE room_repository_links (
+      link_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(link_id)='text' AND length(link_id)=36),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      url TEXT NOT NULL CHECK (typeof(url)='text' AND length(url) BETWEEN 22 AND 159
+        AND substr(url,1,19)='https://github.com/' AND url=lower(url)
+        AND url NOT GLOB '*[^a-z0-9:/._-]*' AND length(url)-length(replace(url,'/',''))=4
+        AND instr(substr(url,20),'/') BETWEEN 2 AND 40
+        AND length(substr(url,20))-instr(substr(url,20),'/') BETWEEN 1 AND 100
+        AND substr(url,-4)!='.git'),
+      kind TEXT NOT NULL CHECK (kind IN ('repo','fork')),
+      created_at TEXT NOT NULL CHECK (typeof(created_at)='text' AND length(created_at)=24),
+      UNIQUE(room_id,url)
+    );
+    INSERT INTO schema_migrations(version, applied_at) VALUES (5, datetime('now'));
+  `);
+}
+
+function readRoomRepositoryCatalog(database: DatabaseSync): RoomRepositoryLink[] {
+  const rows = queryRows<{linkId:string;roomId:string;url:string;kind:unknown;createdAt:string;roomExists:number}>(database,`SELECT
+    CASE WHEN typeof(link_id)='text' AND length(link_id)=36 THEN link_id END AS linkId,
+    CASE WHEN typeof(room_id)='text' AND length(room_id)<=128 THEN room_id END AS roomId,
+    CASE WHEN typeof(url)='text' AND length(url)<=159 THEN url END AS url,
+    CASE WHEN typeof(kind)='text' AND length(kind)<=4 THEN kind END AS kind,
+    CASE WHEN typeof(created_at)='text' AND length(created_at)=24 THEN created_at END AS createdAt,
+    EXISTS(SELECT 1 FROM rooms WHERE rooms.room_id=room_repository_links.room_id) AS roomExists
+    FROM room_repository_links LIMIT ${GLOBAL_REPOSITORY_LIMIT+1}`);
+  if(rows.length>GLOBAL_REPOSITORY_LIMIT||rows.some(row=>row.roomExists!==1))throw new Error("Invalid room repository catalog metadata.");
+  return validateRoomRepositoryRecords(rows.map(({roomExists:_,...row})=>({...row,verified:false})),new Set(rows.map(row=>row.roomId)));
+}
+
+/** Read-only row validation for v5 snapshot/reopen workflows, no raw output. */
+export function validateRoomRepositoryCatalog(database: DatabaseSync): void { readRoomRepositoryCatalog(database); }
+
+function recoverHandoffExecutionLedger(database: DatabaseSync, now: number): void {
+  withTransaction(database, () => {
+    database.prepare("DELETE FROM handoff_execution_records WHERE expires_at <= ?").run(now);
+    // A prior process cannot prove whether a reserved provider call was sent,
+    // whether it completed, or whether a requested cancellation was honored.
+    database.prepare("UPDATE handoff_execution_records SET status='unverified' WHERE status IN ('reserved', 'running')").run();
+  });
+}
+/** Read a bounded, validated receipt set; never recreate rooms on malformed data. */
+function readTemplateRetries(database: DatabaseSync): TemplateInstantiationRetry[] {
+  const rows = queryRows<{
+    workspace_id: string; actor_user_id: string; idempotency_key: string; selection_fingerprint: string;
+    room_ids_json: string; workspace_role: WorkspaceRole; invalidated: number; expires_at: number;
+  }>(database, `SELECT * FROM template_instantiation_retries LIMIT ${TEMPLATE_RETRY_CAPACITY + 1}`);
+  if (rows.length > TEMPLATE_RETRY_CAPACITY) throw new Error("Invalid room template retry capacity.");
+  const now = Date.now();
+  return rows.map(row => {
+    let roomIds: unknown, fingerprint: unknown;
+    try {
+      roomIds = JSON.parse(row.room_ids_json);
+      fingerprint = JSON.parse(row.selection_fingerprint);
+    } catch {
+      throw new Error("Invalid room template retry record.");
+    }
+    if (typeof row.workspace_id !== "string" || !row.workspace_id || row.workspace_id.length > 128 ||
+        row.workspace_id.trim() !== row.workspace_id ||
+        typeof row.actor_user_id !== "string" || !row.actor_user_id || row.actor_user_id.length > 128 ||
+        row.actor_user_id.trim() !== row.actor_user_id ||
+        !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(row.idempotency_key) ||
+        (row.workspace_role !== WorkspaceRole.OWNER && row.workspace_role !== WorkspaceRole.EDITOR) ||
+        (row.invalidated !== 0 && row.invalidated !== 1) || !Number.isSafeInteger(row.expires_at) ||
+        row.expires_at <= 0 ||
+        !Array.isArray(roomIds) || roomIds.length < 1 || roomIds.length > 20 ||
+        roomIds.some(id => typeof id !== "string" || !/^room_[a-f0-9]{32}$/.test(id)) ||
+        new Set(roomIds).size !== roomIds.length ||
+        !Array.isArray(fingerprint) || fingerprint.length !== 2 ||
+        typeof fingerprint[0] !== "string" || fingerprint[0].length > 128 || !/^[a-z][a-z0-9-]*@[1-9][0-9]*$/.test(fingerprint[0]) ||
+        !Array.isArray(fingerprint[1]) || fingerprint[1].length !== roomIds.length ||
+        fingerprint[1].some(key => typeof key !== "string" || !/^[a-z][a-z0-9-]{0,63}$/.test(key)) ||
+        new Set(fingerprint[1]).size !== fingerprint[1].length ||
+        JSON.stringify(fingerprint) !== row.selection_fingerprint) {
+      throw new Error("Invalid room template retry record.");
+    }
+    return {
+      workspaceId: row.workspace_id, actorUserId: row.actor_user_id, idempotencyKey: row.idempotency_key,
+      selectionFingerprint: row.selection_fingerprint, roomIds, workspaceRole: row.workspace_role,
+      invalidated: row.invalidated === 1 || row.expires_at > now + TEMPLATE_RETRY_TTL_MS, expiresAt: row.expires_at,
+    };
+  }).filter(row => row.expiresAt > now);
+}
+
 function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
   const workspaces = queryRows<{
     workspace_id: string; name: string; owner_user_id: string; created_at: string;
@@ -298,12 +474,25 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
       createdAt: row.created_at,
     }));
 
-  return { workspaces, workspaceMembers, rooms, roomMembers, sessions, messages };
+  const roomProfiles = queryRows<{roomId: string; description: string; revision: number}>(database,
+    "SELECT room_id AS roomId, description, revision FROM room_profiles");
+  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
-function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot): void {
-  withTransaction(database, () => {
+/** Caller must already own the membership/authority transaction. */
+function revokeHandoffExecutionsForRoomMember(database: DatabaseSync, roomId: string, memberUserId: string): void {
+  database.prepare(`UPDATE handoff_execution_records SET status='revoked'
+    WHERE room_id=? AND status!='revoked' AND (sender_session_id IN
+      (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?) OR recipient_session_id IN
+      (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?))`)
+    .run(roomId,roomId,memberUserId,roomId,memberUserId);
+}
 
+function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStoreSnapshot, beforePersist?: () => void): void {
+  withTransaction(database, () => {
+    // Explicit authority changes may need a matching durable receipt barrier
+    // based on the pre-mutation rows. Ordinary snapshot writes have no hook.
+    beforePersist?.();
 
     const workspace = database.prepare(
       "INSERT INTO workspaces(workspace_id, name, owner_user_id, created_at) VALUES (?, ?, ?, ?) ON CONFLICT(workspace_id) DO UPDATE SET name=excluded.name, owner_user_id=excluded.owner_user_id, created_at=excluded.created_at"
@@ -325,6 +514,12 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
     for (const item of snapshot.rooms) {
       room.run(item.roomId, item.workspaceId, item.name, item.ownerUserId, item.templateId, item.createdAt);
     }
+
+    const profile = database.prepare(
+      "INSERT INTO room_profiles(room_id, description, revision) VALUES (?, ?, ?) " +
+      "ON CONFLICT(room_id) DO UPDATE SET description=excluded.description, revision=excluded.revision"
+    );
+    for (const item of snapshot.roomProfiles ?? []) profile.run(item.roomId, item.description, item.revision);
 
     const roomMember = database.prepare(
       "INSERT INTO room_members(room_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT(room_id, user_id) DO UPDATE SET role=excluded.role"
@@ -351,6 +546,16 @@ function persistPlatformSnapshot(database: DatabaseSync, snapshot: PlatformStore
         item.messageId, item.roomId, item.senderSessionId, item.recipientSessionId,
         item.body, item.createdAt
       );
+    }
+    // One bounded table; replace exactly the in-memory receipt set, including
+    // expired removals and invalidations, in the same commit as the room batch.
+    database.exec("DELETE FROM template_instantiation_retries");
+    const retry = database.prepare(
+      "INSERT INTO template_instantiation_retries(workspace_id,actor_user_id,idempotency_key,selection_fingerprint,room_ids_json,workspace_role,invalidated,expires_at) VALUES (?,?,?,?,?,?,?,?)"
+    );
+    for (const item of snapshot.templateInstantiationRetries) {
+      retry.run(item.workspaceId, item.actorUserId, item.idempotencyKey, item.selectionFingerprint, JSON.stringify(item.roomIds),
+        item.workspaceRole, item.invalidated ? 1 : 0, item.expiresAt);
     }
   });
 }
@@ -480,7 +685,7 @@ function openWriterLease(path: string): DatabaseSync {
   }
 }
 
-export class SQLitePlatformStore extends InMemoryPlatformStore {
+export class SQLitePlatformStore extends InMemoryPlatformStore implements HandoffExecutionLedger {
   public readonly database: DatabaseSync;
   private readonly writerLease?: DatabaseSync;
   private closed = false;
@@ -497,6 +702,7 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     }
     try {
       initializeSchema(this.database);
+      recoverHandoffExecutionLedger(this.database, Date.now());
 
       const snapshot = readPlatformSnapshot(this.database);
       this.restoreSnapshot(snapshot);
@@ -545,11 +751,113 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     this.closed = true;
   }
 
-  private commitMutation<T>(operation: () => T): T {
+  reserveHandoffExecution(record: Omit<PersistedHandoffExecution, "status" | "promptRunId" | "cancelRequested" | "stopReason">): boolean {
+    return withTransaction(this.database, () => {
+      const now = Date.now();
+      this.database.prepare("DELETE FROM handoff_execution_records WHERE expires_at <= ?").run(now);
+      const existing = this.readHandoffExecution(record.taskId);
+      if (existing) {
+        if (existing.roomId !== record.roomId || existing.senderSessionId !== record.senderSessionId ||
+            existing.recipientSessionId !== record.recipientSessionId || existing.recipientOwnerUserId !== record.recipientOwnerUserId ||
+            existing.clientRequestId !== record.clientRequestId) {
+          throw new ConflictError("This handoff already has a durable execution record.");
+        }
+        return false;
+      }
+      const count = queryRows<{ count: number }>(this.database, "SELECT count(*) AS count FROM handoff_execution_records")[0]?.count ?? 0;
+      if (count >= 256) throw new PlatformError("Local handoff execution record capacity is full.", 429);
+      this.database.prepare(`INSERT INTO handoff_execution_records
+        (task_id,room_id,sender_session_id,recipient_session_id,recipient_owner_user_id,client_request_id,status,prompt_run_id,cancel_requested,stop_reason,expires_at)
+        VALUES (?,?,?,?,?,?,'reserved',NULL,0,NULL,?)`).run(record.taskId, record.roomId, record.senderSessionId,
+        record.recipientSessionId, record.recipientOwnerUserId, record.clientRequestId, record.expiresAt);
+      return true;
+    });
+  }
+
+  #requireHandoffExecution(taskId: string, clientRequestId: string): PersistedHandoffExecution {
+    const record = this.readHandoffExecution(taskId);
+    if (!record || record.clientRequestId !== clientRequestId) throw new ConflictError("The durable handoff execution is no longer current.");
+    return record;
+  }
+
+  attachHandoffPromptRun(taskId: string, clientRequestId: string, promptRunId: string): void {
+    withTransaction(this.database, () => {
+      const record = this.#requireHandoffExecution(taskId, clientRequestId);
+      if (record.status === "running" && record.promptRunId === promptRunId) return;
+      if (record.status !== "reserved" || record.promptRunId !== null) throw new ConflictError("The durable handoff execution cannot be attached.");
+      this.database.prepare("UPDATE handoff_execution_records SET status='running',prompt_run_id=? WHERE task_id=? AND client_request_id=? AND status='reserved'")
+        .run(promptRunId, taskId, clientRequestId);
+    });
+  }
+
+  markHandoffCancellationRequested(taskId: string, clientRequestId: string, promptRunId: string): void {
+    withTransaction(this.database, () => {
+      const record = this.#requireHandoffExecution(taskId, clientRequestId);
+      if (record.status !== "running" || record.promptRunId !== promptRunId) throw new ConflictError("The durable handoff prompt is no longer active.");
+      this.database.prepare("UPDATE handoff_execution_records SET cancel_requested=1 WHERE task_id=? AND client_request_id=? AND status='running' AND prompt_run_id=?")
+        .run(taskId, clientRequestId, promptRunId);
+    });
+  }
+
+  finishHandoffExecution(taskId: string, clientRequestId: string, result: {
+    status: "completed" | "cancelled"; promptRunId: string; stopReason: string; cancelRequested: boolean;
+  }): void {
+    withTransaction(this.database, () => {
+      const record = this.#requireHandoffExecution(taskId, clientRequestId);
+      if (record.status !== "running" || record.promptRunId !== result.promptRunId ||
+          (result.status === "cancelled" && result.stopReason !== "cancelled") ||
+          (result.status === "completed" && result.stopReason === "cancelled")) {
+        throw new ConflictError("The durable handoff execution outcome is not verified.");
+      }
+      this.database.prepare(`UPDATE handoff_execution_records SET status=?,stop_reason=?,cancel_requested=?
+        WHERE task_id=? AND client_request_id=? AND status='running' AND prompt_run_id=?`)
+        .run(result.status, result.stopReason, result.cancelRequested || record.cancelRequested ? 1 : 0,
+          taskId, clientRequestId, result.promptRunId);
+    });
+  }
+
+  failHandoffExecution(taskId: string, clientRequestId: string): void {
+    withTransaction(this.database, () => {
+      this.database.prepare("UPDATE handoff_execution_records SET status='unverified' WHERE task_id=? AND client_request_id=? AND status IN ('reserved','running')")
+        .run(taskId, clientRequestId);
+    });
+  }
+
+  revokeHandoffExecution(taskId: string): void {
+    this.database.prepare("UPDATE handoff_execution_records SET status='revoked' WHERE task_id=? AND status!='revoked'").run(taskId);
+  }
+
+  revokeHandoffExecutionsForSession(sessionId: string): void {
+    this.database.prepare(`UPDATE handoff_execution_records SET status='revoked'
+      WHERE (sender_session_id=? OR recipient_session_id=?) AND status!='revoked'`).run(sessionId, sessionId);
+  }
+
+  readHandoffExecution(taskId: string): PersistedHandoffExecution | null {
+    const row = queryRows<{
+      task_id: string; room_id: string; sender_session_id: string; recipient_session_id: string;
+      recipient_owner_user_id: string; client_request_id: string; status: PersistedHandoffExecution["status"];
+      prompt_run_id: string | null; cancel_requested: number; stop_reason: string | null; expires_at: number;
+    }>(this.database, "SELECT * FROM handoff_execution_records WHERE task_id=?", taskId).at(0);
+    if (!row || row.expires_at <= Date.now()) return null;
+    if (!["reserved", "running", "completed", "cancelled", "unverified", "revoked"].includes(row.status) ||
+        (row.cancel_requested !== 0 && row.cancel_requested !== 1) ||
+        typeof row.task_id !== "string" || typeof row.room_id !== "string" || typeof row.sender_session_id !== "string" ||
+        typeof row.recipient_session_id !== "string" || typeof row.recipient_owner_user_id !== "string" || typeof row.client_request_id !== "string" ||
+        (row.prompt_run_id !== null && typeof row.prompt_run_id !== "string") ||
+        (row.stop_reason !== null && typeof row.stop_reason !== "string") || !Number.isSafeInteger(row.expires_at)) {
+      throw new Error("Invalid durable handoff execution record.");
+    }
+    return { taskId: row.task_id, roomId: row.room_id, senderSessionId: row.sender_session_id,
+      recipientSessionId: row.recipient_session_id, recipientOwnerUserId: row.recipient_owner_user_id,
+      clientRequestId: row.client_request_id, status: row.status, promptRunId: row.prompt_run_id,
+      cancelRequested: row.cancel_requested === 1, stopReason: row.stop_reason, expiresAt: row.expires_at };
+  }
+
+  private commitMutation<T>(operation: () => T, beforePersist?: () => void): T {
     const before = this.exportSnapshot();
     try {
       const result = operation();
-      persistPlatformSnapshot(this.database, this.exportSnapshot());
+      persistPlatformSnapshot(this.database, this.exportSnapshot(), beforePersist);
       return result;
     } catch (error) {
       this.restoreSnapshot(before);
@@ -583,6 +891,51 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     return this.commitMutation(() => super.createRoom(workspaceId, actorUserId, name, options));
   }
 
+  override updateRoomProfile(roomId: string, actor: string, input: unknown) {
+    const before = this.exportSnapshot();
+    // Validation failures do not reset unrelated authorization fences.
+    const result = super.updateRoomProfile(roomId, actor, input);
+    try {
+      persistPlatformSnapshot(this.database, this.exportSnapshot());
+      return result;
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
+  }
+
+  override addRoomRepository(roomId: string, actorUserId: string, input: unknown): RoomRepositoryAddResult {
+    const result=this.prepareRoomRepositoryAdd(roomId,actorUserId,input);
+    if(!result.created)return result;
+    const link=result.link;
+    try {
+      withTransaction(this.database,()=>{
+        this.database.prepare("INSERT INTO room_repository_links(link_id,room_id,url,kind,created_at) VALUES (?,?,?,?,?)")
+          .run(link.linkId,link.roomId,link.url,link.kind,link.createdAt);
+        const saved=this.database.prepare("SELECT room_id,url,kind,created_at FROM room_repository_links WHERE link_id=?").get(link.linkId);
+        const count=this.database.prepare("SELECT count(*) AS n FROM room_repository_links").get();
+        const roomCount=this.database.prepare("SELECT count(*) AS n FROM room_repository_links WHERE room_id=?").get(link.roomId);
+        if(saved?.room_id!==link.roomId||saved.url!==link.url||saved.kind!==link.kind||saved.created_at!==link.createdAt||
+          typeof count?.n!=="number"||count.n>GLOBAL_REPOSITORY_LIMIT||typeof roomCount?.n!=="number"||roomCount.n>ROOM_REPOSITORY_LIMIT)
+          throw new Error("Repository metadata readback did not match.");
+      });
+    } catch { throw new PlatformError("Repository link could not be saved; refresh and retry.",503); }
+    return this.applyRoomRepositoryAdd(result);
+  }
+
+  override removeRoomRepository(roomId: string, actorUserId: string, rawLinkId: unknown): RoomRepositoryRemoveResult {
+    const result=this.prepareRoomRepositoryRemove(roomId,actorUserId,rawLinkId);
+    if(!result.removed)return result;
+    try {
+      withTransaction(this.database,()=>{
+        const removed=this.database.prepare("DELETE FROM room_repository_links WHERE room_id=? AND link_id=?").run(roomId.trim(),result.linkId);
+        if(Number(removed.changes)!==1||this.database.prepare("SELECT link_id FROM room_repository_links WHERE room_id=? AND link_id=?").get(roomId.trim(),result.linkId)!==undefined)
+          throw new Error("Repository metadata removal could not be confirmed.");
+      });
+    } catch { throw new PlatformError("Repository link could not be removed; refresh and retry.",503); }
+    return this.applyRoomRepositoryRemove(result);
+  }
+
   override createRooms(inputs: RoomCreationInput[]): Room[] {
     return this.commitMutation(() =>
       inputs.map((input) =>
@@ -591,13 +944,58 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     );
   }
 
+  override instantiateTemplate(input: TemplateInstantiationInput): { rooms: Room[]; replayed: boolean } {
+    const before = this.exportSnapshot();
+    const result = super.instantiateTemplate(input);
+    if (result.replayed) return result;
+    try {
+      persistPlatformSnapshot(this.database, this.exportSnapshot());
+      return result;
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
+  }
+
   override addRoomMember(
     roomId: string,
     actorUserId: string,
     memberUserId: string,
     role: RoomRole
   ): void {
-    this.commitMutation(() => super.addRoomMember(roomId, actorUserId, memberUserId, role));
+    this.commitMutation(() => super.addRoomMember(roomId, actorUserId, memberUserId, role),
+      role === RoomRole.VIEWER ? () => {
+        // Domain validation has completed. Check the prior durable role inside
+        // the same transaction, so a new/reaffirmed viewer is not a downgrade.
+        const room = roomId.trim(), member = memberUserId.trim();
+        const prior = this.database.prepare("SELECT role FROM room_members WHERE room_id=? AND user_id=?").get(room,member);
+        if (prior?.role === RoomRole.EDITOR) revokeHandoffExecutionsForRoomMember(this.database,room,member);
+      } : undefined);
+  }
+
+  override removeRoomMember(roomId: string, actorUserId: string, memberUserId: string): RoomMemberRemoval {
+    const removal=this.prepareRoomMemberRemoval(roomId,actorUserId,memberUserId);
+    // No full snapshot replacement: delete exactly the membership row,
+    // withdraw consent and revoke relevant existing permission grants
+    // together. Failure leaves both memory and durable state untouched.
+    withTransaction(this.database,()=>{
+      this.database.prepare("DELETE FROM room_members WHERE room_id=? AND user_id=?")
+        .run(removal.roomId,removal.memberUserId);
+      this.database.prepare("UPDATE agent_sessions SET status=CASE WHEN status='created' THEN 'stopped' ELSE status END,messaging_enabled=0,updated_at=? WHERE room_id=? AND owner_user_id=? AND (messaging_enabled=1 OR status='created')")
+        .run(removal.revokedAt,removal.roomId,removal.memberUserId);
+      // The route's in-process queue cleanup can be interrupted after commit.
+      // Tombstone durable receipts in both directions within this same room
+      // membership transaction, so a restart and re-add cannot revive them.
+      revokeHandoffExecutionsForRoomMember(this.database,removal.roomId,removal.memberUserId);
+      this.database.prepare("UPDATE permission_grants SET revoked_at=? WHERE room_id=? AND revoked_at IS NULL AND ((principal_type='user' AND principal_id=?) OR (principal_type='session' AND principal_id IN (SELECT session_id FROM agent_sessions WHERE room_id=? AND owner_user_id=?)))")
+        .run(removal.revokedAt,removal.roomId,removal.memberUserId,removal.roomId,removal.memberUserId);
+      if(removal.auditEvent){
+        const event=removal.auditEvent;
+        this.database.prepare("INSERT INTO audit_events(event_id,room_id,actor_user_id,event_type,details_json,created_at) VALUES (?,?,?,?,?,?)")
+          .run(event.eventId,event.roomId,event.actorUserId,event.eventType,JSON.stringify(event.details),event.createdAt);
+      }
+    });
+    return this.applyRoomMemberRemoval(removal);
   }
 
   override createAgentSession(
@@ -610,6 +1008,18 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     return this.commitMutation(() =>
       super.createAgentSession(roomId, actorUserId, provider, label, options)
     );
+  }
+
+  override moveCreatedAgentSession(sessionId: string, actorUserId: string, destinationRoomId: string) {
+    const move = this.prepareCreatedAgentSessionMove(sessionId, actorUserId, destinationRoomId);
+    const snapshot = this.exportSnapshot();
+    snapshot.sessions = snapshot.sessions.map((session) =>
+      session.sessionId === move.sourceSession.sessionId ? move.sourceSession : session
+    );
+    snapshot.sessions.push(move.session);
+    // Publish in memory only after the transaction commits both session rows.
+    persistPlatformSnapshot(this.database, snapshot);
+    return this.applyCreatedAgentSessionMove(move);
   }
 
   override updateAgentSessionStatus(
@@ -627,9 +1037,28 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     actorUserId: string,
     enabled: boolean
   ): AgentSession {
-    return this.commitMutation(() =>
-      super.setAgentMessaging(sessionId, actorUserId, enabled)
-    );
+    // Invalid consent or a pending withdrawal must not restore the whole
+    // snapshot and accidentally invalidate unrelated in-flight authorities.
+    const prepared = this.prepareAgentMessaging(sessionId, actorUserId, enabled);
+    return this.commitMutation(() => this.applyAgentMessaging(prepared));
+  }
+
+  override withdrawAgentMessagingConsent(sessionId: string, actorUserId: string): AgentSession {
+    const prepared = this.prepareAgentMessaging(sessionId, actorUserId, false);
+    try {
+      withTransaction(this.database, () => {
+        const updated = this.database.prepare("UPDATE agent_sessions SET messaging_enabled=0,updated_at=? WHERE session_id=? AND owner_user_id=?")
+          .run(prepared.updatedAt, prepared.sessionId, prepared.ownerUserId);
+        if (Number(updated.changes) !== 1) throw new Error("Explicit withdrawal session update was not confirmed.");
+        this.revokeHandoffExecutionsForSession(prepared.sessionId);
+      });
+    } catch {
+      // Do not mutate the durable projection or restore unrelated authority
+      // epochs on rollback. Block only this affected session in this process.
+      this.markPendingMessagingWithdrawal(prepared.sessionId);
+      throw new PlatformError("Messaging withdrawal could not be saved; retry disabling consent.", 503);
+    }
+    return this.applyExplicitMessagingWithdrawal(prepared);
   }
 
   override sendAgentMessage(
@@ -638,9 +1067,33 @@ export class SQLitePlatformStore extends InMemoryPlatformStore {
     actorUserId: string,
     body: string
   ): AgentMessage {
-    return this.commitMutation(() =>
-      super.sendAgentMessage(senderSessionId, recipientSessionId, actorUserId, body)
-    );
+    // Denial is not a mutation. In particular a pending explicit withdrawal
+    // must not reset authorization epochs of unrelated handoffs.
+    this.validateAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
+    // This is an append-only local message operation. Preserve the existing
+    // domain validation and rollback fence, but do not rewrite unrelated rooms,
+    // sessions, prior messages or template retry receipts for each new message.
+    const before = this.exportSnapshot();
+    try {
+      const message = super.sendAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
+      withTransaction(this.database, () => {
+        const inserted = this.database.prepare(
+          "INSERT INTO agent_messages(message_id,room_id,sender_session_id,recipient_session_id,body,created_at) VALUES (?,?,?,?,?,?)"
+        ).run(message.messageId,message.roomId,message.senderSessionId,message.recipientSessionId,message.body,message.createdAt);
+        const saved = this.database.prepare(
+          "SELECT room_id,sender_session_id,recipient_session_id,body,created_at FROM agent_messages WHERE message_id=?"
+        ).get(message.messageId);
+        if (Number(inserted.changes) !== 1 || saved?.room_id !== message.roomId ||
+            saved.sender_session_id !== message.senderSessionId || saved.recipient_session_id !== message.recipientSessionId ||
+            saved.body !== message.body || saved.created_at !== message.createdAt) {
+          throw new Error("Local agent message append could not be confirmed.");
+        }
+      });
+      return message;
+    } catch (error) {
+      this.restoreSnapshot(before);
+      throw error;
+    }
   }
 }
 
@@ -709,16 +1162,15 @@ export class SQLiteActionPolicy extends ActionPolicy {
     return this.commitMutation(() => super.revokeActionPermission(grantId, actorUserId));
   }
 
-  override authorizeAction(params: {
-    roomId: string;
-    actorUserId: string;
-    principalType: PrincipalType;
-    principalId: string;
-    resourceType: string;
-    resourceId: string;
-    operation: string;
-  }): ReturnType<ActionPolicy["authorizeAction"]> {
-    return this.commitMutation(() => super.authorizeAction(params));
+  protected override persistAuthorizationAudit(event: Readonly<AuditEvent>): void {
+    withTransaction(this.database, () => {
+      // A decision only appends this audit row. Never replay grants, actions
+      // or earlier audit INSERTs (including their triggers) on authorization.
+      this.database.prepare(
+        "INSERT INTO audit_events(event_id, room_id, actor_user_id, event_type, details_json, created_at) VALUES (?, ?, ?, ?, ?, ?)"
+      ).run(event.eventId, event.roomId, event.actorUserId, event.eventType,
+        JSON.stringify(event.details), event.createdAt);
+    });
   }
 
   override beginActionOnce(params: BeginActionInput): BeginActionResult {

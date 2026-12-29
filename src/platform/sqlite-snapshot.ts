@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { matchesPlatformSchema } from "./sqlite.js";
+import { matchesPlatformSchema, platformSchemaVersion, validateRoomRepositoryCatalog, type PlatformSchemaVersion } from "./sqlite.js";
 
 type SnapshotErrorCode = "source" | "destination" | "schema" | "integrity" | "copy";
 const messages: Record<SnapshotErrorCode, string> = {
@@ -76,7 +76,8 @@ function openReadOnly(path: string): DatabaseSync {
     }
   } catch { fail("integrity"); }
 }
-function validateDatabase(database: DatabaseSync): void {
+function validateDatabase(database: DatabaseSync): PlatformSchemaVersion {
+  let schemaVersion: PlatformSchemaVersion | undefined;
   try {
     const result = database.prepare("PRAGMA integrity_check(1)").all();
     if (result.length !== 1 || Object.values(result[0])[0] !== "ok") fail("integrity");
@@ -84,16 +85,17 @@ function validateDatabase(database: DatabaseSync): void {
   try {
     // Exact canonical schema is intentional: don't copy unknown tables,
     // triggers, views, missing constraints or migrations with the same version.
-    if (!matchesPlatformSchema(database)) fail("schema");
-    const versions = database.prepare("SELECT version FROM schema_migrations ORDER BY version").all();
-    if (versions.length !== 1 || versions[0]?.version !== 1) fail("schema");
+    schemaVersion = platformSchemaVersion(database);
+    if (schemaVersion === undefined || !matchesPlatformSchema(database, schemaVersion)) fail("schema");
   } catch { fail("schema"); }
   try {
     if (database.prepare("PRAGMA foreign_key_check").get() !== undefined) fail("integrity");
+    if (schemaVersion! >= 5) validateRoomRepositoryCatalog(database);
   } catch { fail("integrity"); }
+  return schemaVersion!;
 }
 export interface SQLiteSnapshotValidation {
-  readonly schemaVersion: 1;
+  readonly schemaVersion: PlatformSchemaVersion;
   readonly integrity: "ok";
   readonly foreignKeys: "ok";
 }
@@ -102,8 +104,8 @@ export function validateLocalSQLiteSnapshot(path: string): SQLiteSnapshotValidat
   const source = sourceFile(path);
   const database = openReadOnly(source);
   try {
-    validateDatabase(database);
-    return { schemaVersion: 1, integrity: "ok", foreignKeys: "ok" };
+    const schemaVersion = validateDatabase(database);
+    return { schemaVersion, integrity: "ok", foreignKeys: "ok" };
   } finally { database.close(); }
 }
 export interface SQLiteSnapshotResult extends SQLiteSnapshotValidation {
@@ -121,7 +123,7 @@ export function createLocalSQLiteSnapshot(sourcePath: string, destinationPath: s
   const database = openReadOnly(source);
   let staging: string | undefined;
   try {
-    validateDatabase(database);
+    const schemaVersion = validateDatabase(database);
     staging = mkdtempSync(join(dirname(destination), ".uap-snapshot-"));
     if (process.platform !== "win32") chmodSync(staging, 0o700);
     const temporary = join(staging, "snapshot.sqlite");
@@ -130,7 +132,7 @@ export function createLocalSQLiteSnapshot(sourcePath: string, destinationPath: s
     database.prepare("VACUUM INTO ?").run(temporary);
     if (process.platform !== "win32") chmodSync(temporary, 0o600);
     const snapshot = openReadOnly(temporary);
-    try { validateDatabase(snapshot); }
+    try { if (validateDatabase(snapshot) !== schemaVersion) fail("schema"); }
     finally { snapshot.close(); }
     // SQLite documentation requires caller fsync if the snapshot should be
     // durable; fsync the complete staged file before publishing.
@@ -144,7 +146,7 @@ export function createLocalSQLiteSnapshot(sourcePath: string, destinationPath: s
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") fail("destination");
       fail("copy");
     }
-    return { schemaVersion: 1, integrity: "ok", foreignKeys: "ok", bytes };
+    return { schemaVersion, integrity: "ok", foreignKeys: "ok", bytes };
   } catch (error) {
     if (error instanceof SQLiteSnapshotError) throw error;
     return fail("copy"); // don't expose SQLite internals/contents or paths

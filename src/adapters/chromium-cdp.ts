@@ -93,6 +93,7 @@ interface AccessibilityProperty {
 
 interface AccessibilityNode {
   readonly nodeId?: string;
+  readonly childIds?: unknown;
   readonly backendDOMNodeId?: number;
   readonly ignored?: boolean;
   readonly role?: { readonly value?: unknown };
@@ -100,7 +101,8 @@ interface AccessibilityNode {
   readonly properties?: AccessibilityProperty[];
 }
 
-const MAX_TARGETS_RESPONSE_CHARS = 1_000_000;
+const MAX_TARGETS_RESPONSE_BYTES = 1_000_000;
+const TARGET_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_AX_NODES = 5_000;
 const MAX_INTERACTIVE_ELEMENTS = 120;
 const MAX_LABEL_LENGTH = 160;
@@ -173,7 +175,7 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
   if (
     value.type !== "page" ||
     typeof value.id !== "string" ||
-    !value.id ||
+    !TARGET_ID.test(value.id) ||
     typeof value.url !== "string" ||
     typeof value.webSocketDebuggerUrl !== "string"
   ) {
@@ -190,15 +192,12 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
   }
 
   if (pageUrl.protocol !== "http:" && pageUrl.protocol !== "https:") return null;
-  if (
-    socketUrl.protocol !== "ws:" ||
-    !isLoopbackHost(socketUrl.hostname) ||
-    socketUrl.port !== endpoint.port ||
-    socketUrl.username ||
-    socketUrl.password
-  ) {
-    return null;
-  }
+  // A same-port loopback socket is not necessarily the same local listener
+  // or selected browser target. Require the exact canonical page endpoint;
+  // this also excludes browser-level sockets, credentials, query and hash.
+  const expectedSocket = new URL("/devtools/page/" + value.id, endpoint);
+  expectedSocket.protocol = "ws:";
+  if (socketUrl.href !== expectedSocket.href) return null;
 
   return {
     id: value.id,
@@ -207,6 +206,41 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
     webSocketDebuggerUrl: socketUrl.toString(),
     ...(typeof value.title === "string" ? { title: value.title } : {}),
   };
+}
+
+/** Do not materialize an unbounded local CDP target list before checking its
+ * size. Count UTF-8 bytes as they arrive and cancel the body immediately on
+ * failure; neither the raw body nor a parser error is exposed to the caller. */
+async function readTargetListBody(response: Response, signal: AbortSignal): Promise<string> {
+  if (!response.body) throw new PlatformError("Chrome DevTools returned an invalid target list.", 502);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let body = "";
+  let bytes = 0;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    while (true) {
+      if (signal.aborted) throw new PlatformError("Chrome DevTools target listing timed out.", 504);
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw new PlatformError("Chrome DevTools target listing timed out.", 504);
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_TARGETS_RESPONSE_BYTES) {
+        throw new PlatformError("Chrome DevTools target listing exceeded the response-size limit.", 502);
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    return body + decoder.decode();
+  } catch (error) {
+    cancel();
+    if (error instanceof PlatformError) throw error;
+    if (signal.aborted) throw new PlatformError("Chrome DevTools target listing timed out.", 504);
+    throw new PlatformError("Chrome DevTools returned an invalid target-list body.", 502);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 /** Read only the top-frame navigation identity; never return raw URL or loader ID. */
@@ -224,6 +258,22 @@ function documentBoundary(result: Record<string, unknown>): { identity: string; 
     throw new PlatformError("The selected Chrome document is no longer an HTTP(S) page.", 409);
   }
   return { identity: createHash("sha256").update(JSON.stringify([frame.id, frame.loaderId])).digest("hex"), origin: url.origin };
+}
+
+function structuralViewport(layout: Record<string, unknown>) {
+  const kind = isRecord(layout.cssVisualViewport) ? "cssVisualViewport" : "cssLayoutViewport";
+  const viewport = layout[kind];
+  if (!isRecord(viewport)) throw new PlatformError("Chrome returned no CSS viewport.", 502);
+  const { clientWidth: width, clientHeight: height, pageX, pageY } = viewport;
+  const scale = kind === "cssVisualViewport" ? viewport.scale : undefined;
+  if (typeof width !== "number" || !Number.isFinite(width) || width <= 0 ||
+      typeof height !== "number" || !Number.isFinite(height) || height <= 0 ||
+      typeof pageX !== "number" || !Number.isFinite(pageX) ||
+      typeof pageY !== "number" || !Number.isFinite(pageY) ||
+      (scale !== undefined && (typeof scale !== "number" || !Number.isFinite(scale) || scale <= 0))) {
+    throw new PlatformError("Chrome returned invalid CSS viewport geometry.", 502);
+  }
+  return { kind, width, height, pageX, pageY, scale };
 }
 
 function visualViewport(layout:Record<string,unknown>): {width:number;height:number;x:number;y:number;scale:number} {
@@ -247,8 +297,8 @@ function boundedPng(data:unknown):{bytes:Uint8Array;width:number;height:number}{
 }
 function propertyMap(node: AccessibilityNode): Map<string, unknown> {
   const result = new Map<string, unknown>();
-  for (const property of node.properties ?? []) {
-    if (typeof property.name === "string") {
+  for (const property of Array.isArray(node.properties) ? node.properties : []) {
+    if (property && typeof property.name === "string") {
       result.set(property.name, property.value?.value);
     }
   }
@@ -272,7 +322,7 @@ function normalizeRole(value: unknown): string | null {
 }
 
 function readBounds(value: unknown, pageX: number, pageY: number): Rect | null {
-  if (!Array.isArray(value) || value.length < 8) return null;
+  if (!Array.isArray(value) || value.length !== 8) return null;
   const numbers = value.slice(0, 8);
   if (!numbers.every((item) => typeof item === "number" && Number.isFinite(item))) {
     return null;
@@ -283,13 +333,10 @@ function readBounds(value: unknown, pageX: number, pageY: number): Rect | null {
   const right = Math.max(...xs) - pageX;
   const top = Math.min(...ys) - pageY;
   const bottom = Math.max(...ys) - pageY;
-  if (![left, right, top, bottom].every(Number.isFinite)) return null;
-  return {
-    x: left,
-    y: top,
-    width: Math.max(0, right - left),
-    height: Math.max(0, bottom - top),
-  };
+  const width = right - left;
+  const height = bottom - top;
+  if (![left, top, width, height].every(Number.isFinite)) return null;
+  return { x: left, y: top, width, height };
 }
 
 function safeStateAttributes(properties: Map<string, unknown>): Record<string, string> {
@@ -301,6 +348,76 @@ function safeStateAttributes(properties: Map<string, unknown>): Record<string, s
     }
   }
   return attributes;
+}
+
+function selectAccessibility(accessibility: Record<string, unknown>, targetId: string, documentIdentity: string) {
+  if (!Array.isArray(accessibility.nodes)) {
+    throw new PlatformError("Chrome returned invalid accessibility tree metadata.", 502);
+  }
+  const rawNodes = accessibility.nodes;
+  const axNodes = rawNodes.slice(0, MAX_AX_NODES).filter(isRecord) as AccessibilityNode[];
+  const axIds = new Set(axNodes.map(node => node.nodeId));
+  const treeIncomplete = axNodes.length !== rawNodes.length || axNodes.some(node =>
+    node.childIds !== undefined &&
+    (!Array.isArray(node.childIds) || node.childIds.some(id => typeof id !== "string" || !axIds.has(id))));
+  const interactive = axNodes
+    .filter(node => node.ignored !== true)
+    .flatMap(node => {
+      const role = normalizeRole(node.role?.value);
+      if (!role) return [];
+      const backend = node.backendDOMNodeId;
+      const backendId = typeof backend === "number" && Number.isSafeInteger(backend) && backend > 0
+        ? backend : undefined;
+      const key = backendId !== undefined ? ["backend", String(backendId)] :
+        typeof node.nodeId === "string" && node.nodeId.trim() && node.nodeId.length <= 512
+          ? ["ax", node.nodeId] : null;
+      // Scope references to the document because backend IDs may be reused after navigation.
+      const elementId = key && "cdp:" + createHash("sha256").update(JSON.stringify([
+        targetId, documentIdentity, ...key,
+      ])).digest("hex");
+      return [{ node, role, backendId, elementId }];
+    });
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const { elementId } of interactive) {
+    if (elementId === null) continue;
+    if (seen.has(elementId)) duplicates.add(elementId);
+    seen.add(elementId);
+  }
+  const identified = interactive.filter(
+    (item): item is typeof item & { elementId: string } => item.elementId !== null && !duplicates.has(item.elementId)
+  );
+  const selectedNodes = identified.slice(0, MAX_INTERACTIVE_ELEMENTS);
+  return { selectedNodes, rawNodeCount: rawNodes.length, totalInteractiveNodes: interactive.length, treeIncomplete,
+    elementsTruncated: selectedNodes.length !== interactive.length };
+}
+function projectedSemantics(node: AccessibilityNode, role: string, includeLabels: boolean) {
+  const properties = propertyMap(node);
+  return {
+    role,
+    visible: typeof properties.get("hidden") === "boolean" ? properties.get("hidden") === false : null,
+    enabled: typeof properties.get("disabled") === "boolean" ? properties.get("disabled") === false : null,
+    attributes: safeStateAttributes(properties),
+    ...(includeLabels && typeof node.name?.value === "string" && node.name.value.trim()
+      ? { label: node.name.value.trim().slice(0, MAX_LABEL_LENGTH) } : {}),
+  };
+}
+function sameSelectedSemantics(
+  before: ReturnType<typeof selectAccessibility>,
+  after: ReturnType<typeof selectAccessibility>,
+  includeLabels: boolean,
+): boolean {
+  if (before.selectedNodes.length !== after.selectedNodes.length ||
+      before.totalInteractiveNodes !== after.totalInteractiveNodes ||
+      before.treeIncomplete !== after.treeIncomplete ||
+      before.elementsTruncated !== after.elementsTruncated) return false;
+  const byId = new Map(after.selectedNodes.map(item => [item.elementId, item]));
+  return before.selectedNodes.every(item => {
+    const next = byId.get(item.elementId);
+    return next !== undefined &&
+      JSON.stringify(projectedSemantics(item.node, item.role, includeLabels)) ===
+      JSON.stringify(projectedSemantics(next.node, next.role, includeLabels));
+  });
 }
 
 function defaultSocketFactory(url: string): CdpSocket {
@@ -573,35 +690,18 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         connection.send("Accessibility.getFullAXTree", { depth: 20 }),
       ]);
 
-      const viewport = isRecord(layout.cssVisualViewport)
-        ? layout.cssVisualViewport
-        : isRecord(layout.cssLayoutViewport)
-          ? layout.cssLayoutViewport
-          : {};
+      const viewport = structuralViewport(layout);
+      const { width, height, pageX, pageY } = viewport;
       let visualViewportIdentity:string|null=null;
       try{visualViewportIdentity=viewportIdentity(visualViewport(layout));}catch{/* structural observation remains valid without visual readiness */}
-      const width = Number(viewport.clientWidth);
-      const height = Number(viewport.clientHeight);
-      const pageX = typeof viewport.pageX === "number" ? viewport.pageX : 0;
-      const pageY = typeof viewport.pageY === "number" ? viewport.pageY : 0;
-      if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
-        throw new PlatformError("Chrome returned invalid viewport dimensions.", 502);
-      }
 
-      const rawNodes = Array.isArray(accessibility.nodes) ? accessibility.nodes : [];
-      const axNodes = rawNodes.slice(0, MAX_AX_NODES) as AccessibilityNode[];
-      const interactive = axNodes
-        .filter((node) => node.ignored !== true)
-        .map((node) => ({ node, role: normalizeRole(node.role?.value) }))
-        .filter((item): item is { node: AccessibilityNode; role: string } => item.role !== null);
-      const selectedNodes = interactive.slice(0, MAX_INTERACTIVE_ELEMENTS);
+      const initialAccessibility = selectAccessibility(accessibility, selected.id, documentBefore.identity);
+      const selectedNodes = initialAccessibility.selectedNodes;
 
       const elements = await Promise.all(
-        selectedNodes.map(async ({ node, role }): Promise<ElementSnapshot | null> => {
-          const properties = propertyMap(node);
-          const backendId = node.backendDOMNodeId;
+        selectedNodes.map(async ({ node, role, backendId, elementId }): Promise<ElementSnapshot> => {
           let bounds: Rect | null = null;
-          if (typeof backendId === "number" && Number.isInteger(backendId)) {
+          if (backendId !== undefined) {
             try {
               const box = await connection.send("DOM.getBoxModel", {
                 backendNodeId: backendId,
@@ -614,36 +714,31 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
             }
           }
 
-          // Scope even the public element reference to the current document.
-          // Backend node IDs may be reused after navigation; never present a stale ID
-          // as a new document's element. The actual document fingerprint stays private.
-          const nodeKey = typeof backendId === "number" && Number.isInteger(backendId)
-            ? ["backend", String(backendId)]
-            : ["ax", typeof node.nodeId === "string" ? node.nodeId : randomUUID()];
-          const elementId = "cdp:" + createHash("sha256").update(JSON.stringify([
-            selected.id, documentBefore.identity, ...nodeKey,
-          ])).digest("hex");
           const snapshot: ElementSnapshot = {
             elementId,
-            role,
             bounds,
             frameId: "viewport:" + selected.id,
-            visible: typeof properties.get("hidden") === "boolean" ? properties.get("hidden") === false : null,
-            enabled: typeof properties.get("disabled") === "boolean" ? properties.get("disabled") === false : null,
-            attributes: safeStateAttributes(properties),
-            ...(request.includeLabels === true &&
-            typeof node.name?.value === "string" &&
-            node.name.value.trim()
-              ? { label: node.name.value.trim().slice(0, MAX_LABEL_LENGTH) }
-              : {}),
+            ...projectedSemantics(node, role, request.includeLabels === true),
           };
           return snapshot;
         })
       );
 
+      // AX state and DOM box models are separate CDP reads. One bounded
+      // second AX read detects selected semantic/identity churn even when no
+      // notification was emitted. This does not make the sample atomic.
+      const finalAccessibility = selectAccessibility(await connection.send("Accessibility.getFullAXTree", { depth: 20 }),
+        selected.id, documentBefore.identity);
+      const viewportAfter = structuralViewport(await connection.send("Page.getLayoutMetrics"));
       const documentAfter = documentBoundary(await connection.send("Page.getFrameTree"));
       if (documentAfter.identity !== documentBefore.identity || documentAfter.origin !== documentBefore.origin) {
         throw new PlatformError("Chrome document changed during observation; retry.", 409);
+      }
+      if (JSON.stringify(viewportAfter) !== JSON.stringify(viewport)) {
+        throw new PlatformError("Chrome viewport changed during observation; retry.", 409);
+      }
+      if (!sameSelectedSemantics(initialAccessibility, finalAccessibility, request.includeLabels === true)) {
+        throw new PlatformError("Chrome accessibility state changed during observation; retry.", 409);
       }
       const eventSample = connection.getEventSample();
       const capturedAt = new Date().toISOString();
@@ -667,7 +762,7 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         adapterId: this.descriptor.adapterId,
         capturedAt,
         frames: [frame],
-        elements: elements.filter((element): element is ElementSnapshot => element !== null),
+        elements,
         events: eventSample.events,
         evidence: [
           {
@@ -694,10 +789,10 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
           cookiesAndStorageCollected: false,
           pageTextCollected: false,
           screenshotsCollected: false,
-          totalAccessibilityNodes: rawNodes.length,
-          totalInteractiveNodes: interactive.length,
-          elementsTruncated: interactive.length > MAX_INTERACTIVE_ELEMENTS,
-          accessibilityTreeTruncated: rawNodes.length > MAX_AX_NODES,
+          totalAccessibilityNodes: initialAccessibility.rawNodeCount,
+          totalInteractiveNodes: initialAccessibility.totalInteractiveNodes,
+          elementsTruncated: initialAccessibility.elementsTruncated,
+          accessibilityTreeTruncated: initialAccessibility.treeIncomplete,
         },
       };
     } finally {
@@ -752,9 +847,10 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
   private async fetchTargets(): Promise<CdpTarget[]> {
     const endpoint = parseEndpoint(this.endpoint);
     let response: Response;
+    const signal = AbortSignal.timeout(this.commandTimeoutMs);
     try {
       response = await this.fetcher(new URL("/json/list", endpoint), {
-        signal: AbortSignal.timeout(this.commandTimeoutMs),
+        signal,
         redirect: "manual",
       });
     } catch (error) {
@@ -765,13 +861,12 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       );
     }
     if (!response.ok) {
+      // The status is sufficient; never retain or consume an error response.
+      void response.body?.cancel().catch(() => {});
       throw new PlatformError("Chrome DevTools target listing returned HTTP " + response.status + ".", 503);
     }
 
-    const body = await response.text();
-    if (body.length > MAX_TARGETS_RESPONSE_CHARS) {
-      throw new PlatformError("Chrome DevTools target listing exceeded the response-size limit.", 502);
-    }
+    const body = await readTargetListBody(response, signal);
     let parsed: unknown;
     try {
       parsed = JSON.parse(body) as unknown;
@@ -782,9 +877,19 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       throw new PlatformError("Chrome DevTools returned an invalid target list.", 502);
     }
 
-    return parsed
-      .map((target) => parseTarget(target, endpoint))
-      .filter((target): target is CdpTarget => target !== null)
-      .slice(0, 100);
+    const targets: CdpTarget[] = [];
+    const seen = new Set<string>();
+    for (const raw of parsed) {
+      const target = parseTarget(raw, endpoint);
+      if (!target) continue;
+      // A repeated usable identity is ambiguous. Check the entire bounded
+      // listing, including entries beyond the returned catalog limit.
+      if (seen.has(target.id)) {
+        throw new PlatformError("Chrome DevTools returned an ambiguous target identity.", 502);
+      }
+      seen.add(target.id);
+      if (targets.length < 100) targets.push(target);
+    }
+    return targets;
   }
 }

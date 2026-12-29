@@ -1,3 +1,4 @@
+import { StructuralContextSession } from "../environment/context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { TouchpointDesktopAdapter } from "../adapters/touchpoint-desktop.js";
@@ -76,6 +77,8 @@ test("observes native accessibility roles and window-relative geometry without s
   assert.equal(observation.frames[0].space, "window");
   assert.equal(observation.frames[0].screenOffsetX, 100);
   assert.equal(observation.frames[0].screenOffsetY, 200);
+  assert.equal(adapter.descriptor.metadata.values, "not_forwarded");
+  assert.equal(adapter.descriptor.metadata.descriptions, "not_forwarded");
   assert.equal(observation.metadata.valuesCollected, false);
   assert.equal(observation.metadata.descriptionsCollected, false);
   assert.equal(observation.metadata.screenshotsCollected, false);
@@ -169,6 +172,7 @@ test("does not infer false visibility or enabled state when Touchpoint has no st
 test("desktop observation rejects invalid extents and ambiguous duplicate identities", async () => {
   for (const response of [
     {ok:true,windows:[windowFixture,windowFixture],elements:[]},
+    {ok:true,windows:[{...windowFixture,position:[Number.MAX_VALUE,0],size:[Number.MAX_VALUE,100]}],elements:[]},
     {ok:true,windows:[windowFixture],elements:[elementFixture,elementFixture]},
     {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[0,0,-1,100]}]},
     {ok:true,windows:[windowFixture],elements:[{...elementFixture,bounds:[Number.MAX_VALUE,0,Number.MAX_VALUE,100]}]}
@@ -186,4 +190,80 @@ test("desktop contradictory visibility remains unknown and local clipping is rep
   assert.equal(observation.elements[0].visible,undefined);
   assert.equal(observation.elements.length,120);
   assert.equal(observation.metadata.elementsTruncated,true);
+});
+
+test("Touchpoint distinguishes unavailable element enumeration from an explicit empty list", async () => {
+  const request = { environmentId: windowFixture.id, requestedBy: "owner" };
+  const { adapter } = adapterWith({ ok: true, windows: [windowFixture] });
+  const sample = await adapter.observe(request);
+  const context = new StructuralContextSession({ adapterId: sample.adapterId, environmentId: sample.environmentId });
+  assert.equal(sample.metadata.elementsTruncated, true);
+  assert.deepEqual(context.accept(sample, ["unknown"]).diagnoses[0].findings.map(finding => finding.code),
+    ["not_observed", "observation_bounded_or_unknown"]);
+  const { adapter: empty } = adapterWith({ ok: true, windows: [windowFixture], elements: [] });
+  assert.equal((await empty.observe(request)).metadata.elementsTruncated, false);
+});
+
+test("Touchpoint rejects unscoped elements when the sidecar returns multiple windows", async () => {
+  const { adapter } = adapterWith({
+    ok: true, windows: [windowFixture, { ...windowFixture, id: "other-window" }], elements: [elementFixture],
+  });
+  await assert.rejects(adapter.observe({ environmentId: windowFixture.id, requestedBy: "owner" }),
+    { statusCode: 502 });
+});
+
+test("desktop child gets only local Unix accessibility session routing, not remote display/bus or credentials", async () => {
+  const { mkdtemp, writeFile, rm } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const directory = await mkdtemp(join(tmpdir(), "uap-desktop-env-"));
+  const script = join(directory, "sidecar.mjs");
+  const safe = {
+    DISPLAY: ":77.0",
+    WAYLAND_DISPLAY: "wayland-77",
+    XDG_RUNTIME_DIR: "/tmp/uap-own-session",
+    XAUTHORITY: "/tmp/uap-own-session/xauth",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/uap-own-session/bus,guid=0123",
+    AT_SPI_BUS_ADDRESS: "unix:abstract=/tmp/uap-own-session/atspi"
+  };
+  const unsafe = {
+    DISPLAY: "remote.example:0",
+    WAYLAND_DISPLAY: "../other/socket",
+    XDG_RUNTIME_DIR: "relative/runtime",
+    XAUTHORITY: "relative/auth",
+    DBUS_SESSION_BUS_ADDRESS: "unix:path=/tmp/bus;tcp:host=remote.example,port=4444",
+    AT_SPI_BUS_ADDRESS: "tcp:host=remote.example,port=4444"
+  };
+  const secretKey = "UAP_SYNTHETIC_PRIVATE_ENV_TOKEN";
+  const prior = new Map([...Object.keys(safe), secretKey].map(key => [key, process.env[key]]));
+  try {
+    // Use a real child process, but not a real desktop or account. The
+    // fixed fixture checks only our synthetic values; nothing is printed.
+    await writeFile(script, `
+      const request = JSON.parse(await new Promise(resolve => {
+        let data = ""; process.stdin.on("data", c => data += c);
+        process.stdin.on("end", () => resolve(data));
+      }));
+      const keys = ${JSON.stringify(Object.keys(safe))};
+      const expected = ${JSON.stringify(safe)};
+      const pass = process.env.TOUCHPOINT_CDP_DISCOVER === "false" &&
+        process.env.TOUCHPOINT_FALLBACK_INPUT === "false" &&
+        process.env[${JSON.stringify(secretKey)}] === undefined &&
+        keys.every(k => process.env[k] === (request.environmentId === "safe" ? expected[k] : undefined));
+      if (!pass) process.exit(1);
+      console.log(JSON.stringify({ ok: true, windows: [{id:request.environmentId,
+        position:[-50,-20],size:[300,200],is_active:true,is_visible:true}],elements:[] }));
+    `);
+    const adapter = new TouchpointDesktopAdapter({ pythonExecutable: process.execPath, helperPath: script });
+    Object.assign(process.env, safe, { [secretKey]: "synthetic-only-never-forward" });
+    assert.equal((await adapter.observe({ environmentId: "safe", requestedBy: "owner" })).frames[0].screenOffsetX, -50);
+    Object.assign(process.env, unsafe);
+    assert.equal((await adapter.observe({ environmentId: "unsafe", requestedBy: "owner" })).frames[0].screenOffsetY, -20);
+  } finally {
+    for (const [key, value] of prior) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
 });

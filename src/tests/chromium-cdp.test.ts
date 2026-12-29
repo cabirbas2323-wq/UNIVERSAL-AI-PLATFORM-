@@ -1,3 +1,4 @@
+import { StructuralContextSession } from "../environment/context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -72,6 +73,10 @@ class FakeCdpSocket extends EventTarget {
   public loaders = ["loader-a", "loader-a"];
   public screenshotData: string | undefined;
   public viewportPageY=5;
+  public layoutReads = 0;
+  public nodes: unknown = axNodes;
+  public border = [10, 20, 110, 20, 110, 60, 10, 60];
+  public onBoxRead?: () => void;
   public onScreenshot?:()=>void;
   public readonly calls: Array<{ method: string; params: Record<string, unknown> }> = [];
 
@@ -95,6 +100,7 @@ class FakeCdpSocket extends EventTarget {
     if (message.method === "Page.getFrameTree") {
       result = { frameTree: { frame: { id: "root-frame", loaderId: this.loaders[this.frameReads++], url: "https://example.test/account?token=must-not-leak" } } };
     } else if (message.method === "Page.getLayoutMetrics") {
+      this.layoutReads++;
       result = {
         cssVisualViewport: {
           clientWidth: 800,
@@ -107,17 +113,18 @@ class FakeCdpSocket extends EventTarget {
     } else if (message.method === "Page.captureScreenshot") {
       this.onScreenshot?.(); result={data:this.screenshotData};
     } else if (message.method === "Accessibility.getFullAXTree") {
-      result = { nodes: axNodes };
+      result = { nodes: this.nodes };
     } else if (message.method === "DOM.getBoxModel") {
+      this.onBoxRead?.();
       result = {
         model: {
-          border: [10, 20, 110, 20, 110, 60, 10, 60],
+          border: this.border,
         },
       };
     }
 
     queueMicrotask(() => {
-      if (message.method === "Page.getLayoutMetrics") for (const notification of this.notifications) {
+      if (message.method === "Page.getLayoutMetrics" && this.layoutReads === 1) for (const notification of this.notifications) {
         const ev = new Event("message");
         Object.defineProperty(ev,"data",{value:JSON.stringify(notification)});
         this.dispatchEvent(ev);
@@ -272,6 +279,97 @@ test("rejects target WebSocket URLs that do not point to loopback", async () => 
   );
 });
 
+test("target discovery rejects misbound same-port local WebSocket targets before connecting", async () => {
+  for (const url of [
+    "ws://127.0.0.1:9222/devtools/page/another-tab",
+    "ws://127.0.0.1:9222/devtools/browser/tab-one",
+    "ws://localhost:9222/devtools/page/tab-one",
+    "ws://[::1]:9222/devtools/page/tab-one",
+    "ws://127.0.0.1:9222/devtools/page/tab-one?session=other",
+    "ws://127.0.0.1:9222/devtools/page/tab-one#other",
+    "ws://127.0.0.1:9222/devtools/page/tab-one?",
+    "ws://127.0.0.1:9222/devtools/page/tab-one#",
+    "ws://127.0.0.1:9222/devtools/page/tab-one%2Fother",
+  ]) {
+    let socketCalls = 0;
+    const adapter = new ChromiumCdpBrowserAdapter({
+      endpoint: "http://127.0.0.1:9222",
+      fetcher: async () => new Response(JSON.stringify([{ ...targetList[0], webSocketDebuggerUrl: url }])),
+      socketFactory: () => { socketCalls++; return new FakeCdpSocket(); },
+    });
+    assert.deepEqual(await adapter.listTargets(), [], url);
+    await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /not found/);
+    assert.equal(socketCalls, 0, url);
+  }
+});
+
+test("target discovery accepts only canonical bounded page identity paths and rejects ambiguous duplicates", async () => {
+  for (const id of ["tab with spaces", "tab?option", "../tab", "t".repeat(129)]) {
+    const { adapter } = makeAdapter({
+      fetcher: async () => new Response(JSON.stringify([{ ...targetList[0], id,
+        webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/" + id }])),
+    });
+    assert.deepEqual(await adapter.listTargets(), [], id);
+  }
+  let sockets = 0;
+  const adapter = new ChromiumCdpBrowserAdapter({
+    endpoint: "http://127.0.0.1:9222",
+    fetcher: async () => new Response(JSON.stringify([targetList[0], { ...targetList[0], url: "https://another.test" }])),
+    socketFactory: () => { sockets++; return new FakeCdpSocket(); },
+  });
+  await assert.rejects(adapter.listTargets(), /ambiguous/);
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /ambiguous/);
+  assert.equal(sockets, 0);
+  const many = Array.from({ length: 100 }, (_, i) => ({ ...targetList[0], id: "tab-" + i,
+    webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/tab-" + i }));
+  const truncated = makeAdapter({ fetcher: async () => new Response(JSON.stringify([...many, many[0]])) });
+  await assert.rejects(truncated.adapter.listTargets(), /ambiguous/);
+});
+
+test("explicit local IPv6 and localhost endpoint bindings remain supported", async () => {
+  for (const host of ["localhost", "[::1]"]) {
+    const { adapter } = makeAdapter({
+      endpoint: "http://" + host + ":9222",
+      fetcher: async () => new Response(JSON.stringify([{ ...targetList[0],
+        webSocketDebuggerUrl: "ws://" + host + ":9222/devtools/page/tab-one" }])),
+    });
+    assert.deepEqual(await adapter.listTargets(), [{ environmentId: "tab-one", pageOrigin: "https://example.test" }]);
+  }
+});
+
+test("target listing stops reading and cancels an oversized byte stream before EOF", async () => {
+  let pulls = 0, cancelled = false, sockets = 0;
+  const chunk = new Uint8Array(128 * 1024).fill(0x61);
+  const adapter = new ChromiumCdpBrowserAdapter({
+    endpoint: "http://127.0.0.1:9222",
+    fetcher: async () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (++pulls > 20) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel() { cancelled = true; },
+    })),
+    socketFactory: () => { sockets++; return new FakeCdpSocket(); },
+  });
+  await assert.rejects(adapter.listTargets(), /response-size limit/);
+  assert.equal(cancelled, true);
+  assert.ok(pulls < 20, "must stop before consuming the entire response");
+  assert.equal(sockets, 0);
+});
+
+test("target listing timeout cancels a stalled body without exposing transport data", async () => {
+  let cancelled = false;
+  const adapter = new ChromiumCdpBrowserAdapter({
+    endpoint: "http://127.0.0.1:9222", commandTimeoutMs: 20,
+    fetcher: async () => new Response(new ReadableStream<Uint8Array>({
+      pull() { return new Promise<void>(resolve => setTimeout(resolve, 80)); },
+      cancel() { cancelled = true; },
+    })),
+  });
+  await assert.rejects(adapter.listTargets(), /target listing timed out/);
+  assert.equal(cancelled, true);
+});
+
 test("does not accept requests for visual evidence", async () => {
   const { adapter, fetchCount } = makeAdapter();
   await assert.rejects(
@@ -410,4 +508,88 @@ test("CDP fallback refuses stale scroll or missing viewport fingerprint without 
   const g=visualSetup();const sample=await g.adapter.observe({environmentId:"tab-one",requestedBy:"owner"});
   await assert.rejects(()=>g.session.sample({requestedBy:"owner",includeVisualEvidence:true,elementId:"missing",structural:{...sample,metadata:{...sample.metadata,visualViewportIdentity:null}}}),/known structural document and viewport/);
   assert.equal(g.opened(),1);
+});
+
+test("rejects mixed viewport geometry when scrolling during an accessibility sample", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.onBoxRead = () => { socket.viewportPageY = 35; };
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }),
+    /viewport changed during observation/);
+});
+
+test("missing AX children and ambiguous node identities lower coverage without fabricating element IDs", async () => {
+  const { adapter } = makeAdapter();
+  const next = makeAdapter();
+  const request = { environmentId: "tab-one", requestedBy: "owner" };
+  const initial = await adapter.observe(request);
+  const id = initial.elements[0].elementId;
+  const context = new StructuralContextSession({ adapterId: initial.adapterId, environmentId: initial.environmentId });
+  context.accept(initial);
+  next.socket.nodes = [
+    { ...axNodes[0], childIds: ["missing-child"] },
+    axNodes[1],
+    { ...axNodes[1], nodeId: "different-ax-id" },
+    { role: { value: "button" } },
+    axNodes[2],
+  ];
+  const second = await next.adapter.observe(request);
+  assert.equal(second.elements.length, 1);
+  assert.equal(second.elements[0].elementId, initial.elements[1].elementId);
+  assert.equal(second.metadata.accessibilityTreeTruncated, true);
+  assert.equal(second.metadata.elementsTruncated, true);
+  const update = context.accept(second, [id], [id]);
+  assert.equal(update.delta?.coverage, "bounded_or_unknown");
+  assert.equal(update.geometry?.[0].presence, "not_observed");
+  assert.ok(update.diagnoses[0].findings.some(finding => finding.code === "observation_bounded_or_unknown"));
+});
+
+test("an invalid CDP quad keeps the element and withholds its geometry", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.border.push(1);
+  const sample = await adapter.observe({ environmentId: "tab-one", requestedBy: "owner" });
+  assert.equal(sample.elements.length, 2);
+  const context = new StructuralContextSession({ adapterId: sample.adapterId, environmentId: sample.environmentId });
+  const id = sample.elements[0].elementId;
+  const update = context.accept(sample, [id], [id]);
+  assert.equal(update.geometry?.[0].presence, "observed");
+  assert.equal(update.geometry?.[0].local2D, null);
+  assert.ok(update.diagnoses[0].findings.some(finding => finding.code === "geometry_unavailable"));
+});
+
+test("rejects detectable accessibility semantic change between AX tree and box collection in same document", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.onBoxRead = () => {
+    const changed = structuredClone(axNodes);
+    changed[1].properties![0].value.value = true;
+    socket.nodes = changed;
+  };
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }),
+    /accessibility state changed during observation/);
+  assert.equal(socket.readyState, 3);
+});
+
+test("rejects replacement/disappearance of a selected accessibility identity during box collection", async () => {
+  const { adapter, socket } = makeAdapter();
+  socket.onBoxRead = () => { socket.nodes = axNodes.filter(node => node.nodeId !== "button"); };
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }),
+    /accessibility state changed during observation/);
+});
+
+test("AX reconciliation ignores omitted labels and raw values, but checks explicitly requested labels", async () => {
+  for (const includeLabels of [false, true]) {
+    const { adapter, socket } = makeAdapter();
+    socket.onBoxRead = () => {
+      const changed = structuredClone(axNodes);
+      changed[1].name.value = "Private changed label";
+      changed[2].properties![0].value.value = "Private changed input";
+      socket.nodes = changed;
+    };
+    if (includeLabels) await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner", includeLabels }),
+      /accessibility state changed during observation/);
+    else {
+      const observation = await adapter.observe({ environmentId: "tab-one", requestedBy: "owner" });
+      assert.equal(observation.elements.length, 2);
+      assert.doesNotMatch(JSON.stringify(observation), /Private changed|secret@example/);
+    }
+  }
 });

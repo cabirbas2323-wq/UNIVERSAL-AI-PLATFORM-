@@ -1,0 +1,47 @@
+# Güncel açık engeller — Universal AI Platform
+
+Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipin **henüz tamamlanmamış** ürün alanlarını izler. Eski başlangıç engelleri ayrı [tarihsel kayıtta](docs/HISTORICAL_BLOCKERS_DEC29_EARLY_TR.md) korunmuştur; o kayıttaki eski araç eksiklikleri güncel durum değildir.
+
+## P0 — Gerçek kullanıcı kurulumu ve güvenlik
+
+- Yerel kimlik, owner/room/agent izinleri, kısa ömürlü tek kullanımlık create grant, replay/revoke ve isteğe bağlı operatör onaylı P-256 cihaz kaydı gerçek yerel Workerd/SQLite ve sentetik tarayıcılarla denendi. Anonim create açık değildir. **Üretim kimlik doğrulaması, cihaz sahipliği ve iptal yaşam döngüsü, ayrı kullanıcı/OS süreç izolasyonu, bağımsız güvenlik incelemesi, gerçek hesaplarla kabul testi** henüz tamamlanmış değildir.
+- Kullanıcının canlı Cloudflare pilotu ve gerçek secret değerleri bu geliştirme turunda kullanılmadı veya değiştirilmedi. Live Worker konfigürasyonu, deploy, WAN/NAT, iki fiziksel cihaz, dış TURN sağlayıcısı ve ölçülmüş gerçek ücretsiz kota davranışı ayrı yetkili test gerektirir. Yerel Workerd, Chromium ve TLS coturn başarısı üretim garantisi değildir.
+- Cloudflare yalnız bağlantı/sinyalleşme için; mesaj ve açıkça seçilmiş dosya içeriği şifreli peer kanallarında. SDP/ICE metaverisi ve TURN trafiği gerçek ağda hizmete göre görünür olabilir; sunucuda mesaj/AI sonuçlarının tutulması hedef değildir. Oda sahibinin kapatması yerel fixture'da test edildi, ağ kopması/otomatik yeniden bağlantı ve genel mobil güvenilirlik tamamlanmış değildir.
+
+## P0 — Gerçek AI oturumları ve işletim sistemi
+
+- ACP provider profilleri, izin/iptal/stop, 50 eşzamanlı yerel **sahte** süreç ve cleanup denendi; gerçek Codex/Claude/Gemini hesaplarına bağlanma, gerçek 50 model çalıştırma, kullanıcıların özel hesapları ayrı güven sınırlarında tutan üretim entegrasyonu ve gerçek sağlayıcı limitleri doğrulanmadı.
+- Yerel başlatıcı ve kalıcı SQLite testleri, Unicode taşınabilir kopyalar ve hosted Windows own-window UIA/process fixture'ları çalıştırıldı; sonuçları ilgili CI commit'inden kontrol edilmelidir. Kullanıcının fiziksel Windows bilgisayarında, gerçek masaüstü uygulamalarında ve macOS'ta tam uçtan uca kurulum ve native paket (.exe/installer) henüz doğrulanmadı. Geçmiş hosted Windows 22 portable testinde Express manifest eksikliği görüldü; commit 785609a üzerinde Windows 22 ve 24 hosted CI başarıyla geçti: gerçek kopyadaki Express manifest ve giriş dosyası, Unicode yol, process cleanup ve yerel HTTP; Windows 24 kendi WinForms UIA örneği de geçti. İki Windows işinde 698 testten 697 geçti, eski platforma özgü bir skip var; fiziksel kullanıcı Windows testi değildir.
+- Yerel MVP, native uygulama paketi değildir. Önceden derlenmiş yerel önizleme hedef cihazda kilitli bağımlılık kurulumu gerektirir; kaynak derleme adımını kaldırır, üretim kurucusu değildir. MCP local stdio ve belirli araçlar doğrulandı; uzak Streamable HTTP/OAuth, yeni protokol yaşam döngüsü ve üretim eklenti izolasyonu eksik. Eklenti manifest önizlemesi yalnız beyanı ve izin önerisini okur; kurulum, otomatik araç çalıştırma veya yetki vermez.
+
+## P1 — Evrensel ortam farkındalığı
+
+- Gerçek yerel Chromium yapısal gözlemi, Godot 2D/3D ve Luanti fixture'ları, Windows hosted own-window UIA; diğer motor/uygulama adaptörleri yalnız mevcut test ve belgelerdeki ölçüde doğrulandı. Bedrock testleri gerçek UAP ayrıştırması ile sentetik engine publisher API kullanır; Roblox Studio ve Luau çalışma zamanı doğrulanmamıştır. Luau runtime erişim engeli nedeniyle timestamp düzeltmesi aday yama olarak ayrı saklandı; gerçek Roblox başarısı iddia edilmez.
+- Kendi sentetik Chromium fixture'ında gerçek mouse click, ön/son CDP, izin ve idempotency doğrulandı. Eylem doğrulama host'a ait güvenilir eyleyici ve gözlem sözleşmesine bağlıdır; genel amaçlı üretim fare/klavye/oyun eyleyicisi, kullanıcı uygulamasında canlı etkileşim, fiziksel sembol/ekran algılama ve nedensellik kanıtı değildir. Kullanıcının bağlı AI'sı görsel algılamayı yapar; UAP bunlara yapısal ve olay bilgisi sunar.
+- Çok sayıda desteklenen oyun, masaüstü, tarayıcı ve API için bağımsız adaptör ve izin testleri gerekli; "evrensel" bütün uygulamalarda çalışıyor anlamına gelmiyor.
+
+## P1 — Kullanılabilirlik ve kapasite
+
+- Türkçe ana ekran, oda/alt oda/ayarlar, mesajlaşma koyu/açık, erişilebilirlik ve seçili manifest akışları gerçek yerel tarayıcıyla test edildi. Referans ekranlarına tam kullanıcı onayı, kurulum kolaylığı, mobil ve ekran okuyucu testleri bütün ürün için tamamlanmadı.
+- Yerel iki kişilik ayrı dosya eşi 1 MiB ile sınırlıdır; alıcı onayı, parça ACK ve doğrulanmış digest sonrası açık indirme. Ses/video paylaşımı, geniş dosya boyutları, kalıcı offline mesaj teslimi ve otomatik NAT fallback üretimde desteklenmiş sayılmamalıdır.
+- Performans ölçümleri yerel sentetik workload ve eşdeğer sonuç hash'lerine bağlıdır; tüm platform, modeller veya kullanıcı donanımı için genel hız garantisi yoktur. Proje tamamlanma oranı test sayısı olarak hesaplanmaz.
+
+## Sıradaki güvenli adım
+
+1. Hosted CI'yi commit bazında incele; eski platforma özgü skip ve aktif hataları sakla.
+2. Gerçek kullanıcı makinesi/iki bağımsız cihaz ve ayrı izinli Cloudflare/TURN pilotu için güvenlik ön koşullarını ve ölçülebilir kabul senaryolarını belirle.
+3. Gerçek sağlayıcıların bağımsız oturum/izin, hata ve iptal davranışlarını kullanıcı açıkça yetkilendirdiğinde sınayarak üretim hazırlığını artır.
+4. Eksik platform ve oyunlar için yalnız izinli açık runtime fixture; desteklenmeyenleri fail-closed bırak.
+
+### 29 Aralık ek doğrulamaları
+- Yerel grup bağlantısında ICE seçimi hazır duruma geçerken istatistik okumasının erken dönmesi nedeniyle yol etiketi bilinmiyor kalabiliyordu; sınırlı tekrar okuması eklenmiştir. Bağımsız gerçek Chromium koşusunda grup/trio geçti; farklı bir hatalı davet POST sayısı aralıklı farkının nedeni ayrı olarak belirlenmedi. WAN veya üretim doğrulaması değildir.
+- Boş oda kopyalama yalnız yetkili oda sahibine açılır, yalnız bilinen oda türü korunur; özel içerik taşınmaz; kayıp yanıt otomatik yeniden POST edilmez.
+- İsteğe bağlı yerel signaling SQLite denetimi yalnız taze izole dizinle çalışır; bilinen sentetik mesaj/dosya içeriğinin mevcut kayıt ve signaling trafiğinde bulunmaması adli silme veya canlı Cloudflare garantisi değildir.
+
+- Üçlü ortak sohbet yenileme: birleşik tarayıcı koşusundaki tek 18 saniyelik kabul timeout'u, üç bağımsız gerçek koşuda tekrar üretilemedi (her biri 18/18 aşama, toplam 9 kohort); nedeni doğrulanamadı, çözülmüş sayılmaz. Normal süreler ve kabul koşulları gevşetilmedi.
+
+- Hatalı davet testindeki aralıklı global POST sayısı farkı, izole gerçek koşuda hedef misafir değil, farklı ve önceden yetkili oda sahibinin /v1/signaling/poll isteği olarak kaydedildi. Test artık yalnız bu ayrı sahibin POST poll trafiğini kabul eder, hedef misafirin tüm yöntemlerini, diğer bağlam/yol ve dış hedefleri reddeder; gerçek ürün yetkisi değiştirilmedi. Üçlü kohort timeout nedeni bundan ayrı ve doğrulanmadı.
+
+- Son gerçek Chromium testinde hatalı davet için bağlama özgü negatif kontroller geçti; üç ardışık koşunun ikisi tüm 19 aşamayı geçti. Üçüncü koşuda ayrı yenilenen üçlü oturumun misafir kabulü 18 saniyede hazır olmadı; önceki üç bağımsız geçişe rağmen aralıklı trio kusuru çözülmüş değildir. Yeni tanı sürüyor.
+- Yerel kurulum sihirbazı mevcut güvenli araçlara devreder. Gerçek Linux PTY'de geçici demo, yeni profil yalnız hash, mevcut profil aç/kapat, iptal ve mevcut dizini koruma doğrulandı; hedefte bağımlılıkları kullanıcı kurar. Fiziksel Windows/macOS kurulum veya .exe değildir.
+- Yenilenen üçlü RTC erken kapanışının doğrulanmış bir nedeni: Chromium'da şifreli datachannel açılırken peer aggregate connecting, ICE connected olabiliyor; eski endpoint bunu established outage olarak yorumluyordu. Başlangıçtaki aynı deadline içinde peer+ICE+channel doğrulaması bekleniyor; trio accept/confirm yalnız doğrulanmış endpoint ile. Bağımsız red/green ve iki tam gerçek yerel Chromium/Worker koşusu geçti; diğer olası still-invited/connecting timeout'un nedeni ayrı, evrensel ağ güvencesi değildir. Pair crypto-ready ile aggregate endpoint mevcut ayrımını korur.

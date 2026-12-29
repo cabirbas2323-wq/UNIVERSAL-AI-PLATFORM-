@@ -19,6 +19,54 @@ mevcut canlı veritabanını değiştirme veya silme yapılmaz. Hedefin SQLite
 yan dosyaları (`-wal/-shm/-journal`) kalmışsa da reddedilir. Restore,
 yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
 
+SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1/v2/v3/v4 veritabanını
+atomik olarak güncel v5'e geçirir. Önce bağımsız yedek almanız önerilir.
+Snapshot/restore işlemleri veritabanını yükseltmez; v1–v5 yedeği kendi özgün
+şema sürümünde korunur. V2, oda şablonunun tekrar anahtarlarını (30 dakika,
+1024 kayıt); v3, görev yürütme tekrar önleme/terminal metadata'sını; v4 ise
+oda açıklaması ve revision bilgisini; v5, oda bazında sınırlı repo/fork bağlantı metadatasını ekler. Görev metni/sağlayıcı sonucu v3
+ledger'ına yazılmaz.
+
+## Ayrı yerel sahip profili için kısa yol
+
+[Kalıcı yerel sahip profili](QUICKSTART_LOCAL_TR.md) kullananlar DB yolunu
+elle bulmadan, yalnızca açıkça seçilmiş mevcut profilden **veritabanı** yedeği
+alabilir. Profildeki token özeti, bearer token, çalışma dosyaları, AI/MCP
+hesapları ve process'ler dışa aktarılmaz. Yedek **şifrelenmez**; yalnız güvenilir
+özel yerel dizinde tut, buluta/mesajlaşmaya yükleme.
+
+Başlatıcıyı durdurup güvenilir, kaynak deposu ve profil dışındaki mevcut bir
+yerel üst dizini seç. Örnek Windows PowerShell (değerleri kendi yerel
+dizinlerinle değiştir; var olan yedek dosyasının üzerine yazılmaz):
+
+```powershell
+$profil = Join-Path $env:USERPROFILE "UAP-Local-Profile"
+$yedek = Join-Path $env:USERPROFILE "UAP-2026-12-29.sqlite"
+node scripts/local-profile-snapshot.mjs validate "$profil"
+node scripts/local-profile-snapshot.mjs backup "$profil" "$yedek"
+```
+
+Geri yükleme sadece **yeni ve boş, ayrı bir sahip profiline** yapılır. Önce
+yeni dizin/tek seferlik yeni token oluştur; profili henüz başlatma:
+
+```powershell
+$yeniProfil = Join-Path $env:USERPROFILE "UAP-Restored-Profile"
+node scripts/local-owner-profile.mjs --init "$yeniProfil"
+node scripts/local-profile-snapshot.mjs restore-new-profile "$yedek" "$yeniProfil"
+node scripts/launch-local.mjs --check --profile "$yeniProfil"
+node scripts/launch-local.mjs --profile "$yeniProfil"
+```
+
+Eski kimliğin tokenı yeni profilde çalışmaz; yeni tokenı güvenli yerel
+parola kasanda sakla. DB içerdiği özel oda/mesaj/izin/audit kayıtlarını
+korur, yerel proje dosyalarını/eklenti çalıştırma ortamını taşımaz.
+Var olan DB, writer lease yan dosyası, çalışma dizini veya başka dosya
+bulunan hedef profil reddedilir. Kaynak ve eski profil aynen korunur.
+Linux/macOS'ta da aynı Node komutları, gerçek mutlak yerel yollarla
+kullanılır. Paylaşımlı/ağ diski, senkronize dizin, güvenilmeyen yerel
+süreç veya aynı OS hesabındaki kötü amaçlı değişiklikler karşısında sandbox
+değildir. Native Windows ACL/physical disk doğrulaması yoktur.
+
 ## Doğrulama ve tutarlılık
 
 - Kaynak veri yalnız SQLite read-only bağlantısı ile açılır;
@@ -27,11 +75,12 @@ yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
   değişiklikleri alabilir; henüz commit edilmemiş veri, OS süreçleri veya
   MCP/ACP hesap oturumları yedeğe girmez. Read-only WAL açılışında SQLite
   yardımcı SHM/WAL dosyalarına ihtiyaç duyabilir; ana kaynak DB düzenlenmez.
-- Kaynak ve staging snapshot için canonical UAP şema v1 (karşılaştırma
+- Kaynak ve staging snapshot için canonical UAP şema v1–v5 (karşılaştırma
   migration kodundan in-memory elde edilir), migration kaydı, SQLite
   integrity check ve foreign key check doğrulanır. Eksik, farklı, ekstra
   tablo/view/trigger/index içeren veya başka sürüm dosyaları reddedilir;
-  schema v1 üstüne özel eklemeler varsa uyumlu görünse dahi kabul edilmez.
+  uyumlu şema üstüne özel eklemeler varsa uyumlu görünse dahi kabul edilmez.
+  v5 repo katalog kayıtları ayrıca tam domain/limit/FK doğrulamasından geçer.
 - Staging hedef klasör içindeki benzersiz özel geçici klasörde hazırlanır,
   POSIX dosya erişimi 0600; file fsync sonrasında doğrulanmış dosya aynı
   dosya sisteminde atomic hard-link ile yayımlanır. Böylece mevcut hedef
@@ -58,7 +107,7 @@ yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
 `src/tests/sqlite-snapshot.test.ts`: sentetik SQLitePlatformStore ile
 committed canlı WAL, workspace/room/message/grant/action/audit ve restore
 recovery/idempotency, kaynak byte'larının korunması, overwrite/alias/
-dangling symlink/sidecar engeli, corrupt/schema v2/eksik/ekstra schema,
+dangling symlink/sidecar engeli, corrupt/canonical/eksik/ekstra schema,
 foreign-key ihlali ve staging temizliği test edildi. Derlenmiş CLI
 validate/backup/restore/overwrite smoke'u da sentetik dosyalarla geçti.
 

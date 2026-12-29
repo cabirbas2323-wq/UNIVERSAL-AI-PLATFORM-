@@ -10,6 +10,7 @@ import {promisify} from "node:util";
 import {GameStateAdapter} from "../dist/adapters/game-state.js";
 import {GODOT_STATE_3D_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-state-line.js";
 import {StructuralContextSession} from "../dist/environment/context.js";
+import {verifyStructuralAction} from "../dist/environment/action-verification.js";
 
 const executable=process.env.GODOT_EXECUTABLE??"godot";
 if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
@@ -31,7 +32,9 @@ try{
  for(const line of lines){
    payload=parseGodotStateLine(line,"3d");
    const sample=await adapter.observe({environmentId:"godot-3d-demo",requestedBy:"fixture-owner"});
-   samples.push({sample,update:context.accept(sample)});
+   const target=sample.elements.find(e=>e.role==="player");
+   assert.ok(target);
+   samples.push({sample,update:context.accept(sample,[],[target.elementId])});
  }
  const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
  const obj=samples[0].sample.elements.find(e=>e.role==="object");
@@ -42,8 +45,22 @@ try{
  assert.equal(obj.worldGeometry3D.basis,"right_handed_y_up");
  assert.equal(player(0).worldGeometry3D.bounds.z,8);
  assert.equal(player(1).worldGeometry3D.bounds.z,14);
+ for(const [i,expectedZ] of [[0,8],[1,14]]){
+   const selected=samples[i].update.geometry;
+   assert.equal(selected.length,1);
+   assert.equal(selected[0].elementId,player(i).elementId);
+   assert.equal(selected[0].local2D,null);
+   assert.equal(selected[0].world3D.bounds.z,expectedZ);
+ }
  assert.ok(samples[1].update.delta.changes.some(c=>c.id===player(1).elementId&&c.fields.includes("worldGeometry3D")));
  assert.deepEqual(counts(1),[{kind:"entity_moved",count:1}]);
+ const timing=stdout.split(/\r?\n/).find(line=>line.startsWith("UAP_FIXTURE_MOVE_WINDOW "));
+ assert.ok(timing);
+ const [,startText,endText]=timing.split(" ");
+ const window={actionId:"synthetic-godot-fixture-move",startedAtMs:Number(startText),completedAtMs:Number(endText),verifiedAtMs:Date.now()};
+ const expectation={kind:"world_position_changed",elementId:player(0).elementId,minDistance:5};
+ assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,expectation,window).status,"succeeded");
+ assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,{...expectation,minDistance:7},window).status,"failed");
  assert.ok(player(2).worldGeometry3D.bounds.z>player(1).worldGeometry3D.bounds.z&&player(2).worldGeometry3D.bounds.z+player(2).worldGeometry3D.bounds.depth<=28);
  assert.deepEqual(counts(2),[{kind:"collision_reported",count:1}]);
  assert.equal(samples[3].sample.metadata.gamePaused,true);
@@ -56,5 +73,5 @@ try{
  assert.equal(samples[0].sample.frames.length,0); assert.equal(samples[0].sample.metadata.screenProjectionAvailable,false);
  assert.doesNotMatch(JSON.stringify(samples),/private_player_name_not_exported/);
  console.log(stdout.split(/\r?\n/).find(line=>line.startsWith("Godot Engine"))??"Godot version unreported");
- console.log("PASS 7 fresh real Godot 3D samples: eight-corner transformed world AABB, movement, engine collision, pause/resume, removed-node incomplete coverage; context event counts and no screen projection");
+ console.log("PASS 7 fresh real Godot 3D samples: eight-corner transformed world AABB, movement, engine collision, pause/resume, removed-node incomplete coverage; context event counts, selected 3D coordinates, recorded fixture movement window (5/7-unit positive/negative checks) and no screen projection");
 }finally{await rm(scratch,{recursive:true,force:true});}

@@ -9,6 +9,7 @@ import { cleanDataChannelSignal } from "./peer-sdp.js";
 const LABEL = "uap-peer-v1";
 const MAX_TIMEOUT = 5 * 60_000;
 const DEFAULT_POLL_MS = 750;
+const MAX_POLL_MS = 5000;
 const DEFAULT_DISCONNECT_GRACE_MS = 10_000;
 const MAX_DISCONNECT_GRACE_MS = 60_000;
 
@@ -21,7 +22,12 @@ export interface NegotiationOptions {
   rtcConfig?: RTCConfiguration;
   rtcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   timeoutMs?: number;
+  /** Initial interval after an empty poll; specifying this alone preserves
+   * the previous fixed-delay behavior. Default: 750ms with adaptive backoff. */
   pollIntervalMs?: number;
+  /** Cap for doubling after empty polls, 100–5000ms and >= initial interval.
+   * Defaults to 5000ms when the initial interval is omitted; otherwise fixed. */
+  maxPollIntervalMs?: number;
   /** Disconnected may recover without restarting the room, but never indefinitely. */
   disconnectGraceMs?: number;
   /** False during a known transport outage; no application payload is carried here. */
@@ -50,16 +56,21 @@ function fail(): never { throw new Error("Peer negotiation failed, closed or tim
 function validOptions(options: NegotiationOptions) {
   const timeoutMs = options.timeoutMs ?? MAX_TIMEOUT;
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_MS;
+  const maxPollIntervalMs = options.maxPollIntervalMs ?? (options.pollIntervalMs === undefined ? MAX_POLL_MS : pollIntervalMs);
   const disconnectGraceMs = options.disconnectGraceMs ?? DEFAULT_DISCONNECT_GRACE_MS;
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT ||
-    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > 5000 ||
+    !Number.isInteger(pollIntervalMs) || pollIntervalMs < 100 || pollIntervalMs > MAX_POLL_MS ||
+    !Number.isInteger(maxPollIntervalMs) || maxPollIntervalMs < pollIntervalMs || maxPollIntervalMs > MAX_POLL_MS ||
     !Number.isInteger(disconnectGraceMs) || disconnectGraceMs < 1 || disconnectGraceMs > MAX_DISCONNECT_GRACE_MS) fail();
-  return { timeoutMs, pollIntervalMs, disconnectGraceMs };
+  return { timeoutMs, pollIntervalMs, maxPollIntervalMs, disconnectGraceMs };
 }
 function checkSignal(description: SignalDescription, expected: "offer" | "answer"): SignalDescription {
   const clean = cleanDataChannelSignal(description);
   if (clean.type !== expected) fail();
   return clean;
+}
+function transportConnected(peer: RTCPeerConnectionState, ice: RTCIceConnectionState | undefined): boolean {
+  return peer === "connected" && (ice === undefined || ice === "connected" || ice === "completed");
 }
 function config(options: NegotiationOptions): RTCConfiguration {
   // Explicitly disable use of a prebuilt ICE candidate pool.
@@ -70,6 +81,7 @@ class NegotiationScope {
   readonly pc: RTCPeerConnection;
   readonly options: NegotiationOptions;
   readonly pollMs: number;
+  readonly maxPollMs: number;
   readonly #controller = new AbortController();
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #detach = new Set<() => void>();
@@ -77,45 +89,58 @@ class NegotiationScope {
   #disconnectTimer?: ReturnType<typeof setTimeout>;
   #transportAvailable = true;
   #capability?: SignalingCapability;
+  #mailboxCleanup?: Promise<void>;
   #channel?: RTCDataChannel;
   #closed = false;
   #cleanup?: Promise<void>;
   #resolved = false;
+  readonly #observeTransportState: () => void;
   readonly #channelPromise: Promise<RTCDataChannel>;
   #resolveChannel!: (value: RTCDataChannel) => void;
   constructor(options: NegotiationOptions) {
     const validated = validOptions(options);
-    this.options = options; this.pollMs = validated.pollIntervalMs;
-    if (options.signal?.aborted) fail();
+    const { rtcConfig: _rtcConfig, rtcFactory: _rtcFactory, ...lifecycleOptions } = options;
+    const { signal } = lifecycleOptions;
+    this.options = lifecycleOptions; this.pollMs = validated.pollIntervalMs; this.maxPollMs = validated.maxPollIntervalMs;
+    if (signal?.aborted) fail();
     this.pc = (options.rtcFactory ?? (c => new RTCPeerConnection(c)))(config(options));
     this.#channelPromise = new Promise(resolve => { this.#resolveChannel = resolve; });
     this.#deadline = setTimeout(() => { void this.close(); }, validated.timeoutMs);
     const external = () => { void this.close(); };
-    options.signal?.addEventListener("abort", external, { once: true });
-    this.#detach.add(() => options.signal?.removeEventListener("abort", external));
+    signal?.addEventListener("abort", external, { once: true });
+    this.#detach.add(() => signal?.removeEventListener("abort", external));
     const state = () => {
       if (this.#closed) return;
       const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
       if (peer === "failed" || peer === "closed" || ice === "failed" || ice === "closed") { void this.close(); return; }
-      if (peer === "disconnected" || ice === "disconnected") {
+      const connected = transportConnected(peer, ice);
+      // A negotiated transport may transition directly to checking/connecting
+      // during network changes, without a preceding disconnected event.
+      // Once open, treat every non-connected state as an outage, including
+      // mixed peer/ICE states. Do not queue application messages during it.
+      if (peer === "disconnected" || ice === "disconnected" || (this.#resolved && !connected)) {
         if (this.#transportAvailable) {
           this.#transportAvailable = false;
-          try { options.onTransportAvailability?.(false); } catch {}
+          try { lifecycleOptions.onTransportAvailability?.(false); } catch {}
         }
         if (this.#closed) return;
         // Do not extend this deadline on repeat disconnected/checking events.
         if (!this.#disconnectTimer) this.#disconnectTimer = setTimeout(() => { void this.close(); }, validated.disconnectGraceMs);
-      } else if (!this.#transportAvailable && peer === "connected" &&
-        (ice === undefined || ice === "connected" || ice === "completed")) {
+      } else if (!this.#transportAvailable && connected) {
         clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
         this.#transportAvailable = true;
-        try { options.onTransportAvailability?.(true); } catch {}
+        try { lifecycleOptions.onTransportAvailability?.(true); } catch {}
       }
     };
+    this.#observeTransportState = state;
     this.pc.addEventListener("connectionstatechange", state);
     this.pc.addEventListener("iceconnectionstatechange", state);
     this.#detach.add(() => this.pc.removeEventListener("connectionstatechange", state));
     this.#detach.add(() => this.pc.removeEventListener("iceconnectionstatechange", state));
+    // The injected factory can synchronously abort before the external
+    // listener was registered. Do not leave a new socket or signaling slot
+    // alive in that case; all listeners are installed before cleanup.
+    if (signal?.aborted) void this.close();
   }
   check(): void { if (this.#closed) fail(); }
   setCapability(capability: SignalingCapability): void {
@@ -189,23 +214,29 @@ class NegotiationScope {
   async poll(type: "offer" | "answer"): Promise<SignalDescription> {
     const capability = this.#capability;
     if (!capability) fail();
+    // Always poll immediately, then back off on empty (not error) responses.
+    // Each wait remains cancellable by the original negotiation deadline,
+    // owner close or abort. Never extend signaling TTL or retry denials.
+    let interval = this.pollMs;
     while (true) {
       this.check();
       const description = await this.wait(this.options.signaling.poll(capability));
       if (description !== null) return checkSignal(description, type);
-      await this.sleep(this.pollMs);
+      await this.sleep(interval);
+      interval = Math.min(this.maxPollMs, interval * 2);
     }
   }
-  async eventUntil(target: EventTarget, event: string, condition: () => boolean): Promise<void> {
+  async eventUntil(target: EventTarget, events: string | readonly string[], condition: () => boolean): Promise<void> {
     if (condition()) return;
+    const names = typeof events === "string" ? [events] : events;
     let check = () => {};
     const promise = new Promise<void>(resolve => {
       check = () => { if (condition()) resolve(); };
-      target.addEventListener(event, check);
+      for (const event of names) target.addEventListener(event, check);
       check();
     });
     try { await this.wait(promise); }
-    finally { target.removeEventListener(event, check); }
+    finally { for (const event of names) target.removeEventListener(event, check); }
   }
   listenForChannels(): void {
     const receive = (event: RTCDataChannelEvent) => this.accept(event.channel);
@@ -217,9 +248,45 @@ class NegotiationScope {
     await this.eventUntil(channel, "open", () => channel.readyState === "open");
     this.check();
     if (this.#resolved) fail();
+    // SCTP can open before Chromium delivers the aggregate peer/ICE state.
+    // That initial connecting transition is not an established outage.
+    // Keep the original negotiation deadline until both states confirm;
+    // terminal/disconnected events still use the existing observer.
+    const connected = () => transportConnected(this.pc.connectionState, this.pc.iceConnectionState);
+    while (true) {
+      this.#observeTransportState();
+      this.check();
+      if (connected()) break;
+      await this.eventUntil(this.pc, ["connectionstatechange", "iceconnectionstatechange"], connected);
+    }
+    if (channel.readyState !== "open" || this.#resolved) fail();
     this.#resolved = true;
     clearTimeout(this.#deadline);
+    // Re-read established transport state to fence a genuine late outage.
+    this.#observeTransportState();
+    this.check();
     return { connection: this.pc, channel, close: () => this.close() };
+  }
+  /** Once the owner has consumed the answer and established the RTC data
+   * channel, signaling has no further role. Retire the ephemeral mailbox
+   * without waiting on network I/O before exposing the local transport.
+   * Closing the room shares an in-flight cleanup or retries a prior failure. */
+  retireMailbox(): Promise<void> {
+    if (this.#mailboxCleanup) return this.#mailboxCleanup;
+    const cap = this.#capability;
+    if (!cap) return Promise.resolve();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = Promise.resolve().then(() => this.options.signaling.close(cap)).then(
+      () => { if (this.#capability === cap) this.#capability = undefined; },
+      () => { /* Preserve capability for a later close retry. TTL remains the fallback. */ },
+    );
+    const deadline = new Promise<void>(resolve => { timer = setTimeout(resolve, 3000); });
+    const pending = Promise.race([attempt, deadline]).finally(() => {
+      clearTimeout(timer);
+      if (this.#mailboxCleanup === pending) this.#mailboxCleanup = undefined;
+    });
+    this.#mailboxCleanup = pending;
+    return pending;
   }
   close(): Promise<void> {
     if (this.#closed) return this.#cleanup ?? Promise.resolve();
@@ -238,15 +305,9 @@ class NegotiationScope {
     try { this.#channel?.close(); } catch {}
     try { this.pc.close(); } catch {}
     try { this.options.onClosed?.(); } catch {}
-    const cap = this.#capability;
     // Cleanup of the ephemeral signaling mailbox is best effort only. The
     // transport has already closed, and a compliant provider enforces TTL.
-    if (cap) {
-      const timer = setTimeout(finish, 3000);
-      Promise.resolve().then(() => this.options.signaling.close(cap)).then(
-        () => { clearTimeout(timer); finish(); },
-        () => { clearTimeout(timer); finish(); });
-    } else finish();
+    void this.retireMailbox().then(finish, finish);
     return this.#cleanup;
   }
 }
@@ -258,6 +319,7 @@ class NegotiationScope {
 export async function prepareOwnerNegotiation(options: NegotiationOptions): Promise<OwnerNegotiation> {
   const scope = new NegotiationScope(options);
   try {
+    scope.check();
     const created = await scope.wait(options.signaling.create().then(c => {
       scope.setCapability(c.owner); return c;
     }));
@@ -270,7 +332,12 @@ export async function prepareOwnerNegotiation(options: NegotiationOptions): Prom
       try {
         const answer = await scope.poll("answer");
         await scope.wait(scope.pc.setRemoteDescription(answer));
-        return await scope.endpoint();
+        const endpoint = await scope.endpoint();
+        // Only the owner retires an established mailbox here: the answer
+        // has already been read, and no additional signal is needed. This
+        // removes SDP and frees capacity while peers continue locally.
+        void scope.retireMailbox();
+        return endpoint;
       } catch { await scope.close(); fail(); }
     })();
     // The caller may first have to display/send the join ticket. Avoid
@@ -290,6 +357,7 @@ export async function prepareOwnerNegotiation(options: NegotiationOptions): Prom
 export async function joinGuestNegotiation(join: SignalingJoin, options: NegotiationOptions): Promise<NegotiatedEndpoint> {
   const scope = new NegotiationScope(options);
   try {
+    scope.check();
     const capability = await scope.wait(options.signaling.join(join).then(cap => {
       scope.setCapability(cap); return cap;
     }));

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mesajlaşma | Universal AI Platform</title>
+  <link rel="stylesheet" href="/ui/dashboard.css">
+  <link rel="stylesheet" href="/messages.css">
+  <script type="module" src="/messages.js"></script>
+</head>
+<body class="shell">
+<a class="skip-link" href="#chat">Sohbete geç</a>
+<nav id="rail" aria-label="Ana menü">
+  <div class="brand"><i></i>UNIVERSAL<br>AI PLATFORM</div>
+  <a href="/" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="home">Ana Ekran</a>
+  <a href="/#rooms" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="rooms">Odalar</a>
+  <a href="#chat" aria-current="page" data-icon="chat">Mesajlaşma</a>
+  <a href="/#settings" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="settings">Ayarlar</a>
+  <div id="signals"><div data-icon="screen">Yerel uygulama</div><div id="signal">P2P bekliyor</div><div id="count">Aktif oda · 0</div><div data-icon="lock">Yalnızca metin</div></div>
+</nav>
+<div id="stage">
+  <div id="bar">
+    <div class="row"><span class="brand-icon" data-icon="chat"></span><div><h1>Mesajlaşma</h1>Gerçek kullanıcılarla oda kodu üzerinden güvenli iletişim.</div></div>
+    <div class="row"><span class="pill" id="connection" role="status">P2P bekliyor</span><span id="total" class="pill">0 kullanıcı</span><button type="button" id="origin-settings" data-icon="settings">Sinyal adresi</button><button type="button" id="theme" data-icon="sun">Açık tema</button></div>
+  </div>
+  <main>
+    <aside id="directory">
+      <div class="spread"><h2 data-icon="chat">Mesajlaşma</h2><button class="primary" id="create" data-icon="add">Yeni Oda</button></div>
+      <div class="tabs"><button class="primary" id="mine" data-icon="users" aria-pressed="true">Odalarım</button><button disabled aria-describedby="limits" data-icon="user">DM (Özel)</button></div>
+      <button id="join" data-icon="key">Davet koduyla katıl</button>
+      <div class="row"><label class="search" data-icon="search"><input type="search" id="search" autocomplete="off" placeholder="Oda veya katılımcı ara…" aria-label="Oda veya katılımcı ara"></label><button id="filter" aria-label="Yalnızca bağlı odaları göster" aria-pressed="false" title="Yalnızca bağlı odaları göster" data-icon="filter"></button></div>
+      <details open><summary id="active">Aktif Odalar (0)</summary><div id="rooms"></div></details>
+      <details open><summary id="people">Katılımcılar (0)</summary><div id="members"></div></details>
+      <a id="group-link" href="/messages-group" target="_blank" rel="noopener noreferrer" data-icon="users">Çok kişili oda aç (yeni sekme)</a>
+      <a href="/messages-trio" target="_blank" rel="noopener noreferrer">Üç kişilik ortak sohbet · Deneysel</a>
+      <small>Her oda bir sahip ve bir misafir içindir. Bu sekmede en çok 8 oda açabilirsiniz. <a href="/peer-group" target="_blank" rel="noopener noreferrer">Klasik grup yönetimi</a></small>
+    </aside>
+    <article id="chat" tabindex="-1" aria-label="Oda mesajları">
+      <div class="spread chat-head"><div class="identity"><span data-icon="chat" class="orb"></span><div><h2 id="room-title">Bir oda seçin</h2><div id="subtitle" class="soft">Oda oluşturun veya özel bir davetle katılın.</div></div></div>
+        <div class="row"><button data-icon="phone" aria-label="Sesli arama" aria-describedby="limits" disabled></button><button data-icon="video" aria-label="Görüntülü arama" aria-describedby="limits" disabled></button><button data-icon="screen" aria-label="Ekran paylaşımı" aria-describedby="limits" disabled></button><button id="leave" data-icon="leave" aria-label="Odadan ayrıl" title="Odadan ayrıl" disabled></button></div>
+      </div>
+      <div id="pin" hidden><span data-icon="pin">Sabit mesaj · yerel</span><span id="pinned"></span><button id="unpin" data-icon="x" aria-label="Sabitlemeyi kaldır"></button></div>
+      <div id="invite" hidden>
+        <label for="code">Özel davet · Yalnızca güvendiğiniz kişiyle güvenli bir kanaldan paylaşın.</label>
+        <textarea id="code" readonly autocomplete="off" spellcheck="false" rows="3"></textarea>
+        <button id="copy" data-icon="copy">Kodu kopyala</button>
+      </div>
+      <div id="status" role="status" aria-live="polite"></div>
+      <div id="log" role="log" aria-label="Mesaj geçmişi" tabindex="0"></div>
+      <form id="composer" autocomplete="off">
+        <div class="row">
+          <button type="button" data-icon="add" disabled aria-label="Dosya gönderme" aria-describedby="limits"></button>
+          <button type="button" id="preview" data-icon="image" title="Bu cihazda önizle · gönderilmez" aria-label="Dosya veya görseli yalnızca cihazda önizle"></button>
+          <label class="write"><textarea id="message" rows="1" autocomplete="off" maxlength="4000" spellcheck="false" aria-label="Mesaj" placeholder="Mesaj yaz…" disabled></textarea></label>
+          <button type="button" data-icon="mic" disabled aria-label="Sesli mesaj" aria-describedby="limits"></button>
+          <button id="send" class="primary" data-icon="send" aria-label="Gönder" disabled></button>
+        </div>
+        <div id="file-pair-entry">
+          <a id="file-pair-link" href="/file-pair" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-icon="file" aria-label="Ayrı dosya aktarımı (yeni sekme)" aria-describedby="file-pair-hint"><span>Ayrı dosya aktarımı</span><svg class="icon external-indicator" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+          <small id="file-pair-hint">Deneysel 1:1 · Yeni sekmede ayrı bir eş kurulur; bu metin veya grup odası değişmez.</small>
+        </div>
+        <small id="limits" data-icon="lock">Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda.</small>
+      </form>
+    </article>
+  </main>
+</div>
+<dialog id="setup" aria-labelledby="setup-title">
+  <form id="connect" autocomplete="off">
+    <div class="spread"><h2 id="setup-title"></h2><button type="button" id="cancel" data-icon="x" aria-label="Kapat"></button></div>
+    <p id="origin-change-notice" role="status" aria-live="polite" hidden></p>
+    <div id="room-name-field"><label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required></div>
+    <div id="origin-field"><label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false"><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
+    <p id="selected-origin" class="selected-origin" hidden></p>
+    <div id="owner-fields"><label for="token">Tek oda için kısa ömürlü create kodu</label><input id="token" type="password" autocomplete="new-password" minlength="49" maxlength="49" spellcheck="false"><small>Yetkili operatörden güvenli kanalla alın; 5 dakika içinde bir kez kullanılır. Global operator secret'ını bu ekrana yazmayın.</small></div>
+    <div id="guest-fields"><label for="guest-code">Özel davet kodu</label><textarea id="guest-code" maxlength="2048" autocapitalize="off" rows="4" autocomplete="off" spellcheck="false"></textarea></div>
+    <fieldset id="ice-fields" aria-describedby="ice-help"><legend>Bağlantı yolu · isteğe bağlı</legend>
+      <label for="ice-mode">Ağ yolu</label><select id="ice-mode"><option value="host-only" selected>Yalnız yerel ağ · varsayılan</option><option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option><option value="relay-only">Yalnız TLS TURN rölesi</option></select>
+      <div id="ice-server-fields" hidden><label for="stun-url">STUN adresi · direct modda isteğe bağlı</label><input id="stun-url" type="text" maxlength="320" placeholder="stun:stun.example:3478" autocomplete="off" spellcheck="false"><label for="turn-url">Geçici TLS TURN adresi</label><input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false"><label for="turn-user">Geçici TURN kullanıcı adı</label><input id="turn-user" type="text" maxlength="256" autocomplete="off" spellcheck="false"><label for="turn-secret">Geçici TURN parolası</label><input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></div>
+      <small id="ice-help">Host-only varsayılandır. STUN seçilirse sağlayıcı public IP adayını görebilir. Her cihaz kendi kısa ömürlü TURN bilgisini kendisi girer; ICE bilgileri davete veya signaling'e eklenmez ve sayfa kapanınca temizlenir.</small>
+    </fieldset>
+    <p>Sinyal adresini davetten bağımsız doğrulayın; global operator secret'ı değil, yetkili operatörün verdiği tek oda create kodunu kullanın. Mesajlar doğrudan şifreli eş bağlantısıyla iletilir. Sekmeyi kapatınca geçmiş silinir.</p>
+    <button class="primary" type="submit" id="start"></button>
+  </form>
+</dialog>
+<dialog id="origin-preference" aria-labelledby="origin-preference-title">
+  <form id="origin-preference-form" autocomplete="off">
+    <div class="spread"><h2 id="origin-preference-title">Güvenilir sinyal adresi</h2><button type="button" id="origin-cancel" data-icon="x" aria-label="Kapat"></button></div>
+    <label for="origin-preference-value">HTTPS sinyal adresi</label>
+    <input id="origin-preference-value" type="url" maxlength="2048" placeholder="https://…" autocomplete="off" spellcheck="false">
+    <p>Yalnızca origin saklanır; operatör anahtarı, davet kodu ve mesajlar kaydedilmez. Adresi başka bir kanaldan doğruladığınızda açıkça kaydedin. Tercih değişikliği açık odaları kesmez; yeni bağlantılara uygulanır.</p>
+    <label class="remember-origin"><input type="checkbox" id="origin-preference-confirm"> Bu cihazda bu sinyal adresine güveniyorum</label>
+    <div class="row"><button class="primary" type="submit">Adresi kaydet</button><button type="button" id="origin-clear">Adresi sil</button></div>
+    <p id="origin-preference-status" role="status" aria-live="polite"></p>
+  </form>
+</dialog>
+<dialog id="local" aria-labelledby="preview-title">
+  <div class="spread"><h2 id="preview-title">Yerel önizleme</h2><button id="dismiss" data-icon="x" aria-label="Kapat"></button></div>
+  <p>Seçtiğiniz dosya yalnızca bu cihazda görüntülenir. Odaya gönderilmez.</p>
+  <label for="file">Dosya seç</label><small>PNG ve JPEG için 5 MB, düz metin ve JSON için ilk 4 KB. Diğer dosyalarda ad ve boyut görünür.</small><input type="file" id="file">
+  <p id="metadata" role="status"></p><pre id="snippet" tabindex="0" aria-label="Yerel metin önizlemesi" hidden></pre><canvas id="image" hidden aria-label="Yerel görsel önizlemesi"></canvas>
+</dialog>
+<noscript>Şifreli oda bağlantısı için JavaScript gereklidir.</noscript>
+</body></html>

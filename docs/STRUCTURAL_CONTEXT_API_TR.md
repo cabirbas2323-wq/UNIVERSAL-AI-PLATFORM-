@@ -56,10 +56,14 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
     "delta": null,
     "diagnoses": [],
     "sampleSequence": 1,
-    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false}
+    "eventSummary": {"coverage":"sample_only","counts":[],"truncated":false,
+      "sourceRevision":null,"sourceContinuity":"unknown","eventOrder":"unknown",
+      "sequenceGap":"unknown","staleEvents":false,"duplicateEvents":false}
   }
 }
 ```
+
+İsteğe bağlı `geometryElementIds` ile seçilen en çok 64 benzersiz elemanın yalnız sayısal geometrisini alabilirsiniz. Varsayılan cevapta `geometry` yoktur. Örnek: `{"adapterId":"chromium-cdp-browser","environmentId":"tab-id-from-local-target-list","geometryElementIds":["cdp:opaque-element-id-from-observation"]}`. Her sonuç `elementId`, `presence` (observed/not_observed), `local2D` (bildirilen sınır kutusu + çerçeve ID, space, birim, eksen, origin, boyut, ölçek ve biliniyorsa ekran ofseti) ve `world3D` (ayrı dünya koordinatları) içerir. Bilinmeyen veya geçersiz yerel geometri null; gözlenmeyen eleman silinmiş sayılmaz. Dünya koordinatı ekran konumuna çevrilmez. Seçilmeyen elemanların geometri değerleri, etiketler, URL, screenshot, serbest metadata verilmez. Yetki kontrolü ve reset sınırları aynı; yalnız yerel, açık istek. Önceki/yeni örnekler aynı kapsamda değerlendirilmelidir.
 
 İkinci başarılı çağrıda (aynı actor, adapter, environment ve TTL içinde), `delta` yapısal değişim ve önceki/yeni gözlem referanslarını içerir. Teşhisler eleman kimliği ve ayrı kanıt temelli bulgular ile döner. Ham gözlem, etiket, başlık, özellik değerleri, screenshot, orijinal evidence veya event payload'ları dışarı verilmez. Kimlik ve zaman bilgileri de yerel bağlamdır; ortak oda ile otomatik paylaşılmaz. `Cache-Control: no-store` eklenir.
 
@@ -77,12 +81,231 @@ Yerel kimlik, açık dev-auth başlığı veya opt-in yerel Bearer token ile sa�
 - Her scope için aynı anda bir gözlem. Eşzamanlı ikinci çağrı 409; kapasite dolması 429. Kullanıcılar/ortamlar arasında örnek taşınmaz. Yetki ve adaptör kullanılabilirliği gözlem sonrası tekrar doğrulanır. Yetki reddi veya başarısız örnek, önceki scope önbelleğini geçersiz kılar.
 - 30 saniye HTTP gözlem zaman aşımı (maksimum 60 saniye), 504 döner. Bugünkü adaptör arayüzü iptal sinyali desteklemediği için reset veya timeout sonrasında arka plandaki çağrı tamamlanana kadar kapasite slotu rezerve kalır. Böylece hiçbir zaman kontrolsüz şekilde yeni çağrı başlatılmaz veya zaman aşımından sonra eski gözlem yazılmaz. Adaptör sonsuza kadar takılırsa yeni istekler engellenebilir; gerçek adaptörlerin kendi timeout'ları ve ileride abort-sinyali gerekir.
 - Ham adaptör hataları kullanıcıya dökülmez; uyumsuz gözlem veya driver hatası genel 502. Kimlik/rol, izin verilen adaptör ve malformed request hataları ayrı 401/403/404/400.
-- Son kullanıcı rolü iptal edilirse mevcut istek gözlem sonrası reddedilir; idle cache en fazla TTL boyunca kalabilir, fakat her çağrıda yetkilendirme yeniden yapılır. Kapatma, reset veya süre dolunca örnek bırakılır.
+- Başarıyla doğrulanmış istek sırasında adaptörün artık erişilemez olduğu, kimliği uyuşmadığı veya farklı bir instance ile değiştiği gözlenirse o actor + adapter kapsamındaki bütün idle baseline'lar silinir; sürmekte olan eski gözlemler iptal edilir fakat tamamlanana kadar kapasite slotları korunur. Yeniden aynı adaptör erişilebilir olsa bile reddedilmiş eski örneğin delta/geometry/event bilgisi dönmez. Gözlem sonrası owner yetkilendirmesi reddedilirse aynı actor'un tüm eski context'leri temizlenir; ayrı actor'lar etkilenmez. İlk doğrulamayı geçmeyen anonim/forged istek başka actor'un cache'ini silmez. Henüz gözlenmemiş iptal/yeniden yetkilendirme veya adaptör değişikliği otomatik bilinemez; bunlar için TTL ve her istekte yeniden yetkilendirme sınırları geçerlidir. Kapatma, reset veya süre dolunca örnek bırakılır.
 - Bu HTTP modülü için sahte adaptör ve gerçek loopback Express HTTP istemcisi ile test yapılmıştır. Üretim auth, canlı Chrome/Windows/oyun gözlemi, action doğrulaması ya da otomatik polling kapsamda değildir. Mevcut ham browser/desktop observe API'leri değiştirilmemiştir.
 
 Test: `node --import tsx --test src/tests/structural-context-api.test.ts`.
 
-### Olay özeti (gece turu 2)
-Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını, `sample_only` veya `unknown` kapsamını ve kesilme bayrağını içerir. Ham bildirim parametreleri, event ID, sayfa adresi ve adaptörün kendi sequence değeri cevapta yoktur. En çok 256 giriş incelenir; 1024 yakın event ID digest'i oturuma özgü tutulur. Önceki örnek zamanından eski/eşit, gelecekteki, geçersiz ve tekrar ID'li olaylar sayılmaz; ilk örnekte 120 saniyelik üst sınır vardır. Aynı observation ID ile tekrar örnek kabul edilmez. Belge sınırında event dedup kapsamı resetlenir.
+### Olay özeti ve süreklilik
+Her başarılı owner-only gözlem `sampleSequence` değerini bir artırır; reset, TTL, izin iptali veya adaptör değişimi yeni bir oturum başlatır. `eventSummary` yalnız sabit izinli olay türlerinin sayısını ve küçük bütünlük alanlarını verir. `sourceRevision` yalnız trusted yerel adapter'ın revision/tick değeridir; `sourceContinuity` aynı opak source kimliği içinde sürekliliği açıklar. Yalnız `contiguous_sample_counter` taahhüdü verilmişse art arda olmayan revision `gap` olur. Monotonik revision/tick kaynaklarında artış `advanced` olarak verilir; örnek atlandığı iddia edilmez. Gerileme `stale`, source kimliği değişimi `source_changed` olur. Adapter aynı doğrulanabilir opak kaynak kimliğini ve karşılaştırılabilir sayaç semantiğini sağlamazsa `unknown` kalır; eksik iki kimlik aynı kaynak kabul edilmez. Revision bilgisi olay veya eylem başarısı kanıtı değildir.
+
+`eventOrder` yalnız tüm örnek olaylarında güvenli integer `sequence` varsa `ordered` olur; sıra düşüşü `reordered` olur. `sequenceGap` yalnız adapter `eventSequenceSemantics=contiguous_event_counter` bildirdiğinde hesaplanır. `sample_tick` ve anlamsal taahhüdü olmayan kaynaklarda sayısal sıçrama için `unknown` kalır. `staleEvents` örnek penceresi dışı zamanları, `duplicateEvents` aynı örnek veya önceki oturumlarda tekrar kullanılan ID'leri işaretler. Reordered, boşluk, gerileme, stale veya tekrar işaretli örneklerden event-history yönlendirmesi yapılmaz; bu bütünlük uyarıları varsa `sample_only` sayı listesi gönderilmez (`counts: []`); uyarılar ve tekrar kontrolü için gerekli özet kimlikler yerel oturumda korunur. HTTP SDK uyarıyla birlikte pozitif sample-only sayı gelirse yine reddeder. Kapsam `unknown` ise benzersiz, taze girişlerin sınırlı sayımı yalnız gözlenen örnek olarak kalır; uyarı yokluğu da tam geçmiş kanıtı değildir. En çok 256 giriş incelenir; 1024 yakın event ID digest'i scope oturumunda tutulur. Kimlik, event zamanı ve payload cevapta yoktur.
 
 Chromium CDP yalnız açık gözlem bağlantısı süresince Page.frameResized, Page.loadEventFired, DOM.documentUpdated ve Accessibility.nodesUpdated bildirimlerini toplar; payload tutulmaz. Erişim kapalıyken veya örnekler arasında sürekli takip yok. Diğer adaptörler event desteği bildirmediğinde kapsam `unknown` kalır. Sıfır olay değişiklik olmadığı anlamına gelmez, bir olay da beklenen kullanıcı eyleminin başarı kanıtı değildir. Olaylar ve sayaçlar otomatik P2P/oda paylaşımına gönderilmez.
+
+Gerçek yerel Chromium + owner-only HTTP adapter discontinuity kontrolü `node scripts/context-scope-authority-chromium.mjs` ile çalıştırılır: bir önceki gerçek Chromium örneği sırasında gözlenen disable/re-enable, geç örneği reddeder (409), sonraki gözlem yeni baseline ve seçili buton geometrisiyle döner. Gerçek yerel Chromium giriş kontrolü `node scripts/context-event-continuity-chromium.mjs` ile çalışır (build edilmiş `dist` gerektirir); sistem Chromium'unda yalnız loopback fixture sayfasını açıp adapter ve `StructuralContextSession` üzerinden iki okuma yapar. Gerçek headless Godot V1/V2 entegrasyonları `node scripts/godot-state-smoke.mjs` ve `node scripts/godot-state-3d-smoke.mjs` ile denenir. Bunlar yerel sentetik fixture'lardır; gerçek kullanıcı tarayıcısı, Godot oyunu veya prod yetkisi kullanılmaz.
+
+### Gerçek Chromium seçili değişim ve olay kanıtı
+
+Build sonrasında yerel Chromium executable'ı açıkça belirterek
+`UAP_CONTEXT_WATCH_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/path/to/chromium node scripts/context-watch-chromium.mjs`
+çalıştırılabilir. Yalnızca izole test makinesinde sandbox devre dışı bırakılması zorunluysa
+`UAP_ISOLATED_CHROMIUM=1` ayrıca açıkça verilebilir; varsayılan sandbox açık. Fixture yalnız yeni disposable headless profil ve
+127.0.0.1 üzerindeki kendi iki butonlu sayfası kullanır. UAP observer read-only
+kalır; yalnız test controller kendi fixture sayfasını değiştirir.
+
+Bu test gerçek owner-only HTTP SDK watch ile seçili viewport ve eleman
+geometrisi değişimi, disabled durumu, display:none sonrası gözlenmeyen
+eleman, ilgisiz eleman değişiminin selected output'tan dışlanması, quiet
+checkpoint ve aynı-origin yeni belge sınırında refresh/stop davranışını
+kontrol eder. Ayrı bir fixture image yanıtı CDP gözlem bağlantısı açıkken
+serbest bırakılır; bu sayede gerçek Page.loadEventFired bildiriminden
+payload/ID çıkarmadan sample_only eventCount, gerçek typed HTTP context
+client üzerinden doğrulanır. Bir başka fixture anında viewport değişirse
+adapter karışık koordinat sonucu yerine 409 verir; HTTP API'de observation
+failure 502 ve sonra yeni baseline (sequence 1, delta null) beklenir.
+
+Tarayıcı sekmesi oda/OS penceresiyle aynı şey değildir. Headless fixture
+ikinci sekmeye geçerken görünürlük/focus değişimi garanti edilmez.
+Chromium adapter windowActive/windowVisible değerlerini bildiriyor veya
+event'leri sürekli takip ediyor varsayılmaz. Bu değerlerin yokluğu
+bilinmiyor anlamına gelir. Örnekler arası olaylar kaçabilir; zero count
+olay yokluğu, page_loaded sayısı ise kullanıcı eyleminin başarılı olduğu
+anlamına gelmez. No screenshot, external page or actual user's browser.
+
+Sentetik byte/latency karşılaştırması `node scripts/context-event-continuity-benchmark.mjs` ile yapılır: 512 adet 1 KiB payload taşıyan fixture olayı, 256 girişlik SDK projection tavanından geçirilir. Süre yalnız bu yerel ölçüm çağrısıdır, üretim SLA'sı değildir.
+
+
+### Seçili eleman değişiklikleri
+
+`POST /api/environment/context/observe` gövdesindeki isteğe bağlı `deltaElementIds`, en çok 64 benzersiz eleman kimliği alır. Karşılaştırma, yalnız seçilen elemanları ve bu elemanların önceki veya güncel örnekte bağlı olduğu yerel çerçeveleri `delta.changes` alanına alır. Filtre çıktı sınırından önce uygulanır. Boş dizi, değişiklik listesini boş döndürür. Alan gönderilmediğinde mevcut genel delta davranışı geçerlidir.
+
+Seçim, her istek için yeniden yapılır. Karşılaştırma aynı yetkili oturumun son örneğini kullanır. İlk örnek ve reset sonrası ilk örnekte `delta` null olur. Kapsama, sınır değişiklikleri, pencere durumu ve olay özeti örnek kapsamındadır. Sayısal geometri için ayrıca `geometryElementIds` kullanılabilir. SDK'da aynı seçim `StructuralContextSession.accept` çağrısının dördüncü veya `compareStructuralObservations` çağrısının üçüncü parametresidir.
+
+
+### Olay penceresi boşluğu
+
+Ardışık iki örneğin yakalama zamanları arasında 120 saniyeden fazla varsa
+`eventSummary.gap` alanı `lookback_exceeded` olur. Örnekleme sırası kesintisiz
+ilerlese bile önceki örnekten bu yana geçen sürenin tamamı olay sayımına giremez.
+İlk örnekte veya tam 120 saniye arayla alınan örneklerde alan gönderilmez.
+`truncated` ayrıca giriş veya çıktı sınırını bildirir. Boşluk işareti
+olmadığında da `coverage` yalnız örnek düzeyi bilgisi verir. Event ID, olay zamanı
+ve ham payload yanıta eklenmez. Bir olay, beklenen kullanıcı eyleminin başarı kanıtı değildir.
+
+
+### Teşhis kanıtının kapsamı
+
+`geometry_unavailable` bulgusu, `geometryIssue` alanında eksik yerel
+dikdörtgen, geçersiz koordinat, eşleşmeyen çerçeve, desteklenmeyen çerçeve,
+dünya geometrisi veya koordinat taşması arasında ayrım yapar.
+`inside_frame`, `partly_outside_frame` ve `outside_frame` yerel birimlerle
+hesaplanır. Fiziksel ekran ölçeği tek tarafa uygulanmaz. Pencere görünürlük
+bildirimi, yerel dikdörtgenin çerçeveye göre konumundan bağımsız bir bulgudur.
+
+Oturum teşhisinde `continuity`, belge veya dünya sınırını ya da önceki
+örnekte görülen elemanın mevcut örnekte gözlenmediğini bildirir.
+`no_longer_observed` silinme kanıtı sayılmaz. Belge ve dünya kimliklerinin
+ham değerleri teşhise eklenmez.
+
+Yerel konum doğrulamasında yerel sınır kutusu yeniden boyutlanırsa sonuç
+`local_bounds_changed` olur. Aynı ölçekte ve aynı çerçevede karşılaştırma
+yapılır ve dünya geometrisi yerel hareket kanıtına dahil edilmez.
+
+
+### TypeScript istemcisi
+
+Node.js istemcisi, `src/environment/context-client.ts` modülünden
+`createStructuralContextClient` ile oluşturulur. Derlenmiş kullanımda
+karşılık gelen `dist/environment/context-client.js` dosyasını içe aktarın.
+Loopback hedefi ve sahibi yetkilendiren kimlik bilgisi çağıran tarafından
+açıkça sağlanır. `localhost` doğrudan IPv4 loopback'e bağlanır. IPv6 için
+`http://[::1]:3000` kullanılır. İstemci yönlendirmeleri takip etmez ve
+gizli anahtarı hata ayrıntısı olarak döndürmez.
+
+```ts
+import { createStructuralContextClient } from "./dist/environment/context-client.js";
+
+const token = process.env.UAP_CONTEXT_OWNER_TOKEN;
+if (!token) throw new Error("Owner token is required.");
+
+const client = createStructuralContextClient({
+  origin: "http://127.0.0.1:3000",
+  auth: { kind: "bearer", token },
+  timeoutMs: 10_000,
+});
+const scope = { adapterId: "chromium-cdp-browser", environmentId: approvedTargetId };
+const controller = new AbortController();
+const update = await client.observe({
+  ...scope,
+  diagnoseElementIds: [selectedElementId],
+  geometryElementIds: [selectedElementId],
+  deltaElementIds: [selectedElementId],
+}, { signal: controller.signal });
+
+const geometry = update.geometry?.[0];
+if (geometry?.local2D) useDeclaredFrame(geometry.local2D);
+if (geometry?.world3D) useWorldAabb(geometry.world3D);
+
+await client.reset(scope);
+```
+
+Örnekteki kimlikler ve geometri işleyicileri çağırana aittir. Geliştirme
+sunucusunun açık dev-auth modu için alternatif kimlik
+`{ kind: "development", actorId: ownerId }` biçimindedir. Bozuk, kapsam
+dışı ve fazla büyük yanıtlar `StructuralContextClientError` ile ayrılır.
+HTTP hatasında yalnız güvenli hata kodu ve sayısal HTTP durumu taşınır.
+Yanıt boyutunun varsayılan sınırı 2 MiB, ayarlanabilir üst sınırı 4 MiB'dir.
+İstemci ayrıca aynı örnekte çelişen veya tekrarlanan değişiklikleri,
+belge/dünya sınırından taşan eleman değişikliklerini ve 256 olay sınırını
+aşan özeti reddeder. Delta kimlikleri, zaman aralığı, ilk örnek sırası ve
+olay geçmişi boşluğu birbirini doğrulamalıdır. Bunlar yanıt tutarlılığı
+kontrolleridir; kaynağın gerçek bir dış olayı gözlemlediğinin bağımsız
+kanıtı veya eksiksiz geçmiş garantisi değildir.
+
+### Adaptör keşfi (SDK, salt okunur)
+
+Aynı istemcinin `discoverAdapters()` çağrısı mevcut sahip-yetkili
+`GET /api/adapters` rotasının sınırlanmış, tipli görünümünü verir.
+Örneğin:
+
+```ts
+const adapters = await client.discoverAdapters({ signal: controller.signal });
+for (const { descriptor, reportedHealth, availability } of adapters) {
+  console.log(descriptor.adapterId, descriptor.capabilities, reportedHealth, availability);
+}
+```
+
+Yalnız yerel registry'de kayıtlı ve SDK tarafından açıkça izin verilen
+Chromium ile Touchpoint adaptörleri listelenir. Bunların sabit görünen
+adları, doğrulanmış sürümü, izin listesiyle kesişen yapısal yetenekleri
+ve koordinat uzayları gösterilir. Bilinmeyen adaptörler gösterilmez;
+ham descriptor metadata, sağlık mesajı, hedef kimliği, URL, kimlik bilgisi
+ve eylem yeteneği döndürülmez. Yeni adaptörlerin SDK keşfine eklenmesi
+açık kod ve izin listesi incelemesi gerektirir.
+
+`registered: true` yalnız kayıt anlamına gelir.
+`reportedHealth.status` (`unknown`, `healthy`, `unhealthy`) ve
+`checkedAt`, registry'ye bildirilmiş son durumdur; canlı bir bağlantı
+veya erişim garantisi değildir. `availability: "not_probed"` her zaman
+korunur. Keşif tarayıcı, masaüstü, ağ veya ekran taramaz; gözlem
+başlatmaz, erişim izni vermez, hedef seçmez ve sağlık kaydı yazmaz.
+Gerçek hedef gözlemi yalnız ayrı ve açık kapsamlı `observe()` çağrısıyla
+gerçekleşebilir. Buradaki filtreleme SDK sonucuna uygulanır; mevcut
+sahip-yetkili ham registry HTTP rotası değişmemiştir.
+
+### Seçili hedefleri süre ve örnek bütçesiyle izleme
+
+TypeScript istemcisindeki `watch()`, mevcut owner-only loopback
+`observe` rotasını istek üzerine örnekler. İlk `next()` çağrısına
+kadar ağ isteği veya süre sayacı başlamaz. Bir çağrı beklerken ikinci
+`next()` reddedilir. Tüketici ilerlemediğinde yeni istek başlatılmaz.
+İzleyici aynı kapsamdaki sunucu snapshot/TTL sınırına uyar.
+
+```ts
+const watch = client.watch(
+  { adapterId: "chromium-cdp-browser", environmentId: approvedTargetId },
+  {
+    elementIds: [selectedElementId],
+    includeGeometry: true,
+    maxSamples: 12,
+    maxDurationMs: 20_000,
+    minIntervalMs: 500,
+    maxIntervalMs: 2_000,
+    signal: controller.signal,
+  },
+);
+for await (const item of watch) {
+  consumeStructuralEvidence(item);
+  if (item.kind === "refresh") break;
+}
+```
+
+En çok 16 hedef, 128 örnek ve 300 saniye seçilebilir. Hedef listesi
+teşhis ve deltaya uygulanır; geometri ayrıca açılır. İstek aralığı en az
+250 ms, en fazla 10 saniyedir. Varsayılan aralık 500 ms'den başlar ve boş
+değişikliklerde en çok 4 saniyeye kadar ikiye katlanır. Anlamlı bir
+yanıt aralığı başlangıç değerine döndürür. Bütçe, bastırılan örnekleri de
+sayar. Gövde boyutu sınırı mevcut istemcinin sınırıdır.
+
+- `initial` ilk örneğin seçili kanıtını verir. Sunucunun daha önceki
+  oturumuna ait olabilecek delta başlangıç çıktısına eklenmez.
+- `update` seçili durum, delta, olay veya kapsam değişikliğini neden
+  koduyla verir. Olay özeti yalnız örnek düzeyindedir. Yeni olay penceresi
+  boşluğu açıkça işaretlenir. Açık olay sürekliliği uyarısı, olay sayısı
+  bastırılmış ve seçili yapı değişmemiş olsa da
+  `event_continuity_unreliable` ile hemen verilir; uyarı durumunun değişimi
+  `event_continuity_changed` olarak iletilir. Bu örneğin uyarısız olması
+  önceki olay geçmişinin tamamlandığını kanıtlamaz.
+- `checkpoint` dört ardışık sessiz örnekte veya örnek sayısı tükenirken
+  yalnız son gözlem referansı, zaman, sıra ve kapsamı verir. Aradaki
+  örnek sayısı `coalescedSamples` olarak taşınır. Eşdeğer görünen örnekler,
+  gerçek dünyanın arada değişmediğini kanıtlamaz.
+- `refresh` belge/dünya sınırını, sunucu tabanının kaybını veya sıralama
+  kopukluğunu bildirir ve izleyiciyi sonlandırır. Örneğin aynı kapsamda
+  başka bir manuel gözlem araya girerse onun deltasından sonuç çıkarılmaz.
+  Bu çıktıda yalnız referans ve neden bulunur. Çağıran gerekirse hedefi
+  yeniden seçip açıkça yeni bir izleyici başlatır.
+
+İzin ve taşıma hataları izleyiciyi kapatır ve istemci hatası olarak
+iletilir. İptal, `return()` veya süre sonu beklemeyi ve devam eden istemci
+isteğini kapatır. Sessiz örnekler bu durumda sonradan teslim edilmez.
+İzleyici kendiliğinden yeniden başlamaz. OS push aboneliği açmaz ve
+Context reset, ekran görüntüsü veya eylem çağrısı yapmaz.
+
+
+İlk watch çıktısında paylaşılan önceki delta kapsamı referans kabul edilmez;
+watch coverage unknown başlar. Süre sınırı, önceden başarıyla ve yetkili
+olarak alınmış sessiz örnekleri coalescing sırasında keserse son kabul
+edilmiş gözlemin kısa checkpoint'i bir kez döner. Açık çağıran iptali,
+iterator return, izin veya taşıma hatasında sonra veri döndürülmez.

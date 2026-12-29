@@ -36,6 +36,11 @@ func _run() -> void:
     _rotated.rotation.y = PI / 2.0
     _rotated.scale = Vector3(2,1,1)
     parent.add_child(_rotated)
+    # A real but unregistered node must never leave this owned fixture.
+    var hidden := Node3D.new()
+    hidden.name = "private_input_not_exported"
+    hidden.position = Vector3(70,80,90)
+    root.add_child(hidden)
     _publisher = Publisher.new("godot-3d-demo","world-1")
     if not _publisher.register_entity("player","player",_player,AABB(Vector3(-2,-2,-2),Vector3(4,4,4))) or not _publisher.register_entity("wall","obstacle",_wall,AABB(Vector3(-8,-8,-2),Vector3(16,16,4))) or not _publisher.register_entity("rotated","object",_rotated,AABB(Vector3.ZERO,Vector3(4,3,2))):
         quit(2)
@@ -47,10 +52,15 @@ func _run() -> void:
     await physics_frame
     _emit()
     await create_timer(0.06,true).timeout
+    var action_start := floori(Time.get_unix_time_from_system() * 1000.0)
     var collision := _player.move_and_collide(Vector3(0,0,6))
+    var action_end := floori(Time.get_unix_time_from_system() * 1000.0)
+    # This timing record is fixture-only, separate from the read-only exporter.
+    print("UAP_FIXTURE_MOVE_WINDOW %d %d" % [action_start, action_end])
     if collision != null:
         quit(4)
         return
+    await create_timer(0.02,true).timeout
     _emit(["entity_moved"])
     await physics_frame
     await create_timer(0.06,true).timeout
@@ -68,8 +78,12 @@ func _run() -> void:
     paused = false
     _emit(["game_resumed"])
     await create_timer(0.06,true).timeout
+    var removal_start := floori(Time.get_unix_time_from_system() * 1000.0)
     _rotated.queue_free()
     await process_frame
+    var removal_end := floori(Time.get_unix_time_from_system() * 1000.0)
+    # Fixture-only timing; absence must not be converted into action success.
+    print("UAP_FIXTURE_REMOVE_WINDOW %d %d" % [removal_start, removal_end])
     await create_timer(0.06,true).timeout
     _emit()
     quit()

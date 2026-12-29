@@ -58,6 +58,13 @@ function requireId(id: unknown): asserts id is string {
     throw new ValidationError("Structural observation identity is missing or too long");
   }
 }
+function validateDeltaSelection(ids: readonly string[] | undefined): void {
+  if (ids === undefined) return;
+  if (!Array.isArray(ids) || ids.length > 64 || new Set(ids).size !== ids.length) {
+    throw new ValidationError("At most 64 unique element delta targets per update");
+  }
+  for (const id of ids) requireId(id);
+}
 function boundedMap<T>(items: T[], getId: (item: T) => string): Map<string, T> {
   if (!Array.isArray(items) || items.length > MAX_ITEMS) {
     throw new ValidationError("Structural context item limit exceeded");
@@ -71,6 +78,19 @@ function boundedMap<T>(items: T[], getId: (item: T) => string): Map<string, T> {
   }
   return result;
 }
+interface StructuralObservationIndex {
+  readonly elements: ReadonlyMap<string, ElementSnapshot>;
+  readonly frames: ReadonlyMap<string, CoordinateFrame>;
+}
+
+/** Local to one validated observation. Never cache adapter-owned objects. */
+function structuralIndex(observation: EnvironmentObservation): StructuralObservationIndex {
+  return {
+    elements: boundedMap(observation.elements, e => e.elementId),
+    frames: boundedMap(observation.frames, f => f.frameId),
+  };
+}
+
 function validateObservation(o: EnvironmentObservation): void {
   requireId(o.observationId);
   requireId(o.adapterId);
@@ -128,7 +148,19 @@ function changesForElement(a: ElementSnapshot, b: ElementSnapshot): ElementField
 export function compareStructuralObservations(
   previous: EnvironmentObservation,
   current: EnvironmentObservation,
+  /** Omit for the full delta, or pass IDs to include only those element changes and their frames. */
+  deltaElementIds?: readonly string[],
 ): StructuralDelta {
+  validateDeltaSelection(deltaElementIds);
+  validateComparableObservations(previous, current);
+  const previousElements = boundedMap(previous.elements, e => e.elementId);
+  const currentElements = boundedMap(current.elements, e => e.elementId);
+  return compareIndexedObservations(previous, current,
+    { elements: previousElements, frames: boundedMap(previous.frames, f => f.frameId) },
+    { elements: currentElements, frames: boundedMap(current.frames, f => f.frameId) }, deltaElementIds);
+}
+
+function validateComparableObservations(previous: EnvironmentObservation, current: EnvironmentObservation): void {
   validateObservation(previous);
   validateObservation(current);
   if (previous.environmentId !== current.environmentId ||
@@ -138,6 +170,15 @@ export function compareStructuralObservations(
   if (Date.parse(previous.capturedAt) > Date.parse(current.capturedAt)) {
     throw new ValidationError("Cannot compare observations out of timestamp order");
   }
+}
+
+/** Both observations and their local indexes are already validated. No index
+ * or adapter-owned object survives the owning accept() call. */
+function compareIndexedObservations(
+  previous: EnvironmentObservation, current: EnvironmentObservation,
+  previousIndex: StructuralObservationIndex, currentIndex: StructuralObservationIndex,
+  deltaElementIds?: readonly string[],
+): StructuralDelta {
   const changes: StructuralChange[] = [];
   let outputTruncated = false;
   function add(change: StructuralChange): void {
@@ -146,11 +187,13 @@ export function compareStructuralObservations(
   }
   function diff<T>(
     subject: StructuralChange["subject"],
-    a: Map<string, T>,
-    b: Map<string, T>,
+    a: ReadonlyMap<string, T>,
+    b: ReadonlyMap<string, T>,
     fieldDiff: (previous: T, current: T) => readonly (FrameField | ElementField)[],
+    selection?: ReadonlySet<string>,
   ): void {
-    for (const id of [...new Set([...a.keys(), ...b.keys()])].sort()) {
+    for (const id of [...(selection ?? new Set([...a.keys(), ...b.keys()]))].sort()) {
+      if (!a.has(id) && !b.has(id)) continue;
       const before = a.get(id), after = b.get(id);
       if (before === undefined) add({ subject, id, kind: "first_observed", fields: [] });
       else if (after === undefined) add({ subject, id, kind: "no_longer_observed", fields: [] });
@@ -160,10 +203,20 @@ export function compareStructuralObservations(
       }
     }
   }
-  diff("frame", boundedMap(previous.frames, f => f.frameId), boundedMap(current.frames, f => f.frameId),
-    (a, b) => FRAME_FIELDS.filter(field => a[field] !== b[field]));
-  const previousElements = boundedMap(previous.elements, e => e.elementId);
-  const currentElements = boundedMap(current.elements, e => e.elementId);
+  const previousElements = previousIndex.elements;
+  const currentElements = currentIndex.elements;
+  const elementSelection = deltaElementIds === undefined ? undefined : new Set(deltaElementIds);
+  const frameSelection = elementSelection === undefined ? undefined : new Set<string>();
+  if (elementSelection && frameSelection) {
+    for (const id of elementSelection) {
+      const previousFrame = previousElements.get(id)?.frameId;
+      const currentFrame = currentElements.get(id)?.frameId;
+      if (previousFrame) frameSelection.add(previousFrame);
+      if (currentFrame) frameSelection.add(currentFrame);
+    }
+  }
+  diff("frame", previousIndex.frames, currentIndex.frames,
+    (a, b) => FRAME_FIELDS.filter(field => a[field] !== b[field]), frameSelection);
   const pageOriginChanged = typeof previous.metadata.pageOrigin === "string" &&
     typeof current.metadata.pageOrigin === "string" && previous.metadata.pageOrigin !== current.metadata.pageOrigin;
   const pDocument = previous.metadata.documentIdentity, cDocument = current.metadata.documentIdentity;
@@ -172,7 +225,7 @@ export function compareStructuralObservations(
   const pWorld = previous.metadata.worldIdentity, cWorld = current.metadata.worldIdentity;
   const worldBoundaryChanged = (pWorld !== undefined || cWorld !== undefined) &&
     (typeof pWorld !== "string" || !/^[a-f0-9]{64}$/.test(pWorld) || pWorld !== cWorld);
-  if (!pageOriginChanged && !documentBoundaryChanged && !worldBoundaryChanged) diff("element", previousElements, currentElements, changesForElement);
+  if (!pageOriginChanged && !documentBoundaryChanged && !worldBoundaryChanged) diff("element", previousElements, currentElements, changesForElement, elementSelection);
   const windowStateChanged = (["windowActive", "windowVisible"] as const).filter(key =>
     typeof previous.metadata[key] === "boolean" && typeof current.metadata[key] === "boolean" &&
     previous.metadata[key] !== current.metadata[key]);
@@ -189,11 +242,16 @@ export type DiagnosticFinding =
   | "enabled_reported_false" | "outside_frame" | "partly_outside_frame" | "inside_frame"
   | "zero_area" | "geometry_unavailable" | "visibility_unreported"
   | "window_reported_hidden" | "window_reported_inactive";
+export type LocalGeometryIssue =
+  | "bounds_unreported" | "bounds_invalid" | "frame_unavailable" | "frame_unsupported"
+  | "world_geometry_only" | "coordinate_overflow";
+
 export interface StructuralDiagnostic {
   readonly code: DiagnosticFinding;
   readonly basis: "reported" | "derived" | "unknown";
   readonly observation: ObservationReference;
   readonly evidence: readonly string[];
+  readonly geometryIssue?: LocalGeometryIssue;
 }
 export interface ElementDiagnosis {
   readonly schemaVersion: 1;
@@ -201,6 +259,8 @@ export interface ElementDiagnosis {
   readonly observation: ObservationReference;
   /** Independent findings, not a synthesized probability or clickability verdict. */
   readonly findings: readonly StructuralDiagnostic[];
+  /** Available in session diagnoses when a scope boundary or observed disappearance is detected. */
+  readonly continuity?: "document_boundary" | "world_boundary" | "no_longer_observed";
 }
 
 function validLocalFrame(f: CoordinateFrame): boolean {
@@ -223,8 +283,12 @@ function validLocalFrame(f: CoordinateFrame): boolean {
 export function diagnoseStructuralElement(observation: EnvironmentObservation, elementId: string): ElementDiagnosis {
   validateObservation(observation);
   requireId(elementId);
-  const elements = boundedMap(observation.elements, e => e.elementId);
-  const frames = boundedMap(observation.frames, f => f.frameId);
+  return diagnoseIndexedElement(observation, elementId, structuralIndex(observation));
+}
+
+/** Internal only; caller validates the observation, selected ID and index. */
+function diagnoseIndexedElement(observation: EnvironmentObservation, elementId: string,
+  { elements, frames }: StructuralObservationIndex): ElementDiagnosis {
   const findings: StructuralDiagnostic[] = [];
   const add = (code: DiagnosticFinding, basis: StructuralDiagnostic["basis"], ...evidence: string[]) => {
     findings.push({ code, basis, observation: ref(observation), evidence });
@@ -243,8 +307,22 @@ export function diagnoseStructuralElement(observation: EnvironmentObservation, e
   if (element.enabled === false) add("enabled_reported_false", "reported", "element.enabled=false");
   const frame = typeof element.frameId === "string" ? frames.get(element.frameId) : undefined;
   const bounds = element.bounds;
-  if (!frame || !validLocalFrame(frame) || !bounds || !rectValid(bounds)) {
-    add("geometry_unavailable", "unknown", "No suitable matching frame and finite local rectangle.");
+  function unavailable(geometryIssue: LocalGeometryIssue, evidence: string): void {
+    findings.push({ code: "geometry_unavailable", basis: "unknown", observation: ref(observation),
+      evidence: [evidence], geometryIssue });
+  }
+  if (!bounds || !rectValid(bounds) || !frame || !validLocalFrame(frame)) {
+    if (element.worldGeometry3D || (frame?.space === CoordinateSpace.GAME_WORLD && frame.unit === CoordinateUnit.WORLD)) {
+      unavailable("world_geometry_only", "The element is represented in a world frame; there is no verified local projection.");
+    } else if (!bounds) {
+      unavailable("bounds_unreported", "The adapter supplied no local rectangle for this element.");
+    } else if (!rectValid(bounds)) {
+      unavailable("bounds_invalid", "The reported rectangle has invalid dimensions or non-finite coordinates.");
+    } else if (!frame) {
+      unavailable("frame_unavailable", "The local rectangle has no matching coordinate frame in this observation.");
+    } else {
+      unavailable("frame_unsupported", "The reported frame does not support local clipping diagnostics.");
+    }
   } else if (bounds.width === 0 || bounds.height === 0) {
     add("zero_area", "derived", "Reported rectangle has zero width or height.");
   } else {
@@ -259,7 +337,7 @@ export function diagnoseStructuralElement(observation: EnvironmentObservation, e
     const left = Math.min(...xs), right = Math.max(...xs);
     const top = Math.min(...ys), bottom = Math.max(...ys);
     const evidence = "Rectangle intersects declared " + frame.space + " extent in local units";
-    if (![left, right, top, bottom].every(Number.isFinite)) add("geometry_unavailable", "unknown", "Coordinate conversion overflow");
+    if (![left, right, top, bottom].every(Number.isFinite)) unavailable("coordinate_overflow", "Frame-local coordinate conversion overflowed.");
     else if (right <= 0 || bottom <= 0 || left >= frame.width || top >= frame.height) add("outside_frame", "derived", evidence + ": no positive-area intersection.");
     else if (left < 0 || top < 0 || right > frame.width || bottom > frame.height) add("partly_outside_frame", "derived", evidence + ": partially intersecting; occlusion unknown.");
     else add("inside_frame", "derived", evidence + ": fully inside; actual visibility/clickability unknown.");
@@ -267,12 +345,44 @@ export function diagnoseStructuralElement(observation: EnvironmentObservation, e
   return { schemaVersion: 1, elementId, observation: ref(observation), findings };
 }
 
+/** Explicitly requested numeric geometry only, scoped to this observation.
+ * 2D and world 3D are distinct; a missing frame or invalid rectangle is unknown.
+ * No label, attributes, text, actions, or automatic screen projection. */
+export interface StructuralElementGeometry {
+  readonly elementId: string;
+  readonly presence: "observed" | "not_observed";
+  readonly local2D: { readonly frame: Pick<CoordinateFrame, "frameId" | FrameField>; readonly bounds: Rect } | null;
+  readonly world3D: WorldGeometry3D | null;
+}
+function projectGeometry({ elements, frames }: StructuralObservationIndex, ids: readonly string[]): StructuralElementGeometry[] {
+  return ids.map(elementId => {
+    requireId(elementId);
+    const e = elements.get(elementId);
+    if (!e) return { elementId, presence: "not_observed", local2D: null, world3D: null };
+    const f = typeof e.frameId === "string" ? frames.get(e.frameId) : undefined;
+    const r = e.bounds;
+    return {
+      elementId, presence: "observed",
+      local2D: f && r && rectValid(r) ? {
+        frame: {
+          frameId: f.frameId, space: f.space, width: f.width, height: f.height,
+          unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis,
+          scaleFactor: f.scaleFactor, screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY,
+        },
+        bounds: { x: r.x, y: r.y, width: r.width, height: r.height },
+      } : null,
+      world3D: cloneWorldGeometry(e.worldGeometry3D),
+    };
+  });
+}
 export interface StructuralContextUpdate {
   readonly schemaVersion: 1;
   readonly observation: ObservationReference;
   /** Null on the first sample after construction or reset. */
   readonly delta: StructuralDelta | null;
   readonly diagnoses: readonly ElementDiagnosis[];
+  /** Absent unless a caller explicitly selects geometry targets. */
+  readonly geometry?: readonly StructuralElementGeometry[];
   /** Monotonic within this sampling session; reset starts a new sequence. */
   readonly sampleSequence: number;
   readonly eventSummary: ContextEventSummary;
@@ -300,7 +410,13 @@ export class StructuralContextSession {
 
   reset(): void { this.#last = null; this.#recentEvents = []; this.#sequence = 0; }
 
-  accept(observation: EnvironmentObservation, diagnoseIds: readonly string[] = []): StructuralContextUpdate {
+  accept(
+    observation: EnvironmentObservation,
+    diagnoseIds: readonly string[] = [],
+    geometryIds: readonly string[] = [],
+    deltaElementIds?: readonly string[],
+  ): StructuralContextUpdate {
+    validateDeltaSelection(deltaElementIds);
     validateObservation(observation);
     if (observation.adapterId !== this.#adapterId || observation.environmentId !== this.#environmentId) {
       throw new ValidationError("Observation is outside this context session's scope");
@@ -311,6 +427,10 @@ export class StructuralContextSession {
     if (new Set(diagnoseIds).size !== diagnoseIds.length) {
       throw new ValidationError("Duplicate element diagnosis request");
     }
+    if (!Array.isArray(geometryIds) || geometryIds.length > 64 || new Set(geometryIds).size !== geometryIds.length) {
+      throw new ValidationError("At most 64 unique element geometry targets per update");
+    }
+    for (const id of geometryIds) requireId(id);
     // Validate limits before cloning, and keep inputs detached from later mutations.
     boundedMap(observation.frames, f => f.frameId);
     boundedMap(observation.elements, e => e.elementId);
@@ -332,6 +452,15 @@ export class StructuralContextSession {
       const identity = observation.metadata.worldIdentity;
       metadata.worldIdentity = typeof identity === "string" && /^[a-f0-9]{64}$/.test(identity) ? identity : null;
     }
+    if (typeof observation.metadata.sourceIdentity === "string" && /^[a-f0-9]{64}$/.test(observation.metadata.sourceIdentity)) {
+      metadata.sourceIdentity = observation.metadata.sourceIdentity;
+    }
+    if (Number.isSafeInteger(observation.metadata.sourceRevision) && Number(observation.metadata.sourceRevision) >= 0) {
+      metadata.sourceRevision = Number(observation.metadata.sourceRevision);
+    }
+    if (typeof observation.metadata.sourceRevisionSemantics === "string") {
+      metadata.sourceRevisionSemantics = observation.metadata.sourceRevisionSemantics;
+    }
     const snapshot: EnvironmentObservation = {
       observationId: observation.observationId, capturedAt: observation.capturedAt,
       adapterId: observation.adapterId, environmentId: observation.environmentId,
@@ -349,13 +478,48 @@ export class StructuralContextSession {
       metadata, events: [], evidence: [],
     };
     if (this.#last?.observationId === snapshot.observationId) throw new ValidationError("Repeated observation identity");
-    const delta = this.#last ? compareStructuralObservations(this.#last, snapshot) : null;
+    // The same detached, validated maps support delta, diagnoses and geometry.
+    // No adapter-owned objects or index are retained beyond this accept call.
+    // The old baseline is indexed once; no additional prior-id set is needed.
+    let currentIndex: StructuralObservationIndex | undefined;
+    function indexForSelection(): StructuralObservationIndex {
+      if (!currentIndex) {
+        validateObservation(snapshot);
+        currentIndex = structuralIndex(snapshot);
+      }
+      return currentIndex;
+    }
+    if (this.#last) {
+      validateDeltaSelection(deltaElementIds);
+      validateComparableObservations(this.#last, snapshot);
+    }
+    const previousIndex = this.#last ? structuralIndex(this.#last) : undefined;
+    const delta = this.#last && previousIndex ?
+      compareIndexedObservations(this.#last, snapshot, previousIndex, indexForSelection(), deltaElementIds) : null;
     const boundary = delta?.pageOriginChanged || delta?.documentBoundaryChanged || delta?.worldBoundaryChanged;
-    const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null, boundary ? [] : this.#recentEvents);
-    const diagnoses = diagnoseIds.map(id => diagnoseStructuralElement(snapshot, id));
+    const previousSource = this.#last ? {
+      identity: typeof this.#last.metadata.sourceIdentity === "string" ? this.#last.metadata.sourceIdentity : null,
+      revision: Number.isSafeInteger(this.#last.metadata.sourceRevision) ? Number(this.#last.metadata.sourceRevision) : null,
+      semantics: typeof this.#last.metadata.sourceRevisionSemantics === "string" ? this.#last.metadata.sourceRevisionSemantics : null,
+    } : undefined;
+    const eventUpdate = summarizeContextEvents(observation, this.#last?.capturedAt ?? null,
+      boundary ? [] : this.#recentEvents, previousSource);
+    const diagnoses = diagnoseIds.map(id => {
+      requireId(id);
+      const diagnosis = diagnoseIndexedElement(snapshot, id, indexForSelection());
+      if (delta?.pageOriginChanged || delta?.documentBoundaryChanged) {
+        return { ...diagnosis, continuity: "document_boundary" as const };
+      }
+      if (delta?.worldBoundaryChanged) return { ...diagnosis, continuity: "world_boundary" as const };
+      if (previousIndex?.elements.has(id) && diagnosis.findings.some(finding => finding.code === "not_observed")) {
+        return { ...diagnosis, continuity: "no_longer_observed" as const };
+      }
+      return diagnosis;
+    });
+    const geometry = geometryIds.length ? projectGeometry(indexForSelection(), geometryIds) : undefined;
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;
-    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
+    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

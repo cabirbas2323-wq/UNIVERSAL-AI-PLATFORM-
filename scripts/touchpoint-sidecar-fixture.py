@@ -20,16 +20,17 @@ calls = []
 
 
 def configure(**options):
-    assert not options["cdp_discover"] and not options["fallback_input"]
+    assert not options["cdp_discover"] and not options["cdp_ports"] and not options["fallback_input"]
 
 
 def elements(**options):
     calls.append(options)
     assert options["window_id"] == window.id and options["max_elements"] == 120
+    assert options["source"] == "native"
     return [root]
 
 
-mock = SimpleNamespace(configure=configure, windows=lambda: [window] * 1000, elements=elements)
+mock = SimpleNamespace(configure=configure, windows=lambda: [window, *[SimpleNamespace(**{**vars(window), "id": "other-" + str(i)}) for i in range(999)]], elements=elements)
 
 
 def run(request, return_code=0):
@@ -55,4 +56,107 @@ assert "private" not in json.dumps(observed)
 assert not run('{"operation":"observe","environmentId":"missing"}')["windows"]
 assert not run("x" * 5000, 1)["ok"]
 assert len(calls) == 1
+# A successful traversal must still belong to the requested visible window,
+# with unchanged coordinate geometry. Do not return stale labels or bounds.
+standard_windows = mock.windows
+for replacement in (
+    SimpleNamespace(**{**vars(window), "pid": 800, "position": (30, 40)}),
+    SimpleNamespace(**{**vars(window), "pid": 800, "size": (400, 300)}),
+    SimpleNamespace(**{**vars(window), "pid": 800, "is_visible": False}),
+    SimpleNamespace(**{**vars(window), "pid": 900}),
+    None,
+):
+    first = SimpleNamespace(**{**vars(window), "pid": 800})
+    scans = iter(([first], [] if replacement is None else [replacement]))
+    mock.windows = lambda: next(scans)
+    rejected = run('{"operation":"observe","environmentId":"window-fixture","includeLabels":true}', 1)
+    assert not rejected["ok"] and "private" not in json.dumps(rejected)
+mock.windows = lambda: [window, window]
+assert not run('{"operation":"observe","environmentId":"window-fixture"}', 1)["ok"]
+# Active status can change without invalidating a stable frame. Use the
+# latest active status, and never require a title lookup for private labels.
+scans = iter(([window], [SimpleNamespace(**{**vars(window), "is_active": True})]))
+mock.windows = lambda: next(scans)
+stable = run('{"operation":"observe","environmentId":"window-fixture"}')
+assert stable["windows"][0]["is_active"] and "private" not in json.dumps(stable)
+mock.windows = standard_windows
 print("PASS real Python helper, simulated UI Automation: bounded request/window/tree, explicit target, private fields omitted")
+
+# Exercise the new Windows fixture validator offline. This is not native proof
+# and does not import Touchpoint, launch GUI, or inspect Windows.
+native = runpy.run_path(str(Path(__file__).with_name("touchpoint-windows-native-smoke.py")))
+validate = native["assert_projection"]
+failure = native["Failed"]
+marker = "a" * 32
+selected_id = "uia:1234:42.42"
+projected = {
+    "ok": True, "truncated": False,
+    "windows": [{"id": selected_id, "position": [0, 0], "size": [400, 210],
+                 "is_active": False, "is_visible": True}],
+    "elements": [
+        {"id": selected_id + ":" + str(index), "role": role,
+         "bounds": [10, 10 + index * 20, 100, 15], "states": ["visible", "enabled"]}
+        for index, role in enumerate(("button", "text_field", "check_box"))
+    ],
+}
+validate(projected, selected_id, marker)
+for bad in (
+    {**projected, "windows": [{**projected["windows"][0], "title": "private"}]},
+    {**projected, "elements": [{**projected["elements"][0], "id": "uia:other:root"}, *projected["elements"][1:]]},
+    {**projected, "elements": [{**projected["elements"][0], "name": marker}, *projected["elements"][1:]]},
+    {**projected, "elements": [{**projected["elements"][0], "states": ["offscreen"]}, *projected["elements"][1:]]},
+    {**projected, "elements": [{**projected["elements"][0], "bounds": [0, 0, float("inf"), 10]}, *projected["elements"][1:]]},
+):
+    try:
+        validate(bad, selected_id, marker)
+    except failure:
+        pass
+    else:
+        raise AssertionError("fixture-only projection accepted unsafe or malformed synthetic evidence")
+if sys.platform != "win32":
+    try:
+        native["check_desktop"]()
+    except native["Blocked"] as error:
+        assert error.code == "not_windows"
+    else:
+        raise AssertionError("non-Windows cannot prove native UIA")
+print("PASS fixture-only validator offline contract; no native desktop proof")
+
+# Startup facts are allowlisted; arbitrary text, local paths and malformed
+# stage files do not become diagnostic fields.
+import tempfile
+with tempfile.TemporaryDirectory() as temporary:
+    path = Path(temporary) / "stage.json"
+    facts = native["startup_facts"]()
+    native["update_stage_facts"](facts, path)
+    assert not facts["stageFilePresent"] and facts["stage"] == "unreported"
+    path.write_text(json.dumps({
+        "stage": "handle_created", "assembliesLoaded": True,
+        "handleCreated": True, "managedVisible": False,
+        "errorCategory": "none",
+    }), encoding="ascii")
+    native["update_stage_facts"](facts, path)
+    assert facts["stageFilePresent"] and facts["stage"] == "handle_created"
+    assert facts["assemblyLoaded"] is facts["handleCreated"] is True
+    path.write_text(json.dumps({"stage": "private path", "errorCategory": "secret"}), encoding="ascii")
+    native["update_stage_facts"](facts, path)
+    assert facts["stage"] == "handle_created" and "private" not in json.dumps(facts)
+    path.write_text("x" * 5000, encoding="ascii")
+    assert native["read_small_json"](path) is None
+    path.write_text("PSSecurityException: private path", encoding="ascii")
+    assert native["stderr_category"](path) == "execution_policy"
+    path.write_text("ParserError at private path", encoding="ascii")
+    assert native["stderr_category"](path) == "script_parse_or_arguments"
+    path.write_text("unknown private error", encoding="ascii")
+    assert native["stderr_category"](path) == "unclassified"
+print("PASS bounded fixture startup diagnostics offline; no raw text or native proof")
+
+# Compiler diagnostics never include source paths or error messages.
+with tempfile.TemporaryDirectory() as temporary:
+    compiler_log = Path(temporary) / "compiler.log"
+    compiler_log.write_text("private path error CS0246: hidden type\nCS0006\nCS0246", encoding="ascii")
+    assert native["compiler_error_codes"](compiler_log) == ["CS0006", "CS0246"]
+    compiler_log.write_text("x" * 8192 + " CS9999", encoding="ascii")
+    assert native["compiler_error_codes"](compiler_log) == []
+    assert native["startup_facts"]()["compilerStatus"] == "not_started"
+print("PASS fixture compiler diagnostic projection offline; no native proof")

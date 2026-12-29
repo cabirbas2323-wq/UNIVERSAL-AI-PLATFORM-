@@ -1,7 +1,7 @@
 /** Registration helper for the existing authenticated, loopback-only API. */
 import type { Express, Request, Response } from "express";
 import type { McpToolDefinition } from "../adapters/mcp-stdio.js";
-import { classifyMcpToolCatalog, type McpCapabilityDeclaration } from "./mcp-room-classification.js";
+import { classifyMcpToolCatalog, type McpCapabilityDeclaration, type McpRoomCapabilityCandidate } from "./mcp-room-classification.js";
 import { recommendRoomTemplates } from "./room-recommendations.js";
 import { AccessDeniedError, PlatformError, RoomRole, ValidationError } from "./models.js";
 
@@ -10,8 +10,8 @@ export interface McpRoomRecommendationDependencies {
   readonly actorFrom: (request: Request) => string;
   /** Existing same-room membership check, synchronously returns an allowed role. */
   readonly requireRoomRole: (roomId: string, actor: string, allowed: ReadonlySet<RoomRole>) => RoomRole;
-  /** Existing manager's checked listTools: room membership + registered room/server lookup. */
-  readonly listTools: (roomId: string, serverId: string, actor: string) => Promise<McpToolDefinition[]>;
+  /** Existing manager's checked revisioned readCatalog: room membership + registered room/server lookup. */
+  readonly readCatalog: (roomId: string, serverId: string, actor: string) => Promise<{tools: McpToolDefinition[]; catalogRevision: number}>;
 }
 
 const SERVER_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -38,14 +38,41 @@ function list(value:unknown, max:number, pattern:RegExp, label:string): string[]
   }
   return [...new Set(value as string[])].sort();
 }
+// Hints describe the proposed capability, never the tool's verified effects.
+const READ_LIKE = new Set(["repository.read","diff.review","issue.read","diagnostics.read","logs.read","web.search","document.read","citation.verify","media.read","media.inspect","video.preview","design.inspect","accessibility.review","task.read"]);
+const EFFECTFUL = new Set(["repository.write","test.run","video.edit","video.render","audio.edit","design.create","image.edit","test.plan","test.report","task.plan","report.prepare"]);
+function permissionReview(candidates:readonly McpRoomCapabilityCandidate[]) {
+  const byTool = new Map<string, Set<string>>();
+  for (const c of candidates) {
+    const caps = byTool.get(c.toolId) ?? new Set<string>();
+    caps.add(c.capability); byTool.set(c.toolId,caps);
+  }
+  return [...byTool].map(([toolId,caps]) => {
+    const capabilities=[...caps].sort();
+    // Known possible effects take priority, unknowns never become read-like.
+    const effectHint=capabilities.some(c=>EFFECTFUL.has(c)) ? "possible_write_or_execution" :
+      capabilities.every(c=>READ_LIKE.has(c)) ? "read_like_unverified" : "unknown";
+    return {toolId, capabilities,effectHint,requiresSeparateAuthorization:true,verified:false};
+  });
+}
 function parseBody(raw: unknown): {
   declarations: readonly McpCapabilityDeclaration[];
   resources: readonly string[];
+  expectedCatalogRevision?: number;
+  rulesetVersion?: 1 | 2;
 } {
   // An empty POST is allowed; no caller-supplied catalog, server or room IDs,
   // actor identity, execution argument, permission or arbitrary fields.
   const body = record(raw === undefined ? {} : raw, "recommendation body");
-  onlyKeys(body, ["declarations", "resources"], "recommendation body");
+  onlyKeys(body, ["declarations", "resources", "expectedCatalogRevision", "rulesetVersion"], "recommendation body");
+  const rulesetVersion = body.rulesetVersion;
+  if (rulesetVersion !== undefined && rulesetVersion !== 1 && rulesetVersion !== 2) {
+    throw new ValidationError("unsupported MCP classification ruleset version");
+  }
+  const expected = body.expectedCatalogRevision;
+  if (expected !== undefined && (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 0)) {
+    throw new ValidationError("expectedCatalogRevision must be a nonnegative safe integer");
+  }
   const rawDeclarations = body.declarations === undefined ? [] : body.declarations;
   if (!Array.isArray(rawDeclarations) || rawDeclarations.length > 200) {
     throw new ValidationError("declarations must contain at most 200 entries");
@@ -63,7 +90,7 @@ function parseBody(raw: unknown): {
     return { toolName: name, capabilities: list(declaration.capabilities, 32, CAPABILITY, "capabilities") };
   });
   const resources = list(body.resources === undefined ? [] : body.resources, 64, RESOURCE, "resources");
-  return { declarations, resources };
+  return { declarations, resources, expectedCatalogRevision: expected, rulesetVersion };
 }
 
 export function registerMcpRoomRecommendationApi(
@@ -71,7 +98,7 @@ export function registerMcpRoomRecommendationApi(
   deps: McpRoomRecommendationDependencies
 ): void {
   if (!deps || typeof deps.actorFrom !== "function" || typeof deps.requireRoomRole !== "function" ||
-      typeof deps.listTools !== "function") {
+      typeof deps.readCatalog !== "function") {
     throw new TypeError("authenticated MCP room recommendation dependencies are required");
   }
 
@@ -96,11 +123,11 @@ export function registerMcpRoomRecommendationApi(
       }
       authorize(roomId, actor);
       const input = parseBody(req.body);
-      let tools: McpToolDefinition[];
+      let catalog: {tools: McpToolDefinition[]; catalogRevision: number};
       try {
         // Existing registered server lookup must use these exact route IDs
         // and authenticated actor, not a caller's supplied catalog.
-        tools = await deps.listTools(roomId, serverId, actor);
+        catalog = await deps.readCatalog(roomId, serverId, actor);
       } catch (error) {
         // Avoid exposing underlying server errors/descriptions in this API.
         const status = error instanceof PlatformError && [403,404,503].includes(error.statusCode) ? error.statusCode : 502;
@@ -109,12 +136,19 @@ export function registerMcpRoomRecommendationApi(
       // Recheck membership after the async catalog read before exposing
       // candidate evidence; no stale authorization is reused.
       authorize(roomId, actor);
+      if (!catalog || !Number.isSafeInteger(catalog.catalogRevision) || catalog.catalogRevision < 0) {
+        throw new PlatformError("registered MCP catalog revision unavailable", 502);
+      }
+      const {tools,catalogRevision} = catalog;
+      if (input.expectedCatalogRevision !== undefined && input.expectedCatalogRevision !== catalogRevision) {
+        throw new PlatformError("MCP catalog changed; review the current catalog", 409);
+      }
       try {
         classifyMcpToolCatalog({ serverId, tools }); // validate trusted route/catalog shape
       } catch {
         throw new PlatformError("registered MCP catalog cannot be classified safely", 502);
       }
-      const classified = classifyMcpToolCatalog({ serverId, tools, ...input });
+      const classified = classifyMcpToolCatalog({ serverId, tools, declarations:input.declarations, resources:input.resources, rulesetVersion:input.rulesetVersion });
       const recommendation = recommendRoomTemplates(classified.recommendationInput);
 
       // Do not return raw tools, their descriptions, schema, annotations,
@@ -124,6 +158,8 @@ export function registerMcpRoomRecommendationApi(
       res.json({
         source: classified.source,
         rulesetVersion: classified.rulesetVersion,
+        catalogRevision,
+        permissionReview: permissionReview(classified.candidates),
         verified: false,
         candidates: classified.candidates.map(candidate => ({
           toolId: candidate.toolId,

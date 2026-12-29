@@ -151,7 +151,10 @@ test("expired mailbox recovers, gaps and event replay cannot advance it", async 
   const { entities: _second, ...header } = tick2;
   assert.throws(() => port.offer(JSON.stringify({ ...header, kind: "delta", base: 0, remove: ["absent"], upsert: [] })), /unknown entity/);
   assert.ok(port.offer(JSON.stringify(tick2)));
-  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 2);
+  const recovered = await h.adapter.observe(request);
+  assert.equal(recovered.metadata.gameTick, 2);
+  assert.equal(recovered.metadata.eventsTruncated, true);
+  assert.equal(recovered.metadata.elementsTruncated, false);
 });
 
 test("converts existing Godot V1 and Bedrock/Godot V2 samples without carrying raw fields", async () => {
@@ -220,4 +223,205 @@ test("a dropped pending frame retains the high-water mark across reconnect", () 
   const replacement = h.attach();
   assert.throws(() => replacement.offer(JSON.stringify(snapshot(0, 10))), /replayed/);
   assert.ok(replacement.offer(JSON.stringify(snapshot(0, 11))));
+});
+
+test("fresh reconnect flags an incomplete event window without hiding current geometry", async () => {
+  const h = harness();
+  const original = h.attach();
+  const context = new StructuralContextSession({ adapterId: h.adapter.descriptor.adapterId, environmentId: scope.environmentId });
+  assert.ok(original.offer(JSON.stringify(snapshot(0, 1))));
+  assert.equal(context.accept(await h.adapter.observe(request)).eventSummary.truncated, false);
+  original.close();
+  const replacement = h.attach();
+  await assert.rejects(h.adapter.observe(request), /No game snapshot/);
+  assert.ok(replacement.offer(JSON.stringify(snapshot(0, 2))));
+  const first = await h.adapter.observe(request);
+  assert.equal(first.metadata.elementsTruncated, false);
+  assert.equal(first.elements[0].worldGeometry3D?.bounds.z, 3);
+  assert.equal(context.accept(first).eventSummary.truncated, true);
+  assert.ok(replacement.offer(JSON.stringify(snapshot(1, 3))));
+  assert.equal(context.accept(await h.adapter.observe(request)).eventSummary.truncated, false);
+});
+
+test("a reconnect during the final entity authorization cannot return the retired observation", async () => {
+  let sharingChecks = 0;
+  let reconnect = () => {};
+  const h = createLocalGameStream({
+    scope, now: () => time, canPublish: () => true, canObserve: () => true,
+    canShareEntity: () => {
+      if (++sharingChecks === 3) reconnect();
+      return true;
+    },
+  });
+  const original = h.attach();
+  const fresh = JSON.stringify(snapshot(0, 2));
+  reconnect = () => {
+    original.close();
+    assert.ok(h.attach().offer(fresh));
+  };
+  assert.ok(original.offer(JSON.stringify(snapshot(0, 1))));
+  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
+  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 2);
+});
+
+test("a reconnect while reading entities preserves the replacement mailbox", async () => {
+  let sharingChecks = 0;
+  let reconnect = () => {};
+  const h = createLocalGameStream({
+    scope, now: () => time, canPublish: () => true, canObserve: () => true,
+    canShareEntity: () => {
+      if (++sharingChecks === 2) reconnect();
+      return true;
+    },
+  });
+  const original = h.attach();
+  let replacement: ReturnType<typeof h.attach> | undefined;
+  reconnect = () => {
+    original.close();
+    replacement = h.attach();
+    assert.ok(replacement.offer(JSON.stringify(snapshot(0, 2))));
+  };
+  assert.ok(original.offer(JSON.stringify(snapshot(0, 1))));
+  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
+  assert.ok(replacement);
+  assert.equal(replacement.offer(JSON.stringify(snapshot(1, 3))), false);
+  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 2);
+  assert.ok(replacement.offer(JSON.stringify(snapshot(1, 3))));
+});
+
+test("final share authorization follows the frame actually read after a reentrant publication", async () => {
+  const newer = { ...entity, id: "newly-restricted", z: 99 };
+  let phase = false, checks = 0, denied = "";
+  let port: ReturnType<ReturnType<typeof createLocalGameStream>["attach"]>;
+  const h = createLocalGameStream({
+    scope, now: () => time, canPublish: () => true,
+    canObserve: () => {
+      if (phase) {
+        if (++checks === 1) assert.ok(port.offer(JSON.stringify(snapshot(1, 2, [newer]))));
+        if (checks === 2) denied = newer.id;
+      }
+      return true;
+    },
+    canShareEntity: id => id !== denied,
+  });
+  port = h.attach();
+  assert.ok(port.offer(JSON.stringify(snapshot(0, 1))));
+  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 1);
+  phase = true;
+  // Frame 2 arrives during authorization and is read before its entity grant
+  // is revoked. Rechecking the entity IDs of frame 1 must not authorize it.
+  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
+  phase = false;
+  denied = "";
+  assert.equal((await h.adapter.observe(request)).elements[0].worldGeometry3D?.bounds.z, 99);
+});
+
+test("event interruption belongs to the actual frame read after an authorization callback", async () => {
+  let denied = false, publishNew = false;
+  let port: ReturnType<ReturnType<typeof createLocalGameStream>["attach"]>;
+  const h = createLocalGameStream({
+    scope, now: () => time, canPublish: () => true,
+    canObserve: () => {
+      if (publishNew) {
+        publishNew = false;
+        assert.ok(port.offer(JSON.stringify(snapshot(1, 2))));
+      }
+      return true;
+    },
+    canShareEntity: () => !denied,
+  });
+  port = h.attach();
+  assert.ok(port.offer(JSON.stringify(snapshot(0, 1))));
+  denied = true;
+  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
+  denied = false;
+  publishNew = true;
+  const update = await h.adapter.observe(request);
+  assert.equal(update.metadata.gameTick, 2);
+  assert.equal(update.metadata.elementsTruncated, false);
+  assert.equal(update.metadata.eventsTruncated, true);
+});
+
+test("a consumed frame rejected in final authorization leaves an explicit event gap", async () => {
+  let checks = 0, revokeAfterRead = true;
+  const h = createLocalGameStream({
+    scope, now: () => time, canPublish: () => true,
+    canObserve: () => !revokeAfterRead || ++checks !== 2,
+    canShareEntity: () => true,
+  });
+  const port = h.attach();
+  assert.ok(port.offer(JSON.stringify(snapshot(0, 1))));
+  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
+  revokeAfterRead = false;
+  assert.ok(port.offer(JSON.stringify(snapshot(1, 2))));
+  const update = await h.adapter.observe(request);
+  assert.equal(update.metadata.gameTick, 2);
+  assert.equal(update.metadata.eventsTruncated, true);
+});
+
+test("a reconnect during initial authorization cannot silently consume the replacement mailbox", async () => {
+  let replaceNow = true;
+  let original: ReturnType<ReturnType<typeof createLocalGameStream>["attach"]>;
+  let replacement: ReturnType<ReturnType<typeof createLocalGameStream>["attach"]> | undefined;
+  const h = createLocalGameStream({
+    scope, now: () => time, canPublish: () => true,
+    canObserve: () => {
+      if (replaceNow) {
+        replaceNow = false;
+        original.close();
+        replacement = h.attach();
+        assert.ok(replacement.offer(JSON.stringify(snapshot(0, 2))));
+      }
+      return true;
+    },
+    canShareEntity: () => true,
+  });
+  original = h.attach();
+  assert.ok(original.offer(JSON.stringify(snapshot(0, 1))));
+  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
+  assert.ok(replacement);
+  assert.equal(replacement.offer(JSON.stringify(snapshot(1, 3))), false);
+  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 2);
+  assert.ok(replacement.offer(JSON.stringify(snapshot(1, 3))));
+});
+
+test("denial after read marks a newer pending frame's event gap without releasing it", async () => {
+  let checks = 0, deny = true;
+  let port: ReturnType<ReturnType<typeof createLocalGameStream>["attach"]>;
+  const h = createLocalGameStream({
+    scope, now: () => time, canPublish: () => true,
+    canObserve: () => {
+      if (deny && ++checks === 2) {
+        assert.ok(port.offer(JSON.stringify(snapshot(1, 2))));
+        return false;
+      }
+      return true;
+    },
+    canShareEntity: () => true,
+  });
+  port = h.attach();
+  assert.ok(port.offer(JSON.stringify(snapshot(0, 1))));
+  await assert.rejects(h.adapter.observe(request), { statusCode: 403 });
+  deny = false;
+  assert.equal(port.offer(JSON.stringify(snapshot(2, 3))), false);
+  const next = await h.adapter.observe(request);
+  assert.equal(next.metadata.gameTick, 2);
+  assert.equal(next.metadata.eventsTruncated, true);
+  assert.equal(next.metadata.elementsTruncated, false);
+  assert.ok(port.offer(JSON.stringify(snapshot(2, 3))));
+  assert.equal((await h.adapter.observe(request)).metadata.eventsTruncated, false);
+});
+
+test("competing observations cannot overwrite the active actor's sample binding", async () => {
+  const h = harness();
+  const port = h.attach();
+  assert.ok(port.offer(JSON.stringify(snapshot(0, 1))));
+  const active = h.adapter.observe(request);
+  // Start both competitors before yielding back to the active promise.
+  const outsider = h.adapter.observe({ ...request, requestedBy: "another-agent" });
+  const duplicate = h.adapter.observe(request);
+  await Promise.all([assert.rejects(outsider, { statusCode: 403 }), assert.rejects(duplicate, { statusCode: 409 })]);
+  assert.equal((await active).metadata.gameTick, 1);
+  assert.ok(port.offer(JSON.stringify(snapshot(1, 2))));
+  assert.equal((await h.adapter.observe(request)).metadata.gameTick, 2);
 });
