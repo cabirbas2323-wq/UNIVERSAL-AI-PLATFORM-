@@ -1,9 +1,9 @@
 /** Optional local launcher. No installs, subprocess wrapper, external services,
  * account setup, production mode or authentication fallback. */
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
-import { join } from "node:path";
+import { join, relative, isAbsolute, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -21,7 +21,20 @@ const usage = [
   "HOST yalnız 127.0.0.1, localhost veya ::1; PORT varsayılan 3000.",
 ].join("\n");
 
-class LocalLaunchError extends Error {}
+const SAFE_CAUSES = new Set(["ENOENT","EACCES","EPERM","EBUSY","ENOTDIR","EISDIR","ENAMETOOLONG",
+  "MODULE_NOT_FOUND","ERR_MODULE_NOT_FOUND","ERR_INVALID_PACKAGE_CONFIG","ERR_INVALID_PACKAGE_TARGET",
+  "ERR_PACKAGE_PATH_NOT_EXPORTED","ERR_UNSUPPORTED_ESM_URL_SCHEME","ERR_INVALID_URL","ERR_INVALID_ARG_VALUE"]);
+function fixedCause(error) {
+  try {const code=error?.code;return SAFE_CAUSES.has(code)?code:"OTHER";}
+  catch {return "OTHER";}
+}
+class LocalLaunchError extends Error {
+  constructor(message, category, cause) {
+    super(message);
+    this.category=category;
+    this.causeCategory=cause===undefined?undefined:fixedCause(cause);
+  }
+}
 
 export function supportsNode(version) {
   const parts = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version);
@@ -30,8 +43,8 @@ export function supportsNode(version) {
   return major > 22 || (major === 22 && minor >= 13);
 }
 
-function bad(message) {
-  throw new LocalLaunchError(message);
+function bad(message, category="CONFIGURATION", cause) {
+  throw new LocalLaunchError(message,category,cause);
 }
 
 export function launchConfiguration(args, env) {
@@ -138,34 +151,53 @@ function validateReleaseAssets() {
   const publicMissing = PUBLIC_RELEASE_FILES.filter(name => !nonemptyFile(join(root, "public", name)));
   if (publicMissing.length) {
     bad("Arayüz kaynak dosyaları eksik veya boş: " + publicMissing.join(", ") +
-      ". Kaynak ZIP'ini temiz bir klasöre yeniden çıkarın.");
+      ". Kaynak ZIP'ini temiz bir klasöre yeniden çıkarın.","PUBLIC_ASSETS");
   }
   const compiledMissing = COMPILED_PEER_FILES.filter(name => !nonemptyFile(join(root, "dist", "collaboration", name)));
   if (compiledMissing.length) {
     bad("Derlenmiş tarayıcı modülleri eksik veya boş: " + compiledMissing.join(", ") +
-      ". Güncel kaynak kopyasında npm run build çalıştırın.");
+      ". Güncel kaynak kopyasında npm run build çalıştırın.","PEER_ASSETS");
   }
 }
 
 async function dependenciesAndIdentity(config, env) {
   const entry = join(root, "dist", "server.js");
   const identityPath = join(root, "dist", "platform", "local-identity.js");
-  const requireLocal = createRequire(join(root, "package.json"));
-  let missingExpress = !existsSync(join(root, "node_modules", "express", "package.json"));
-  try { requireLocal.resolve("express"); } catch { missingExpress = true; }
-  if (missingExpress) {
-    bad("Yerel bağımlılıklar eksik. Güvenilir kaynak kopyasında bun install --frozen-lockfile, ardından npm run build çalıştırın.");
+  const missingDependency="Yerel bağımlılıklar eksik. Güvenilir kaynak kopyasında bun install --frozen-lockfile, ardından npm run build çalıştırın.";
+  const expressRoot=join(root,"node_modules","express");
+  try {
+    if(!statSync(join(expressRoot,"package.json")).isFile())bad(missingDependency,"DEPENDENCY_MANIFEST");
+  } catch(error) {
+    if(error instanceof LocalLaunchError)throw error;
+    bad(missingDependency,"DEPENDENCY_MANIFEST",error);
   }
+  let physicalRoot,physicalEntry;
+  try {
+    const requireLocal=createRequire(join(root,"package.json"));
+    // Do not load a package in preflight. Resolve the real local entry and
+    // tolerate package-root symlinks/junctions from an installed Bun layout.
+    physicalRoot=realpathSync(expressRoot);
+    physicalEntry=realpathSync(requireLocal.resolve("express"));
+    if(!statSync(physicalEntry).isFile())bad(missingDependency,"DEPENDENCY_RESOLUTION");
+  } catch(error) {
+    if(error instanceof LocalLaunchError)throw error;
+    bad(missingDependency,"DEPENDENCY_RESOLUTION",error);
+  }
+  const within=relative(physicalRoot,physicalEntry);
+  // A package.json alone does not prove the resolved package belongs to it:
+  // main/exports may escape or resolution may fall back to a parent install.
+  if(!within||isAbsolute(within)||within===".."||within.startsWith(".."+sep))
+    bad(missingDependency,"DEPENDENCY_ENTRY_SCOPE");
   if (!regularFile(entry) || !regularFile(identityPath)) {
-    bad("Derlenmiş uygulama eksik. Güncel kaynak kopyasında npm run build çalıştırın.");
+    bad("Derlenmiş uygulama eksik. Güncel kaynak kopyasında npm run build çalıştırın.","COMPILED_ENTRY");
   }
   validateReleaseAssets();
-  try { await import("node:sqlite"); } catch {
-    bad("Bu Node.js kurulumunda node:sqlite kullanılabilir değil. Node.js 22.13+ kurulumunu doğrulayın.");
+  try { await import("node:sqlite"); } catch(error) {
+    bad("Bu Node.js kurulumunda node:sqlite kullanılabilir değil. Node.js 22.13+ kurulumunu doğrulayın.","NODE_SQLITE",error);
   }
   let loadLocalIdentity;
-  try { ({ loadLocalIdentity } = await import(pathToFileURL(identityPath).href)); } catch {
-    bad("Derlenmiş yerel kimlik modülü açılamadı. Bağımlılıkları ve npm run build sonucunu kontrol edin.");
+  try { ({ loadLocalIdentity } = await import(pathToFileURL(identityPath).href)); } catch(error) {
+    bad("Derlenmiş yerel kimlik modülü açılamadı. Bağımlılıkları ve npm run build sonucunu kontrol edin.","IDENTITY_IMPORT",error);
   }
   try {
     const identity = loadLocalIdentity({
@@ -174,7 +206,7 @@ async function dependenciesAndIdentity(config, env) {
     });
     if (config.dev ? identity !== undefined : identity === undefined) throw new Error();
   } catch {
-    bad("UAP_LOCAL_AUTH_JSON geçersiz. Gerçek token değil, yerel aktör ve SHA-256 fingerprint dizisi gerekir. Güvensiz moda dönülmedi.");
+    bad("UAP_LOCAL_AUTH_JSON geçersiz. Gerçek token değil, yerel aktör ve SHA-256 fingerprint dizisi gerekir. Güvensiz moda dönülmedi.","IDENTITY_CONFIGURATION");
   }
   return entry;
 }
@@ -183,7 +215,7 @@ async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--help") { console.log(usage); return; }
   if (!supportsNode(process.version)) {
-    bad("Node.js 22.13.0 veya daha yeni sürüm gerekli. node --version ile kontrol edin.");
+    bad("Node.js 22.13.0 veya daha yeni sürüm gerekli. node --version ile kontrol edin.","NODE_VERSION");
   }
   const config = launchConfiguration(args, process.env);
   // Never emit a new token into redirected logs, build pipelines or a nonlocal
@@ -195,7 +227,7 @@ async function main() {
   let profile;
   if(config.profilePath) {
     try {profile=(await import("./local-owner-profile.mjs")).readLocalOwnerProfile(config.profilePath);}
-    catch {bad("Yerel profil okunamadı. Doğru, güvenilen profil dizini ve kimlik dosyası gerekir; güvensiz moda dönülmedi.");}
+    catch {bad("Yerel profil okunamadı. Doğru, güvenilen profil dizini ve kimlik dosyası gerekir; güvensiz moda dönülmedi.","PROFILE");}
   }
   const envForCheck = (temporary||profile) ? {...process.env,UAP_LOCAL_AUTH_JSON:(temporary||profile).config} : process.env;
   const entry = await dependenciesAndIdentity(config, envForCheck);
@@ -248,6 +280,9 @@ if (invokedDirectly()) {
   try { await main(); } catch (error) {
     // Only local, fixed validation messages may be printed. Runtime failures
     // can include arbitrary file/input data, so do not dump errors/env here.
+    const category=error instanceof LocalLaunchError?error.category:"RUNTIME";
+    const cause=error instanceof LocalLaunchError?error.causeCategory:fixedCause(error);
+    console.error("UAP-LAUNCH:"+category+(cause?":"+cause:""));
     console.error(error instanceof LocalLaunchError ? error.message :
       "Yerel uygulama açılamadı. Derlemeyi, yerel veri dizinini ve portu kontrol edin.");
     process.exitCode = 1;

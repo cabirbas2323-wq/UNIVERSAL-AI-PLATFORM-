@@ -49,7 +49,7 @@ Kontroller: gerçek stdio MCP legacy başlatma ve katalog; sahip dışında kay�
 ## Diğer değerlendirilen forklar (henüz entegre değil)
 
 - [GitHub MCP, `6fbcd00`](https://github.com/github/github-mcp-server/tree/6fbcd00b2034502ba3001a49dfaf93593aee7069), MIT: yerel `stdio`, `--read-only` ve belirli araçlarla sınırlandırma. Gerçek hesap/PAT gerektiği için gerçek bağlantı doğrulanmadı ve bugün credential kullanılmadı.
-- [Playwright MCP, `2337aff`](https://github.com/microsoft/playwright-mcp/tree/2337aff0213d28db41d3e3daf48cee19b3d0bd82), Apache-2.0: ayrı izole browser fixture potansiyeli, alpha Playwright bağımlılığı ve origin allowlist'in tek başına güvenlik sınırı olmaması nedeniyle varsayılan entegrasyon yapılmadı.
+- [Playwright MCP, `2337aff`](https://github.com/microsoft/playwright-mcp/tree/2337aff0213d28db41d3e3daf48cee19b3d0bd82), Apache-2.0: ayrı izole browser fixture potansiyeli, alpha Playwright bağımlılığı ve origin allowlist'in tek başına güvenlik sınırı olmaması nedeniyle varsayılan entegrasyon yapılmadı. Sonraki [sabit 0.0.88 gerçek yerel stdio/Chromium fixture](PLAYWRIGHT_MCP_FIXTURE_TR.md) başarılı oldu; hâlâ varsayılan kurulum, gerçek profil veya ağ sandbox iddiası yok.
 - Godot MCP: genel proje yollarını oda kapsamına güvenli şekilde bağlayıp kanonik symlink/junction kontrolleri yapmadan izinlendirilmemeli. Merkezi planner gerektiren AgentTeams türü projeler UAP'nin BYO-AI mimarisi için zorunlu bağımlılık yapılmadı.
 
 ### Doğrulanmamış hazır oda önerileri (kurulum veya izin değildir)

@@ -76,7 +76,10 @@ async function makePage(role, label) {
   contexts.push(context);
   await context.route("**/*",routeRequest);
   await context.addInitScript(()=>{
-    const trace={hello:0,frames:0,other:0,blobUrls:0};
+    const trace={hello:0,frames:0,other:0,blobUrls:0,peers:[],channels:[],receivedHello:0,receivedFrames:0};
+    const Original=window.RTCPeerConnection;
+    const watchChannel=channel=>{const history=[channel.readyState];trace.channels.push(history);for(const event of ['open','close','error'])channel.addEventListener(event,()=>{if(history.length<8)history.push(event+':'+channel.readyState);});channel.addEventListener('message',event=>{try{const type=JSON.parse(event.data).type;if(type==='hello')trace.receivedHello++;else if(type==='frame')trace.receivedFrames++;}catch{}});};
+    window.RTCPeerConnection=class extends Original { constructor(configuration){super(configuration);const states=[];trace.peers.push(states);const observe=()=>{if(states.length<32)states.push([this.connectionState,this.iceConnectionState]);};observe();this.addEventListener('connectionstatechange',observe);this.addEventListener('iceconnectionstatechange',observe);this.addEventListener('datachannel',event=>watchChannel(event.channel));}createDataChannel(...args){const channel=super.createDataChannel(...args);watchChannel(channel);return channel;} };
     Object.defineProperty(window,"__syntheticFilePairTrace",{value:trace});
     const send=RTCDataChannel.prototype.send;
     RTCDataChannel.prototype.send=function(data){
@@ -114,8 +117,10 @@ const state=async p=>p.page.evaluate(()=>({
   error:!document.querySelector("#error").hidden,
 }));
 async function readyPair(owner,guest) {
-  await owner.page.waitForFunction(()=>document.querySelector("#pair-status")?.textContent.includes("Yeni doğrulanmış dosya eşi hazır"),undefined,{timeout:30000});
-  await guest.page.waitForFunction(()=>document.querySelector("#pair-status")?.textContent.includes("Yeni doğrulanmış dosya eşi hazır"),undefined,{timeout:30000});
+  try {
+    await owner.page.waitForFunction(()=>document.querySelector("#pair-status")?.textContent.includes("Yeni doğrulanmış dosya eşi hazır"),undefined,{timeout:30000});
+    await guest.page.waitForFunction(()=>document.querySelector("#pair-status")?.textContent.includes("Yeni doğrulanmış dosya eşi hazır"),undefined,{timeout:30000});
+  }catch {throw new Error("Fresh pair readiness not verified: "+JSON.stringify({owner:await state(owner),guest:await state(guest),ownerTrace:await owner.trace(),guestTrace:await guest.trace(),requestStates:requests.map(r=>[r.route,r.status]),errorKinds:errors.map(e=>e.kind)}));}
 }
 async function validation() {
   const owner=await makePage("owner","invalid-owner");

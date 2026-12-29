@@ -132,3 +132,66 @@ test("publisher bounds counts, rejects duplicate entries and does not advance af
   assert.equal(sample.metadata.eventsTruncated, true);
   assert.throws(() => f.publish({ tick: 1, entries: [] }), /tick/);
 });
+
+for (const loss of ["invalid", "dimension", "consent"]) for (const phase of ["aabb", "location"]) {
+  test("mid-read " + phase + " " + loss + " suppresses the synthetic Bedrock entity and event", async () => {
+    const f = fixture();
+    const entity = mockEntity();
+    const entry = { id: "opaque", entity, role: "object" };
+    const authority = { id: "sentinel", entity: mockEntity(), role: "object" };
+    const context = new StructuralContextSession({ environmentId, adapterId: f.adapter.descriptor.adapterId });
+    f.publish({ tick: 1, entries: [entry, authority] });
+    const first = await f.adapter.observe(request);
+    const selected = first.elements[0].elementId;
+    context.accept(first, [selected], [selected], [selected]);
+    f.advance(50);
+    const original = entity.getAABB;
+    const location = entity.location;
+    location.x += 100;
+    let lost = false, unapprovedLocationReads = 0;
+    const lose = () => {
+      lost = true;
+      if (loss === "invalid") entity.isValid = false;
+      if (loss === "dimension") entity.dimension = { id: "minecraft:nether" };
+      if (loss === "consent") entity.consent = false;
+    };
+    entity.getAABB = function() {
+      const result = { center: { ...location, y: location.y + 1 }, extent: { x: 0.5, y: 1, z: 0.25 } };
+      if (phase === "aabb") lose();
+      return result; // Read succeeded, but the source may no longer be valid/authorized.
+    };
+    Object.defineProperty(entity, "location", { configurable: true, get: () => {
+      if (lost) unapprovedLocationReads++;
+      if (phase === "location") lose();
+      return location;
+    }});
+    const line = f.publish({ tick: 2, entries: [entry, authority], collided: [entity] });
+    const frame = JSON.parse(line.slice(MINECRAFT_BEDROCK_PREFIX.length));
+    assert.equal(unapprovedLocationReads, 0, "no location read after detected AABB authority loss");
+    assert.equal(frame.truncated, true, loss);
+    assert.deepEqual(frame.entities.map(e => e.id), ["sentinel"], loss);
+    assert.deepEqual(frame.events, [], loss);
+    const observed = await f.adapter.observe(request);
+    assert.equal(observed.elements.length, 1, loss);
+    assert.equal(observed.metadata.elementsTruncated, true, loss);
+    const update = context.accept(observed, [selected], [selected], [selected]);
+    assert.equal(update.delta.coverage, "bounded_or_unknown", loss);
+    assert.equal(update.delta.changes[0].kind, "no_longer_observed", loss);
+    assert.equal(update.diagnoses[0].continuity, "no_longer_observed", loss);
+    assert.equal(update.geometry[0].presence, "not_observed", loss);
+    // A later valid, explicitly shared sample is a fresh observation, with no
+    // movement continuity inferred across the withheld interval.
+    f.advance(50);
+    entity.isValid = true; entity.dimension = { id: "minecraft:overworld" }; entity.consent = true;
+    entity.getAABB = original;
+    Object.defineProperty(entity, "location", { configurable: true, writable: true, value: location });
+    entity.location.x += 100;
+    f.publish({ tick: 3, entries: [entry, authority] });
+    const recovered = await f.adapter.observe(request);
+    assert.equal(recovered.elements.length, 2, loss);
+    assert.equal(recovered.events.length, 0, loss);
+    const fresh = context.accept(recovered, [selected], [selected], [selected]);
+    assert.equal(fresh.delta.changes[0].kind, "first_observed", loss);
+    assert.equal(fresh.geometry[0].presence, "observed", loss);
+  });
+}

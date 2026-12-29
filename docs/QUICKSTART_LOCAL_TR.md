@@ -9,7 +9,7 @@ localhost'una veya genel internete sunucu açmaz.
 
 Kendi bilgisayarındaki güvenilir kaynak ZIP'ini ayrı bir klasöre çıkar.
 PowerShell (Windows) veya terminalde **package.json ve scripts/** bulunan
-kaynak kökünü aç. Önceki kurulumu üzerine yazma. Yayımlayan kişi ZIP için
+kaynak kökünü aç. Önceki kurulumu üzerine yazma. Başlatıcı hataları için sabit [tanı kategorileri](LOCAL_LAUNCH_DIAGNOSTICS_TR.md) vardır; hesabın/tokenın veya ham ortam verisinin loglanması gerekmez. Yayımlayan kişi ZIP için
 SHA-256 özeti verdiyse arşivi çıkarmadan önce karşılaştır. Windows'ta:
 
 ```powershell

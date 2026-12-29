@@ -63,6 +63,7 @@ const paths = {
   leave: "M10 3H3v18h7M9 12h13m-6-6 6 6-6 6",
   mic: "M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 12a7 7 0 0 0 14 0m-7 0v3",
   image: "M3 3h18v18H3zM3 17l5-5 4 4 5-6 4 5M9 8h1",
+  file: "M5 2h9l5 5v15H5zM14 2v6h5M8 12h8M8 16h8",
 };
 function symbol(name) {
   const ns = "http://www.w3.org/2000/svg";

@@ -55,7 +55,11 @@
           <button type="button" data-icon="mic" disabled aria-label="Sesli mesaj" aria-describedby="limits"></button>
           <button id="send" class="primary" data-icon="send" aria-label="Gönder" disabled></button>
         </div>
-        <small id="limits" data-icon="lock">P2P metin · DM, ses, video, ekran ve dosya aktarımı desteklenmiyor. Önizleme yalnızca bu cihazda.</small>
+        <div id="file-pair-entry">
+          <a id="file-pair-link" href="/file-pair" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-icon="file" aria-label="Ayrı dosya aktarımı (yeni sekme)" aria-describedby="file-pair-hint"><span>Ayrı dosya aktarımı</span><svg class="icon external-indicator" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+          <small id="file-pair-hint">Deneysel 1:1 · Yeni sekmede ayrı bir eş kurulur; bu metin veya grup odası değişmez.</small>
+        </div>
+        <small id="limits" data-icon="lock">Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda.</small>
       </form>
     </article>
   </main>

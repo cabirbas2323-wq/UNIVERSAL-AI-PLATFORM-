@@ -21,13 +21,37 @@ const env = (name, extra = {}) => ({
   PORT: "0", UAP_DB_PATH: join(fixture, name, "data.sqlite"),
   UAP_WORKSPACE_ROOT: join(fixture, name, "workspaces"), ...extra,
 });
+// Surface fixed failure categories in hosted CI, never raw child stderr,
+// paths, environment values, credentials or arbitrary exception messages.
+const launcherCategories=new Set(["CONFIGURATION","NODE_VERSION","PROFILE","DEPENDENCY_MANIFEST",
+  "DEPENDENCY_RESOLUTION","DEPENDENCY_ENTRY_SCOPE","COMPILED_ENTRY","PUBLIC_ASSETS","PEER_ASSETS",
+  "NODE_SQLITE","IDENTITY_IMPORT","IDENTITY_CONFIGURATION","RUNTIME"]);
+const safeErrnos=new Set(["ENOENT","EACCES","EPERM","EBUSY","ENOTDIR","EISDIR","ENAMETOOLONG","ETIMEDOUT","ENOBUFS",
+  "MODULE_NOT_FOUND","ERR_MODULE_NOT_FOUND","ERR_INVALID_PACKAGE_CONFIG","ERR_INVALID_PACKAGE_TARGET",
+  "ERR_PACKAGE_PATH_NOT_EXPORTED","ERR_UNSUPPORTED_ESM_URL_SCHEME","ERR_INVALID_URL","ERR_INVALID_ARG_VALUE","OTHER"]);
+function fixedErrno(error) {
+  try{const code=error?.code;return safeErrnos.has(code)?code:"OTHER";}catch{return "OTHER";}
+}
+function launchDiagnostic(result) {
+  const stderr=typeof result.stderr==="string"?result.stderr:"";
+  const matches=stderr.split(/\r?\n/).map(line=>/^UAP-LAUNCH:([A-Z_]+)(?::([A-Z_]+))?$/.exec(line))
+    .filter(match=>match&&launcherCategories.has(match[1])&&(!match[2]||safeErrnos.has(match[2])));
+  if(matches.length===1)return "launcher="+matches[0][1]+(matches[0][2]?":"+matches[0][2]:"");
+  if(matches.length>1)return "launcher=AMBIGUOUS";
+  if(result.error)return "spawn="+fixedErrno(result.error);
+  // Node may fail before the launcher executes. Identify only fixed codes.
+  const nodeCode=/(?:code:\s*['"]|Error \[)(ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ERR_UNSUPPORTED_ESM_URL_SCHEME|ERR_INVALID_URL|ERR_INVALID_ARG_VALUE|ERR_INVALID_PACKAGE_CONFIG)(?:['"]|\])/.exec(stderr);
+  return nodeCode?"node="+nodeCode[1]:"launcher=UNCLASSIFIED";
+}
 function run(name, args, extra, expected, pattern, script = entry) {
   const result = spawnSync(process.execPath, [script, ...args], {
     cwd: fixture, env: env(name, extra), encoding: "utf8", timeout: 10_000,
   });
-  assert.equal(result.status, expected, "unexpected launcher exit: " + name);
-  assert.match(result.stdout + result.stderr, pattern);
-  assert.equal((result.stdout + result.stderr).includes(marker), false);
+  const output=(result.stdout||"")+(result.stderr||"");
+  const diagnostic=launchDiagnostic(result);
+  assert.equal(output.includes(marker),false,"private fixture marker exposed");
+  assert.equal(result.status, expected, "unexpected launcher exit: " + name+"; "+diagnostic);
+  assert.ok(pattern.test(output),"unexpected launcher message: "+name+"; "+diagnostic);
   assert.equal(existsSync(join(fixture, name)), false, "preflight must not create the store/workspace");
   return result;
 }
@@ -49,7 +73,7 @@ async function waitForPort(run) {
     if (run.child.exitCode !== null || run.child.signalCode !== null) break;
     await new Promise(resolve => setTimeout(resolve, 40));
   }
-  throw Error("launcher did not start an isolated listener");
+  throw Error("launcher did not start an isolated listener; "+launchDiagnostic({stderr:run.stderr()}));
 }
 async function stop(run) {
   if (run.child.exitCode !== null || run.child.signalCode !== null) return await run.done;
@@ -76,7 +100,7 @@ try {
   run("help", ["--help"], {}, 0, /yerel başlatma/);
   run("absent-mode", ["--check"], {}, 1, /UAP_LOCAL_AUTH_JSON/);
   const temporaryCheck=run("temporary-owner-check",["--check","--temporary-owner"],{},0,/geçici veri/);
-  assert.doesNotMatch(temporaryCheck.stdout+temporaryCheck.stderr,/[A-Za-z0-9_-]{43}/);
+  assert.equal(/[A-Za-z0-9_-]{43}/.test(temporaryCheck.stdout+temporaryCheck.stderr),false,"temporary-owner check must not log token");
   run("temporary-owner-noninteractive",["--temporary-owner"],{},1,/etkileşimli yerel terminalde/);
   run("temporary-owner-persistent",["--temporary-owner"],{UAP_STORAGE:"sqlite"},1,/mevcut SQLite/);
 
@@ -101,19 +125,31 @@ try {
   run("empty-bearer", ["--check"], { UAP_LOCAL_AUTH_JSON: "" }, 1, /geçersiz/);
   run("bad-bearer", ["--check"], { UAP_LOCAL_AUTH_JSON: marker }, 1, /geçersiz/);
 
+  assert.equal(launchDiagnostic({stderr:"UAP-LAUNCH:DEPENDENCY_RESOLUTION:MODULE_NOT_FOUND\n"+marker}),"launcher=DEPENDENCY_RESOLUTION:MODULE_NOT_FOUND");
+  assert.equal(launchDiagnostic({stderr:"UAP-LAUNCH:"+marker}),"launcher=UNCLASSIFIED");
+  assert.equal(launchDiagnostic({error:{code:"ETIMEDOUT",message:marker}}),"spawn=ETIMEDOUT");
+  assert.equal(launchDiagnostic({error:{code:marker,message:marker}}),"spawn=OTHER");
+  assert.equal(launchDiagnostic({error:{get code(){throw Error(marker)}}}),"spawn=OTHER");
+  assert.equal(launchDiagnostic({stderr:"Error [ERR_MODULE_NOT_FOUND]: "+marker}),"node=ERR_MODULE_NOT_FOUND");
   const incomplete = join(fixture, "incomplete");
   mkdirSync(join(incomplete, "scripts"), { recursive: true });
   const copy = join(incomplete, "scripts", "launch-local.mjs");
   copyFileSync(entry, copy);
-  run("missing-deps", ["--check", "--dev"], {}, 1, /bağımlılıklar eksik/, copy);
+  assert.match(launchDiagnostic(run("missing-deps", ["--check", "--dev"], {}, 1, /bağımlılıklar eksik/, copy)),/^launcher=DEPENDENCY_MANIFEST(?:[:][A-Z_]+)?$/);
   // Minimal fixture metadata only for testing the missing-build branch.
   // The launcher resolves but does not execute this synthetic package.
   const syntheticExpress = join(incomplete, "node_modules", "express");
   mkdirSync(syntheticExpress, { recursive: true });
+  writeFileSync(join(syntheticExpress, "package.json"), JSON.stringify({ name: "express", main: "missing-entry.js" }));
+  run("missing-resolution", ["--check","--dev"], {},1,/UAP-LAUNCH:DEPENDENCY_RESOLUTION/,copy);
+  // A seemingly valid package main pointing at a sibling is not portable.
+  writeFileSync(join(syntheticExpress,"package.json"),JSON.stringify({name:"express",main:"../outside.js"}));
+  writeFileSync(join(incomplete,"node_modules","outside.js"),"throw Error('"+marker+"');");
+  run("escaped-resolution",["--check","--dev"],{},1,/UAP-LAUNCH:DEPENDENCY_ENTRY_SCOPE/,copy);
   writeFileSync(join(syntheticExpress, "package.json"), JSON.stringify({ name: "express", main: "index.js" }));
   writeFileSync(join(syntheticExpress, "index.js"), "throw Error('fixture package must not be imported');");
-  run("missing-build", ["--check", "--dev"], {}, 1, /Derlenmiş uygulama eksik/, copy);
-  console.log("PASS Node version, strict args, explicit auth, unsafe host/port/mode, incomplete install; no preflight stores");
+  assert.equal(launchDiagnostic(run("missing-build", ["--check", "--dev"], {}, 1, /Derlenmiş uygulama eksik/, copy)),"launcher=COMPILED_ENTRY");
+  console.log("PASS Node version, strict args, explicit auth, unsafe host/port/mode, incomplete install, external dependency entry rejected, fixed diagnostic categories; no preflight stores");
 
   const token = randomBytes(32).toString("base64url");
   const fingerprint = createHash("sha256").update(token, "utf8").digest("hex");
@@ -130,12 +166,13 @@ try {
   copyFileSync(entry, join(release, "scripts", "launch-local.mjs"));
   copyFileSync(join(repo, "package.json"), join(release, "package.json"));
   for (const dir of ["dist", "public", "node_modules"]) {
-    cpSync(join(repo, dir), join(release, dir), { recursive: true, dereference: true });
+    try {cpSync(join(repo, dir),join(release,dir),{recursive:true,dereference:true});}
+    catch(error){throw Error("portable fixture copy failed: "+dir+"; fs="+fixedErrno(error));}
   }
   const releaseEntry = join(release, "scripts", "launch-local.mjs");
   run("portable-complete", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
   rmSync(join(release, "public", "dashboard.js"));
-  run("portable-ui-missing", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*dashboard\.js/, releaseEntry);
+  assert.equal(launchDiagnostic(run("portable-ui-missing", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*dashboard\.js/, releaseEntry)),"launcher=PUBLIC_ASSETS");
   // Normal launch must stop before importing the server as well.
   run("portable-no-start", ["--dev"], {}, 1, /Arayüz kaynak dosyaları eksik.*dashboard\.js/, releaseEntry);
   copyFileSync(join(repo, "public", "dashboard.js"), join(release, "public", "dashboard.js"));
@@ -143,7 +180,7 @@ try {
   run("portable-ui-empty", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*messages\.css/, releaseEntry);
   copyFileSync(join(repo, "public", "messages.css"), join(release, "public", "messages.css"));
   rmSync(join(release, "dist", "collaboration", "peer-sdk.js"));
-  run("portable-peer-missing", ["--check", "--dev", "--memory"], {}, 1, /Derlenmiş tarayıcı modülleri eksik.*peer-sdk\.js/, releaseEntry);
+  assert.equal(launchDiagnostic(run("portable-peer-missing", ["--check", "--dev", "--memory"], {}, 1, /Derlenmiş tarayıcı modülleri eksik.*peer-sdk\.js/, releaseEntry)),"launcher=PEER_ASSETS");
   copyFileSync(join(repo, "dist", "collaboration", "peer-sdk.js"), join(release, "dist", "collaboration", "peer-sdk.js"));
   run("portable-restored", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
   console.log("PASS portable release path with spaces/Unicode, partial or empty UI and compiled peer assets rejected before server or DB");

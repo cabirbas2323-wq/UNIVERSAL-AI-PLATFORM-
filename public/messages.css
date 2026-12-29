@@ -472,8 +472,39 @@ summary {
   max-height: 6em;
   line-height: 1.35;
 }
+#file-pair-entry {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.38em 0.7em;
+  margin-top: 0.55em;
+}
+#file-pair-link {
+  flex: none;
+  max-width: 100%;
+  min-height: 2.45em;
+  padding: 0.45em 0.65em;
+  border: 1px solid var(--edge);
+  border-radius: 0.64em;
+  color: var(--ink);
+  background: linear-gradient(130deg, #7f79d50c, var(--card));
+  text-decoration: none;
+  font-size: 0.87em;
+  font-weight: 650;
+}
+#file-pair-link:hover {
+  border-color: #b895ff;
+  box-shadow: 0 0 0.82em #7834ff6e;
+}
+#file-pair-link .icon { flex: none; color: var(--accent); }
+.light #file-pair-link .icon { color: #5413fc; }
+#file-pair-link .external-indicator { width: 1em; height: 1em; }
+#file-pair-hint { flex: 1 1 14rem; }
+@media (max-width: 760px) {
+  #file-pair-link { min-height: 42px; }
+}
 #limits {
-  margin-top: 0.75em;
+  margin-top: 0.55em;
   font-size: 0.8em;
 }
 #limits .icon {
