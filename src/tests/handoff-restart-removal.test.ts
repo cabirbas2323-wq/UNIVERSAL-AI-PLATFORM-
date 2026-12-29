@@ -129,3 +129,72 @@ test("ordinary room membership adds and editor reaffirmation do not revoke valid
     assert.equal(recovered.readExecutionRecord(f.e,"charlie",f.unrelatedMember).status,"completed");
   } finally {store.close();rmSync(f.root,{recursive:true,force:true});}
 });
+
+
+test("successful explicit owner consent withdrawal survives process loss before local queue cleanup and later opt-in",()=>{
+  const f=fixture();let store=f.store;
+  try {
+    assert.throws(()=>store.withdrawAgentMessagingConsent(f.b,"alice"),status(403));
+    assert.equal(store.readHandoffExecution(f.out)?.status,"completed");
+    const disabled=store.withdrawAgentMessagingConsent(` ${f.b} `,"bob");assert.equal(disabled.messagingEnabled,false);
+    // No queue suppression call: simulate host loss immediately after DB commit.
+    store.close();store=new SQLitePlatformStore(f.path);
+    for (const [id,owner] of [[f.a,"alice"],[f.b,"bob"]]) {
+      store.updateAgentSessionStatus(id,owner,SessionStatus.CONNECTING);
+      store.updateAgentSessionStatus(id,owner,SessionStatus.READY);
+      store.setAgentMessaging(id,owner,true);
+    }
+    const recovered=new TaskHandoffQueue(store,()=>{},Date.now,undefined,store);
+    assert.throws(()=>recovered.readExecutionRecord(f.a,"alice",f.out),status(404));
+    assert.throws(()=>recovered.readExecutionRecord(f.b,"bob",f.incoming),status(404));
+    assert.equal(store.readHandoffExecution(f.out)?.status,"revoked");
+    assert.equal(store.readHandoffExecution(f.incoming)?.status,"revoked");
+    assert.equal(recovered.readExecutionRecord(f.d,"bob",f.unrelated).status,"completed");
+    assert.equal(recovered.readExecutionRecord(f.e,"charlie",f.unrelatedMember).status,"completed");
+    assert.equal(execution(recovered,f.b,f.a,"bob","alice",true).length,36);
+  }finally{store.close();rmSync(f.root,{recursive:true,force:true});}
+});
+
+test("failed explicit withdrawal blocks direct callers locally without unrelated task invalidation or silent durable writes",()=>{
+  const f=fixture();const store=f.store;
+  try {
+    const stableAuthority=store.captureHandoffAuthorityRevision(f.c,f.d);
+    store.database.exec("CREATE TRIGGER fail_explicit_withdrawal BEFORE UPDATE ON handoff_execution_records WHEN NEW.status='revoked' BEGIN SELECT RAISE(ABORT,'synthetic-private-storage-fault'); END;");
+    assert.throws(()=>store.withdrawAgentMessagingConsent(f.b,"bob"),error=>status(503)(error)&&!String(error).includes("synthetic-private"));
+    assert.equal(store.hasPendingMessagingWithdrawal(f.b),true);
+    assert.equal(store.getSessionInternal(f.b)?.messagingEnabled,true,"last committed consent projection stays unchanged on rollback");
+    assert.equal(store.readHandoffExecution(f.out)?.status,"completed");
+    store.database.exec("DROP TRIGGER fail_explicit_withdrawal");
+    assert.throws(()=>store.setAgentMessaging(f.b,"bob",true),status(503));
+    assert.throws(()=>store.sendAgentMessage(f.a,f.b,"alice","Denied"),status(503));
+    assert.throws(()=>store.sendAgentMessage(f.b,f.a,"bob","Denied"),status(503));
+    assert.throws(()=>f.q.readExecutionRecord(f.a,"alice",f.out),status(404));
+    assert.throws(()=>f.q.readExecutionRecord(f.b,"bob",f.incoming),status(404));
+    assert.deepEqual(f.q.list(f.b,"bob"),[]);
+    // Even after storage heals, no deferred separate revocation write is allowed
+    // before the explicit consent transaction retry.
+    assert.equal(store.readHandoffExecution(f.out)?.status,"completed");
+    assert.equal(store.readHandoffExecution(f.incoming)?.status,"running");
+    assert.equal(store.captureHandoffAuthorityRevision(f.c,f.d),stableAuthority);
+    assert.equal(f.q.readExecutionRecord(f.d,"bob",f.unrelated).status,"completed");
+    assert.equal(f.q.readExecutionRecord(f.e,"charlie",f.unrelatedMember).status,"completed");
+    assert.equal(store.sendAgentMessage(f.c,f.d,"alice","Unaffected").body,"Unaffected");
+    assert.equal(store.withdrawAgentMessagingConsent(f.b,"bob").messagingEnabled,false);
+    assert.equal(store.hasPendingMessagingWithdrawal(f.b),false);
+    assert.equal(store.readHandoffExecution(f.out)?.status,"revoked");
+    store.setAgentMessaging(f.b,"bob",true);
+    assert.throws(()=>f.q.readExecutionRecord(f.a,"alice",f.out),status(404));
+  }finally{store.close();rmSync(f.root,{recursive:true,force:true});}
+});
+
+// Internal false state has no explicit user intent: preserve recovery metadata.
+test("ordinary internal consent shutdown does not tombstone durable handoff records",()=>{
+  const f=fixture();let store=f.store;
+  try {
+    store.setAgentMessaging(f.b,"bob",false);
+    store.close();store=new SQLitePlatformStore(f.path);
+    const recovered=new TaskHandoffQueue(store,()=>{},Date.now,undefined,store);
+    assert.equal(recovered.readExecutionRecord(f.a,"alice",f.out).status,"completed");
+    assert.equal(recovered.readExecutionRecord(f.b,"bob",f.incoming).status,"unverified");
+  }finally{store.close();rmSync(f.root,{recursive:true,force:true});}
+});

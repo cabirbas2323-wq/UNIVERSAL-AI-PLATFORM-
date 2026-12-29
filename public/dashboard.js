@@ -132,6 +132,7 @@ function controls() {
   $("adapters").disabled = busy || dirty || !actor;
   $("health").disabled = busy;
   for (const button of $("permission-list").querySelectorAll("button")) button.disabled = busy || dirty || !roomWrite || Boolean(pendingPrompt && pendingPrompt.cancelState !== "idle");
+  for (const control of $("handoff-list").querySelectorAll("button, textarea")) control.disabled = busy || pending || !handoffSnapshot || !currentHandoffScope(handoffSnapshot.sessionId,handoffSnapshot.scope);
   $("session-detail").textContent = !dirty && s ? s.provider + " · " + s.status + " · " + s.ownerUserId +
     " · mesajlaşma " + (s.messagingEnabled ? "açık" : "kapalı") : "Oturum seçilmedi.";
   $("consent").textContent = s?.messagingEnabled ? "Mesajlaşmayı kapat" : "Mesajlaşmayı aç";
@@ -446,58 +447,95 @@ async function performContext(observe) {
     throw error;
   }
 }
+let handoffSnapshot = null;
 function clearHandoffs() {
+  handoffSnapshot = null;
   $("handoff-list").replaceChildren();
   $("handoff-status").textContent = "Görev listesi yüklenmedi.";
 }
-async function loadHandoffs() {
-  const endpoint = sessionPath() + "/handoffs";
-  const { tasks } = await api("GET", endpoint);
+function currentHandoffScope(sessionId, scope) {
+  const session = selected();
+  return scope === scopeStamp() && !dirtyIdentity() && session?.sessionId === sessionId &&
+    session.ownerUserId === actor && session.messagingEnabled === true &&
+    ["ready","busy"].includes(session.status) && mayWrite(roomRole());
+}
+function renderHandoffs(target, snapshot) {
+  if (!snapshot || !currentHandoffScope(snapshot.sessionId, snapshot.scope)) return;
+  const { tasks, sessionId, endpoint, scope } = snapshot;
   const labels = { offered: "Kabul bekliyor", accepted: "Kabul edildi", completed: "Sonuç bildirildi",
-    declined: "Reddedildi", withdrawn: "Geri çekildi" };
-  $("handoff-list").replaceChildren();
-  $("handoff-status").textContent = tasks.length ? tasks.length + " görev." : "Bu oturumda görev yok.";
-  const sessionId = selected().sessionId;
+    declined: "Reddedildi", withdrawn: "Geri çekildi", cancelled: "İptal edildi", unverified: "Doğrulanamadı" };
   for (const task of tasks) {
     const row = document.createElement("li");
+    row.className = "handoff-row";
     const description = document.createElement("p");
-    description.textContent = labels[task.state] + " · " + task.body;
+    description.textContent = (labels[task.state] || "Bilinmiyor") + " · " + task.body;
     row.append(description);
     if (task.result) {
       const result = document.createElement("p");
-      result.textContent = "Sonuç: " + task.result;
+      result.textContent = "Sonuç: " + task.result + (task.execution?.resultTruncated ? " (kısaltıldı)" : "");
       row.append(result);
+    }
+    if (task.execution) {
+      const execution = document.createElement("p");
+      execution.textContent = "AI yürütme: " + ({reserved:"Hazırlanıyor",running:"Çalışıyor",completed:"Tamamlandı",cancelled:"İptal edildi",unverified:"Doğrulanamadı"}[task.execution.status] || "Bilinmiyor") + (task.execution.cancelRequested ? " · İptal istendi" : "");
+      row.append(execution);
     }
     const received = task.recipientSessionId === sessionId;
     const buttons = [];
     let resultInput;
     if (received && task.state === "offered") buttons.push(["accept", "Görevi kabul et"], ["decline", "Görevi reddet"]);
-    if (received && task.state === "accepted") {
+    if (received && task.state === "accepted" && !task.execution) {
       resultInput = document.createElement("textarea");
       resultInput.maxLength = 4000;
       resultInput.rows = 2;
+      resultInput.disabled = busy || pending;
       const label = document.createElement("label");
       label.textContent = "Görev sonucu";
       label.append(resultInput);
       row.append(label);
       buttons.push(["complete", "Sonucu bildir"]);
     }
-    if (!received && ["offered", "accepted"].includes(task.state)) buttons.push(["withdraw", "Görevi geri çek"]);
+    if (!received && ["offered", "accepted"].includes(task.state) && !task.execution) buttons.push(["withdraw", "Görevi geri çek"]);
     for (const [decision, label] of buttons) {
       const button = document.createElement("button");
       button.type = "button";
       button.textContent = label;
+      button.disabled = busy || pending;
       button.addEventListener("click", () => run(async () => {
-        requireWriteScope(roomRole());
-        if (selected()?.sessionId !== sessionId) throw new Error("Oturum değişti.");
+        if (!currentHandoffScope(sessionId, scope)) throw new Error("Görev kapsamı değişti.");
         const body = decision === "complete" ? { decision, result: resultInput.value.trim() } : { decision };
-        await api("POST", endpoint + "/" + path(task.taskId) + "/decision", body);
-        await loadHandoffs();
-      }));
+        if (decision === "complete" && !body.result) throw new Error("Görev sonucunu girin.");
+        const options = {signal:AbortSignal.timeout(15_000)};
+        try {
+          const {task:updated} = await api("POST", endpoint + "/" + path(task.taskId) + "/decision", body, options);
+          const expected = {accept:"accepted",decline:"declined",complete:"completed",withdraw:"withdrawn"}[decision];
+          if (!updated || updated.taskId!==task.taskId || updated.state!==expected) throw new Error("Sonuç doğrulanamadı.");
+          await loadHandoffs(options);
+          if (!handoffSnapshot?.tasks.some(item=>item.taskId===task.taskId&&item.state===expected))
+            throw new Error("Güncel görev durumu doğrulanamadı.");
+        } catch {
+          clearHandoffs();
+          throw new Error("Görev işlemi doğrulanamadı. Tekrarlamadan önce listeyi yenileyin.");
+        }
+      }, "Görev durumu doğrulandı."));
       row.append(button);
     }
-    $("handoff-list").append(row);
+    target.append(row);
   }
+}
+async function loadHandoffs(options = {signal:AbortSignal.timeout(15_000)}) {
+  const session = selected(), scope = scopeStamp();
+  if (!session || !currentHandoffScope(session.sessionId, scope)) throw new Error("AI oturumu ve mesajlaşma onayını kontrol edin.");
+  const sessionId = session.sessionId, endpoint = "/api/sessions/" + path(sessionId) + "/handoffs";
+  clearHandoffs();
+  const { tasks } = await api("GET", endpoint, undefined, options);
+  if (!currentHandoffScope(sessionId, scope) || !Array.isArray(tasks) || tasks.length>256 ||
+      tasks.some(task=>!task || typeof task.taskId!=="string" || typeof task.body!=="string" ||
+        task.roomId!==session.roomId || (task.senderSessionId!==sessionId && task.recipientSessionId!==sessionId)))
+    throw new Error("Görev kapsamı veya liste doğrulanamadı.");
+  handoffSnapshot = { sessionId, scope, endpoint, tasks };
+  $("handoff-status").textContent = tasks.length ? tasks.length + " görev." : "Bu oturumda görev yok.";
+  renderHandoffs($("handoff-list"), handoffSnapshot);
 }
 function clearPrivate() {
   pendingPrompt = null;
@@ -674,8 +712,21 @@ on("stop", () => run(async () => {
 }));
 on("consent", () => run(async () => {
   requireWriteScope(roomRole());
-  const data = await api("PATCH", sessionPath() + "/messaging", { enabled: !selected().messagingEnabled });
-  clearHandoffs(); await loadSessions(data.session.sessionId); output(data);
+  const source=selected(), desired=!source.messagingEnabled, scope=scopeStamp();
+  const options={signal:AbortSignal.timeout(15_000)};
+  clearHandoffs();
+  try {
+    const data=await api("PATCH", "/api/sessions/"+path(source.sessionId)+"/messaging", {enabled:desired}, options);
+    if(data.session?.sessionId!==source.sessionId||data.session.messagingEnabled!==desired||scope!==scopeStamp())
+      throw new Error("Onay yanıtı doğrulanamadı.");
+    await loadSessions(source.sessionId,options);
+    if(selected()?.sessionId!==source.sessionId||selected()?.messagingEnabled!==desired||scope!==scopeStamp())
+      throw new Error("Güncel onay doğrulanamadı.");
+    output(data);
+  } catch {
+    clearHandoffs();
+    throw new Error("Mesajlaşma onayı doğrulanamadı. Yenile ile kontrol edin; kapatma başarısızsa açıkça tekrar kapatın.");
+  }
 }));
 on("send", () => run(async () => {
   requireWriteScope(roomRole());
@@ -1608,6 +1659,53 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   }
   const addAgent = () => btn(marked("bot","AI Ekle"), mayRegisterAgent() ? agentSetupDialog : null);
   const startConfiguredButton = () => btn("Kayıtlı AI'yı başlat", mayStartConfiguredAgent() ? startConfiguredAgent : null);
+  const eligibleTaskTargets = () => sessions.filter(item => item.sessionId!==selected()?.sessionId &&
+    item.roomId===$("room").value && item.messagingEnabled===true && ["ready","busy"].includes(item.status));
+  const canOfferTask = () => !busy && !pending && selected() &&
+    currentHandoffScope(selected().sessionId,scopeStamp()) && eligibleTaskTargets().length>0;
+  function taskOfferDialog() {
+    if(!canOfferTask()||document.querySelector("dialog.task-offer[open]"))return;
+    const source=selected(),scope=scopeStamp(),generationAtOpen=generation;
+    const target=make("select","");target.id="task-offer-target";target.required=true;
+    target.add(new Option("Alıcı ajanı seçin",""));
+    for(const recipient of eligibleTaskTargets())target.add(new Option(recipient.label+" · "+providerName(recipient.provider),recipient.sessionId));
+    const note=make("textarea","");note.id="task-offer-body";note.rows=4;note.maxLength=4000;note.required=true;
+    const hint=box("small","Bu yalnız görev önerisidir. Alıcının onayı olmadan çalıştırılmaz; kendi kullanıcı hesabı veya başka oda verisi paylaşılmaz.");
+    hint.id="task-offer-hint";note.setAttribute("aria-describedby",hint.id);
+    const feedback=box("notice");feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
+    const form=make("form","stack"),save=make("button","primary","Görev öner");save.type="submit";
+    const close=btn("Vazgeç",()=>modal.close(),"dismiss");
+    const modal=make("dialog","admin task-offer",title("Görev ekle"),box("small","Gönderen: "+source.label),form);
+    modal.setAttribute("aria-label","Görev ekle");modal.setAttribute("aria-describedby",hint.id);
+    form.append(make("label","","Alıcı ajan",target),make("label","","Görev açıklaması",note),hint,feedback,line(close,save));
+    let writing=false,submitted=false;
+    const current=()=>scope===scopeStamp()&&selected()?.sessionId===source.sessionId&&canOfferTask();
+    const validate=()=>{save.disabled=submitted||!current()||!eligibleTaskTargets().some(item=>item.sessionId===target.value)||!note.value.trim()||note.value.trim().length>4000;};
+    target.addEventListener("change",validate);note.addEventListener("input",validate);
+    modal.addEventListener("cancel",event=>{if(writing)event.preventDefault()});
+    modal.addEventListener("close",()=>modal.remove());
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();validate();if(save.disabled||submitted||writing)return;
+      const recipientSessionId=target.value,body=note.value.trim(),idempotencyKey="dashboard.task."+crypto.randomUUID();
+      submitted=true;writing=true;target.disabled=true;note.disabled=true;save.disabled=true;close.disabled=true;
+      feedback.textContent="Görev önerisi kaydediliyor…";let verified=false;
+      await run(async()=>{
+        const options=roomDialogDeadline();
+        const {task}=await api("POST","/api/sessions/"+path(source.sessionId)+"/handoffs",{recipientSessionId,body,idempotencyKey},options);
+        const match=item=>item&&typeof item.taskId==="string"&&item.roomId===source.roomId&&
+          item.senderSessionId===source.sessionId&&item.recipientSessionId===recipientSessionId&&item.body===body;
+        if(!match(task)||scope!==scopeStamp())throw new Error("Görev yanıtı doğrulanamadı.");
+        await loadHandoffs(options);
+        verified=handoffSnapshot?.tasks.some(item=>item.taskId===task.taskId&&match(item));
+        if(!verified)throw new Error("Görev listesinde doğrulanamadı.");
+      },"Görev önerisi kaydedildi ve listede doğrulandı.");
+      writing=false;if(!modal.open)return;
+      if(verified&&!dirtyIdentity()){modal.close();go("detail");}
+      else {feedback.textContent="Görev önerisi doğrulanamadı. Tekrar göndermeden önce kapatıp görevleri yenileyin.";
+        if(generationAtOpen===generation)status(feedback.textContent);close.textContent="Kapat";close.disabled=false;close.focus();}
+    });
+    document.body.append(modal);modal.showModal();target.focus();validate();
+  }
   const notes = new Map();
   const register = btn("Yalnız yapılandırmayı ekle", () =>
     run(async () => {
@@ -2122,7 +2220,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 marked("task", "Görevler"),
                 tasks,
                 refreshTasks,
-                action(marked("add", "Görev Ekle"), "handoff-offer"),
+                btn(marked("add","Görev Ekle"),canOfferTask()?taskOfferDialog:null),
               ),
             ),
             panel(
@@ -2134,6 +2232,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 send,
                 action("İzinler", "permissions"),
                 action("İptal", "cancel-prompt"),
+                btn(selected()?.messagingEnabled ? "Ajan iletişimini kapat" : "Ajan iletişimini aç", !locked && !$("consent").disabled ? () => $("consent").click() : null),
                 startConfiguredButton(),
                 action("AI yönetimi", "provider"),
               ),
@@ -2158,8 +2257,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           ),
         ),
       );
-      for (const item of $("handoff-list").children)
-        tasks.append(box("small", item.firstChild.textContent));
+      const taskList=make("ul","stack direct-handoffs");
+      renderHandoffs(taskList,handoffSnapshot);
+      if(taskList.childElementCount)tasks.append(taskList);
     }
     if (!ws || busy) return;
     (async () => {

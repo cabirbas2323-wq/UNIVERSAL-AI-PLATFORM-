@@ -87,16 +87,27 @@ export class TaskHandoffQueue {
       this.#rememberRevocation(this.#pendingSessionRevocations, sessionId, this.now() + TTL_MS, MAX_TASKS * 2);
     }
     // Hide the task and close its active prompt before storage can fail.
-    for (const [id, { task }] of this.#tasks) if (this.#other(task, sessionId)) {
-      this.#tasks.delete(id);
-      if (task.execution?.status === "running") this.#cancelExecution(task);
-    }
+    this.#suppressSessionTasks(sessionId);
     try {
       this.executionLedger?.revokeHandoffExecutionsForSession(sessionId);
       this.#pendingSessionRevocations.delete(sessionId);
     } catch {
       this.#rememberRevocation(this.#pendingSessionRevocations, sessionId, this.now() + TTL_MS, MAX_TASKS * 2);
       throw new PlatformError("Handoff revocation cleanup is unresolved; retry revoking consent.", 503);
+    }
+  }
+
+  /** Explicit consent transaction already committed or left a store-local
+   * withdrawal fence. Do not issue a separate durable write after rollback. */
+  suppressConsentWithdrawal(sessionId: string, committed: boolean): void {
+    this.#suppressSessionTasks(sessionId);
+    if (committed) this.#pendingSessionRevocations.delete(sessionId);
+  }
+
+  #suppressSessionTasks(sessionId: string): void {
+    for (const [id, { task }] of this.#tasks) if (this.#other(task, sessionId)) {
+      this.#tasks.delete(id);
+      if (task.execution?.status === "running") this.#cancelExecution(task);
     }
   }
 
@@ -131,6 +142,14 @@ export class TaskHandoffQueue {
   #expire(): void {
     const now = this.now();
     for (const [id, { task, authorityRevision }] of this.#tasks) {
+      if (this.store.hasPendingMessagingWithdrawal(task.senderSessionId) ||
+          this.store.hasPendingMessagingWithdrawal(task.recipientSessionId)) {
+        // A direct store caller may not have invoked route cleanup. Hide and
+        // cancel locally, but preserve the explicit transaction's rollback.
+        this.#tasks.delete(id);
+        if (task.execution?.status === "running") this.#cancelExecution(task);
+        continue;
+      }
       // An asynchronous provider failure or direct store mutation may bypass
       // HTTP revocation hooks. Never resurrect body/result after re-opt-in.
       if (task.expiresAt <= now ||
@@ -197,7 +216,8 @@ export class TaskHandoffQueue {
     if (session.ownerUserId !== actor) throw new AccessDeniedError("Only the session owner can read a handoff execution.");
     const id = requiredText("task_id", rawId, 128);
     this.#expire();
-    if (this.#revocationOverflowUntil > this.now() || this.#pendingSessionRevocation(session.sessionId)) {
+    if (this.#revocationOverflowUntil > this.now() || this.#pendingSessionRevocation(session.sessionId) ||
+        this.store.hasPendingMessagingWithdrawal(session.sessionId)) {
       throw new NotFoundError("Handoff execution is unavailable.");
     }
     if ((this.#pendingTaskRevocations.get(id) ?? 0) > this.now()) {
@@ -212,7 +232,8 @@ export class TaskHandoffQueue {
     const record = this.executionLedger?.readHandoffExecution(id);
     if (!record || record.status === "revoked" || record.expiresAt <= this.now() ||
         record.recipientSessionId !== session.sessionId || record.recipientOwnerUserId !== actor ||
-        record.roomId !== session.roomId || this.#pendingSessionRevocation(record.senderSessionId)) {
+        record.roomId !== session.roomId || this.#pendingSessionRevocation(record.senderSessionId) ||
+        this.store.hasPendingMessagingWithdrawal(record.senderSessionId)) {
       throw new NotFoundError("Handoff execution is unavailable.");
     }
     const sender = this.store.getSessionInternal(record.senderSessionId);

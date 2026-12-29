@@ -5,10 +5,12 @@
  * Keep the v1 interoperability tests whenever the wire format changes.
  */
 import type { PeerRole, PeerHello, PeerFrame, PeerPacket } from "./peer-messages.js";
+import type { FileBodyV4, FileEnvelopeV4 } from "./peer-file-wire-contract.js";
 
 type Invite = { v: 1; roomId: string; secret: string; expiresAt: number };
 const MAX_INVITE_LENGTH = 512;
 const MAX_INVITE_TTL = 15 * 60_000;
+const MAX_FILE_WIRE_LIFETIME_MS = 5 * 60_000;
 const MAX_MESSAGE_CHARS = 4000;
 const MAX_CIPHERTEXT_BYTES = 24_000;
 const MAX_SEQUENCE = Number.MAX_SAFE_INTEGER - 1;
@@ -169,7 +171,8 @@ export class BrowserPeerMessageChannel {
   readonly #crypto: Crypto;
   #sendKey?: CryptoKey;
   #receiveKey?: CryptoKey;
-  #dedicated = false;
+  #dedicated: "sharing" | "file" | null = null;
+  #onDedicatedClose?: () => void;
   #sendSeq = 0;
   #receiveSeq = 0;
   #sendBusy = false;
@@ -205,11 +208,94 @@ export class BrowserPeerMessageChannel {
         if (packet.kind !== "sharing") fail();
         return packet;
       }, () => channel.closed, () => channel.close(), trio);
-    this.#dedicated = true;
+    this.#dedicated = "sharing";
     return api;
   }
-  async #seal(packet: PeerPacket | SharingPacket): Promise<PeerFrame> {
-    if (this.#dedicated !== (packet.kind === "sharing")) fail();
+  /** Dedicated, unused authenticated pair only. No upgrade of existing text.
+   * The trusted caller activates only after local opt-in and uses the separate
+   * v4 negotiation and sender/receiver state machines for body semantics. */
+  experimentalFile(scope: ExperimentalFileScope, consent: true) {
+    const unused=()=>!this.#closed&&!this.#dedicated&&!this.#sendBusy&&!this.#receiveBusy&&!this.#sendSeq&&!this.#receiveSeq;
+    if (consent !== true || !unused()) fail();
+    const captured:Record<string,unknown>=Object.create(null);
+    try {
+      const proto=Object.getPrototypeOf(scope),keys=Reflect.ownKeys(scope);
+      if((proto!==Object.prototype&&proto!==null)||keys.length!==3||
+        keys.some(key=>typeof key!=="string"||!["pair","expires","membership"].includes(key)))fail();
+      for(const key of ["pair","expires","membership"]){
+        const descriptor=Object.getOwnPropertyDescriptor(scope,key);
+        if(!descriptor||!("value" in descriptor)||!descriptor.enumerable)fail();
+        captured[key]=descriptor.value;
+      }
+    } catch { fail(); }
+    const {pair, expires, membership}=captured;
+    const start=Date.now();
+    const aborted=(signal:AbortSignal)=>Object.getOwnPropertyDescriptor(AbortSignal.prototype,"aborted")!.get!.call(signal)===true;
+    if(!unused()||typeof pair!=="string"||pair!==this.#roomId||!/^[a-f0-9]{32}$/.test(pair)||
+      typeof expires!=="number"||!Number.isSafeInteger(expires)||expires<=start||
+      expires>start+MAX_FILE_WIRE_LIFETIME_MS||!(membership instanceof AbortSignal)||aborted(membership))fail();
+    let last=start,busy=false;
+    const channel=this;
+    const detach=()=>EventTarget.prototype.removeEventListener.call(membership,"abort",retire);
+    const retire=()=>channel.close();
+    // Packet fields are primitive and bounded in number. Capture them before
+    // the first await, without calling getters or retaining a mutable object.
+    const snapshot=(input:unknown)=>{
+      if(typeof input!=="object"||input===null||Array.isArray(input))return fail();
+      const proto=Object.getPrototypeOf(input),keys=Reflect.ownKeys(input);
+      if((proto!==Object.prototype&&proto!==null)||keys.length>12)return fail();
+      const data:Record<string,unknown>=Object.create(null);
+      for(const key of keys){
+        if(typeof key!=="string")return fail();
+        const descriptor=Object.getOwnPropertyDescriptor(input,key);
+        if(!descriptor||!("value" in descriptor)||!descriptor.enumerable)return fail();
+        const value=descriptor.value;
+        if(typeof value!=="string"&&typeof value!=="number"&&typeof value!=="boolean")return fail();
+        data[key]=value;
+      }
+      return Object.freeze(data);
+    };
+    const live=()=>{
+      const now=Date.now();
+      if(channel.closed||aborted(membership)||!Number.isSafeInteger(now)||now<last||now>=expires){retire();fail();}
+      last=now;
+    };
+    const transition=async<T>(operation:()=>Promise<T>):Promise<T>=>{
+      live();if(busy)fail();busy=true;
+      try{const value=await operation();live();return value;}
+      catch{retire();return fail();}
+      finally{busy=false;}
+    };
+    if(!unused())fail();
+    this.#dedicated="file";
+    this.#onDedicatedClose=detach;
+    try{EventTarget.prototype.addEventListener.call(membership,"abort",retire,{once:true});live();}
+    catch{retire();fail();}
+    return Object.freeze({
+      async send(body:FileBodyV4):Promise<PeerFrame>{
+        return transition(async()=>{
+          const captured=snapshot(body);
+          const {envelopeFileBodyV4}=await import("./peer-file-wire-contract.js");
+          live();
+          return channel.#seal(envelopeFileBodyV4(captured,pair,channel.#role));
+        });
+      },
+      async receive(frame:unknown):Promise<FileBodyV4>{
+        return transition(async()=>{
+          const captured=snapshot(frame);
+          const {normalizeFileEnvelopeV4}=await import("./peer-file-wire-contract.js");
+          live();
+          const envelope=await channel.#open(captured,false,input=>normalizeFileEnvelopeV4(input,pair,other(channel.#role)));
+          if(envelope.kind!=="file-v4")return fail();
+          return envelope.body;
+        });
+      },
+      close:retire,
+    });
+  }
+  async #seal(packet: PeerPacket | SharingPacket | FileEnvelopeV4): Promise<PeerFrame> {
+    const mode=packet.kind==="sharing"?"sharing":packet.kind==="file-v4"?"file":null;
+    if (this.#dedicated !== mode) fail();
     const key = this.#sendKey;
     if (!key || this.#closed || this.#sendBusy || this.#sendSeq >= MAX_SEQUENCE) fail();
     this.#sendBusy = true;
@@ -239,8 +325,9 @@ export class BrowserPeerMessageChannel {
   async openPacket(input: unknown): Promise<PeerPacket> { return this.#open(input, true); }
   async #open(input: unknown, allowControl: boolean): Promise<PeerPacket>;
   async #open(input: unknown, allowControl: false, validate: SharingValidator): Promise<SharingPacket>;
-  async #open(input: unknown, allowControl: boolean, validate?: SharingValidator): Promise<PeerPacket | SharingPacket> {
-    if (this.#dedicated !== !!validate) fail();
+  async #open(input: unknown, allowControl: false, validate: FileValidator): Promise<FileEnvelopeV4>;
+  async #open(input: unknown, allowControl: boolean, validate?: SharingValidator | FileValidator): Promise<PeerPacket | SharingPacket | FileEnvelopeV4> {
+    if (Boolean(this.#dedicated) !== !!validate) fail();
     const key = this.#receiveKey;
     if (!key || this.#closed || this.#receiveBusy || !exact(input, ["v", "roomId", "sender", "seq", "ciphertext", "tag"]) ||
       input.v !== 1 || input.roomId !== this.#roomId || input.sender !== other(this.#role) ||
@@ -282,8 +369,12 @@ export class BrowserPeerMessageChannel {
   get closed(): boolean { return this.#closed; }
   close(): void {
     this.#closed = true; this.#sendKey = undefined; this.#receiveKey = undefined;
+    this.#onDedicatedClose?.(); this.#onDedicatedClose=undefined;
   }
 }
+
+export interface ExperimentalFileScope { readonly pair:string;readonly expires:number;readonly membership:AbortSignal; }
+type FileValidator = (input: unknown) => FileEnvelopeV4;
 
 // Experimental contract only. No relay, delivery, account identity or UI integration.
 export interface SharingScope {

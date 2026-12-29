@@ -212,6 +212,7 @@ const peerModules = [
   "peer-room-controller.js", "peer-browser-room.js", "peer-browser-session.js", "peer-webcrypto.js",
   "peer-negotiation.js", "peer-sdp.js", "http-signaling.js", "http-signaling-protocol.js",
   "peer-owner-group.js", "peer-group-controller.js", "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js",
+  "peer-file-share-contract.js", "peer-file-wire-contract.js", "peer-file-sender.js", "experimental-file-receiver-v4.js",
 ] as const;
 function servePeerAsset(route: string, file: string, mime: string, page = false): void {
   app.get(route, (req, res, next) => {
@@ -666,9 +667,24 @@ app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) =>
     const owned = store.getAgentSession(param(req, "sessionId"), actor);
     acpManager.assertNotStopping(owned.sessionId);
   }
-  const session = store.setAgentMessaging(param(req, "sessionId"), actor, enabled);
-  if (!session.messagingEnabled) handoffs.revoke(session.sessionId);
-  res.json({ session });
+  const sessionId = param(req, "sessionId");
+  if (enabled === false) {
+    try {
+      const session = store.withdrawAgentMessagingConsent(sessionId, actor);
+      handoffs.suppressConsentWithdrawal(session.sessionId, true);
+      res.json({ session });
+    } catch (error) {
+      // Only a validated explicit owner withdrawal can install this fence.
+      // Hide/cancel local tasks without issuing another durable write if the
+      // atomic transaction rolled back; return its sanitized non-success.
+      if (error instanceof PlatformError && error.statusCode === 503 && store.hasPendingMessagingWithdrawal(sessionId.trim())) {
+        handoffs.suppressConsentWithdrawal(sessionId.trim(), false);
+      }
+      throw error;
+    }
+    return;
+  }
+  res.json({ session: store.setAgentMessaging(sessionId, actor, enabled) });
 });
 
 app.post("/api/messages", (req: Request, res: Response) => {

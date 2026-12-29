@@ -60,14 +60,28 @@ Official bridge: https://github.com/agentclientprotocol/claude-agent-acp
 
 ## 3. Check which providers are installed
 
-In a second PowerShell terminal:
+From the repository root in a second terminal (Windows, Linux or macOS),
+when you trust your PATH directories and symbolic-link targets to be local:
 
 ~~~powershell
-Get-Command gemini, codex-acp, claude-agent-acp -ErrorAction SilentlyContinue |
-  Select-Object Name, Source
+node scripts/acp-provider-doctor.mjs --trusted-local-path
 ~~~
 
-An empty result means that command is not available in the current PATH. Close and reopen PowerShell after changing the global npm PATH.
+This opt-in doctor checks only the fixed candidate names using filesystem
+metadata. It never starts a provider, installs software, reads credentials or
+checks a remote account. Use `--json` for a shareable report containing no
+PATH entries, file paths or raw filesystem errors. The doctor does not prove
+physical filesystem locality or actual shell command selection: do not run
+it with untrusted or network-mounted PATH entries/link targets. The explicit
+`--trusted-local-path` flag is required before scanning.
+
+A detected candidate means neither the executable's authenticity nor actual
+launch, version, login, ACP protocol compatibility or provider availability
+has been verified. Multiple candidates are ambiguous; missing or invalid
+candidates may need local installation/PATH repair. An indeterminate result
+is not evidence of absence. Close and reopen your terminal after changing
+its PATH. See [Turkish doctor guidance](ACP_PROVIDER_PREFLIGHT_TR.md#kullanıcı-için-yerel-path-doktoru)
+for precise candidate/status semantics.
 
 The provider catalog endpoint describes supported launch profiles; it does not guarantee that a provider CLI is installed or authenticated:
 
@@ -263,5 +277,16 @@ cancellation after abrupt host loss. An explicit editor-to-viewer room-role down
 role and tombstones only the affected member's same-room durable receipts
 inside its role/consent snapshot transaction. A new or unchanged viewer,
 editor reaffirmation, and ordinary shutdown are not downgrade events.
-Explicit user consent withdrawal remains a separate lifecycle operation;
-its durable semantics must be distinguished from graceful stopAll recovery.
+Explicit user opt-out via the messaging route uses a distinct owner-validated
+operation. SQLite commits disabled messaging and same-session handoff
+receipt tombstones atomically before applying memory state. Internal false
+state transitions and graceful stopAll/restart retain their existing recovery
+semantics. A failed explicit write returns sanitized 503, not a durable
+withdrawal confirmation: the last committed session projection can remain
+unchanged. A process-local pending-withdrawal fence blocks both-direction
+messages, handoffs, receipt/result access and re-enabling until the owner
+successfully retries the explicit withdrawal. Local task suppression and
+correlated cancellation do not issue a second durable write after rollback.
+This fence cannot guarantee persistence after abrupt process loss when the
+transaction failed; retry is required. Explicit provider stop semantics are
+unchanged, and previous external effects are not erased.

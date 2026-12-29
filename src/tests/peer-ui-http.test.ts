@@ -13,7 +13,8 @@ const modules = [
   "peer-sdk.js", "peer-ice-config.js", "peer-ice-path.js", "peer-owner-group.js",
 ];
 const modulePaths = new Set(modules.map(name => "/peer-sdk/" + name));
-const allModules = modules;
+const experimentalModules = ["peer-file-share-contract.js", "peer-file-wire-contract.js", "peer-file-sender.js", "experimental-file-receiver-v4.js"];
+const allModules = [...modules, ...experimentalModules];
 // The ordinary CI runs tests before build; compile the dependency closure using
 // the same project command if no dist exists, without downloading anything.
 if (!allModules.every(name => existsSync(fileURLToPath(new URL("../../dist/collaboration/" + name, import.meta.url)))) ||
@@ -88,6 +89,7 @@ test("source and compiled server serve only the exact browser SDK allowlist with
     }
     assert.equal(await rawStatus(port, "/peer-room", { Origin: "https://other.example" }), 403);
     assert.equal(await rawStatus(port, "/peer-sdk/peer-browser-room.js", { "Sec-Fetch-Site": "cross-site" }), 403);
+    for (const name of experimentalModules) assert.equal(await rawStatus(port,"/peer-sdk/"+name,{"Sec-Fetch-Site":"cross-site"}),403);
     assert.equal(await rawStatus(port, "/peer-room-ui.js", { "Sec-Fetch-Site": "same-site" }), 403);
     assert.equal(await rawStatus(port, "/peer-room.css", { Host: "attacker.example:" + port }), 403);
     const dashboard = await fetch(base + "/", { headers: { Accept: "text/html" } });
@@ -123,6 +125,7 @@ test("served browser module graph is self-contained and initializes without any 
     }
     const entry = await load("/peer-room-ui.js");
     assert.deepEqual([...fetched.keys()].sort(), ["/peer-room-ui.js", ...modulePaths].sort());
+    assert.ok(experimentalModules.every(name=>!fetched.has("/peer-sdk/"+name)));
     const roomUi=fetched.get("/peer-room-ui.js")!;
     assert.match(roomUi,/stun-url/);assert.match(roomUi,/stunUrls/);
     assert.doesNotMatch(roomUi,/localStorage|sessionStorage|indexedDB|sendBeacon/);

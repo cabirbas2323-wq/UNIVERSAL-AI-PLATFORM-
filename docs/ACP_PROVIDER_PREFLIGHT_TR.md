@@ -105,3 +105,54 @@ Testler gerçek kendi geçici fixture dizininde metadata
 Bu, callback sözleşmesinin testi; kullanıcının gerçek kurulumuna ilişkin kanıt
 değildir. Gelecekte platforma özgü, güvenilir yerelliği doğrulayabilen host
 tarayıcısı veya UI kabul testi ayrı adım olarak değerlendirilebilir.
+
+
+## Kullanıcı için yerel PATH doktoru
+
+SDK'nin host-attested, seçili allowlist kontrolünü değiştirmeden ayrı bir
+isteğe bağlı terminal aracı sunulur. Windows, Linux veya macOS'ta repo kökünde:
+
+```powershell
+node scripts/acp-provider-doctor.mjs --trusted-local-path
+```
+
+Paylaşılabilir, sadece kaba durumları gösteren JSON için:
+
+```powershell
+node scripts/acp-provider-doctor.mjs --trusted-local-path --json
+```
+
+**Bu bir kurulum veya giriş testi değildir.** `--trusted-local-path` seçeneği,
+kullanıcının mevcut PATH dizinlerinin ve link hedeflerinin güvenilir/yerel
+olduğunu bildirdiği açık opt-in'dir. Node mutlak yol sözdiziminden mapped
+drive, bind mount, NFS veya fiziksel disk yerelliğini doğrulayamaz. Bunlar
+belirsizse çalıştırmayın. UNC/aygıt, göreli, boş ve nokta traversalli konumlar kontrol edilmez;
+PATH ve dizin sayısı sınırlandırılır. Windows'ta PATHEXT içindeki `.COM`,
+`.EXE`, `.BAT`, `.CMD` uzantıları yapılandırılmış PATHEXT sırasına göre kontrol edilir; diğer uzantılar
+çalıştırılmaz veya incelenmez. POSIX'te normal dosya ve X_OK metadata izni,
+Windows'ta normal okunabilir uygun uzantılı dosya aranır. Yerel npm tarzı
+sembolik linkler yalnız sınırlandırılmış metadata takibiyle değerlendirilir.
+Dosya içeriği, credential, hesap, API, eklenti, remote network veya provider
+process kontrolü yok. Bu bir shell command resolver değildir; Windows current
+directory aramasını, PowerShell alias/işlevlerini veya başka uzantıları taklit
+etmez. Provider sürümü, authenticity, login ve ACP readiness doğrulanmaz.
+
+Durumlar:
+- `candidate_present`: tek uygun metadata adayı görüldü. Başlatılabilirliği veya kimliği doğrulanmış değil.
+- `ambiguous`: birden fazla uygun aday veya uygun aday yanında uygunsuz aday; gerçek seçilecek komut doğrulanmadı.
+- `invalid_candidate`: uygun olmayan dosya/dizin veya metadata erişim izni görüldü.
+- `not_found`: incelenen güvenli sözdizimli PATH ve uygun uzantılardaki sabit adaylar bulunamadı; başka yerde kurulu olabilir.
+- `indeterminate`: eksik/çelişkili PATH, sınır, güvenli olmayan yol sözdizimi veya metadata hatası; kesin yokluk değil.
+
+JSON çıktısı sabit provider ID/basename, kaba durum, `candidates` (none/one/multiple),
+`invalidCandidateSeen`, `searchLimited` ve `verified`, `launchChecked`,
+`authenticationChecked`, `acpReadinessChecked` alanlarının `false` değerlerinden
+oluşur. Yol, PATH, ham hata veya gizli bilgi içermez. CLI exit 0 raporun
+üretildiğini, exit 2 yanlış/eksik opt-in argümanını bildirir; hazır olma onayı
+değildir. Aracın otomatik çalıştırılması, HTTP/dashboard bağlantısı veya SDK
+host scanner olarak kullanılması amaçlanmaz.
+
+Testler geçici boşluklu PATH dizinlerinde gerçek metadata, fake executable,
+POSIX link, Windows PATHEXT simülasyonu ve no-execution/secret-leak kontrolleri
+kullanır. Bunlar kullanıcının gerçek provider hesabına veya native Windows
+başlatmasına ilişkin kanıt değildir.

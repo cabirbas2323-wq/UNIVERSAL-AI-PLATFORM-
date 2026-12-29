@@ -160,6 +160,9 @@ export class InMemoryPlatformStore {
   private readonly roomRoleEpochs = new Map<string, string>();
   private readonly sessionActivityEpochs = new Map<string, string>();
   private readonly messagingConsentEpochs = new Map<string, string>();
+  // Failed explicit withdrawals are process-local fail-closed until the owner
+  // successfully retries the transaction. Keys are existing session IDs only.
+  private readonly pendingMessagingWithdrawals = new Set<string>();
   private readonly removalObservers = new Set<(removal: RoomMemberRemoval) => void>();
 
   /** Trusted local subsystems synchronize revocation only after removal commits. */
@@ -822,11 +825,33 @@ export class InMemoryPlatformStore {
     return updated;
   }
 
-  setAgentMessaging(
-    sessionId: string,
-    actorUserId: string,
-    enabled: boolean
-  ): AgentSession {
+  setAgentMessaging(sessionId: string, actorUserId: string, enabled: boolean): AgentSession {
+    return this.applyAgentMessaging(this.prepareAgentMessaging(sessionId, actorUserId, enabled));
+  }
+
+  /** Explicit owner intent, distinct from ordinary internal session shutdown. */
+  withdrawAgentMessagingConsent(sessionId: string, actorUserId: string): AgentSession {
+    return this.applyExplicitMessagingWithdrawal(this.prepareAgentMessaging(sessionId, actorUserId, false));
+  }
+
+  hasPendingMessagingWithdrawal(sessionId: string): boolean {
+    return this.pendingMessagingWithdrawals.has(sessionId);
+  }
+
+  protected markPendingMessagingWithdrawal(sessionId: string): void {
+    if (!this.pendingMessagingWithdrawals.has(sessionId)) {
+      this.pendingMessagingWithdrawals.add(sessionId);
+      this.messagingConsentEpochs.set(sessionId, randomUUID());
+    }
+  }
+
+  protected applyExplicitMessagingWithdrawal(updated: AgentSession): AgentSession {
+    const result = this.applyAgentMessaging(updated);
+    this.pendingMessagingWithdrawals.delete(updated.sessionId);
+    return result;
+  }
+
+  protected prepareAgentMessaging(sessionId: string, actorUserId: string, enabled: boolean): AgentSession {
     const cleanSession = requiredText("session_id", sessionId, 128);
     const cleanActor = requiredText("actor_user_id", actorUserId, 128);
     if (typeof enabled !== "boolean") {
@@ -840,17 +865,20 @@ export class InMemoryPlatformStore {
       throw new AccessDeniedError("only the session owner may change messaging consent");
     }
     if (enabled) this.requireRoomRole(current.roomId, cleanActor, ROOM_OPERATORS);
+    if (enabled && this.hasPendingMessagingWithdrawal(cleanSession)) {
+      throw new PlatformError("Messaging withdrawal cleanup is unresolved; explicitly retry disabling consent.", 503);
+    }
     if (enabled && !ACTIVE_SESSION_STATES.has(current.status)) {
       throw new ConflictError("messaging can only be enabled for a ready or busy session");
     }
-    const updated: AgentSession = {
-      ...current,
-      messagingEnabled: enabled,
-      updatedAt: nowIso(),
-    };
-    this.sessions.set(cleanSession, updated);
-    if (current.messagingEnabled !== enabled) {
-      this.messagingConsentEpochs.set(cleanSession, randomUUID());
+    return { ...current, messagingEnabled: enabled, updatedAt: nowIso() };
+  }
+
+  protected applyAgentMessaging(updated: AgentSession): AgentSession {
+    const current = this.sessions.get(updated.sessionId)!;
+    this.sessions.set(updated.sessionId, updated);
+    if (current.messagingEnabled !== updated.messagingEnabled) {
+      this.messagingConsentEpochs.set(updated.sessionId, randomUUID());
     }
     return updated;
   }
@@ -881,6 +909,9 @@ export class InMemoryPlatformStore {
     }
     this.requireRoomRole(sender.roomId, sender.ownerUserId, ROOM_OPERATORS);
     this.requireRoomRole(recipient.roomId, recipient.ownerUserId, ROOM_OPERATORS);
+    if (this.hasPendingMessagingWithdrawal(cleanSenderId) || this.hasPendingMessagingWithdrawal(cleanRecipientId)) {
+      throw new PlatformError("Messaging withdrawal cleanup is unresolved.", 503);
+    }
     if (!sender.messagingEnabled || !recipient.messagingEnabled) {
       throw new AccessDeniedError("both agent sessions must opt in to messaging");
     }

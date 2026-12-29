@@ -962,9 +962,28 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     actorUserId: string,
     enabled: boolean
   ): AgentSession {
-    return this.commitMutation(() =>
-      super.setAgentMessaging(sessionId, actorUserId, enabled)
-    );
+    // Invalid consent or a pending withdrawal must not restore the whole
+    // snapshot and accidentally invalidate unrelated in-flight authorities.
+    const prepared = this.prepareAgentMessaging(sessionId, actorUserId, enabled);
+    return this.commitMutation(() => this.applyAgentMessaging(prepared));
+  }
+
+  override withdrawAgentMessagingConsent(sessionId: string, actorUserId: string): AgentSession {
+    const prepared = this.prepareAgentMessaging(sessionId, actorUserId, false);
+    try {
+      withTransaction(this.database, () => {
+        const updated = this.database.prepare("UPDATE agent_sessions SET messaging_enabled=0,updated_at=? WHERE session_id=? AND owner_user_id=?")
+          .run(prepared.updatedAt, prepared.sessionId, prepared.ownerUserId);
+        if (Number(updated.changes) !== 1) throw new Error("Explicit withdrawal session update was not confirmed.");
+        this.revokeHandoffExecutionsForSession(prepared.sessionId);
+      });
+    } catch {
+      // Do not mutate the durable projection or restore unrelated authority
+      // epochs on rollback. Block only this affected session in this process.
+      this.markPendingMessagingWithdrawal(prepared.sessionId);
+      throw new PlatformError("Messaging withdrawal could not be saved; retry disabling consent.", 503);
+    }
+    return this.applyExplicitMessagingWithdrawal(prepared);
   }
 
   override sendAgentMessage(
@@ -973,6 +992,9 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     actorUserId: string,
     body: string
   ): AgentMessage {
+    // Denial is not a mutation. In particular a pending explicit withdrawal
+    // must not reset authorization epochs of unrelated handoffs.
+    this.validateAgentMessage(senderSessionId, recipientSessionId, actorUserId, body);
     return this.commitMutation(() =>
       super.sendAgentMessage(senderSessionId, recipientSessionId, actorUserId, body)
     );
