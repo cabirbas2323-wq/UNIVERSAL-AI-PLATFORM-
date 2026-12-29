@@ -198,3 +198,24 @@ test("messaging page uses isolated peer headers and the existing controller in s
     }
   });
 });
+
+test("trio entry is isolated, opt-in and uses only the SDK in source and build",async()=>{
+  for(const runtime of [source, compiled as typeof source]) await withServer(runtime,async(base,port)=>{
+    const page=await fetch(base+"/messages-trio");
+    checkHeaders(page,/text\/html/);
+    assert.equal(page.headers.get("content-security-policy"),(await fetch(base+"/peer-room")).headers.get("content-security-policy"));
+    assert.match(page.headers.get("permissions-policy")||"",/camera=\(\), microphone=\(\)/);
+    const html=await page.text();
+    assert.match(html,/id="send"[^>]*disabled/);
+    assert.match(html,/id="accept"[^>]*hidden/);
+    const script=await fetch(base+"/trio.js");
+    checkHeaders(script,/javascript/);
+    const code=await script.text();
+    assert.doesNotMatch(code,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    checkHeaders(await fetch(base+"/trio.css"),/text\/css/);
+    for(const path of ["/messages-trio","/trio.js","/trio.css"]){
+      assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
+      assert.equal(await rawStatus(port,path+"?invite=blocked",{}),404);
+    }
+  });
+});

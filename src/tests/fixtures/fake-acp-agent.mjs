@@ -29,6 +29,10 @@ async function handle(message) {
   if (message.id !== undefined && message.method === "session/new") {
     if (process.argv.includes("--mark-session-new")) writeFileSync("session-new-marker","fixture");
     if (process.argv.includes("--slow-session-new")) await new Promise(resolve=>setTimeout(resolve,200));
+    if (process.argv.includes("--auth-fail")) {
+      send({jsonrpc:"2.0",id:message.id,error:{code:-32001,message:"Unauthorized; api_key=synthetic-private-secret",data:"/synthetic/private/workspace"}});
+      return;
+    }
     if (process.argv.includes("--fail-session-new")) {
       send({jsonrpc:"2.0",id:message.id,error:{code:-32001,message:"private fixture diagnostics"}});
       return;

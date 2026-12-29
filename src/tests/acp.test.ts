@@ -15,14 +15,14 @@ const fakeAgentPath = fileURLToPath(
   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
 );
 
-function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false, extraArgs: string[] = []) {
+function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false, extraArgs: string[] = [], executable = process.execPath) {
   const directory = mkdtempSync(join(tmpdir(), "uap-acp-"));
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("ACP test workspace", "alice");
   const room = store.createRoom(workspace.workspaceId, "alice", "ACP test room");
   const command: ProviderCommand = {
     providerId: "gemini",
-    executable: process.execPath,
+    executable,
     args: [fakeAgentPath, ...(canLoad ? ["--load-session"] : []), ...extraArgs],
     installHint: "The fake ACP process is included in this test suite.",
   };
@@ -62,6 +62,11 @@ test("ACP rejects invalid provider identifiers before creating a session", async
       }),
       ValidationError
     );
+    await assert.rejects(manager.startSession({
+      roomId: room.roomId, actorUserId: "alice", provider: "private-provider-id", label: "Private provider",
+    }), error => error instanceof ValidationError &&
+      /Desteklenmeyen ACP sağlayıcısı/.test(error.message) &&
+      !error.message.includes("private-provider-id"));
     assert.deepEqual(store.listRoomSessions(room.roomId, "alice"), []);
   } finally {
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
@@ -328,7 +333,7 @@ test("ACP sessions cannot select a working directory outside the configured root
         label: "Unsafe directory",
         workingDirectory: "../outside",
       }),
-      /working_directory/
+      /çalışma alanı ayarı geçersiz/
     );
     const sessions = store.listRoomSessions(room.roomId, "alice");
     assert.equal(sessions.length, 1);
@@ -420,7 +425,7 @@ test("stopping an ACP while its working directory resolves prevents child startu
     const starting = manager.startSession({
       roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Race startup",
     });
-    const rejection = assert.rejects(starting, /stopped during startup/);
+    const rejection = assert.rejects(starting, /başlatma sırasında durduruldu/);
     const session = store.listRoomSessions(room.roomId, "alice")[0]!;
     assert.equal(session.status, SessionStatus.CONNECTING);
     const stopped = await manager.setSessionStatus(session.sessionId, "alice", SessionStatus.STOPPED);
@@ -463,7 +468,7 @@ test("ACP capacity releases failed startup and exited provider slots, and bounds
   try {
     assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 51 }), ValidationError);
     assert.throws(() => new ACPPlatformSessionManager(store, { maxSessions: 1, maxSessionsPerRoom: 2 }), ValidationError);
-    await assert.rejects(manager.startSession({ ...input, workingDirectory: "../outside" }), /working_directory/);
+    await assert.rejects(manager.startSession({ ...input, workingDirectory: "../outside" }), /çalışma alanı ayarı geçersiz/);
     const a = await manager.startSession(input);
     await assert.rejects(manager.prompt(a.session.sessionId, "alice", "crash-now"), /ACP prompt failed/);
     const b = await manager.startSession(input);
@@ -823,7 +828,7 @@ test("ACP existing startup rechecks continuous room authorization after provider
     await waitUntil(()=>manager.managedSessionIds("bob").length===1);
     store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
     store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
-    await assert.rejects(pending,/startup authorization changed/);
+    await assert.rejects(pending,/başlatma yetkisi değişti/);
     assert.equal(store.getAgentSession(config.sessionId,"bob").status,SessionStatus.FAILED);
     assert.deepEqual(manager.managedSessionIds("bob"),[]);
     await assert.rejects(manager.startExistingSession(config.sessionId,"bob"),{statusCode:409});
@@ -839,12 +844,46 @@ test("ACP existing startup failure is visible and frees capacity without exposin
       const config=store.createAgentSession(room.roomId,"alice","gemini","Failed startup "+i);
       await assert.rejects(manager.startExistingSession(config.sessionId,"alice"),error=>{
         assert.equal((error as {statusCode:number}).statusCode,503);
+        assert.match((error as Error).message,/ACP başlatması doğrulanmadı/);
         assert.doesNotMatch(String(error),/private fixture diagnostics/);
         return true;
       });
       assert.equal(store.getAgentSession(config.sessionId,"alice").status,SessionStatus.FAILED);
       assert.deepEqual(manager.managedSessionIds("alice"),[]);
     }
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP missing provider command gives a safe install diagnostic and never reports ready", async () => {
+  const sensitiveExecutable = join(tmpdir(), "uap-private-workspace-marker", "missing-provider-command");
+  const {directory,store,room,manager}=createManager({},false,[],sensitiveExecutable);
+  try {
+    await assert.rejects(manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"Missing provider"}),error=>{
+      assert.equal((error as {statusCode:number}).statusCode,503);
+      assert.match((error as Error).message,/Gemini ACP komutu bulunamadı/);
+      assert.match((error as Error).message,/kurulu.*PATH/);
+      assert.doesNotMatch((error as Error).message,/uap-private-workspace-marker|missing-provider-command|ENOENT|spawn/);
+      return true;
+    });
+    const [failed]=store.listRoomSessions(room.roomId,"alice");
+    assert.equal(failed?.status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("alice"),[]);
+  } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+});
+
+test("ACP provider authorization rejection is actionable without exposing provider error details", async () => {
+  const {directory,store,room,manager}=createManager({},false,["--auth-fail"]);
+  try {
+    await assert.rejects(manager.startSession({roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"Auth fixture"}),error=>{
+      assert.equal((error as {statusCode:number}).statusCode,503);
+      assert.match((error as Error).message,/yerel oturum açma veya erişim yetkisini doğrulamadı/);
+      assert.match((error as Error).message,/kendi CLI'sinde oturum aç/);
+      assert.doesNotMatch((error as Error).message,/synthetic-private-secret|synthetic\/private\/workspace|Unauthorized|api_key/);
+      return true;
+    });
+    const [failed]=store.listRoomSessions(room.roomId,"alice");
+    assert.equal(failed?.status,SessionStatus.FAILED);
+    assert.deepEqual(manager.managedSessionIds("alice"),[]);
   } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
 });
 
@@ -894,7 +933,7 @@ test("ACP startup auth loss during handshake blocks a subsequent session/new dis
     await waitUntil(()=>manager.managedSessionIds("bob").length===1);
     store.addRoomMember(room.roomId,"alice","bob",RoomRole.VIEWER);
     store.addRoomMember(room.roomId,"alice","bob",RoomRole.EDITOR);
-    await assert.rejects(pending,/startup authorization changed/);
+    await assert.rejects(pending,/başlatma yetkisi değişti/);
     const marker=join(directory,"workspaces","room-"+createHash("sha256").update(room.roomId).digest("hex").slice(0,24),"session-new-marker");
     assert.equal(existsSync(marker),false);
     assert.equal(store.getAgentSession(config.sessionId,"bob").status,SessionStatus.FAILED);

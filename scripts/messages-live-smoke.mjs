@@ -495,6 +495,12 @@ try {
   console.log(
     "PASS revoke cleared draft and private history, owner close disconnected remaining guest",
   );
+  // Two independent suites would together exceed the default 8 provisions/minute.
+  // Both use the unmodified Worker budget. All old rooms have been closed.
+  await fixture.dispose();
+  fixture = await createLocalWorkerFixture(local);
+  await (await import("./trio-smoke.mjs")).trioSmoke({pages:[owner,...guests],fixture,posts,output});
+  assert.deepEqual(errors,[]);
 } finally {
   await Promise.allSettled(contexts.map((c) => c.close()));
   await browser?.close();

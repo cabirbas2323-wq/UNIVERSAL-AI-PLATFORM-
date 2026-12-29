@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Ortak sohbet | Universal AI Platform</title>
+    <link rel="stylesheet" href="/ui/dashboard.css" />
+    <link rel="stylesheet" href="/messages.css" />
+    <link rel="stylesheet" href="/trio.css" />
+    <script type="module" src="/trio.js"></script>
+  </head>
+  <body class="shell">
+    <a class="skip-link" href="#chat">Sohbete geç</a>
+    <nav id="rail" aria-label="Ana menü">
+      <div class="brand"><i></i>UNIVERSAL<br />AI PLATFORM</div>
+      <a href="/" target="_blank" rel="noopener noreferrer">Ana Ekran</a>
+      <a href="/#rooms" target="_blank" rel="noopener noreferrer">Odalar</a>
+      <a href="/messages" target="_blank" rel="noopener noreferrer"
+        >Mesajlaşma</a
+      >
+      <a href="#chat" aria-current="page">Ortak sohbet</a>
+    </nav>
+    <div id="stage">
+      <div id="bar">
+        <div>
+          <h1>Ortak sohbet</h1>
+          Deneysel · 3 kişi · 4 dakikalık oturum
+        </div>
+        <button id="theme">Açık tema</button>
+      </div>
+      <main>
+        <aside>
+          <h2>Katılım</h2>
+          <div id="setup">
+            <label
+              >Bağımsız doğruladığınız HTTPS sinyal adresi<input
+                id="origin"
+                type="url"
+                maxlength="256"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="https://…"
+            /></label>
+            <h3>Oda sahibi</h3>
+            <label
+              >Operatör kurulum anahtarı<input
+                id="token"
+                type="password"
+                maxlength="43"
+                autocomplete="new-password"
+            /></label>
+            <button id="create" class="primary">İki özel davet oluştur</button>
+            <h3>Misafir</h3>
+            <label
+              >Size özel v3 daveti<textarea
+                id="join-code"
+                rows="3"
+                maxlength="2048"
+                spellcheck="false"
+                autocomplete="off"
+              ></textarea>
+            </label>
+            <button id="join">Daveti doğrula ve bağlan</button>
+          </div>
+          <div id="codes" hidden>
+            <small
+              >Her kodu yalnız ilgili kişiyle güvenli bir kanaldan
+              paylaşın.</small
+            >
+            <label
+              >Misafir 1<textarea
+                id="slot1"
+                readonly
+                rows="2"
+                spellcheck="false"
+              ></textarea>
+            </label>
+            <label
+              >Misafir 2<textarea
+                id="slot2"
+                readonly
+                rows="2"
+                spellcheck="false"
+              ></textarea>
+            </label>
+          </div>
+          <div id="members"></div>
+          <button id="accept" class="primary" hidden>
+            Ortak sohbete katılmayı kabul et
+          </button>
+          <button id="confirm" class="primary" hidden>
+            İki misafiri onayla ve başlat
+          </button>
+          <button id="stop" hidden>Katılımı iptal et ve odayı kapat</button>
+          <a id="retry" href="/messages-trio" hidden>Yeni oturum aç</a>
+        </aside>
+        <article id="chat" tabindex="-1">
+          <div class="spread">
+            <h2 id="role">Ortak oda</h2>
+            <span class="pill" id="state" role="status">Bağlı değil</span>
+          </div>
+          <div class="notice">
+            Oda sahibi tüm mesajları görür ve kendi cihazından diğer misafire
+            iletir. Her misafirle ayrı şifreli bağlantı kurulur. Numaralar
+            kimlik doğrulamaz. Bir kişi ayrılırsa oda herkes için kapanır.
+          </div>
+          <small id="binding"></small>
+          <div
+            id="log"
+            role="log"
+            aria-label="Ortak mesajlar"
+            tabindex="0"
+          ></div>
+          <div id="composer">
+            <label for="message">Ortak alıcılar · Oda sahibi ve iki misafir</label>
+            <div class="row">
+              <textarea
+                id="message"
+                rows="2"
+                maxlength="2048"
+                autocomplete="off"
+                spellcheck="false"
+                disabled
+              ></textarea
+              ><button class="primary" id="send" disabled>Odaya gönder</button>
+            </div>
+            <small
+              >Yalnızca metin · 2048 bayt · 10 saniyede 5 mesaj. Teslim
+              garantisi yoktur.</small
+            >
+            <div id="feedback" role="status"></div>
+          </div>
+        </article>
+      </main>
+    </div>
+  </body>
+</html>

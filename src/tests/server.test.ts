@@ -38,6 +38,18 @@ test("health endpoint reports runtime state", async () => {
   assert.equal(payload.storage, "in_memory");
 });
 
+test("ACP start authorization errors are actionable and do not launch a provider", async () => {
+  const response = await fetch(`${baseUrl}/api/acp/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-actor-user-id": "provider-outsider" },
+    body: JSON.stringify({ roomId: "room_default", provider: "gemini", label: "Denied fixture" }),
+  });
+  assert.equal(response.status, 403);
+  const payload = await response.json() as { error: string };
+  assert.match(payload.error, /ACP sağlayıcısını başlatmak için/);
+  assert.doesNotMatch(payload.error, /provider-outsider|PATH|credential|token/i);
+});
+
 test("development identity is rejected unless explicitly enabled", async () => {
   const previousMode = process.env.NODE_ENV;
   const previousFlag = process.env.UAP_ENABLE_INSECURE_DEV_AUTH;

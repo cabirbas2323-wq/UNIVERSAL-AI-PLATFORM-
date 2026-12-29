@@ -1,0 +1,82 @@
+[hidden] {
+  display: none !important;
+}
+#setup,
+#codes,
+#members {
+  display: grid;
+  gap: 0.8em;
+}
+#setup h3 {
+  margin: 0.6em 0 0;
+}
+aside label,
+#composer label {
+  display: block;
+  font-size: 0.94em;
+}
+aside input,
+textarea {
+  display: block;
+  width: 100%;
+  padding: 0.65em;
+  border: 1px solid var(--edge);
+  border-radius: 0.7em;
+  background: var(--surface);
+  color: var(--ink);
+  margin-top: 0.3em;
+  resize: vertical;
+}
+aside a {
+  color: var(--ink);
+}
+#members > div,
+.notice {
+  background: var(--card);
+  border: 1px solid var(--stroke);
+  padding: 0.8em;
+  border-radius: 0.8em;
+}
+#composer button {
+  white-space: nowrap;
+}
+#feedback {
+  color: var(--soft);
+  min-height: 1.4em;
+}
+#log {
+  min-height: 8em;
+}
+#binding {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  #composer .row {
+    flex-wrap: wrap;
+  }
+  article {
+    max-height: none;
+  }
+}
+.shell button:hover:enabled {
+  background: var(--card);
+  border-color: var(--accent);
+}
+.shell button.primary:hover:enabled {
+  background: linear-gradient(150deg, #7225fa, #4100c4);
+  color: #fff;
+}
+#state.open::before {
+  content: "";
+  width: 0.7em;
+  height: 0.7em;
+  border-radius: 50%;
+  background: #16bc89;
+}
+#codes textarea:focus {
+  border-color: var(--accent);
+}
+#members strong {
+  display: block;
+  margin-bottom: 0.35em;
+}

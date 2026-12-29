@@ -64,7 +64,7 @@ export function getProviderCommand(providerId: string): ProviderCommand {
   const normalized = providerId.trim().toLowerCase();
   const profile = Object.hasOwn(PROVIDER_COMMANDS, normalized) ? PROVIDER_COMMANDS[normalized] : undefined;
   if (!profile) {
-    throw new ValidationError(`no built-in ACP command is defined for '${normalized}'`);
+    throw new ValidationError("Desteklenmeyen ACP sağlayıcısı. Codex, Claude veya Gemini seçin.");
   }
   return { ...profile, args: [...profile.args] };
 }
@@ -164,6 +164,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function errorMessage(value: unknown): string {
   return value instanceof Error ? value.message : String(value);
+}
+
+function startupFailureMessage(providerId: string, error: unknown): string {
+  const provider = ({ codex: "Codex", claude: "Claude", gemini: "Gemini" } as const)[providerId as "codex" | "claude" | "gemini"] ?? "ACP";
+  const code = error && typeof error === "object" && "code" in error &&
+    typeof (error as { code?: unknown }).code === "string"
+    ? (error as { code: string }).code : "";
+  if (code === "ENOENT") {
+    return `${provider} ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.`;
+  }
+  if (code === "EACCES" || code === "EPERM") {
+    return `${provider} ACP komutu için yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`;
+  }
+  if (error instanceof Error && error.message === "ACP provider authorization was rejected.") {
+    return `${provider} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`;
+  }
+  return `${provider} ACP başlatması doğrulanmadı. CLI/ACP kurulumunu, sürüm uyumunu, yerel oturum açma durumunu ve izinleri kontrol edin. Bağlantı hazır olarak işaretlenmedi.`;
 }
 
 function safeString(value: unknown, maxLength = 500): string {
@@ -589,7 +606,9 @@ class AcpStdioClient {
       // Close the permission window before handling any subsequent lines in
       // this stdout chunk. The async prompt continuation has not run yet.
       if (pending.method === "session/prompt") this.handlers.onPromptSettled();
-      if (message.kind === "error") pending.reject(new Error(`ACP protocol error ${message.code}.`));
+      if (message.kind === "error") pending.reject(new Error(message.authenticationRejected
+        ? "ACP provider authorization was rejected."
+        : `ACP protocol error ${message.code}.`));
       else pending.resolve(message.result);
       return;
     }
@@ -697,7 +716,7 @@ export class ACPPlatformSessionManager {
 
   private profileForProvider(provider: string): ProviderCommand {
     if (typeof provider !== "string" || !provider.trim()) {
-      throw new ValidationError("provider must be a non-empty provider identifier");
+      throw new ValidationError("ACP sağlayıcısı seçilmedi. Codex, Claude veya Gemini seçin.");
     }
     const providerId = provider.trim().toLowerCase();
     const overrides = this.options.providerCommands;
@@ -870,19 +889,28 @@ export class ACPPlatformSessionManager {
       try { if (client) await client.stop(); }
       catch {
         this.stopping.add(session.sessionId);
-        throw new PlatformError("ACP startup failed and process cleanup is not yet confirmed.", 503);
+        throw new PlatformError("ACP başlatma başarısız; sağlayıcı sürecinin kapanışı henüz doğrulanmadı.", 503);
       }
       this.managed.delete(session.sessionId);
       if (stateWriteFailed) {
-        throw new PlatformError("ACP startup failed; status could not be persisted.", 503);
+        throw new PlatformError("ACP başlatma başarısız; oturum durumu güvenli biçimde kaydedilemedi.", 503);
       }
-      const details = errorMessage(error);
-      // Provider stderr may contain secrets or private project details. Never
-      // return raw process diagnostics through the HTTP API.
-      throw new PlatformError(
-        `Could not start ${profile.providerId} ACP process. ${details}. ${profile.installHint} Check restricted server logs for additional diagnostics.`,
-        503
-      );
+      if (error instanceof AccessDeniedError) {
+        throw new AccessDeniedError("ACP başlatma yetkisi değişti; sağlayıcı bağlantısı kurulmadı.");
+      }
+      if (error instanceof ConflictError) {
+        throw new ConflictError("ACP oturumu başlatma sırasında durduruldu veya oturum durumu değişti.");
+      }
+      if (error instanceof ValidationError) {
+        throw new ValidationError("ACP çalışma alanı ayarı geçersiz veya izin verilen yerel çalışma alanının dışında.");
+      }
+      if (error instanceof NotFoundError) {
+        throw new NotFoundError("ACP oturumu veya odası bulunamadı.");
+      }
+      // Spawn errors can contain executable/workspace paths and provider
+      // failures can contain account or project details. Return only a
+      // fixed Turkish category; stderr and raw error text stay undisclosed.
+      throw new PlatformError(startupFailureMessage(profile.providerId, error), 503);
     } finally {
       this.starting.delete(session.sessionId);
       if (!client) this.reserved.delete(session.sessionId);

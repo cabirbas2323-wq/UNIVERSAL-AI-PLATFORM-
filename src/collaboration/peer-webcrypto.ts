@@ -169,6 +169,7 @@ export class BrowserPeerMessageChannel {
   readonly #crypto: Crypto;
   #sendKey?: CryptoKey;
   #receiveKey?: CryptoKey;
+  #dedicated = false;
   #sendSeq = 0;
   #receiveSeq = 0;
   #sendBusy = false;
@@ -187,7 +188,28 @@ export class BrowserPeerMessageChannel {
     if (operation !== "confirm" && operation !== "close") fail();
     return this.#seal({ kind: "control", operation });
   }
-  async #seal(packet: PeerPacket): Promise<PeerFrame> {
+  /** Dedicated, unused pair only. Never upgrades a private conversation. */
+  experimentalSharing(scope: SharingScope) { return this.#dedicate(scope, false); }
+  experimentalTrio(scope: SharingScope) {
+    if (scope.member !== "slot1" && scope.member !== "slot2") fail();
+    return this.#dedicate(scope, true);
+  }
+  #dedicate(scope: SharingScope, trio: boolean) {
+    if (this.#closed || this.#dedicated || this.#sendBusy || this.#receiveBusy ||
+      this.#sendSeq || this.#receiveSeq || scope.pair !== this.#roomId) fail();
+    const channel = this;
+    const api = sharingContract(this.#role, this.#roomId, scope,
+      packet => channel.#seal(packet),
+      async (frame, validate) => {
+        const packet = await channel.#open(frame, false, validate);
+        if (packet.kind !== "sharing") fail();
+        return packet;
+      }, () => channel.closed, () => channel.close(), trio);
+    this.#dedicated = true;
+    return api;
+  }
+  async #seal(packet: PeerPacket | SharingPacket): Promise<PeerFrame> {
+    if (this.#dedicated !== (packet.kind === "sharing")) fail();
     const key = this.#sendKey;
     if (!key || this.#closed || this.#sendBusy || this.#sendSeq >= MAX_SEQUENCE) fail();
     this.#sendBusy = true;
@@ -215,7 +237,10 @@ export class BrowserPeerMessageChannel {
     return packet;
   }
   async openPacket(input: unknown): Promise<PeerPacket> { return this.#open(input, true); }
-  async #open(input: unknown, allowControl: boolean): Promise<PeerPacket> {
+  async #open(input: unknown, allowControl: boolean): Promise<PeerPacket>;
+  async #open(input: unknown, allowControl: false, validate: SharingValidator): Promise<SharingPacket>;
+  async #open(input: unknown, allowControl: boolean, validate?: SharingValidator): Promise<PeerPacket | SharingPacket> {
+    if (this.#dedicated !== !!validate) fail();
     const key = this.#receiveKey;
     if (!key || this.#closed || this.#receiveBusy || !exact(input, ["v", "roomId", "sender", "seq", "ciphertext", "tag"]) ||
       input.v !== 1 || input.roomId !== this.#roomId || input.sender !== other(this.#role) ||
@@ -233,6 +258,14 @@ export class BrowserPeerMessageChannel {
         { name: "AES-GCM", iv: nonceFor(seq), additionalData: aad(this.#roomId, other(this.#role), seq), tagLength: 128 }, key, data));
       if (this.#closed || !this.#receiveKey) fail();
       const payload: unknown = JSON.parse(decoder.decode(plaintext));
+      if (validate) {
+        const verified = validate(payload);
+        // Canonical bytes reject duplicate keys, unknown fields and alternate encodings.
+        const bytes = encoder.encode(JSON.stringify(verified));
+        if (bytes.length !== plaintext.length || !bytes.every((b,i) => b === plaintext![i])) fail();
+        this.#receiveSeq = seq;
+        return verified;
+      }
       if (exact(payload, ["kind", "text"]) && payload.kind === "message" && messageText(payload.text)) {
         this.#receiveSeq = seq;
         return { kind: "message", text: payload.text };
@@ -250,4 +283,106 @@ export class BrowserPeerMessageChannel {
   close(): void {
     this.#closed = true; this.#sendKey = undefined; this.#receiveKey = undefined;
   }
+}
+
+// Experimental contract only. No relay, delivery, account identity or UI integration.
+export interface SharingScope {
+  readonly pair: string;
+  readonly group: string;
+  readonly member: string;
+  readonly epoch: number;
+  readonly expires: number;
+  readonly membership: AbortSignal;
+}
+type SharingStep = "offer" | "accept" | "ready" | "request" | "owner-post" | "other-post";
+type SharingPacket = Omit<SharingScope, "membership"> & {
+  kind: "sharing"; v: 2 | 3; step: SharingStep; text?: string;
+};
+type SharingValidator = (input: unknown) => SharingPacket;
+type SharingState = "new" | "offered" | "accepted" | "ready";
+
+function sharingContract(role: PeerRole, pair: string, scope: SharingScope,
+  seal: (packet: SharingPacket) => Promise<PeerFrame>,
+  open: (frame: unknown, validate: SharingValidator) => Promise<SharingPacket>,
+  closed: () => boolean, retire: () => void, trio: boolean) {
+  const {group, member, epoch, expires, membership} = scope;
+  const start = Date.now();
+  if (!room(group) || group.length < 16 || !room(member) || !Number.isSafeInteger(epoch) ||
+    epoch < 1 || !Number.isSafeInteger(expires) || expires <= start || expires > start + 300_000 ||
+    !(membership instanceof AbortSignal) || membership.aborted) fail();
+  let state: SharingState = "new", busy = false, last = start;
+  const limits = {request: [] as number[], "owner-post": [] as number[], "other-post": [] as number[]};
+  const revoke = () => {
+    membership.removeEventListener("abort", revoke);
+    retire();
+  };
+  membership.addEventListener("abort", revoke, {once:true});
+  function live() {
+    const now = Date.now();
+    if (closed() || membership.aborted || now >= expires || now < last) {
+      revoke();
+      fail();
+    }
+    last = now;
+  }
+  function expected(sender: PeerRole, requested?: unknown): SharingStep {
+    if (trio && sender === "owner" && state === "ready" && (requested === "owner-post" || requested === "other-post")) return requested;
+    if (sender === "owner" && state === "new") return "offer";
+    if (sender === "guest" && state === "offered") return "accept";
+    if (sender === "owner" && state === "accepted") return "ready";
+    if (sender === "guest" && state === "ready") return "request";
+    return fail();
+  }
+  function packet(step: SharingStep, text?: unknown): SharingPacket {
+    const base: SharingPacket = {kind:"sharing",v:trio ? 3 : 2,step,pair,group,member,epoch,expires};
+    if (step === "offer" || step === "accept" || step === "ready") return base;
+    const requests = limits[step];
+    if (!messageText(text) || encoder.encode(text).length > 2048 ||
+      decoder.decode(encoder.encode(text)) !== text) fail();
+    while (requests.length && last - requests[0] >= 10_000) requests.shift();
+    if (requests.length >= 5) fail();
+    return {...base,text};
+  }
+  async function transition<T>(step: () => SharingStep, operation: () => Promise<T>) {
+    live();
+    if (busy) fail();
+    busy = true;
+    try {
+      const result = await operation();
+      live();
+      const completed = step();
+      if (completed === "request" || completed === "owner-post" || completed === "other-post") limits[completed].push(last);
+      else state = completed === "offer" ? "offered" : completed === "accept" ? "accepted" : "ready";
+      return result;
+    } catch {
+      revoke();
+      return fail();
+    } finally { busy = false; }
+  }
+  function send(step: SharingStep, consent: true, text?: string) {
+    if (consent !== true || expected(role,step) !== step) fail();
+    return transition(() => step, () => seal(packet(step,text)));
+  }
+  return Object.freeze({
+    async offer(consent: true) { return send("offer",consent); },
+    async accept(consent: true) { return send("accept",consent); },
+    async confirm(consent: true) { return send("ready",consent); },
+    async request(text: string, consent: true) { return send("request",consent,text); },
+    async deliver(text: string, source: "owner" | "other", consent: true) {
+      if (!trio || (source !== "owner" && source !== "other")) fail();
+      return send(source === "owner" ? "owner-post" : "other-post", consent, text);
+    },
+    async receive(frame: unknown) {
+      let step: SharingStep;
+      return transition(() => step, async () => {
+        const verified = await open(frame, input => {
+          const content = exact(input,["kind","v","step","pair","group","member","epoch","expires","text"]);
+          step = expected(other(role), content ? input.step : undefined);
+          return packet(step, content ? input.text : undefined);
+        });
+        return Object.freeze(verified);
+      });
+    },
+    revoke,
+  });
 }

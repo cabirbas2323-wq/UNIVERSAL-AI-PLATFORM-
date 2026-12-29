@@ -169,6 +169,16 @@ function localProcessOperatorFrom(req: Request): string {
   return localIdentity ? platformOwnerFrom(req) : actorFrom(req);
 }
 
+function acpAuthorizationError(error: unknown): unknown {
+  if (!(error instanceof PlatformError) || (error.statusCode !== 401 && error.statusCode !== 403)) return error;
+  return new PlatformError(
+    error.statusCode === 401
+      ? "ACP sağlayıcı işlemi için doğrulanmış yerel kullanıcı kimliği gerekli."
+      : "ACP sağlayıcısını başlatmak için yerel operatör veya odada sahip/düzenleyici yetkisi gerekli.",
+    error.statusCode,
+  );
+}
+
 function param(req: Request, name: string): string {
   const value = req.params[name];
   return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
@@ -184,6 +194,9 @@ app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), 
 // Source and compiled entry points both resolve the project-level dist folder.
 const peerCsp = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string; page?: boolean }>>> = {
+  "/messages-trio": { file: uiFile("trio.html"), mime: "text/html", page: true },
+  "/trio.js": { file: uiFile("trio.js"), mime: "text/javascript" },
+  "/trio.css": { file: uiFile("trio.css"), mime: "text/css" },
   "/messages-group": { file: uiFile("messages.html"), mime: "text/html", page: true },
   "/messages-group.js": { file: uiFile("messages-group.js"), mime: "text/javascript" },
   "/messages": { file: uiFile("messages.html"), mime: "text/html", page: true },
@@ -1155,34 +1168,38 @@ app.get("/api/acp/providers", (_req: Request, res: Response) => {
 });
 
 app.post("/api/acp/sessions", async (req: Request, res: Response) => {
-  const actor = localProcessOperatorFrom(req);
-  const { roomId, provider, label, workingDirectory, resumeFromSessionId } = req.body ?? {};
-  const outcome = await acpManager.startSession({
-    roomId: roomId ?? defaultRoom.roomId,
-    actorUserId: actor,
-    provider: provider ?? "gemini",
-    label: label ?? "ACP Agent Session",
-    workingDirectory,
-    resumeFromSessionId,
-  });
-  res.status(201).json(outcome);
+  try {
+    const actor = localProcessOperatorFrom(req);
+    const { roomId, provider, label, workingDirectory, resumeFromSessionId } = req.body ?? {};
+    const outcome = await acpManager.startSession({
+      roomId: roomId ?? defaultRoom.roomId,
+      actorUserId: actor,
+      provider: provider ?? "gemini",
+      label: label ?? "ACP Agent Session",
+      workingDirectory,
+      resumeFromSessionId,
+    });
+    res.status(201).json(outcome);
+  } catch (error) { throw acpAuthorizationError(error); }
 });
 
 app.post("/api/acp/sessions/:sessionId/start", async (req: Request, res: Response) => {
-  const actor = localProcessOperatorFrom(req);
-  const body = req.body;
-  if (body !== undefined && (!body || typeof body !== "object" || Array.isArray(body) ||
-      Object.keys(body).length !== 0)) {
-    throw new ValidationError("Starting an existing ACP configuration does not accept overrides.");
-  }
   try {
+    const actor = localProcessOperatorFrom(req);
+    const body = req.body;
+    if (body !== undefined && (!body || typeof body !== "object" || Array.isArray(body) ||
+        Object.keys(body).length !== 0)) {
+      throw new ValidationError("Starting an existing ACP configuration does not accept overrides.");
+    }
     const session = await acpManager.startExistingSession(param(req, "sessionId"), actor);
     res.status(201).json({ session });
   } catch (error) {
+    const localized = acpAuthorizationError(error);
+    if (localized !== error) throw localized;
     // This surface only exposes configuration state, never private command,
     // working directory, upstream ID or spawn diagnostics.
     if (error instanceof PlatformError && error.statusCode === 503) {
-      throw new PlatformError("Existing ACP configuration could not start. Review its status and restricted local diagnostics.", 503);
+      throw new PlatformError("Mevcut ACP yapılandırması başlatılamadı. Oturum durumunu ve yerel sağlayıcı kurulumunu kontrol edin; özel tanılar gösterilmedi.", 503);
     }
     throw error;
   }
