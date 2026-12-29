@@ -128,6 +128,61 @@ test("atomic one-use guest ticket survives concurrent handler instances over sha
   assert.deepEqual(await host.poll(room.owner), answer);
   assert.equal(await host.poll(other.owner), null);
 });
+test("operator-issued room grant is hashed, short-lived, one-use and atomically consumed by a successful create", async () => {
+  let now = 1_000_000;
+  const storage = new FakeAtomicStorage();
+  const a = createSignalingHandler({ storage, operatorToken: operator, now: () => now });
+  const b = createSignalingHandler({ storage, operatorToken: operator, now: () => now });
+  assert.equal((await a.fetch(request("grant", null, {}))).status, 403);
+  assert.equal((await a.fetch(request("grant", invalidToken, {}))).status, 403);
+  assert.equal((await a.fetch(request("grant", operator, { ttl: 86_400_000 }))).status, 400);
+  const issuedResponse = await a.fetch(request("grant", operator, {}));
+  assert.equal(issuedResponse.status, 201);
+  assert.equal(issuedResponse.headers.get("cache-control"), "no-store");
+  const issued = await issuedResponse.json() as { grant: string; expiresAt: number };
+  assert.equal(issued.expiresAt, now + 5 * 60_000);
+  const storedBeforeUse = storage.inspect();
+  assert.equal(storedBeforeUse.includes(issued.grant), false);
+  assert.equal(storedBeforeUse.includes(operator), false);
+  assert.deepEqual((storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string}>}).audit.map(item=>item.action),["issued"]);
+  const providers = [makeClient(a, issued.grant, () => now).provider, makeClient(b, issued.grant, () => now).provider];
+  const races = await Promise.allSettled(providers.map(provider => provider.create()));
+  assert.equal(races.filter(result => result.status === "fulfilled").length, 1);
+  assert.equal(races.filter(result => result.status === "rejected").length, 1);
+  const winner = races.find(result => result.status === "fulfilled");
+  assert.ok(winner?.status === "fulfilled");
+  assert.equal(storage.inspect().includes(issued.grant), false);
+  assert.deepEqual((storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string}>}).audit.map(item=>item.action),["issued","consumed"]);
+  await assert.rejects(providers[0].create());
+  assert.equal((await makeClient(a, operator, () => now).provider.create()).owner.connectionId.length, 32);
+});
+test("operator can revoke a scoped grant and expired grants fail closed and clean up", async () => {
+  let now = 2_000_000;
+  const storage = new FakeAtomicStorage();
+  const handler = createSignalingHandler({ storage, operatorToken: operator, now: () => now });
+  const issued = await (await handler.fetch(request("grant", operator, {}))).json() as { grant: string; expiresAt: number };
+  assert.equal((await handler.fetch(request("revoke-grant", operator, { grant: issued.grant }))).status, 200);
+  assert.equal((await makeClient(handler, issued.grant, () => now).provider.create().then(() => new Response(null, { status: 201 }), () => new Response(null, { status: 403 }))).status, 403);
+  const expiring = await (await handler.fetch(request("grant", operator, {}))).json() as { grant: string; expiresAt: number };
+  now = expiring.expiresAt;
+  assert.equal((await handler.fetch(request("create", expiring.grant, {}))).status, 403);
+  await handler.alarm();
+  assert.doesNotMatch(storage.inspect(), new RegExp(expiring.grant));
+  assert.doesNotMatch(storage.inspect(), new RegExp(issued.grant));
+  assert.deepEqual((storage.data.get("signaling-create-grants-v1") as {audit:Array<{action:string}>}).audit.map(item=>item.action),["issued","revoked","issued","expired"]);
+});
+test("grant issue budget is durable and old direct operator create remains compatible", async () => {
+  let now = 3_000_000;
+  const storage = new FakeAtomicStorage();
+  const handler = createSignalingHandler({ storage, operatorToken: operator, now: () => now, maxGrantsPerMinute: 1 });
+  assert.equal((await handler.fetch(request("grant", operator, {}))).status, 201);
+  assert.equal((await handler.fetch(request("grant", operator, {}))).status, 429);
+  const secondHandler = createSignalingHandler({ storage, operatorToken: operator, now: () => now, maxGrantsPerMinute: 1 });
+  assert.equal((await secondHandler.fetch(request("grant", operator, {}))).status, 429);
+  assert.equal((await makeClient(secondHandler, operator, () => now).provider.create()).owner.connectionId.length, 32);
+  now += 60_000;
+  assert.equal((await handler.fetch(request("grant", operator, {}))).status, 201);
+});
 test("operator provisioning fail-closed and exact route/body/authorization checks", async () => {
   const storage = new FakeAtomicStorage();
   const disabled = createSignalingHandler({ storage });
@@ -136,18 +191,20 @@ test("operator provisioning fail-closed and exact route/body/authorization check
   assert.equal((await handler.fetch(request("create", null, {}))).status, 403);
   assert.equal((await handler.fetch(request("create", invalidToken, {}))).status, 403);
   assert.equal((await handler.fetch(request("create", operator, { owner: "private-account" }))).status, 400);
+  assert.equal((await handler.fetch(request("grant", operator, { owner: "private-account" }))).status, 400);
+  assert.equal((await handler.fetch(request("revoke-grant", operator, { grant: invalidToken, extra: true }))).status, 400);
   assert.equal((await handler.fetch(request("messages", operator, { message: "private" }))).status, 404);
   assert.equal((await handler.fetch(request("create", operator, {}, {}, base + "/create?token=private"))).status, 404);
   assert.equal((await handler.fetch(new Request(base + "/create"))).status, 405);
   assert.equal((await handler.fetch(request("create", operator, {}, { upgrade: "websocket" }))).status, 405);
   assert.equal((await handler.fetch(request("create", operator, {}, {}, "http://example.test/v1/signaling/create"))).status, 403);
-  assert.equal(storage.transactions, 0);
+  assert.equal(storage.transactions, 1); // valid-format non-operator create does only a bounded grant lookup
   assert.equal(storage.alarmTime, null);
   storage.failAlarm = true;
   const failed = await handler.fetch(request("create", operator, {}));
   assert.equal(failed.status, 503);
   assert.doesNotMatch(await failed.text(), /provider exception/);
-  assert.equal(storage.transactions, 0); // a mailbox cannot commit with no alarm
+  assert.equal(storage.transactions, 1); // a mailbox cannot commit with no alarm
 });
 test("bounded request stream, content encoding, JSON shape and non-data fields rejected", async () => {
   const storage = new FakeAtomicStorage();
@@ -453,7 +510,7 @@ test("network parser accepts only the bare Chromium extmap-allow-mixed flag, nev
   }
 });
 
-test("Worker limits create and join per client before forwarding, without consuming close admission", async () => {
+test("Worker limits grant, revoke, create and join per client before forwarding, without consuming close admission", async () => {
   const keys: string[] = [];
   const forwarded: string[] = [];
   const env = {
@@ -468,12 +525,12 @@ test("Worker limits create and join per client before forwarding, without consum
       } }),
     },
   };
-  for (const route of ["create", "join", "close"]) {
+  for (const route of ["grant", "revoke-grant", "create", "join", "close"]) {
     const response = await worker.fetch(new Request(base + "/" + route, {
       method: "POST", headers: { origin, "CF-Connecting-IP": "192.0.2.1" },
     }), env);
     assert.equal(response.status, route === "close" ? 204 : 429);
   }
-  assert.deepEqual(keys, ["192.0.2.1", "192.0.2.1"]);
+  assert.deepEqual(keys, ["192.0.2.1", "192.0.2.1", "192.0.2.1", "192.0.2.1"]);
   assert.deepEqual(forwarded, [new URL(base + "/close").pathname]);
 });

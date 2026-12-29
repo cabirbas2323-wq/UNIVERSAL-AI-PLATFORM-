@@ -7,7 +7,7 @@ import type { PrivateRoomInvite } from "../collaboration/peer-room.js";
 import type { SignalingProvider } from "../collaboration/signaling.js";
 import type { PeerIcePolicy } from "../collaboration/peer-ice-config.js";
 
-const token = "A".repeat(43);
+const token = "uapg1_" + "A".repeat(43);
 const invite: PrivateRoomInvite = { v: 1, connectionId: "a".repeat(32), ticket: "B".repeat(43), invitation: "private-invite-test" };
 const url = "https://signaling.example";
 const wrappedInvite = JSON.stringify({ v: 1, origin: url, invite });
@@ -78,7 +78,7 @@ test("UI reports only sanitized selected ICE path after readiness and clears it 
   assert.deepEqual(p.controller.view.icePath,{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
   p.controller.close();assert.equal(p.controller.view.icePath,null);
 });
-test("UI owner provisioning uses secret only in the one-time provider; ready gate and private invite lifetime", async () => {
+test("UI owner provisioning uses scoped create grant only in the one-time provider; ready gate and private invite lifetime", async () => {
   const p = setup();
   const pending = p.controller.create(url, token);
   await delay(0);
@@ -106,6 +106,12 @@ test("UI owner provisioning uses secret only in the one-time provider; ready gat
   assert.equal(p.controller.view.invite, "");
   assert.equal(p.ownerOptions.signal?.aborted, true);
   assert.equal(p.ownerRoom.closeCount, 1);
+});
+test("public room UI controller rejects the reusable legacy operator secret", async () => {
+  const p=setup();
+  await p.controller.create(url,"A".repeat(43));
+  assert.deepEqual(p.providers,[]);
+  assert.match(p.controller.view.error,/Global operatör secret/);
 });
 test("guest joins without provisioning token, transcript is bounded and remote teardown clears it", async () => {
   const p = setup(), pending = p.controller.join(url, wrappedInvite);

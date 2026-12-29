@@ -93,6 +93,21 @@ function updateTrustedOriginButton() {
 let connectOriginSnapshot = "";
 let connectionDialogOwner = false,
   connectionDialogSerial = 0;
+function readIcePolicy() {
+  const mode = $("ice-mode").value;
+  if (mode === "host-only") return undefined;
+  const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
+  const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
+  const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
+  return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
+}
+function updateIceFields() {
+  const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
+  $("ice-server-fields").hidden = !enabled;
+  $("stun-url").hidden = relayOnly;
+  for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+}
+$("ice-mode").addEventListener("change", updateIceFields);
 function configureConnectDialog(asOwner, currentSerial) {
   connectionDialogOwner = asOwner;
   connectionDialogSerial = currentSerial;
@@ -116,6 +131,7 @@ function configureConnectDialog(asOwner, currentSerial) {
   $("guest-code").required = !asOwner;
   $("setup-title").textContent = asOwner ? "Yeni Oda" : "Davet koduyla katıl";
   $("start").textContent = asOwner ? "Oda oluştur" : "Katıl";
+  updateIceFields();
 }
 function refreshOpenConnectDialog(latest) {
   trustedOrigin = latest;
@@ -448,6 +464,7 @@ $("connect").onsubmit = (e) => {
     else preferenceNotice = "Adres saklanamadı; bu bağlantıda yalnızca bir kez kullanılacak.";
   }
   const input = owner ? $("token").value : $("guest-code").value;
+  const ice = readIcePolicy();
   $("connect").reset();
   $("setup").close();
   const room = { id: "pair-" + ++serial, name, unread: 0, draft: "", pin: "", times: [], sequence: 0,
@@ -486,8 +503,8 @@ $("connect").onsubmit = (e) => {
   readyOnly = false;
   $("filter").setAttribute("aria-pressed", "false");
   select(room);
-  if (owner) void room.controller.create(origin, input);
-  else void room.controller.join(origin, input);
+  if (owner) void room.controller.create(origin, input, ice);
+  else void room.controller.join(origin, input, ice);
 };
 $("leave").onclick = () => {
   if (!selected || !confirm("Bu odadan ayrılıp yerel mesaj geçmişini temizlemek istiyor musunuz?")) return;

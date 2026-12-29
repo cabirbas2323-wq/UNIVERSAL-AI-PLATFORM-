@@ -3,8 +3,8 @@
 import type {BrowserOwnerPeerGroup,OwnerGroupOptions,OwnerGroupMember,GroupSendResult} from "./peer-owner-group.js";
 import type {SignalingProvider} from "./signaling.js";
 import {peerRtcConfig,type PeerIcePolicy} from "./peer-ice-config.js";
+import {validCreateGrantToken} from "./http-signaling-protocol.js";
 const MAX=8, MAX_TEXT=4000, MAX_ROWS=100, MAX_CHARS=100_000, MAX_INVITE=2048;
-const TOKEN=/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 type Group=Pick<BrowserOwnerPeerGroup,"list"|"invite"|"send"|"remove"|"close">;
 type Row=Readonly<{memberId:string;sender:"owner"|"guest";text:string}>;
 export interface GroupView {
@@ -72,7 +72,7 @@ export class PeerGroupController {
     if(this.#pendingId||this.#sending)return null;
     let origin:string;
     try{origin=endpoint(rawOrigin);}catch{this.#error="Yalnızca güvenilir HTTPS origin girin; adres grup boyunca değişmez.";this.#render();return null;}
-    if(!TOKEN.test(token)){this.#error="Geçerli operatör kurulum anahtarı gerekli; AI hesabı parolası kullanmayın.";this.#render();return null;}
+    if(!validCreateGrantToken(token)){this.#error="Operatörden alınan kısa ömürlü tek oda create kodunu kullanın; global operator secret'ı bu forma girmeyin.";this.#render();return null;}
     try{peerRtcConfig(ice);}catch{this.#error="STUN/TLS TURN ayarı geçersiz veya süresi dolmuş; adresi kontrol edin, yeni geçici TURN credential alın.";this.#render();return null;}
     if(this.#group&&(origin!==this.#origin||JSON.stringify(ice??{mode:"host-only"})!==this.#iceKey)){
       this.#error="Grup başladıktan sonra origin veya ICE ayarı değiştirilemez; odayı kapatıp yeniden açın.";this.#render();return null;

@@ -4,7 +4,7 @@ import {PeerGroupController} from "../collaboration/peer-group-controller.js";
 import {BrowserOwnerPeerGroup,type OwnerGroupOptions} from "../collaboration/peer-owner-group.js";
 import type {BrowserOwnerPeerRoom,BrowserRoomOptions} from "../collaboration/peer-browser-room.js";
 import type {SignalingProvider} from "../collaboration/signaling.js";
-const origin="https://signal.example",token="A".repeat(43);
+const origin="https://signal.example",token="uapg1_"+"A".repeat(43);
 function fixture(){
  const provision:string[]=[],entries:{opts:BrowserRoomOptions;ready:()=>void;sent:string[];close:()=>number;fail:()=>void}[]=[];
  let groupOptions:OwnerGroupOptions;
@@ -31,6 +31,7 @@ test("owner explicit invite holds a fixed HTTPS origin, provision used once and 
  const f=fixture(),c=f.controller;
  assert.equal(await c.add("http://signal.example",token),null);
  assert.equal(await c.add(origin,"bad"),null);
+ assert.equal(await c.add(origin,"A".repeat(43)),null,"public group UI rejects the reusable operator secret");
  assert.equal(f.provision.length,0);
  assert.equal(await c.add(origin,token),"misafir-1");
  assert.equal(JSON.parse(c.view.members[0].invite).origin,origin);

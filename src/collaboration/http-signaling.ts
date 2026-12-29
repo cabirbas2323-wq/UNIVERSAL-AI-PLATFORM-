@@ -3,7 +3,7 @@
 import type { SignalingProvider, SignalingCapability, SignalingJoin, SignalDescription } from "./signaling.js";
 import {
   SIGNALING_BASE_PATH, SIGNALING_TTL_MS, validCapabilityToken, validConnectionId, exactKeys,
-  isAllowedTransport, cleanHttpSignal, readBoundedJson, type SignalingRoute,
+  validCreateGrantToken, isAllowedTransport, cleanHttpSignal, readBoundedJson, type SignalingRoute,
 } from "./http-signaling-protocol.js";
 
 export interface HttpSignalingOptions {
@@ -39,7 +39,7 @@ export class HttpSignalingProvider implements SignalingProvider {
     try { url = new URL(options.endpoint); } catch { fail(); }
     if (!isAllowedTransport(url, options.allowLoopbackHttp === true) ||
         url.pathname !== "/" || url.search || url.hash) fail();
-    if (options.provisionToken !== undefined && !validCapabilityToken(options.provisionToken)) fail();
+    if (options.provisionToken !== undefined && !validCapabilityToken(options.provisionToken) && !validCreateGrantToken(options.provisionToken)) fail();
     const timeout = options.timeoutMs ?? 10_000;
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > 30_000) fail();
     this.#origin = url.origin;
@@ -49,7 +49,7 @@ export class HttpSignalingProvider implements SignalingProvider {
     this.#now = options.now ?? Date.now;
   }
   async #request(route: SignalingRoute, token: string, body: Record<string, unknown>, expectedStatus = 200): Promise<unknown> {
-    if (!validCapabilityToken(token)) return fail();
+    if (!validCapabilityToken(token) && !validCreateGrantToken(token)) return fail();
     const url = this.#origin + SIGNALING_BASE_PATH + "/" + route;
     try {
       const response = await this.#fetcher(url, {

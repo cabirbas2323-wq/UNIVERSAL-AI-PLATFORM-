@@ -11,9 +11,9 @@
 <form id="setup" autocomplete="off">
 <label for="origin">Güvenilir HTTPS sinyal servisi (origin)</label>
 <input id="origin" type="url" maxlength="2048" required autocomplete="off" spellcheck="false" placeholder="https://sinyal.example">
-<label for="provision">Operatörün verdiği kurulum anahtarı</label>
-<input id="provision" type="password" minlength="43" maxlength="43" required autocomplete="new-password" spellcheck="false">
-<p class="subtle">Her davet için yeniden girilir; AI hesap anahtarı değildir. Yalnız açıkça seçtiğiniz sinyal origin'ine oda açma isteğinde gönderilir.</p>
+<label for="provision">Bu davet için kısa ömürlü create kodu</label>
+<input id="provision" type="password" minlength="49" maxlength="49" required autocomplete="new-password" spellcheck="false">
+<p class="subtle">Her davet için operatörden bir kod alın. Global operator secret'ını bu ekrana yazmayın; create kodu 5 dakika içinde bir kez kullanılır.</p>
 <fieldset aria-describedby="ice-help"><legend>Bağlantı izni (isteğe bağlı)</legend>
 <label for="ice-mode">Ağ yolu</label><select id="ice-mode"><option value="host-only" selected>Yalnız yerel ağ · uzak ICE kapalı</option><option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option><option value="relay-only">Yalnız TLS TURN rölesi</option></select>
 <div id="ice-fields" hidden><label for="stun-url">İsteğe bağlı STUN adresi (yalnız doğrudan modda)</label><input id="stun-url" type="text" maxlength="320" placeholder="stun:stun.example:3478" autocomplete="off" spellcheck="false">

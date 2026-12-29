@@ -176,6 +176,8 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const html = await page.text();
     assert.match(html,/type="module" src="\/messages.js"/);
     assert.match(html,/id="send"[^>]*disabled/);
+    assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
+    assert.match(html,/id="turn-secret" type="password"/);
     assert.doesNotMatch(html,/onclick=|<iframe|<script>/i);
     const script=await fetch(base+"/messages.js");
     checkHeaders(script,/javascript/);
@@ -191,6 +193,8 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const groupScript=await fetch(base+"/messages-group.js");
     checkHeaders(groupScript,/javascript/);
     const groupCode=await groupScript.text();
+    assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
+    assert.match(groupCode,/controller\.add\(\$\("origin"\)\.value, token, ice\)/);
     assert.doesNotMatch(groupCode,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
     assert.match(groupCode,/classList\.toggle\("online", ready\.length > 0\)/);
     assert.match(html,/id="origin-preference-form"/);
@@ -200,6 +204,9 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.match(code,/const latestTrustedOrigin = readTrustedOrigin\(\)/);
     assert.match(code,/latestTrustedOrigin !== connectOriginSnapshot/);
     assert.match(code,/function refreshOpenConnectDialog\(latest\)/);
+    assert.match(code,/function readIcePolicy\(\)/);
+    assert.match(code,/room\.controller\.create\(origin, input, ice\)/);
+    assert.match(code,/room\.controller\.join\(origin, input, ice\)/);
     assert.match(await (await fetch(base+"/messages.css")).text(),/white-space:\s*nowrap/);
     for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
@@ -217,10 +224,16 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     const html=await page.text();
     assert.match(html,/id="send"[^>]*disabled/);
     assert.match(html,/id="accept"[^>]*hidden/);
+    assert.match(html,/id="token1"/);
+    assert.match(html,/id="token2"/);
+    assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
     const script=await fetch(base+"/trio.js");
     checkHeaders(script,/javascript/);
     const code=await script.text();
     assert.doesNotMatch(code,/innerHTML|localStorage|sessionStorage|sendBeacon|\/api\/|\bfetch\s*\(/);
+    assert.match(code,/from "\/peer-sdk\/peer-ice-config\.js"/);
+    assert.match(code,/rtcConfig = peerRtcConfig\(readIcePolicy\(\)\)/);
+    assert.match(code,/provision\(id, tokens\[index\]\)/);
     checkHeaders(await fetch(base+"/trio.css"),/text\/css/);
     for(const path of ["/messages-trio","/trio.js","/trio.css"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);

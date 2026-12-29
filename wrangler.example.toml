@@ -20,7 +20,8 @@ tag = "v1"
 new_sqlite_classes = ["SignalMailboxDurableObject"]
 
 # Names only: no secret values. Inject in an authorized private environment.
-# Additional per-client admission limit for create/join. Mailbox limits still apply.
+# Additional per-client admission limit for grant/revoke-grant/create/join.
+# Mailbox and durable grant issuance limits still apply.
 [[ratelimits]]
 name = "SIGNAL_LIMIT"
 namespace_id = "1001"

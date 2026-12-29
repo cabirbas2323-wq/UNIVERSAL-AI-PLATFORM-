@@ -9,6 +9,7 @@ import {
   joinGuestNegotiation,
 } from "/peer-sdk/peer-negotiation.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
+import { peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
 const $ = (id) => document.getElementById(id);
 const slots = ["slot1", "slot2"];
 const name = (id) =>
@@ -38,6 +39,7 @@ let origin,
   timer,
   active = false,
   started = false,
+  rtcConfig = peerRtcConfig(),
   sending = false;
 let chain = Promise.resolve(),
   queued = 0;
@@ -55,8 +57,9 @@ function close(reason = "Oda kapandı") {
     l.channel?.close();
   }
   links.clear();
-  for (const id of ["message", "token", "join-code", ...slots])
+  for (const id of ["message", "token1", "token2", "join-code", "stun-url", "turn-url", "turn-user", "turn-secret", ...slots])
     $(id).value = "";
+  rtcConfig = peerRtcConfig();
   for (const id of ["confirm", "accept", "stop", "codes", "setup"])
     $(id).hidden = true;
   $("retry").hidden = false;
@@ -212,6 +215,7 @@ async function receive(l, raw) {
 function options(signaling, l) {
   return {
     signaling,
+    rtcConfig,
     signal: lifetime.signal,
     onClosed: fail,
     onTransportAvailability: (available) => {
@@ -265,10 +269,28 @@ function address() {
   );
   return url.origin;
 }
-async function provision(member, token) {
+function readIcePolicy() {
+  const mode = $("ice-mode").value;
+  if (mode === "host-only") return undefined;
+  const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
+  const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
+  const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
+  return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
+}
+function updateIceFields() {
+  const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
+  $("ice-server-fields").hidden = !enabled;
+  $("stun-url").hidden = relayOnly;
+  for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+}
+$("ice-mode").addEventListener("change", updateIceFields);
+updateIceFields();
+async function provision(member, suppliedToken) {
   const l = { member, status: "allocating" };
   links.set(member, l);
   const ordinary = new HttpSignalingProvider({ endpoint: origin });
+  let token = suppliedToken;
+  suppliedToken = "";
   const provider = {
     create: () => {
       const once = new HttpSignalingProvider({
@@ -309,9 +331,11 @@ function invalid() {
 $("create").onclick = async () => {
   try {
     origin = address();
-    let token = $("token").value;
-    $("token").value = $("join-code").value = "";
-    check(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(token));
+    const tokens = [$("token1").value, $("token2").value];
+    $("token1").value = $("token2").value = $("join-code").value = "";
+    check(tokens.every(token => /^uapg1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(token)));
+    rtcConfig = peerRtcConfig(readIcePolicy());
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
     if (
       !confirm(
         "İki bağlantı oluşturulsun mu? Her iki misafir de kabul edip siz onayladığınızda ortak mesajlar cihazınızdan dağıtılır. Sinyal adresi " +
@@ -323,8 +347,8 @@ $("create").onclick = async () => {
     epoch = Date.now();
     expires = epoch + 240000;
     begin("owner");
-    const work = slots.map((id) => provision(id, token));
-    token = "";
+    const work = slots.map((id, index) => provision(id, tokens[index]));
+    tokens.fill("");
     await Promise.all(work);
     live();
     $("codes").hidden = false;
@@ -336,7 +360,9 @@ $("join").onclick = async () => {
   try {
     origin = address();
     const raw = $("join-code").value.trim();
-    $("token").value = $("join-code").value = "";
+    $("token1").value = $("token2").value = $("join-code").value = "";
+    rtcConfig = peerRtcConfig(readIcePolicy());
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
     check(raw.length <= 2048);
     const data = JSON.parse(raw);
     ({ group, epoch, expires } = data);

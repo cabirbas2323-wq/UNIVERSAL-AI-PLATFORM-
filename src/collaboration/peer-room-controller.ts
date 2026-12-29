@@ -4,6 +4,7 @@
 import type { SignalingProvider } from "./signaling.js";
 import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "./peer-browser-room.js";
 import { peerRtcConfig, type PeerIcePolicy } from "./peer-ice-config.js";
+import { validCreateGrantToken } from "./http-signaling-protocol.js";
 import type { SelectedPeerIcePath } from "./peer-sdk.js";
 
 type UiRoomOptions = BrowserRoomOptions & { readonly ice?: PeerIcePolicy };
@@ -12,7 +13,6 @@ const MAX_TEXT = 4000;
 const MAX_TRANSCRIPT_COUNT = 100;
 const MAX_TRANSCRIPT_CHARS = 100_000;
 const MAX_INVITE = 2048;
-const PROVISION_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 export type RoomView = Readonly<{
   state: "idle" | "connecting" | "ready" | "closed";
   role: "owner" | "guest" | null;
@@ -150,7 +150,7 @@ export class PeerRoomController {
   async create(origin: string, token: string, ice?: PeerIcePolicy): Promise<void> {
     let url: string;
     try { url = endpoint(origin); peerRtcConfig(ice); } catch (e) { this.#retire("idle", (e as Error).message); return; }
-    if (!PROVISION_TOKEN.test(token)) { this.#retire("idle", "Operatörün verdiği geçerli kurulum anahtarı gerekli."); return; }
+    if (!validCreateGrantToken(token)) { this.#retire("idle", "Operatörün verdiği, tek oda için kısa ömürlü create kodu gerekli. Global operatör secret'ını bu forma girmeyin."); return; }
     const generation = this.#begin("owner");
     this.#iceMode=ice?.mode??"host-only";
     // Keep only a tokenless provider for repeated requests. The provisioning

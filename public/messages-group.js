@@ -15,7 +15,8 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   let view,
     title = "",
     showing = "",
-    pending = false;
+    pending = false,
+    groupIcePolicy;
   back.href = "/messages";
   back.target = "_blank";
   back.rel = "noopener noreferrer";
@@ -96,8 +97,25 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     create.disabled = busy || view.members.length >= 8;
     leave.disabled = !view.active;
   }
+  function readIcePolicy() {
+    const mode = $("ice-mode").value;
+    if (mode === "host-only") return undefined;
+    const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
+    const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
+    const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
+    return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
+  }
+  function updateIceFields() {
+    const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
+    $("ice-server-fields").hidden = !enabled;
+    $("stun-url").hidden = relayOnly;
+    for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+    $("ice-mode").disabled = !!view?.active || !!view?.adding;
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).disabled = !!view?.active || !!view?.adding;
+  }
   function render(next) {
     view = next;
+    if (!view.active) groupIcePolicy = undefined;
     const focus = document.activeElement?.id;
     const ready = view.members.filter((m) => m.state === "ready");
     if (
@@ -207,6 +225,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     }
     $("status").textContent =
       view.error || (view.adding ? "Davet hazırlanıyor…" : "");
+    updateIceFields();
     const log = $("log"),
       bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     const rows = view.transcript.map((item) => {
@@ -246,22 +265,30 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     $("label").readOnly = view.active;
     $("origin").value = view.origin;
     $("origin").readOnly = view.active;
+    if (view.active && groupIcePolicy) $("ice-mode").value = groupIcePolicy.mode;
+    else $("ice-mode").value = "host-only";
+    updateIceFields();
     $("setup").showModal();
     $(view.active ? "token" : "label").focus();
   };
   $("cancel").onclick = () => $("setup").close();
   $("setup").onclose = () => {
     $("token").value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
   };
   $("connect").onsubmit = async (e) => {
     e.preventDefault();
     if (!view.active) title = $("label").value.trim() || "Grup odası";
     const token = $("token").value;
+    const ice = view.active ? groupIcePolicy : readIcePolicy();
+    if (!view.active) groupIcePolicy = ice;
     $("token").value = "";
     $("setup").close();
-    const id = await controller.add($("origin").value, token);
+    const id = await controller.add($("origin").value, token, ice);
     if (id) reveal(id);
   };
+  $("ice-mode").addEventListener("change", updateIceFields);
+  updateIceFields();
   message.oninput = controls;
   message.onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {

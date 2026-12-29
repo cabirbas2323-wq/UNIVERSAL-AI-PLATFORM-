@@ -27,9 +27,9 @@
         <label class="choice"><input type="radio" name="role" value="guest"> Misafir</label>
       </fieldset>
       <div id="owner-fields">
-        <label for="provision">Geçici kurulum anahtarı (operatör tarafından verilir)</label>
-        <input id="provision" type="password" minlength="43" maxlength="43" autocomplete="new-password" spellcheck="false" required>
-        <p class="subtle">AI hesabınızın parolası veya API anahtarı değildir. Yalnızca seçtiğiniz güvenilir HTTPS sinyal adresine oda açma isteğinde gider.</p>
+        <label for="provision">Tek oda için kısa ömürlü create kodu</label>
+        <input id="provision" type="password" minlength="49" maxlength="49" autocomplete="new-password" spellcheck="false" required>
+        <p class="subtle">Cloudflare global operator secret'ını buraya girmeyin. Kodu yetkili operatörden güvenli kanaldan alın; 5 dakika içinde bir kez kullanılır.</p>
       </div>
       <div id="guest-fields" hidden>
         <label for="guest-invite">Oda sahibinden adres içeren özel davet</label>
