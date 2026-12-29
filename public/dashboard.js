@@ -1621,15 +1621,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   // Bound these short metadata/write/read-back operations only. ACP prompts
   // have a different lifecycle and are deliberately not given this deadline.
   const roomDialogDeadline = () => ({ signal: AbortSignal.timeout(15_000) });
-  function createRoomDialog(kind) {
+  function createRoomDialog(kind, firstTemplateId = null) {
     const isWorkspace = kind === "workspace";
+    // A first-use template shortcut creates only an explicitly named empty
+    // workspace. Its separate versioned template dialog is the next consent.
+    const firstTemplate = firstTemplateId === null ? null : templates.find(item => item[2] === firstTemplateId);
+    if (firstTemplateId !== null && (!isWorkspace || !firstTemplate || view !== "rooms" || $("workspace").value)) return;
     const canCreate = () => !busy && !pending && !dirtyIdentity() &&
-      (isWorkspace || (Boolean($("workspace").value) && mayWrite(workspaceRole())));
-    if (!canCreate() || document.querySelector("dialog.room-create[open]")) return;
-    const scope = scopeStamp(), startedGeneration = generation;
+      (firstTemplate ? !$("workspace").value : isWorkspace || (Boolean($("workspace").value) && mayWrite(workspaceRole())));
+    if (!canCreate() || document.querySelector("dialog[open]")) return;
+    const scope = scopeStamp(), startedGeneration = generation, startedView = view, startedActor = actor;
     const workspaceId = $("workspace").value;
     const workspaceName = workspaces.find(item => item.workspaceId === workspaceId)?.name;
-    const heading = isWorkspace ? "Yeni çalışma odası" : "Yeni alt oda";
+    const heading = firstTemplate ? "Önce çalışma odası oluştur" : isWorkspace ? "Yeni çalışma odası" : "Yeni alt oda";
     const labelText = isWorkspace ? "Çalışma odasının adı" : "Alt odanın adı";
     const input = make("input", "");
     input.id = "room-create-name";
@@ -1637,16 +1641,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     input.required = true;
     input.autocomplete = "off";
     input.placeholder = isWorkspace ? "Örn. Oyun geliştirme" : "Örn. Test odası";
-    const hint = box("small", isWorkspace
-      ? "Bu işlem boş bir yerel çalışma odası oluşturur. AI başlatmaz, eklenti bağlamaz veya P2P erişimi açmaz."
-      : "Alt oda yalnız seçili çalışma alanında oluşturulur. AI ve araç izinleri otomatik verilmez.");
+    const hint = box("small", firstTemplate
+      ? firstTemplate[1] + " hazır odaları için önce boş bir yerel çalışma odası oluşturun. Sonraki adımda şablonun alt odalarını ayrıca seçip onaylayacaksınız. AI veya araç yetkisi verilmez."
+      : isWorkspace
+        ? "Bu işlem boş bir yerel çalışma odası oluşturur. AI başlatmaz, eklenti bağlamaz veya P2P erişimi açmaz."
+        : "Alt oda yalnız seçili çalışma alanında oluşturulur. AI ve araç izinleri otomatik verilmez.");
     hint.id = "room-create-hint";
     input.setAttribute("aria-describedby", hint.id);
     const feedback = box("notice");
     feedback.setAttribute("role", "status");
     feedback.setAttribute("aria-live", "polite");
     const form = make("form", "stack");
-    const submit = make("button", "primary", isWorkspace ? "Oda oluştur" : "Alt oda ekle");
+    const submit = make("button", "primary", firstTemplate ? "Çalışma odası oluştur ve devam et" : isWorkspace ? "Oda oluştur" : "Alt oda ekle");
     submit.type = "submit";
     const close = btn("Vazgeç", () => modal.close(), "dismiss");
     const modal = make("dialog", "admin room-create",
@@ -1657,12 +1663,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     modal.setAttribute("aria-label", heading);
     modal.setAttribute("aria-describedby", hint.id);
     form.append(make("label", "", labelText, input), hint, feedback, line(close, submit));
-    let submitted = false, writing = false;
-    const canSubmit = () => scope === scopeStamp() && canCreate() && modal.open;
+    let submitted = false, writing = false, navigating = false;
+    const canSubmit = () => scope === scopeStamp() && canCreate() && modal.open && startedView === view && startedGeneration === generation && startedActor === actor;
     const validate = () => { submit.disabled = submitted || !input.value.trim() || input.value.trim().length > 120 || !canSubmit(); };
     input.addEventListener("input", validate);
     modal.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
-    modal.addEventListener("close", () => { modal.remove(); syncShellStatus(); });
+    modal.addEventListener("close", () => {
+      modal.remove();
+      if (firstTemplate && !navigating && scope === scopeStamp() && startedView === view) {
+        const opener = Array.from($("screen").querySelectorAll("[data-room-template-id]")).find(button => button.dataset.roomTemplateId === firstTemplateId);
+        restoreRoomFocus(opener);
+      }
+      syncShellStatus();
+    });
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const name = input.value.trim();
@@ -1702,8 +1715,12 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }, "Oda oluşturuldu ve listede doğrulandı.");
       writing = false;
       if (!modal.open) return;
-      if (verified && !dirtyIdentity()) {
+      if (verified && !dirtyIdentity() && startedGeneration === generation && startedActor === actor && startedView === view) {
+        navigating = true;
         modal.close(); go(isWorkspace ? "rooms" : "detail");
+        // The selected workspace must be the exact verified new one and still
+        // writable. No template POST is issued here; the dialog asks separately.
+        if (firstTemplate && $("workspace").value === createdId && mayWrite(workspaceRole()) && !busy && !pending) void templateDialog(firstTemplateId);
       } else {
         // Creation can have succeeded even if transport or read-back failed.
         // Do not replay a non-idempotent POST or label an unknown outcome a failure.
@@ -2840,9 +2857,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         ...templates.map(([icon, label, key]) => {
           const button = btn(
             box("", box("symbol visual-" + icon, symbol(icon)), label),
-            locked || !mayWrite(workspaceRole())
+            locked || !connected || (ws && !mayWrite(workspaceRole()))
               ? null
-              : () => templateDialog(key),
+              : ws ? () => templateDialog(key) : () => createRoomDialog("workspace", key),
           );
           button.dataset.roomTemplateId = key;
           return button;
@@ -2861,7 +2878,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         ),
         ...(connected && !mayWrite(workspaceRole()) ? [box("small", ws
           ? "Hazır odalar eklemek için bu çalışma alanında düzenleme yetkisi gerekir. Kendi çalışma odanızı oluşturabilirsiniz."
-          : "Hazır odaları eklemeden önce Oda oluştur ile bir çalışma alanı oluşturun veya Odalarım'dan birini seçin.")] : []),
+          : "Hazır oda seçerek önce bir çalışma alanı oluşturabilir, ardından alt odalarını ayrı ayrı onaylayabilirsiniz.")] : []),
         shelf,
         box(
           "roomsLayout",

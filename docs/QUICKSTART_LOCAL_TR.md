@@ -104,8 +104,14 @@ başlatıcısı bunları sandbox'lamaz.
 Yerel bağlantı doğrulandıktan sonra **Ana Ekran → İlk çalışma odanızı oluşturun**
 ile yalnız çalışma alanının adını yazın. Ana ekrana dönüp **İlk alt odanızı
 oluşturun** ile bir çalışma odası ekleyin. Bu işlemler AI hesabı açmaz, AI
-başlatmaz, P2P daveti veya araç izni oluşturmaz. Hazır oda şablonları için
-seçili çalışma alanında düzenleme yetkisi gerekir. AI bağlamak isterseniz
+başlatmaz, P2P daveti veya araç izni oluşturmaz. Hiç çalışma alanınız yoksa
+**Odalar → Hazır odalar** bölümünden bir şablon da seçebilirsiniz. Önce adını
+verdiğiniz boş çalışma alanı oluşturulur; ardından hangi alt odaların
+ekleneceğini ayrı bir pencerede onaylarsınız. İkinci adımı iptal ederseniz
+boş çalışma alanı kalır, alt oda veya AI oluşturulmaz. Mevcut bir çalışma
+alanına hazır oda eklemek için düzenleme yetkisi gerekir. İlk oluşturma yanıtı
+doğrulanamadığında şablon otomatik başlatılmaz; **Yenile** ile mevcut durumu
+kontrol edin. AI bağlamak isterseniz
 alt odanın üç noktalı menüsünden **AI Ekle**'yi seçin: yapılandırma kaydı
 ve kendi kurulu sağlayıcınızı başlatma ayrı işlemlerdir.
 
