@@ -258,7 +258,7 @@ test("closed owner exposes one fresh-room recovery; old invite is rejected and s
   }
 });
 
-test("typed peer SDK uses fresh TURN policy while keeping credentials and text off signaling", async () => {
+test("typed peer SDK uses opt-in STUN/TURN while keeping endpoint details, credentials and text off signaling", async () => {
   const { owner: localOwner, guest: localGuest, signaling, messages } = setup();
   const configs: RTCConfiguration[] = [];
   const peers = [localOwner, localGuest];
@@ -276,12 +276,13 @@ test("typed peer SDK uses fresh TURN policy while keeping credentials and text o
       relays: [{ ...relay, expiresAt: Date.now() - 1 }] } }), /Invalid or expired/);
     assert.equal(configs.length, 0);
     assert.equal(signaling.wire.length, 0);
-    const owner = await createSdkOwner({ ...data, ice: { mode: "direct-preferred", relays: [relay] } });
+    const owner = await createSdkOwner({ ...data, ice: { mode: "direct-preferred", relays: [relay], stunUrls:["stun:stun.example.invalid:3478"] } });
     let guest: Awaited<ReturnType<typeof joinSdkGuest>> | undefined;
     try {
       guest = await joinSdkGuest(owner.invite, { ...data, ice: { mode: "relay-only", relays: [relay] } });
       await Promise.all([owner.ready, guest.ready]);
       assert.deepEqual(configs.map(config => config.iceTransportPolicy), ["all", "relay"]);
+      assert.deepEqual(configs[0].iceServers?.map(server=>server.urls),["stun:stun.example.invalid:3478",relay.url]);
       assert.equal(configs.every(config => config.iceCandidatePoolSize === 0), true);
       const stats = new Map<string, unknown>([
         ["transport", { type: "transport", selectedCandidatePairId: "pair" }],
@@ -309,7 +310,7 @@ test("typed peer SDK uses fresh TURN policy while keeping credentials and text o
       await until(() => messages.length === 1);
       assert.deepEqual(messages, ["local private content"]);
       const wire = JSON.stringify(signaling.wire);
-      assert.doesNotMatch(wire, /local private content|test-name|test-secret|turns:/);
+      assert.doesNotMatch(wire, /local private content|test-name|test-secret|turns:|stun:stun\.example/);
       assert.equal(wire.includes(owner.invite.invitation), false);
       await owner.close();
       await until(() => guest?.state === "closed");
