@@ -2534,11 +2534,71 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     if (view==="settings" && !window.confirm(question)) event.stopImmediatePropagation();
   },true);
   let identity = generation;
+  // Search is only a presentation filter over already authorized, loaded names.
+  // It never changes the selected room or makes a network request.
+  const roomSearch = { workspace: "", child: "", workspaceId: "" };
+  const searchableRoomName = value => String(value).toLocaleLowerCase("tr")
+    .normalize("NFKD").replace(/\p{M}/gu, "").replace(/ı/g, "i");
+  function roomNameFilter(key, label, rows, emptyLabel) {
+    const input = make("input", "room-filter-input");
+    input.type = "search";
+    input.id = "room-filter-" + key;
+    input.maxLength = 128;
+    input.autocomplete = "off";
+    input.placeholder = "Oda adını yazın";
+    input.value = roomSearch[key];
+    const field = make("label", "room-filter-label", label);
+    field.htmlFor = input.id;
+    const counter = make("p", "small room-filter-count");
+    counter.id = input.id + "-status";
+    counter.setAttribute("role", "status");
+    counter.setAttribute("aria-atomic", "true");
+    input.setAttribute("aria-describedby", counter.id);
+    const apply = () => {
+      const parts = searchableRoomName(input.value).trim().split(/\s+/u).filter(Boolean);
+      const entries = Array.from(rows.querySelectorAll("[data-room-search-name]"));
+      let visible = 0;
+      for (const entry of entries) {
+        const name = searchableRoomName(entry.dataset.roomSearchName);
+        entry.hidden = !parts.every(part => name.includes(part));
+        if (!entry.hidden) visible++;
+      }
+      const message = !entries.length ? (busy ? "Oda listesi yenileniyor…" : emptyLabel)
+        : visible === 0 ? "Eşleşen oda yok. Aramayı temizleyin."
+        : visible === entries.length && !parts.length ? entries.length + " oda"
+        : visible + " / " + entries.length + " oda gösteriliyor.";
+      if (counter.textContent !== message) counter.textContent = message;
+    };
+    input.addEventListener("input", () => {
+      input.value = roomSearch[key] = input.value.slice(0, 128);
+      apply();
+    });
+    const clear = btn("Temizle", () => {
+      input.value = roomSearch[key] = "";
+      apply();
+      input.focus();
+    }, "room-filter-clear");
+    clear.setAttribute("aria-label", label.replace(/ ara$/, "") + " aramasını temizle");
+    input.addEventListener("keydown", event => {
+      if (event.key === "Escape" && input.value) {
+        event.preventDefault();
+        input.value = roomSearch[key] = "";
+        apply();
+      }
+    });
+    return {input, apply, element: box("room-filter", field, box("room-filter-controls", input, clear), counter)};
+  }
   function render() {
     const stamp = ++revision;
     register.disabled = $("start").disabled;
-    if (identity !== generation) {
+    const activeFilter = document.activeElement;
+    const filterFocus = activeFilter?.matches?.(".room-filter-input")
+      ? {id:activeFilter.id,start:activeFilter.selectionStart,end:activeFilter.selectionEnd,direction:activeFilter.selectionDirection}
+      : null;
+    const identityChanged = identity !== generation;
+    if (identityChanged) {
       notes.clear(); uncertainStarts.clear(); bulkStopUncertain.clear();
+      roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
       identity = generation;
     }
     if(activeBulkStop&&!activeBulkStop.current())activeBulkStop.retire();
@@ -2558,6 +2618,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const detail = view === "detail",
       home = view === "home",
       settings = view === "settings";
+    if (!connected) roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
+    const workspaceId = ws?.workspaceId || (connected && busy ? $("workspace").value || roomSearch.workspaceId : "");
+    if (workspaceId !== roomSearch.workspaceId) {
+      roomSearch.child = "";
+      roomSearch.workspaceId = workspaceId;
+    }
+    if (view !== "rooms") roomSearch.workspace = roomSearch.child = "";
     $("astra").hidden = false;
     document.body.dataset.view = view;
     if (settings) syncPreferences(connected,ws,room);
@@ -2647,6 +2714,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     description.hidden = true;
     description.tabIndex = 0;
     const list = box("stack");
+    const showRoomFilters = view === "rooms" && connected;
+    const workspaceRows = box("stack room-filter-results");
+    const workspaceFilter = showRoomFilters ? roomNameFilter("workspace", "Ana oda ara", workspaceRows, "Henüz ana oda yok.") : null;
+    const childFilter = showRoomFilters && workspaceId ? roomNameFilter("child", "Alt oda ara", list, "Henüz alt oda yok.") : null;
     const menu = () => {
       const canClone = room && room.ownerUserId === actor && roomRole() === "owner" &&
         mayWrite(workspaceRole()) && !busy && !pending && !dirtyIdentity();
@@ -2689,7 +2760,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         activeBefore.dataset?.roomFocusId !== undefined
         ? { id: activeBefore.dataset.roomFocusId, action: activeBefore.dataset.roomFocusAction }
         : null;
-      const items = rooms.map((r) => ({
+      const items = (connected ? rooms : []).map((r) => ({
         ...r,
         sessions: r === room ? sessions : null,
         ...data.get(r.roomId),
@@ -2721,7 +2792,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       );
       recent.replaceChildren();
       list.replaceChildren();
-      if (!items.length)
+      if (!items.length && !childFilter)
         list.append(box("small", ws ? "Henüz alt oda yok." : "Önce bir ana oda seçin."));
       if (!items.length) {
         const canAddChild = ws && mayWrite(workspaceRole());
@@ -2768,8 +2839,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         dots.setAttribute("aria-label", r.name + " yönetimi");
         b.dataset.roomFocusId = dots.dataset.roomFocusId = r.roomId;
         b.dataset.roomFocusAction = "open"; dots.dataset.roomFocusAction = "manage";
-        (home ? recent : list).append(box("roomrow", b, dots));
+        const row = box("roomrow", b, dots);
+        if (childFilter) row.dataset.roomSearchName = r.name;
+        (home ? recent : list).append(row);
       }
+      childFilter?.apply();
       if (focusedRoom && !activeBefore.isConnected) {
         const replacement = Array.from((home ? recent : list).querySelectorAll("[data-room-focus-id]"))
           .find(button => button.dataset.roomFocusId === focusedRoom.id &&
@@ -2874,6 +2948,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       );
 
       list.classList.add("subrooms");
+      for (const w of connected ? workspaces : []) {
+        const button = btn(
+          line(art(/oyun|game/i.test(w.name) ? "game" : "rooms"),
+            box("", w.name, box("small", roleLabel(w.selfRole)))),
+          locked ? null : () => choose("workspace", w.workspaceId, "rooms"),
+          w === ws ? "chosen" : "",
+        );
+        if (w === ws) button.setAttribute("aria-current", "true");
+        if (workspaceFilter) button.dataset.roomSearchName = w.name;
+        workspaceRows.append(button);
+      }
+      workspaceFilter?.apply();
       screen.append(
         line(
           title(marked("plugin", "Hazır odalar")),
@@ -2890,17 +2976,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         box(
           "roomsLayout",
           panel(
-            marked("rooms", "Odalarım (" + workspaces.length + ")"),
-            ...workspaces.map((w) =>
-              btn(
-                line(
-                  art(/oyun|game/i.test(w.name) ? "game" : "rooms"),
-                  box("", w.name, box("small", roleLabel(w.selfRole))),
-                ),
-                locked ? null : () => choose("workspace", w.workspaceId, "rooms"),
-                w === ws ? "chosen" : "",
-              ),
-            ),
+            marked("rooms", "Odalarım (" + (connected ? workspaces.length : 0) + ")"),
+            ...(workspaceFilter ? [workspaceFilter.element] : []),
+            workspaceRows,
+            ...(workspaceFilter ? [box("small", "Arama seçili ana odayı değiştirmez.")] : []),
           ),
           box(
             "stack glow",
@@ -2918,7 +2997,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               btn(marked("home", "Genel Bakış"), () => go("home")),
               btn(
                 marked("rooms", "Alt Odalar"),
-                rooms.length ? () => list.querySelector("button")?.focus() : null,
+                rooms.length ? () => {
+                  const first = list.querySelector(".roomrow:not([hidden]) button:not(:disabled)");
+                  (first || childFilter?.input)?.focus();
+                } : null,
                 "primary",
               ),
               action(marked("task", "Görevler"), "handoff-refresh"),
@@ -2935,6 +3017,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                   title(marked("rooms", "Odanın Alt Odaları")),
                   btn(marked("add", "Alt Oda Ekle"), connected && !locked && mayWrite(workspaceRole()) ? () => createRoomDialog("room") : null),
                 ),
+                ...(childFilter ? [childFilter.element] : []),
                 list,
               ),
               panel(marked("info", "Oda Özeti"), stats),
@@ -3089,6 +3172,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       const taskList=make("ul","stack direct-handoffs");
       renderHandoffs(taskList,handoffSnapshot);
       if(taskList.childElementCount)tasks.append(taskList);
+    }
+    if (filterFocus && !identityChanged && connected && !document.querySelector("dialog[open]")) {
+      const replacement = document.getElementById(filterFocus.id);
+      if (replacement?.matches(".room-filter-input") && replacement.getClientRects().length) {
+        replacement.focus({preventScroll:true});
+        replacement.setSelectionRange(filterFocus.start, filterFocus.end, filterFocus.direction);
+      }
     }
     if (!ws || busy) return;
     (async () => {

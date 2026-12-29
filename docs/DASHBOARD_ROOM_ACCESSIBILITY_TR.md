@@ -95,3 +95,23 @@ WCAG uyumluluğu garantisi değildir. Görsel referanstaki logo, gezegen,
 mor vurgu ve durum kartı masaüstünde korunur.
 
 `UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=... CHROMIUM_EXECUTABLE_PATH=... node scripts/dashboard-rail-viewport-smoke.mjs`
+
+### Ana ve alt oda araması (30 Aralık)
+
+**Odalar** sayfasında ana oda ve seçili ana odaya ait alt oda adları ayrı
+girişlerden aranabilir. Türkçe büyük/küçük harf, aksanlı veya aksansız
+yazım ve birden fazla kelime desteklenir. Arama yalnız yüklenmiş, izinli
+oda listesini filtreler; ağ isteği göndermez, oda seçmez ve rol değiştirmez.
+Sayım yalnız o listede görünür olanları gösterir; sonuç bulunmadığında
+arama temizlenebilir. Escape veya etiketli Temizle düğmesi aramayı siler.
+Kimlik veya ekran değiştiğinde aramalar, ana oda değiştiğinde alt oda
+araması sıfırlanır. Aynı ana oda yenilendiğinde arama korunur.
+Gecikmeli oda özeti kartları yenilese bile arama alanının odağı ve
+imleci korunur. Gizli kartlar klavye sırasından çıkar.
+
+Gerçek yerel Chromium testi: `scripts/dashboard-room-search-smoke.mjs`
+(yukarıdaki aynı loopback/Playwright koşulları). İki ayrı sentetik kullanıcı,
+yetki sınırı, gecikmiş özet, 320 px, tema ve klavye davranışı test edilir.
+`UAP_ROOM_SEARCH_OUTPUT` mutlak dizine gerçek test ekran görüntülerini
+kaydetmek için isteğe bağlıdır. Arama API'si, sunucu taraflı indeksleme
+veya tüm cihazlar için erişilebilirlik garantisi değildir.
