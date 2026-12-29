@@ -48,6 +48,15 @@ function safeIcePath(value: unknown): SelectedPeerIcePath | null {
       (protocol!==null&&protocol!=="tls"&&protocol!=="tcp"&&protocol!=="udp")) return null;
   return {kind,local,remote,localRelayProtocol:protocol};
 }
+/** Human-readable, deliberately coarse path summary; never expose addresses or ICE credentials. */
+export function selectedIcePathSummary(value: unknown): string {
+  const path = safeIcePath(value);
+  if (!path) return "Bağlantı yolu doğrulanamadı";
+  if (path.kind === "direct") return "Doğrudan P2P yolu doğrulandı";
+  return path.localRelayProtocol
+    ? `TURN rölesi doğrulandı (${path.localRelayProtocol.toUpperCase()})`
+    : "TURN rölesi doğrulandı";
+}
 export class PeerRoomController {
   readonly #deps: PeerRoomDependencies;
   #state: RoomView["state"] = "idle";

@@ -16,7 +16,7 @@ Bu sayfalar iki cihaz arasında yalnız metin aktarımını gösterir. Cloudflar
 3. Kendi ağınızda açıkça izin verilen STUN sağlayıcı adresiniz varsa iki cihazda da `Doğrudan + isteğe bağlı STUN / TLS TURN` seçin. STUN servisi bağlanabilir public IP adayınızı görebilir. Operatör size kısa ömürlü TLS TURN credentials verdiyse aynı cihaz modunda ayrıca ekleyin; relay kullanımı bir yedek sağlar. Yalnız TLS rölesini teşhis etmek için `Yalnız TLS TURN rölesi`ni seçin. Her grupta owner'ın aynı yerel seçim kullanılır; her misafire ayrıca kendi sağlayıcı credentials gerekir. `relay-only` başarısızsa direct'e sessiz fallback olmaz.
 4. Çift cihaz sayfasında başarıyı **Şifreli oturum hazır** state'iyle doğrulayın. Mesaj gönderimi, uzaktaki kullanıcının aldığı/okuduğunu kanıtlamaz. Trio sayfasında her misafir owner ile ayrı bir şifreli çifte sahiptir; misafirler birbirine doğrudan bağlı değildir, grup anahtarı/mesh yoktur.
 5. Kapatma/üyeyi çıkarma sonrası daveti tekrar kullanmayın. Yeni bağlantı için owner yeni davet üretir. Tarayıcı panosuna açıkça kopyalanan daveti kullanıcı ayrıca temizler.
-6. İki cihaz sayfası, seçili ICE yolunu yalnız `direct` veya `TURN rölesi (TLS/TCP/UDP)` şeklinde gösterir. Yerel/uzak adres, relay URL'si veya ICE username/password göstermez. Browser path raporu yoksa arayüz bunu açıkça “doğrulanamadı” olarak yazar.
+6. Ana pair mesajlaşma ekranı seçili ICE yolunu yalnız `Doğrudan P2P yolu doğrulandı` veya `TURN rölesi doğrulandı (TLS/TCP/UDP)` şeklinde gösterir. Yerel/uzak adres, relay URL'si veya ICE username/password göstermez. Browser path raporu yoksa arayüz `Bağlantı yolu doğrulanamadı` yazar; bağlantı hazır olması ICE yolunun bu tarayıcıda ayrıca kanıtlandığı anlamına gelmez.
 
 ## Uzak pilot ve sınırlar
 

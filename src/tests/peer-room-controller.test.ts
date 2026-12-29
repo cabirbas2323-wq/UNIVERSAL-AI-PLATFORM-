@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { PeerRoomController, type PeerRoomDependencies, type RoomView } from "../collaboration/peer-room-controller.js";
+import { PeerRoomController, selectedIcePathSummary, type PeerRoomDependencies, type RoomView } from "../collaboration/peer-room-controller.js";
 import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "../collaboration/peer-browser-room.js";
 import type { PrivateRoomInvite } from "../collaboration/peer-room.js";
 import type { SignalingProvider } from "../collaboration/signaling.js";
@@ -10,6 +10,12 @@ import type { PeerIcePolicy } from "../collaboration/peer-ice-config.js";
 const token = "uapg1_" + "A".repeat(43);
 const invite: PrivateRoomInvite = { v: 1, connectionId: "a".repeat(32), ticket: "B".repeat(43), invitation: "private-invite-test" };
 const url = "https://signaling.example";
+test("selected ICE diagnostics are coarse, validated and never include provider addresses or credentials", () => {
+  assert.equal(selectedIcePathSummary(null), "Bağlantı yolu doğrulanamadı");
+  assert.equal(selectedIcePathSummary({kind:"direct",local:"srflx",remote:"host",localRelayProtocol:null}), "Doğrudan P2P yolu doğrulandı");
+  assert.equal(selectedIcePathSummary({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls",url:"turns:private.example",credential:"secret"}), "TURN rölesi doğrulandı (TLS)");
+  assert.equal(selectedIcePathSummary({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls",address:"203.0.113.8"}).includes("203.0.113.8"), false);
+});
 const wrappedInvite = JSON.stringify({ v: 1, origin: url, invite });
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (reason: Error) => void;

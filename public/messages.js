@@ -1,4 +1,4 @@
-import { PeerRoomController } from "/peer-sdk/peer-room-controller.js";
+import { PeerRoomController, selectedIcePathSummary } from "/peer-sdk/peer-room-controller.js";
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-browser-room.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
@@ -257,6 +257,11 @@ const roleLabel = (role) => (role === "owner" ? "Oda sahibi" : "Misafir");
 const stateLabel = (state) =>
   ({ idle: "Oda açılmadı", connecting: "Onay bekleniyor", ready: "P2P bağlı", closed: "Oda kapandı" })[state];
 const isReady = (room) => room?.view?.state === "ready";
+function selectedIceSummary(view) {
+  if (view?.state !== "ready") return "";
+  const path = view.icePath;
+  return selectedIcePathSummary(path);
+}
 const active = (room) => isReady(room) || room.view.state === "connecting";
 const participants = (room) =>
   !room?.view.role ? [] : isReady(room) ? ["owner", "guest"] : [room.view.role];
@@ -355,6 +360,7 @@ function draw() {
   $("status").textContent = [
     selected?.preferenceNotice,
     view?.error || (view?.state === "connecting" ? "Şifreli bağlantı onayı bekleniyor…" : ""),
+    selectedIceSummary(view),
   ].filter(Boolean).join(" ");
   $("invite").hidden = !view?.invite;
   if ($("code").value !== (view?.invite || "")) $("code").value = view?.invite || "";

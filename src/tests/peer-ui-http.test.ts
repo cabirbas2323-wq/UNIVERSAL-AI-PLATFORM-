@@ -207,6 +207,8 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.match(code,/function readIcePolicy\(\)/);
     assert.match(code,/room\.controller\.create\(origin, input, ice\)/);
     assert.match(code,/room\.controller\.join\(origin, input, ice\)/);
+    assert.match(code,/selectedIcePathSummary\(path\)/);
+    assert.match(code,/selectedIceSummary\(view\)/);
     assert.match(await (await fetch(base+"/messages.css")).text(),/white-space:\s*nowrap/);
     for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
