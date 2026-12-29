@@ -425,3 +425,9 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 .admin textarea {background:var(--surface);border-color:var(--stroke);color:var(--ink)}
 .admin button:disabled {opacity:.57}
 .room-description {white-space:pre-wrap;max-height:8em;overflow:auto;border-left:3px solid var(--accent);padding-left:.75em}
+
+/* Ready-room preview remains a real native dialog, with scoped room choices. */
+.admin.room-template-create {width:min(620px,94vw)}
+.admin .template-room-choice {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:.65em;margin:0;padding:.6em;border:1px solid var(--stroke);border-radius:.6em;background:var(--surface)}
+.admin .template-room-choice input {width:auto;margin:.25em 0 0;accent-color:#6941db}
+.admin .template-room-choice .small {margin-top:.2em;font-weight:400;color:var(--soft)}

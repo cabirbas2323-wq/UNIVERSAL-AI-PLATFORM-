@@ -162,8 +162,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function errorMessage(value: unknown): string {
-  return value instanceof Error ? value.message : String(value);
+function promptFailureMessage(error: unknown): string {
+  // Never echo provider or persistence exception text across the API. It
+  // can contain account details, prompt data, paths or database internals.
+  if (error instanceof AccessDeniedError) {
+    return "ACP prompt failed: authorization changed; this result is no longer permitted.";
+  }
+  if (error instanceof Error && error.message === "ACP provider authorization was rejected.") {
+    return "ACP prompt failed: the provider rejected authorization; check its local login before restarting.";
+  }
+  if (error instanceof Error && error.message === "ACP request 'session/prompt' timed out.") {
+    return "ACP prompt failed: the provider did not complete the prompt in time.";
+  }
+  if (error instanceof Error && error.message === "ACP agent emitted an invalid or oversized JSON-RPC message.") {
+    return "ACP prompt failed: invalid or oversized JSON-RPC message from the provider.";
+  }
+  if (error instanceof Error && error.message === "ACP agent exceeded the 1MB newline-free output limit.") {
+    return "ACP prompt failed: provider output exceeded the 1MB newline-free limit.";
+  }
+  return "ACP prompt failed: provider execution or response could not be verified.";
 }
 
 function startupFailureMessage(providerId: string, error: unknown): string {
@@ -659,6 +676,8 @@ interface ResumeGrant {
   acpSessionId: string;
   workingDirectory: string;
   expiresAt: number;
+  // Bind to the committed STOPPED state and continuous room authority.
+  authority: string;
 }
 
 export class ACPPlatformSessionManager {
@@ -673,6 +692,8 @@ export class ACPPlatformSessionManager {
   private readonly tracked = new Set<string>();
   private readonly stopping = new Set<string>();
   private readonly stopRequests = new Map<string, Promise<AgentSession>>();
+  // A room-owner stop overrides an in-flight graceful session-owner stop.
+  private readonly forcedStops = new Set<string>();
   private readonly workspaceRoot: string;
   private shuttingDown = false;
 
@@ -755,7 +776,8 @@ export class ACPPlatformSessionManager {
       }
       grant = this.resumable.get(sourceId);
       if (source.status !== SessionStatus.STOPPED || !grant || grant.expiresAt <= Date.now() ||
-          this.reserved.has(sourceId) || this.stopping.has(sourceId)) {
+          this.reserved.has(sourceId) || this.stopping.has(sourceId) ||
+          this.store.captureActionAuthorityRevision(source.roomId, source.ownerUserId, sourceId) !== grant.authority) {
         throw new ConflictError("ACP session is not eligible for resume.");
       }
       if (params.workingDirectory !== undefined) throw new ValidationError("ACP resume uses the original working directory.");
@@ -1050,21 +1072,32 @@ export class ACPPlatformSessionManager {
         simulated: false,
       };
     } catch (error) {
-      const latest = this.store.getSessionInternal(sessionId);
-      if (!this.stopping.has(sessionId) && latest && latest.status === SessionStatus.BUSY) {
-        this.store.updateAgentSessionStatus(
-          sessionId,
-          actorUserId,
-          SessionStatus.FAILED
-        );
-      }
-      await managed.client.stop(managed.acpSessionId);
-      this.managed.delete(sessionId);
+      managed.promptAccepting = false;
+      managed.promptAuthority = null;
       this.cancelPermissionsForSession(sessionId);
-      throw new PlatformError(
-        `ACP prompt failed: ${errorMessage(error)}`,
-        502
-      );
+      let stateWriteFailed = false;
+      try {
+        const latest = this.store.getSessionInternal(sessionId);
+        if (!this.stopping.has(sessionId) && latest && latest.status === SessionStatus.BUSY) {
+          this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.FAILED);
+        }
+      } catch {
+        // A failed persistence write must not skip provider shutdown or
+        // reopen a stale READY/BUSY record. Explicit stop can reconcile it.
+        stateWriteFailed = true;
+        this.stopping.add(sessionId);
+      }
+      try {
+        await managed.client.stop(managed.acpSessionId);
+      } catch {
+        this.stopping.add(sessionId);
+        throw new PlatformError("ACP prompt failed: provider shutdown could not be verified; retry stopping the session.", 503);
+      }
+      this.managed.delete(sessionId);
+      if (stateWriteFailed) {
+        throw new PlatformError("ACP prompt failed: provider stopped, but the session state could not be saved; explicitly stop the session before retrying.", 503);
+      }
+      throw new PlatformError(promptFailureMessage(error), 502);
     } finally {
       managed.promptAccepting = false;
       managed.promptAuthority = null;
@@ -1102,13 +1135,18 @@ export class ACPPlatformSessionManager {
     const id = requiredText("session_id", sessionId, 128);
     const current = this.store.getSessionInternal(id);
     if (!current) throw new NotFoundError("ACP session was not found.");
-    if (current.ownerUserId !== actorUserId) {
+    const requestedByOwner = current.ownerUserId === actorUserId;
+    if (!requestedByOwner) {
       this.store.requireRoomRole(current.roomId, actorUserId, new Set([RoomRole.OWNER]));
+      // Revocation also applies to an already-stopped resumable session,
+      // or to one whose owner's graceful stop is still in flight.
+      this.resumable.delete(id);
+      this.forcedStops.add(id);
     }
     const ongoing = this.stopRequests.get(id);
     if (ongoing) return ongoing;
     this.stopping.add(id);
-    const task = this.stopAuthorized(id, current, actorUserId === current.ownerUserId);
+    const task = this.stopAuthorized(id, current, requestedByOwner);
     this.stopRequests.set(id, task);
     try {
       const stopped = await task;
@@ -1118,37 +1156,97 @@ export class ACPPlatformSessionManager {
       // On process cleanup failure, leave the stopping barrier active; a later
       // explicit stop may retry cleanup, but prompts and new tool use stay blocked.
       this.stopRequests.delete(id);
+      this.forcedStops.delete(id);
     }
   }
 
   private async stopAuthorized(sessionId: string, current: AgentSession, requestedByOwner: boolean): Promise<AgentSession> {
-    if (current.messagingEnabled) this.store.setAgentMessaging(sessionId, current.ownerUserId, false);
-    this.cancelPermissionsForSession(sessionId);
+    // The synchronous stop fence is already set. Close the permission
+    // window before attempting any storage operation that may fail.
     const managed = this.managed.get(sessionId);
     if (managed) {
-      const stopAuthority = this.store.captureActionAuthorityRevision(current.roomId,current.ownerUserId,sessionId);
-      const canResume = requestedByOwner && managed.canLoadSession && !managed.busy && current.status === SessionStatus.READY &&
-        !this.shuttingDown && this.canOperate(sessionId);
-      await managed.client.stop(managed.acpSessionId);
-      if (canResume && !this.shuttingDown && this.canOperate(sessionId) &&
-        this.store.captureActionAuthorityRevision(current.roomId,current.ownerUserId,sessionId)===stopAuthority) {
+      managed.promptAccepting = false;
+      managed.promptAuthority = null;
+    }
+    this.cancelPermissionsForSession(sessionId);
+    let messagingWriteFailed = false;
+    try {
+      if (current.messagingEnabled) this.store.setAgentMessaging(sessionId, current.ownerUserId, false);
+    } catch {
+      // Do not let a persistence outage strand the running provider. The
+      // terminal STOPPED write below also clears consent if it succeeds.
+      // Uncertain consent continuity must never generate a resume grant.
+      messagingWriteFailed = true;
+      this.resumable.delete(sessionId);
+    }
+
+    let resumeCandidate: Omit<ResumeGrant, "authority"> | undefined;
+    if (managed) {
+      const canResume = !messagingWriteFailed && requestedByOwner && managed.canLoadSession && !managed.busy &&
+        current.status === SessionStatus.READY && !this.shuttingDown && this.canOperate(sessionId);
+      let stopAuthority: string | undefined;
+      // Optional resume bookkeeping cannot make required process cleanup fail.
+      if (canResume) {
+        try { stopAuthority = this.store.captureActionAuthorityRevision(current.roomId, current.ownerUserId, sessionId); }
+        catch { /* Cannot verify resume authority. */ }
+      }
+      try {
+        await managed.client.stop(managed.acpSessionId);
+      } catch (error) {
+        this.resumable.delete(sessionId);
+        // Keep the managed client/reservation and stop fence on uncertain
+        // closure. The close listener releases capacity only after it ends.
+        throw new PlatformError("ACP provider shutdown could not be verified; retry stopping the session.",
+          error instanceof PlatformError && error.statusCode === 504 ? 504 : 503);
+      }
+      try {
+        if (stopAuthority !== undefined && !this.shuttingDown && this.canOperate(sessionId) &&
+          this.store.captureActionAuthorityRevision(current.roomId, current.ownerUserId, sessionId) === stopAuthority) {
+          // Stage the grant until the terminal status has actually committed.
+          resumeCandidate = {
+            acpSessionId: managed.acpSessionId,
+            workingDirectory: managed.workingDirectory,
+            expiresAt: Date.now() + 30 * 60_000,
+          };
+        }
+      } catch { /* Cannot verify resume continuity. */ }
+      this.managed.delete(sessionId);
+    }
+
+    // For a start still resolving its cwd, STOPPED also prevents later spawn.
+    // On confirmed closure, reconcile the authoritative record even if the
+    // earlier independent consent write failed. Never report success while
+    // the terminal state or disabled messaging cannot be confirmed.
+    let stopped: AgentSession;
+    try {
+      const latest = this.store.getSessionInternal(sessionId);
+      if (!latest) throw new NotFoundError("ACP session was not found.");
+      stopped = latest.status === SessionStatus.STOPPED ? latest :
+        this.store.updateAgentSessionStatus(sessionId, current.ownerUserId, SessionStatus.STOPPED);
+      if (stopped.status !== SessionStatus.STOPPED || stopped.messagingEnabled) {
+        throw new Error("ACP terminal state was not confirmed.");
+      }
+    } catch {
+      this.resumable.delete(sessionId);
+      // stopSession deliberately retains its barrier when this throws.
+      throw new PlatformError("ACP provider stopped, but the terminal state could not be saved; explicitly retry stopping the session.", 503);
+    }
+    // Reconciliation supersedes a failed intermediate consent write. We
+    // still refuse an old resume grant when that earlier continuity was
+    // uncertain, or when the room owner vetoed the stop.
+    if (resumeCandidate && !this.forcedStops.has(sessionId) && !this.shuttingDown && this.canOperate(sessionId)) {
+      try {
         this.resumable.set(sessionId, {
-          acpSessionId: managed.acpSessionId,
-          workingDirectory: managed.workingDirectory,
-          expiresAt: Date.now() + 30 * 60_000,
+          ...resumeCandidate,
+          authority: this.store.captureActionAuthorityRevision(stopped.roomId, stopped.ownerUserId, sessionId),
         });
         if (this.resumable.size > 256) {
           const oldest = this.resumable.keys().next();
           if (!oldest.done) this.resumable.delete(oldest.value);
         }
-      }
-      this.managed.delete(sessionId);
+      } catch { this.resumable.delete(sessionId); }
     }
-    // For a start still resolving its cwd, STOPPED also prevents later spawn.
-    const latest = this.store.getSessionInternal(sessionId);
-    if (!latest) throw new NotFoundError("ACP session was not found.");
-    return latest.status === SessionStatus.STOPPED ? latest :
-      this.store.updateAgentSessionStatus(sessionId, current.ownerUserId, SessionStatus.STOPPED);
+    return stopped;
   }
 
   async stopAll(): Promise<void> {
@@ -1169,7 +1267,8 @@ export class ACPPlatformSessionManager {
     const grant = this.resumable.get(session.sessionId);
     return session.ownerUserId === actorUserId && session.status === SessionStatus.STOPPED &&
       !!grant && grant.expiresAt > Date.now() && !this.reserved.has(session.sessionId) &&
-      !this.stopping.has(session.sessionId) && this.canOperate(session.sessionId);
+      !this.stopping.has(session.sessionId) && this.canOperate(session.sessionId) &&
+      this.store.captureActionAuthorityRevision(session.roomId, session.ownerUserId, session.sessionId) === grant.authority;
   }
 
   managedSessionIds(actorUserId: string): string[] {

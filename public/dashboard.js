@@ -33,7 +33,7 @@ const templateTitles = new Map([
 const templateLabel = item => (templateTitles.get(item.templateId) || item.name) + " · " + item.versionId;
 
 
-async function api(method, url, body) {
+async function api(method, url, body, options = {}) {
   if (!url.startsWith("/api/")) throw new Error("Sadece yerel API kullanılabilir.");
   const started = generation;
   const auth = token ? { Authorization: "Bearer " + token } : actor ? { "x-actor-user-id": actor } : {};
@@ -41,6 +41,7 @@ async function api(method, url, body) {
     const response = await fetch(url, {
       method, headers: { "content-type": "application/json", ...auth },
       redirect: "error", credentials: "omit", cache: "no-store",
+      ...(options.signal ? { signal: options.signal } : {}),
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     if (started !== generation) throw STALE;
@@ -163,10 +164,10 @@ function requireCatalogScope() {
     throw new Error("Önce güncel kimliği ve çalışma alanını seçin.");
   }
 }
-async function loadCatalog() {
+async function loadCatalog(options = {}) {
   requireCatalogScope();
   clearCatalog();
-  const data = await api("GET", "/api/room-templates");
+  const data = await api("GET", "/api/room-templates", undefined, options);
   if (!Array.isArray(data.templates)) throw new Error("Geçersiz katalog yanıtı.");
   // Only exact, positive server catalog versions may be instantiated.
   const seen = new Set();
@@ -328,9 +329,9 @@ async function mcpRoomRecommendations() {
   $("mcp-catalog-status").textContent = "MCP kataloğu inceleniyor…";
   $("mcp-catalog-output").textContent = "Öneriler bekleniyor…";
   try {
-    const data = await api("POST", roomPath() + "/mcp/servers/" + path(chosen.serverId) + "/room-template-recommendations", readMcpDeclaration());
+    const data = await api("POST", roomPath() + "/mcp/servers/" + path(chosen.serverId) + "/room-template-recommendations", { ...readMcpDeclaration(), rulesetVersion: 2 });
     requirePanelStamp(stamp, revision, "mcp");
-    if (data.source !== "mcp-tools-list-metadata" || data.verified !== false ||
+    if (data.source !== "mcp-tools-list-metadata" || data.rulesetVersion !== 2 || data.verified !== false ||
         !Array.isArray(data.recommendations) || !Array.isArray(data.candidates) ||
         !Array.isArray(data.unknownDeclaredCapabilities) || !Number.isSafeInteger(data.unclassifiedToolCount) ||
         ["toolsExecuted","permissionsGranted","roomsCreated","resourcesBound","agentSessionsCreated"].some(key => data[key] !== false)) {
@@ -512,30 +513,30 @@ function syncRecipients() {
   fill("recipient", sessions.filter(s => s.sessionId !== $("session").value && s.messagingEnabled),
     "sessionId", s => s.label + " · " + s.ownerUserId, "İzinli alıcı yok");
 }
-async function loadSessions(preferred = $("session").value) {
+async function loadSessions(preferred = $("session").value, options = {}) {
   sessions = [];
   fill("session", [], "sessionId", s => s.label, "Oturum yok");
   syncRecipients();
-  sessions = $("room").value ? (await api("GET", roomPath() + "/sessions")).sessions : [];
+  sessions = $("room").value ? (await api("GET", roomPath() + "/sessions", undefined, options)).sessions : [];
   fill("session", sessions, "sessionId", s => s.label + " · " + s.provider + " · " + s.status, "Oturum yok");
   if (preferred && sessions.some(s => s.sessionId === preferred)) $("session").value = preferred;
   syncRecipients();
 }
-async function loadRooms(preferred, preferredSession) {
+async function loadRooms(preferred, preferredSession, options = {}) {
   clearScopePanels(); sessions = []; rooms = [];
   fill("room", [], "roomId", r => r.name, "Oda yok");
   fill("session", [], "sessionId", s => s.label, "Oturum yok");
   syncRecipients();
-  rooms = $("workspace").value ? (await api("GET", workspacePath() + "/rooms")).rooms : [];
+  rooms = $("workspace").value ? (await api("GET", workspacePath() + "/rooms", undefined, options)).rooms : [];
   fill("room", rooms, "roomId", r => r.name, "Oda yok");
   if (preferred && rooms.some(r => r.roomId === preferred)) $("room").value = preferred;
-  await loadSessions(preferredSession);
+  await loadSessions(preferredSession, options);
 }
-async function loadWorkspaces(preferred, preferredRoom, preferredSession) {
-  workspaces = (await api("GET", "/api/workspaces")).workspaces;
+async function loadWorkspaces(preferred, preferredRoom, preferredSession, options = {}) {
+  workspaces = (await api("GET", "/api/workspaces", undefined, options)).workspaces;
   fill("workspace", workspaces, "workspaceId", w => w.name, "Çalışma alanı yok");
   if (preferred && workspaces.some(w => w.workspaceId === preferred)) $("workspace").value = preferred;
-  await loadRooms(preferredRoom, preferredSession);
+  await loadRooms(preferredRoom, preferredSession, options);
 }
 async function run(action, message = "İşlem tamamlandı.") {
   if (busy) return;
@@ -1281,6 +1282,205 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     $(id).dispatchEvent(new Event("change"));
     go(next);
   };
+  // Normal room creation stays in the room view instead of sending the user
+  // through the technical settings panel. Each dialog captures its scope;
+  // creation and a subsequent read-back are explicitly distinguished.
+  // Bound these short metadata/write/read-back operations only. ACP prompts
+  // have a different lifecycle and are deliberately not given this deadline.
+  const roomDialogDeadline = () => ({ signal: AbortSignal.timeout(15_000) });
+  function createRoomDialog(kind) {
+    const isWorkspace = kind === "workspace";
+    const canCreate = () => !busy && !pending && !dirtyIdentity() &&
+      (isWorkspace || (Boolean($("workspace").value) && mayWrite(workspaceRole())));
+    if (!canCreate() || document.querySelector("dialog.room-create[open]")) return;
+    const scope = scopeStamp(), startedGeneration = generation;
+    const workspaceId = $("workspace").value;
+    const workspaceName = workspaces.find(item => item.workspaceId === workspaceId)?.name;
+    const heading = isWorkspace ? "Yeni çalışma odası" : "Yeni alt oda";
+    const labelText = isWorkspace ? "Çalışma odasının adı" : "Alt odanın adı";
+    const input = make("input", "");
+    input.id = "room-create-name";
+    input.maxLength = 120;
+    input.required = true;
+    input.autocomplete = "off";
+    input.placeholder = isWorkspace ? "Örn. Oyun geliştirme" : "Örn. Test odası";
+    const hint = box("small", isWorkspace
+      ? "Bu işlem boş bir yerel çalışma odası oluşturur. AI başlatmaz, eklenti bağlamaz veya P2P erişimi açmaz."
+      : "Alt oda yalnız seçili çalışma alanında oluşturulur. AI ve araç izinleri otomatik verilmez.");
+    hint.id = "room-create-hint";
+    input.setAttribute("aria-describedby", hint.id);
+    const feedback = box("notice");
+    feedback.setAttribute("role", "status");
+    feedback.setAttribute("aria-live", "polite");
+    const form = make("form", "stack");
+    const submit = make("button", "primary", isWorkspace ? "Oda oluştur" : "Alt oda ekle");
+    submit.type = "submit";
+    const close = btn("Vazgeç", () => modal.close(), "dismiss");
+    const modal = make("dialog", "admin room-create",
+      title(heading),
+      ...(isWorkspace ? [] : [box("small", "Çalışma odası: " + (workspaceName || "—"))]),
+      form,
+    );
+    modal.setAttribute("aria-label", heading);
+    modal.setAttribute("aria-describedby", hint.id);
+    form.append(make("label", "", labelText, input), hint, feedback, line(close, submit));
+    let submitted = false, writing = false;
+    const canSubmit = () => scope === scopeStamp() && canCreate() && modal.open;
+    const validate = () => { submit.disabled = submitted || !input.value.trim() || input.value.trim().length > 120 || !canSubmit(); };
+    input.addEventListener("input", validate);
+    modal.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
+    modal.addEventListener("close", () => { modal.remove(); });
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const name = input.value.trim();
+      if (submitted || writing) return;
+      if (!name || name.length > 120 || !canSubmit()) {
+        feedback.textContent = "Kapsam değişmiş olabilir. Pencereyi kapatıp çalışma odasını yenileyin.";
+        validate(); return;
+      }
+      submitted = true;
+      writing = true;
+      input.disabled = true; submit.disabled = true; close.disabled = true;
+      feedback.textContent = "Oda oluşturuluyor…";
+      let createdId = "", verified = false;
+      await run(async () => {
+        // Do not read a changed selection after the request begins.
+        const options = roomDialogDeadline();
+        const response = isWorkspace
+          ? await api("POST", "/api/workspaces", { name }, options)
+          : await api("POST", "/api/workspaces/" + path(workspaceId) + "/rooms", { name }, options);
+        const record = isWorkspace ? response.workspace : response.room;
+        createdId = isWorkspace ? record?.workspaceId : record?.roomId;
+        if (typeof createdId !== "string" || !createdId || record.name !== name) {
+          throw new Error("Oluşturma yanıtı doğrulanamadı. Tekrar denemeden önce listeyi yenileyin.");
+        }
+        clearPrivate(); clearRecommendation();
+        if (isWorkspace) {
+          await loadWorkspaces(createdId, undefined, undefined, options);
+          verified = $("workspace").value === createdId &&
+            workspaces.some(item => item.workspaceId === createdId && item.name === name);
+        } else {
+          await loadRooms(createdId, undefined, options);
+          verified = $("workspace").value === workspaceId && $("room").value === createdId &&
+            rooms.some(item => item.roomId === createdId && item.name === name);
+        }
+        if (!verified) throw new Error("Oda oluşturuldu ancak güncel listede doğrulanamadı.");
+        output(response);
+      }, "Oda oluşturuldu ve listede doğrulandı.");
+      writing = false;
+      if (!modal.open) return;
+      if (verified && !dirtyIdentity()) {
+        modal.close(); go(isWorkspace ? "rooms" : "detail");
+      } else {
+        // Creation can have succeeded even if transport or read-back failed.
+        // Do not replay a non-idempotent POST or label an unknown outcome a failure.
+        feedback.textContent = createdId
+          ? "Oda oluşturma yanıtı alındı ancak güncel liste doğrulanamadı. Kapatıp Yenile'ye basın."
+          : "Oluşturma isteği doğrulanamadı. Tekrar denemeden önce kapatıp Yenile'ye basın.";
+        if (startedGeneration === generation) status(feedback.textContent);
+        close.textContent = "Kapat"; close.disabled = false; close.focus();
+      }
+    });
+    document.body.append(modal);
+    modal.showModal();
+    input.focus(); validate();
+  }
+  async function templateDialog(templateId) {
+    const canCreate = () => !busy && !pending && !dirtyIdentity() &&
+      Boolean($("workspace").value) && mayWrite(workspaceRole());
+    if (!canCreate() || document.querySelector("dialog.room-template-create[open]")) return;
+    const scope = scopeStamp(), startedGeneration = generation, workspaceId = $("workspace").value;
+    const workspaceName = workspaces.find(item => item.workspaceId === workspaceId)?.name;
+    const heading = "Hazır oda şablonu";
+    const feedback = box("notice", "Sürümlü katalog yükleniyor…");
+    feedback.setAttribute("role", "status");
+    const body = box("stack"), close = btn("Vazgeç", () => modal.close(), "dismiss");
+    const create = btn("Seçilen odaları oluştur", null, "primary");
+    create.removeAttribute("title");
+    const modal = make("dialog", "admin room-template-create", title(heading),
+      box("small", "Çalışma odası: " + (workspaceName || "—")), body, feedback, line(close, create));
+    modal.setAttribute("aria-label", heading);
+    let writing = false, submitted = false, attemptKey;
+    modal.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
+    modal.addEventListener("close", () => modal.remove());
+    document.body.append(modal); modal.showModal(); close.focus();
+    let loaded = false;
+    await run(async () => { await loadCatalog(roomDialogDeadline()); loaded = true; }, "Şablon kataloğu yüklendi.");
+    if (!modal.open) return;
+    if (!loaded || scope !== scopeStamp() || !canCreate()) {
+      feedback.textContent = "Şablon doğrulanamadı veya çalışma alanı değişti. Kapatıp yeniden yükleyin."; return;
+    }
+    const choices = catalog.filter(item => item.templateId === templateId).sort((a,b) => b.version-a.version);
+    if (!choices.length) { feedback.textContent = "Bu şablon güncel katalogda bulunamadı."; return; }
+    const versions = make("select", ""); versions.id = "room-template-version";
+    for (const item of choices) versions.add(new Option(templateLabel(item), item.versionId));
+    const preview = box("stack");
+    body.append(make("label", "", "Şablon sürümü", versions), preview,
+      box("small", "Yalnız onayladığınız alt odalar oluşturulur. Henüz ajan çalıştırılmaz, kaynak bağlanmaz, AI hesabı paylaşılmaz veya izin verilmez."));
+    const selected = () => choices.find(v => v.versionId === versions.value);
+    const selectedKeys = () => Array.from(preview.querySelectorAll('input[type="checkbox"]:checked'), el => el.value);
+    const ready = () => {
+      const choice = selected();
+      return modal.open && !submitted && scope === scopeStamp() && canCreate() && choice &&
+        selectedKeys().length > 0 && !hasGameBatch(choice);
+    };
+    function renderChoice() {
+      const choice = selected();
+      preview.replaceChildren();
+      feedback.textContent = "";
+      if (!choice || !choice.rooms.length || !choice.rooms.every(r => typeof r.key === "string" && /^[a-z0-9][a-z0-9-]*$/.test(r.key)) ||
+          new Set(choice.rooms.map(r => r.key)).size !== choice.rooms.length) {
+        feedback.textContent = "Şablonun oda kimlikleri doğrulanamadı."; create.disabled = true; return;
+      }
+      preview.append(box("small", "Gereken kaynaklar: " + (choice.requiredResources.join(", ") || "yok")));
+      for (const room of choice.rooms) {
+        const check = make("input", ""); check.type = "checkbox"; check.value = room.key; check.checked = true;
+        // Existing game preset uses a fixed idempotency receipt for the full
+        // batch; keep that compatibility rather than changing the key's scope.
+        check.disabled = choice.versionId === "game-development@1";
+        check.addEventListener("change", () => { create.disabled = !ready(); });
+        preview.append(make("label", "template-room-choice", check, box("", make("strong", "", room.name), box("small", room.purpose))));
+      }
+      if (hasGameBatch(choice)) feedback.textContent = "Oyun geliştirme odaları zaten var. Mevcut odaları kullanın.";
+      create.disabled = !ready();
+    }
+    versions.addEventListener("change", renderChoice); renderChoice();
+    versions.focus();
+    create.addEventListener("click", async () => {
+      if (!ready()) return;
+      const choice = selected(), keys = selectedKeys();
+      submitted = true; writing = true;
+      create.disabled = true; close.disabled = true; versions.disabled = true;
+      preview.querySelectorAll("input").forEach(input => { input.disabled = true; });
+      feedback.textContent = "Seçilen odalar sunucuda oluşturuluyor…";
+      let verified = false, createdIds = [];
+      // A distinct explicit action receives its own receipt. The game preset's
+      // historical one-click full batch retains its original stable key.
+      attemptKey = choice.versionId === "game-development@1" ? "dashboard.game-development.v1" : "dashboard.template." + crypto.randomUUID();
+      await run(async () => {
+        const options = roomDialogDeadline();
+        const data = await api("POST", "/api/workspaces/" + path(workspaceId) + "/room-templates/" + path(choice.versionId) + "/instantiate",
+          choice.versionId === "game-development@1" ? { idempotencyKey: attemptKey } : { idempotencyKey: attemptKey, roomKeys: keys }, options);
+        if (data.templateId !== choice.versionId || !Array.isArray(data.rooms) || data.rooms.length !== keys.length ||
+            data.resourcesBound !== false || data.agentSessionsCreated !== false || data.permissionsGranted !== false ||
+            data.rooms.some(r => typeof r.roomId !== "string" || !r.roomId)) throw new Error("Şablon yanıtı doğrulanamadı.");
+        createdIds = data.rooms.map(r => r.roomId);
+        if (new Set(createdIds).size !== keys.length) throw new Error("Şablon yanıtında yinelenen oda var.");
+        clearPrivate(); clearRecommendation(); await loadRooms(createdIds[0], undefined, options);
+        verified = $("workspace").value === workspaceId && createdIds.every(id => rooms.some(r => r.roomId === id));
+        if (!verified) throw new Error("Oluşturulan odalar güncel listede doğrulanamadı.");
+        output(data);
+      }, "Hazır odalar oluşturuldu; ajan veya izin eklenmedi.");
+      writing = false;
+      if (!modal.open) return;
+      if (verified && !dirtyIdentity()) { modal.close(); go("rooms"); }
+      else {
+        feedback.textContent = "Oluşturma sonucu doğrulanamadı. Kapatıp Yenile'ye basın; tekrar oluşturma yapmayın.";
+        if (startedGeneration === generation) status(feedback.textContent);
+        close.textContent = "Kapat"; close.disabled = false; close.focus();
+      }
+    });
+  }
   const notes = new Map();
   const register = btn("Yalnız yapılandırmayı ekle", () =>
     run(async () => {
@@ -1620,16 +1820,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             box("", box("symbol visual-" + icon, symbol(icon)), label),
             locked || !mayWrite(workspaceRole())
               ? null
-              : async () => {
-                  await run(loadCatalog, "Şablonu inceleyin ve oluşturmayı onaylayın.");
-                  const choice = catalog.find((c) => c.templateId === key);
-                  if (choice) {
-                    $("catalog-template").value = choice.versionId;
-                    showCatalogDetail();
-                    controls();
-                    go("settings", "catalog-template");
-                  }
-                },
+              : () => templateDialog(key),
           ),
         ),
       );
@@ -1640,7 +1831,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           title(marked("plugin", "Hazır odalar")),
           btn(
             marked("add", "Oda oluştur"),
-            connected && !locked ? open("workspace-name") : null,
+            connected && !locked ? () => createRoomDialog("workspace") : null,
             "primary",
           ),
         ),
@@ -1691,7 +1882,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 "panel",
                 line(
                   title(marked("rooms", "Odanın Alt Odaları")),
-                  action(marked("add", "Alt Oda Ekle"), "room-name"),
+                  btn(marked("add", "Alt Oda Ekle"), connected && !locked && mayWrite(workspaceRole()) ? () => createRoomDialog("room") : null),
                 ),
                 list,
               ),
@@ -1747,7 +1938,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           "manage",
           box(
             "stack",
-            panel(marked("rooms", ws.name), action(marked("add", "Alt oda"), "room-name"), list),
+            panel(marked("rooms", ws.name), btn(marked("add", "Alt oda"), !locked && mayWrite(workspaceRole()) ? () => createRoomDialog("room") : null), list),
             panel(
               marked("settings", "Oda Yönetimi"),
               action(marked("bot", "AI ve ajan yönetimi"), "session"),

@@ -25,6 +25,14 @@ export interface ContextEventSummary {
   /** Set when the elapsed time since the prior sample exceeds the event lookback. */
   readonly gap?: "lookback_exceeded";
 }
+/** This sample contains an explicit integrity warning, not proof of a complete history. */
+export function hasUnreliableEventContinuity(summary: Pick<ContextEventSummary,
+  "sourceContinuity" | "eventOrder" | "sequenceGap" | "staleEvents" | "duplicateEvents">): boolean {
+  return summary.sourceContinuity === "gap" || summary.sourceContinuity === "stale" ||
+    summary.sourceContinuity === "source_changed" || summary.eventOrder === "reordered" ||
+    summary.sequenceGap === "detected" || summary.staleEvents || summary.duplicateEvents;
+}
+
 export function summarizeContextEvents(observation: EnvironmentObservation, previousCapturedAt: string | null,
   prior: readonly string[], previousSource?: { identity: string | null; revision: number | null; semantics: string | null }): { summary: ContextEventSummary; recent: string[] } {
   const captured = Date.parse(observation.capturedAt);
@@ -41,19 +49,22 @@ export function summarizeContextEvents(observation: EnvironmentObservation, prev
     ? Number(observation.metadata.sourceRevision) : null;
   const identity = typeof observation.metadata.sourceIdentity === "string" && /^[a-f0-9]{64}$/.test(observation.metadata.sourceIdentity)
     ? observation.metadata.sourceIdentity : null;
-  const sourceSemantics = typeof observation.metadata.sourceRevisionSemantics === "string"
-    ? observation.metadata.sourceRevisionSemantics : null;
+  const sourceSemantics = observation.metadata.sourceRevisionSemantics;
+  const recognizedSemantics = sourceSemantics === "contiguous_sample_counter" ||
+    sourceSemantics === "monotonic_revision" || sourceSemantics === "monotonic_tick";
   let sourceContinuity: ContextEventSummary["sourceContinuity"] = "unknown";
-  if (sourceRevision !== null) {
-    if (!previousSource || previousSource.revision === null) sourceContinuity = "initial";
-    else if (identity !== previousSource.identity) sourceContinuity = "source_changed";
-    else if (sourceRevision < previousSource.revision) sourceContinuity = "stale";
-    else if (sourceSemantics !== previousSource.semantics) sourceContinuity = "unknown";
-    else if (sourceSemantics === "contiguous_sample_counter") {
-      sourceContinuity = sourceRevision <= previousSource.revision + 1 ? "continuous" : "gap";
-    } else if (sourceSemantics === "monotonic_revision" || sourceSemantics === "monotonic_tick") {
-      sourceContinuity = sourceRevision === previousSource.revision ? "continuous" : "advanced";
-    } else sourceContinuity = "unknown";
+  // Numeric counters cannot establish continuity without a comparable, verified
+  // source binding and counter semantics. Missing identities are not equal sources.
+  if (sourceRevision !== null && identity !== null && recognizedSemantics) {
+    if (previousSource === undefined) sourceContinuity = "initial";
+    else if (previousSource.identity !== null && identity !== previousSource.identity) sourceContinuity = "source_changed";
+    else if (previousSource.identity === identity && previousSource.revision !== null &&
+        sourceSemantics === previousSource.semantics) {
+      if (sourceRevision < previousSource.revision) sourceContinuity = "stale";
+      else if (sourceSemantics === "contiguous_sample_counter") {
+        sourceContinuity = sourceRevision <= previousSource.revision + 1 ? "continuous" : "gap";
+      } else sourceContinuity = sourceRevision === previousSource.revision ? "continuous" : "advanced";
+    }
   }
   let lastSequence: number | null = null;
   let hasSequence = false;
@@ -91,9 +102,15 @@ export function summarizeContextEvents(observation: EnvironmentObservation, prev
   const sequenceGap: ContextEventSummary["sequenceGap"] = observation.metadata.eventSequenceSemantics === "contiguous_event_counter" &&
     observation.metadata.eventCoverage === "sample_only" && !truncated && !staleEvents && !duplicateEvents &&
     hasSequence && allHaveSequence && !reordered ? sequenceGapDetected ? "detected" : "none_observed" : "unknown";
+  const coverage = observation.metadata.eventCoverage === "sample_only" ? "sample_only" : "unknown";
+  const integrity = { sourceContinuity, eventOrder, sequenceGap, staleEvents, duplicateEvents };
+  // Match the strict HTTP SDK contract: flagged sample-only counts are not
+  // reliable evidence. Retain the anomaly flags and digest replay state so a
+  // subsequent sample cannot reintroduce a suppressed event.
+  const suppressCounts = coverage === "sample_only" && hasUnreliableEventContinuity(integrity);
   return { summary: {
-    coverage: observation.metadata.eventCoverage === "sample_only" ? "sample_only" : "unknown",
-    counts: CONTEXT_EVENT_KINDS.filter(kind => counts.has(kind)).map(kind => ({kind, count: counts.get(kind)!})),
+    coverage,
+    counts: suppressCounts ? [] : CONTEXT_EVENT_KINDS.filter(kind => counts.has(kind)).map(kind => ({kind, count: counts.get(kind)!})),
     truncated,
     sourceRevision,
     sourceContinuity,

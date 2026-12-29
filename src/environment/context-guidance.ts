@@ -1,5 +1,6 @@
 /** Opt-in interpretation of selected structural evidence. No I/O, actions or capture. */
 import { ValidationError } from "../platform/models.js";
+import { hasUnreliableEventContinuity } from "./context-events.js";
 import type { ElementDiagnosis, StructuralContextUpdate, StructuralElementGeometry } from "./context.js";
 import { record, validId, sameObservation, validGuidanceSample, validateSelectedGeometry,
   validSelectedDiagnosis, consistentDiagnosisGeometry } from "./context-guidance-evidence.js";
@@ -96,9 +97,7 @@ function classify(
   }
   if (target.goal === "event_history") {
     if (update.eventSummary.gap) return { recommendation: "uncertain", reason: "event_window_gap" };
-    if (["gap", "stale", "source_changed"].includes(update.eventSummary.sourceContinuity) ||
-        update.eventSummary.eventOrder === "reordered" || update.eventSummary.sequenceGap === "detected" ||
-        update.eventSummary.staleEvents || update.eventSummary.duplicateEvents) {
+    if (hasUnreliableEventContinuity(update.eventSummary)) {
       return { recommendation: "uncertain", reason: "event_continuity_unreliable" };
     }
     if (update.eventSummary.truncated) return { recommendation: "uncertain", reason: "event_sample_truncated" };
@@ -164,9 +163,7 @@ export function guideStructuralContext(
   if (!update.delta || update.delta.coverage === "bounded_or_unknown") sampleCaveats.push("coverage_bounded_or_unknown");
   if (update.delta?.outputTruncated) sampleCaveats.push("delta_truncated");
   if (update.eventSummary.gap) sampleCaveats.push("event_window_gap");
-  if (["gap", "stale", "source_changed"].includes(update.eventSummary.sourceContinuity) ||
-      update.eventSummary.eventOrder === "reordered" || update.eventSummary.sequenceGap === "detected" ||
-      update.eventSummary.staleEvents || update.eventSummary.duplicateEvents) sampleCaveats.push("event_continuity_unreliable");
+  if (hasUnreliableEventContinuity(update.eventSummary)) sampleCaveats.push("event_continuity_unreliable");
   if (update.eventSummary.truncated) sampleCaveats.push("event_sample_truncated");
   if (update.eventSummary.coverage === "unknown") sampleCaveats.push("event_coverage_unknown");
 

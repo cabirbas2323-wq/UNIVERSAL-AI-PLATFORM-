@@ -56,6 +56,11 @@ test("typed room client works against the real local routes with explicit side e
     assert.equal(mcp.permissionReview[0].effectHint, "possible_write_or_execution");
     assert.equal(mcp.permissionReview[0].requiresSeparateAuthorization, true);
     assert.equal(mcp.toolsExecuted, false);
+    assert.equal(mcp.rulesetVersion, 1);
+    const v2 = await client.recommendMcpTemplates(catalogRoom.roomId, registered.serverId, { ...mcpInput, rulesetVersion: 2 });
+    assert.equal(v2.rulesetVersion, 2);
+    assert.deepEqual(v2.recommendations, mcp.recommendations);
+    assert.equal(v2.permissionsGranted, false);
     assert.deepEqual(await client.recommendMcpTemplates(catalogRoom.roomId, registered.serverId, {
       ...mcpInput, expectedCatalogRevision: mcp.catalogRevision,
     }), mcp);

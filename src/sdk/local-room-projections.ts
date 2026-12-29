@@ -118,7 +118,7 @@ export function isMetadataRecommendation(value: unknown): value is RoomRecommend
 }
 export function isMcpRecommendation(value: unknown): value is McpRoomRecommendations {
   return only(value, ...RECOMMENDATION_KEYS, "rulesetVersion", "catalogRevision", "candidates", "permissionReview",
-    "unclassifiedToolCount", "unknownDeclaredCapabilities") && value.source === "mcp-tools-list-metadata" && value.rulesetVersion === 1 &&
+    "unclassifiedToolCount", "unknownDeclaredCapabilities") && value.source === "mcp-tools-list-metadata" && (value.rulesetVersion === 1 || value.rulesetVersion === 2) &&
     integer(value.catalogRevision) && integer(value.unclassifiedToolCount, 0, 200) &&
     identifiers(value.unknownDeclaredCapabilities, 6400, CAPABILITY) && recommendationBase(value, MCP_EVIDENCE_ID) &&
     Array.isArray(value.candidates) && value.candidates.every((entry: unknown) =>

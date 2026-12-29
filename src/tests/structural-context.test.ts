@@ -230,7 +230,7 @@ test("context summarizes bounded fresh known events without payloads, and suppre
   const ev=(eventId:string,eventType:string,occurredAt:string)=>({eventId,eventType,occurredAt,schemaVersion:1 as const,payload:{secret:"private event"}});
   const t0="2026-01-01T00:00:00.000Z", t1="2026-01-01T00:00:01.000Z",t2="2026-01-01T00:00:02.000Z";
   const first=session.accept(observation({capturedAt:t0,metadata:{eventCoverage:"sample_only"},events:[ev("private-id","page_loaded",t0),ev("private-id","page_loaded",t0),ev("other","private-unknown",t0),ev("future","document_updated",t2)]}));
-  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[{kind:"page_loaded",count:1}],truncated:false,
+  assert.deepEqual(first.eventSummary,{coverage:"sample_only",counts:[],truncated:false,
     sourceRevision:null,sourceContinuity:"unknown",eventOrder:"unknown",sequenceGap:"unknown",staleEvents:false,duplicateEvents:true});
   assert.equal(first.sampleSequence,1);
   const second=session.accept(observation({observationId:"o2",capturedAt:t1,events:[ev("private-id","page_loaded",t1),ev("stale","window_activated",t0),ev("new","viewport_resized",t1)]}));

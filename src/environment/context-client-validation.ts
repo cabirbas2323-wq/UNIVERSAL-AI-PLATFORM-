@@ -1,4 +1,4 @@
-import { CONTEXT_EVENT_KINDS } from "./context-events.js";
+import { CONTEXT_EVENT_KINDS, hasUnreliableEventContinuity } from "./context-events.js";
 import { AxisDirection, CoordinateOrigin, CoordinateSpace, CoordinateUnit } from "./coordinates.js";
 import type { ObservationReference, StructuralContextUpdate } from "./context.js";
 
@@ -106,9 +106,7 @@ export function contextResponse(value: unknown, scope: RequestScope): Structural
   // history. Reject contradictory/replayed deltas and impossible event totals
   // before presenting them as evidence to the user's AI.
   const events = result.eventSummary;
-  if ((events.sourceContinuity === "stale" || events.sourceContinuity === "gap" || events.sourceContinuity === "source_changed" ||
-       events.eventOrder === "reordered" || events.sequenceGap === "detected" || events.staleEvents || events.duplicateEvents) &&
-      events.coverage === "sample_only" && events.counts.length > 0) return undefined;
+  if (hasUnreliableEventContinuity(events) && events.coverage === "sample_only" && events.counts.length > 0) return undefined;
   if (!unique(events.counts.map(item => item.kind)) ||
       events.counts.reduce((sum, item) => sum + item.count, 0) > 256 ||
       (result.delta === null) !== (result.sampleSequence === 1)) return undefined;

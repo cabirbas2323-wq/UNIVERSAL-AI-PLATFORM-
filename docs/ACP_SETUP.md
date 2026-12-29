@@ -199,3 +199,29 @@ doğrular; farklı bir eşzamanlı istemi iptal etmez. Bağlantı/kimlik değiş
 önceki istemin kontrolü ve sonucu temizlenir. İstem tamamlanmadan iptal başarısı
 gösterilmez. API istemcileri bu isteğe bağlı korelasyon alanını kullanabilir;
 server tarafından oluşturulan `promptRunId` ayrı kalır.
+
+### Prompt failure and resume safety
+
+If a prompt fails, permission decisions are closed before shutdown. The local
+provider process is stopped even if persisting the failed state also fails.
+An unresolved state write or shutdown leaves the session blocked until an
+explicit stop reconciles it; a failed cleanup is not reported as successful.
+Provider and persistence exception text is not exposed by the prompt failure
+response. Only a confirmed process close frees its live capacity slot.
+
+An eligible session-owner stop can create a short-lived, one-use resume grant
+only after its terminal STOPPED state has committed. The grant is bound to the
+continuous room/session authority revision. A downgrade followed by promotion
+never restores the old grant, and a room-owner forced stop also revokes an
+already-stopped grant or vetoes one from a concurrent graceful stop. A fresh
+provider session remains possible when the owner has valid permissions. These
+are local runtime safeguards, not proof that a remote provider erased old data.
+
+Explicit stop closes the permission window before persisting consent
+revocation. A failed consent write cannot postpone local provider shutdown.
+If the provider closes and the final `STOPPED` transaction also confirms
+messaging disabled, that terminal state reconciles the earlier failure; it does
+not create a resume grant from uncertain consent continuity. Otherwise the
+runtime returns a bounded error and retains the stopping fence until an
+explicit retry confirms terminal state. This runtime fence is process-local;
+it is not a durable OS-level containment or remote-side cancellation guarantee.

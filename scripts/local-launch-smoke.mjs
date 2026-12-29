@@ -1,0 +1,161 @@
+/** After frozen install + build: node scripts/local-launch-smoke.mjs.
+ * Exercises the actual launcher/server only on disposable loopback fixtures. */
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdtempSync, mkdirSync, copyFileSync, writeFileSync, rmSync } from "node:fs";
+import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { supportsNode, launchConfiguration } from "./launch-local.mjs";
+
+const repo = fileURLToPath(new URL("../", import.meta.url));
+const entry = join(repo, "scripts", "launch-local.mjs");
+const fixture = mkdtempSync(join(tmpdir(), "uap-local-launch-"));
+const marker = "fixture-private-input-must-not-be-printed";
+const env = (name, extra = {}) => ({
+  PATH: process.env.PATH, HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
+  TMPDIR: process.env.TMPDIR, TEMP: process.env.TEMP, TMP: process.env.TMP,
+  SystemRoot: process.env.SystemRoot, NODE_ENV: "development", HOST: "127.0.0.1",
+  PORT: "0", UAP_DB_PATH: join(fixture, name, "data.sqlite"),
+  UAP_WORKSPACE_ROOT: join(fixture, name, "workspaces"), ...extra,
+});
+function run(name, args, extra, expected, pattern, script = entry) {
+  const result = spawnSync(process.execPath, [script, ...args], {
+    cwd: fixture, env: env(name, extra), encoding: "utf8", timeout: 10_000,
+  });
+  assert.equal(result.status, expected, "unexpected launcher exit: " + name);
+  assert.match(result.stdout + result.stderr, pattern);
+  assert.equal((result.stdout + result.stderr).includes(marker), false);
+  assert.equal(existsSync(join(fixture, name)), false, "preflight must not create the store/workspace");
+  return result;
+}
+function start(name, args, extra) {
+  const child = spawn(process.execPath, [entry, ...args], {
+    cwd: fixture, env: env(name, extra), stdio: ["ignore", "pipe", "pipe"], shell: false,
+  });
+  let out = "", err = "";
+  child.stdout.on("data", part => { out += String(part); });
+  child.stderr.on("data", part => { err += String(part); });
+  const done = once(child, "exit");
+  return { child, done, stdout: () => out, stderr: () => err };
+}
+async function waitForPort(run) {
+  const timeout = Date.now() + 10_000;
+  while (Date.now() < timeout) {
+    const port = /listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(run.stdout())?.[1];
+    if (port) return Number(port);
+    if (run.child.exitCode !== null || run.child.signalCode !== null) break;
+    await new Promise(resolve => setTimeout(resolve, 40));
+  }
+  throw Error("launcher did not start an isolated listener");
+}
+async function stop(run) {
+  if (run.child.exitCode !== null || run.child.signalCode !== null) return await run.done;
+  run.child.kill("SIGTERM");
+  const force = setTimeout(() => run.child.kill("SIGKILL"), 5000);
+  try { return await run.done; } finally { clearTimeout(force); }
+}
+async function get(base, path, status, headers = {}) {
+  const resp = await fetch(base + path, { headers, signal: AbortSignal.timeout(5000) });
+  assert.equal(resp.status, status);
+  return resp.json();
+}
+
+try {
+  for (const version of ["v22.13.0", "22.99.1", "v24.24.0"]) assert.ok(supportsNode(version));
+  for (const version of ["v22.12.0", "v20.99.1", "v22.13.0-pre", "invalid"]) {
+    assert.equal(supportsNode(version), false);
+  }
+  assert.deepEqual(launchConfiguration(["--dev", "--port", "3001"], {
+    HOST: "localhost",
+  }), { host: "127.0.0.1", port: "3001", dev: true, check: false, memory: false });
+  assert.equal(launchConfiguration(["--dev", "--memory", "--check"], { HOST: "::1" }).host, "::1");
+
+  run("help", ["--help"], {}, 0, /yerel başlatma/);
+  run("absent-mode", ["--check"], {}, 1, /UAP_LOCAL_AUTH_JSON/);
+  run("implicit-dev", ["--check"], { UAP_ENABLE_INSECURE_DEV_AUTH: "true" }, 1, /--dev/);
+  run("wrong-host", ["--dev"], { HOST: "0.0.0.0" }, 1, /loopback/);
+  run("wrong-hostname", ["--dev"], { HOST: "example.test" }, 1, /loopback/);
+  run("production", ["--dev"], { NODE_ENV: "production" }, 1, /development/);
+  run("test-mode", ["--dev"], { NODE_ENV: "test" }, 1, /development/);
+  for (const port of ["-1", "65536", "1e3", "01", " 3000", ""]) {
+    run("invalid-port", ["--dev", "--port", port], {}, 1, /PORT/);
+  }
+  run("invalid-env-port", ["--dev"], { PORT: "1e3" }, 1, /PORT/);
+  run("duplicate", ["--dev", "--dev"], {}, 1, /tekrar/);
+  run("extra", ["--dev", marker], {}, 1, /seçenek/);
+  run("missing-port", ["--dev", "--port"], {}, 1, /--port/);
+  run("bad-bool", ["--dev"], { UAP_ENABLE_INSECURE_DEV_AUTH: marker }, 1, /true veya false/);
+  run("bad-storage", ["--dev"], { UAP_STORAGE: marker }, 1, /UAP_STORAGE/);
+  run("conflict", ["--dev"], { UAP_LOCAL_AUTH_JSON: marker }, 1, /birleştirilemez/);
+  run("conflict-env", ["--check"], {
+    UAP_LOCAL_AUTH_JSON: marker, UAP_ENABLE_INSECURE_DEV_AUTH: "true",
+  }, 1, /birleştirilemez/);
+  run("empty-bearer", ["--check"], { UAP_LOCAL_AUTH_JSON: "" }, 1, /geçersiz/);
+  run("bad-bearer", ["--check"], { UAP_LOCAL_AUTH_JSON: marker }, 1, /geçersiz/);
+
+  const incomplete = join(fixture, "incomplete");
+  mkdirSync(join(incomplete, "scripts"), { recursive: true });
+  const copy = join(incomplete, "scripts", "launch-local.mjs");
+  copyFileSync(entry, copy);
+  run("missing-deps", ["--check", "--dev"], {}, 1, /bağımlılıklar eksik/, copy);
+  // Minimal fixture metadata only for testing the missing-build branch.
+  // The launcher resolves but does not execute this synthetic package.
+  const syntheticExpress = join(incomplete, "node_modules", "express");
+  mkdirSync(syntheticExpress, { recursive: true });
+  writeFileSync(join(syntheticExpress, "package.json"), JSON.stringify({ name: "express", main: "index.js" }));
+  writeFileSync(join(syntheticExpress, "index.js"), "throw Error('fixture package must not be imported');");
+  run("missing-build", ["--check", "--dev"], {}, 1, /Derlenmiş uygulama eksik/, copy);
+  console.log("PASS Node version, strict args, explicit auth, unsafe host/port/mode, incomplete install; no preflight stores");
+
+  const token = randomBytes(32).toString("base64url");
+  const fingerprint = createHash("sha256").update(token, "utf8").digest("hex");
+  const auth = JSON.stringify([{ actorId: "user_owner", sha256: fingerprint }]);
+  const preflight = run("check-bearer", ["--check"], { UAP_LOCAL_AUTH_JSON: auth }, 0, /ön kontrol geçti/);
+  assert.equal((preflight.stdout + preflight.stderr).includes(fingerprint), false);
+  run("check-dev", ["--check", "--dev", "--memory"], {}, 0, /Sunucu başlatılmadı/);
+  console.log("PASS actual built identity preflight without DB, listener or secret logs");
+
+  for (const [name, args, extra, isBearer] of [
+    ["dev-runtime", ["--dev", "--port", "0"], {}, false],
+    ["bearer-runtime", ["--memory"], { UAP_LOCAL_AUTH_JSON: auth }, true],
+  ]) {
+    const proc = start(name, args, extra);
+    let base, outcome;
+    try {
+      base = "http://127.0.0.1:" + await waitForPort(proc);
+      const actorHeaders = { "x-actor-user-id": "user_owner" };
+      const bearerHeaders = { Authorization: "Bearer " + token };
+      await get(base, "/api/identity", 401);
+      if (isBearer) {
+        await get(base, "/api/identity", 401, actorHeaders);
+        assert.deepEqual(await get(base, "/api/identity", 200, bearerHeaders), {
+          actorId: "user_owner", mode: "local-bearer",
+        });
+        assert.equal(existsSync(join(fixture, name, "data.sqlite")), false);
+      } else {
+        assert.equal((await get(base, "/api/identity", 200, actorHeaders)).actorId, "user_owner");
+        assert.ok(existsSync(join(fixture, name, "data.sqlite")), "SQLite fixture was not created");
+      }
+      await get(base, "/api/identity", 403, {
+        ...(isBearer ? bearerHeaders : actorHeaders), Origin: "https://outside.invalid",
+      });
+    } finally {
+      outcome = await stop(proc);
+      for (const secret of [token, fingerprint, marker]) {
+        assert.equal((proc.stdout() + proc.stderr()).includes(secret), false, "credential/log marker exposed");
+      }
+    }
+    // Windows kill(signal) is not POSIX signal delivery; don't assert an
+    // untested graceful shutdown there. The Linux test does require exit 0.
+    if (process.platform !== "win32") assert.deepEqual(outcome, [0, null]);
+    assert.equal(proc.child.exitCode === null && proc.child.signalCode === null, false);
+    if (base) await assert.rejects(fetch(base + "/api/identity", { signal: AbortSignal.timeout(1000) }));
+    console.log("PASS real loopback HTTP " + name + " auth, cross-origin denial, shutdown and closed listener");
+  }
+  console.log("PASS local launcher smoke; no real user data, accounts, remote services, package installation or .exe.");
+} finally {
+  rmSync(fixture, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}

@@ -101,7 +101,8 @@ interface AccessibilityNode {
   readonly properties?: AccessibilityProperty[];
 }
 
-const MAX_TARGETS_RESPONSE_CHARS = 1_000_000;
+const MAX_TARGETS_RESPONSE_BYTES = 1_000_000;
+const TARGET_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_AX_NODES = 5_000;
 const MAX_INTERACTIVE_ELEMENTS = 120;
 const MAX_LABEL_LENGTH = 160;
@@ -174,7 +175,7 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
   if (
     value.type !== "page" ||
     typeof value.id !== "string" ||
-    !value.id ||
+    !TARGET_ID.test(value.id) ||
     typeof value.url !== "string" ||
     typeof value.webSocketDebuggerUrl !== "string"
   ) {
@@ -191,15 +192,12 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
   }
 
   if (pageUrl.protocol !== "http:" && pageUrl.protocol !== "https:") return null;
-  if (
-    socketUrl.protocol !== "ws:" ||
-    !isLoopbackHost(socketUrl.hostname) ||
-    socketUrl.port !== endpoint.port ||
-    socketUrl.username ||
-    socketUrl.password
-  ) {
-    return null;
-  }
+  // A same-port loopback socket is not necessarily the same local listener
+  // or selected browser target. Require the exact canonical page endpoint;
+  // this also excludes browser-level sockets, credentials, query and hash.
+  const expectedSocket = new URL("/devtools/page/" + value.id, endpoint);
+  expectedSocket.protocol = "ws:";
+  if (socketUrl.href !== expectedSocket.href) return null;
 
   return {
     id: value.id,
@@ -208,6 +206,41 @@ function parseTarget(value: unknown, endpoint: URL): CdpTarget | null {
     webSocketDebuggerUrl: socketUrl.toString(),
     ...(typeof value.title === "string" ? { title: value.title } : {}),
   };
+}
+
+/** Do not materialize an unbounded local CDP target list before checking its
+ * size. Count UTF-8 bytes as they arrive and cancel the body immediately on
+ * failure; neither the raw body nor a parser error is exposed to the caller. */
+async function readTargetListBody(response: Response, signal: AbortSignal): Promise<string> {
+  if (!response.body) throw new PlatformError("Chrome DevTools returned an invalid target list.", 502);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let body = "";
+  let bytes = 0;
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    while (true) {
+      if (signal.aborted) throw new PlatformError("Chrome DevTools target listing timed out.", 504);
+      const { done, value } = await reader.read();
+      if (signal.aborted) throw new PlatformError("Chrome DevTools target listing timed out.", 504);
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_TARGETS_RESPONSE_BYTES) {
+        throw new PlatformError("Chrome DevTools target listing exceeded the response-size limit.", 502);
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    return body + decoder.decode();
+  } catch (error) {
+    cancel();
+    if (error instanceof PlatformError) throw error;
+    if (signal.aborted) throw new PlatformError("Chrome DevTools target listing timed out.", 504);
+    throw new PlatformError("Chrome DevTools returned an invalid target-list body.", 502);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 /** Read only the top-frame navigation identity; never return raw URL or loader ID. */
@@ -780,9 +813,10 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
   private async fetchTargets(): Promise<CdpTarget[]> {
     const endpoint = parseEndpoint(this.endpoint);
     let response: Response;
+    const signal = AbortSignal.timeout(this.commandTimeoutMs);
     try {
       response = await this.fetcher(new URL("/json/list", endpoint), {
-        signal: AbortSignal.timeout(this.commandTimeoutMs),
+        signal,
         redirect: "manual",
       });
     } catch (error) {
@@ -793,13 +827,12 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       );
     }
     if (!response.ok) {
+      // The status is sufficient; never retain or consume an error response.
+      void response.body?.cancel().catch(() => {});
       throw new PlatformError("Chrome DevTools target listing returned HTTP " + response.status + ".", 503);
     }
 
-    const body = await response.text();
-    if (body.length > MAX_TARGETS_RESPONSE_CHARS) {
-      throw new PlatformError("Chrome DevTools target listing exceeded the response-size limit.", 502);
-    }
+    const body = await readTargetListBody(response, signal);
     let parsed: unknown;
     try {
       parsed = JSON.parse(body) as unknown;
@@ -810,9 +843,19 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       throw new PlatformError("Chrome DevTools returned an invalid target list.", 502);
     }
 
-    return parsed
-      .map((target) => parseTarget(target, endpoint))
-      .filter((target): target is CdpTarget => target !== null)
-      .slice(0, 100);
+    const targets: CdpTarget[] = [];
+    const seen = new Set<string>();
+    for (const raw of parsed) {
+      const target = parseTarget(raw, endpoint);
+      if (!target) continue;
+      // A repeated usable identity is ambiguous. Check the entire bounded
+      // listing, including entries beyond the returned catalog limit.
+      if (seen.has(target.id)) {
+        throw new PlatformError("Chrome DevTools returned an ambiguous target identity.", 502);
+      }
+      seen.add(target.id);
+      if (targets.length < 100) targets.push(target);
+    }
+    return targets;
   }
 }

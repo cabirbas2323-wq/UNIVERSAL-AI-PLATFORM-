@@ -23,7 +23,7 @@ Start-Process -FilePath $chrome -ArgumentList @(
 
 If chrome.exe is not in PATH, use the installed Chrome executable's full path. Keep the custom profile path and do not change the debugging address to 0.0.0.0.
 
-The platform reads http://127.0.0.1:9222/json/list and requires the target's WebSocket endpoint to remain on loopback and the same port. The observer rejects a non-loopback endpoint.
+The platform reads http://127.0.0.1:9222/json/list and requires the target's WebSocket address to match the configured loopback hostname and port and the exact `/devtools/page/<target-id>` route. A different loopback host, browser-level socket, page-ID mismatch, credentials, query or fragment is rejected before connecting. Duplicate usable identities make the list ambiguous and are rejected; the UTF-8 response is capped at 1,000,000 bytes while streaming and cancelled on failure. The observer does not follow redirects or infer authority to access another page.
 
 ## 2. Configure and start the platform
 

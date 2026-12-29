@@ -46,7 +46,20 @@ export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3
   };
   const host=new HttpSignalingProvider({endpoint:origin,provisionToken:operator,fetcher});
   const guest=new HttpSignalingProvider({endpoint:origin,fetcher});
-  return {worker,host,guest,bodies,operator,origin,dispose:()=>worker.dispose()};
+  const issuedGrants=[];
+  // The fixture operator provisions a disposable short-lived bearer outside
+  // Chromium. Only the scoped one-create grant is supplied to the owner UI.
+  async function issueGrant(){
+    const result=await worker.dispatchFetch(origin+"/v1/signaling/grant",{method:"POST",
+      headers:{"Content-Type":"application/json",Authorization:"Bearer "+operator},body:"{}"});
+    assert.equal(result.status,201,"local operator grant issuance");
+    const {grant,expiresAt}=await result.json();
+    assert.match(grant,/^uapg1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/);
+    assert.ok(expiresAt>Date.now() && expiresAt<=Date.now()+5*60_000);
+    issuedGrants.push(grant);
+    return grant;
+  }
+  return {worker,host,guest,bodies,operator,origin,issueGrant,issuedGrants,dispose:()=>worker.dispose()};
 }
 function sdp(id,type="offer"){
   return {type,sdp:[
@@ -61,6 +74,22 @@ async function main(){
   const f=await createLocalWorkerFixture();
   try {
     const {host,guest,worker,origin,operator,bodies}=f;
+    const dispatch=(route,token,body={},originHeader)=>worker.dispatchFetch(origin+"/v1/signaling/"+route,{
+      method:"POST",headers:{"Content-Type":"application/json",...(token?{Authorization:"Bearer "+token}:{}),...(originHeader?{Origin:originHeader}:{})},body:JSON.stringify(body)});
+    assert.equal((await dispatch("grant",undefined)).status,403);
+    assert.equal((await dispatch("grant",operator,{},"https://wrong-fixture.invalid")).status,403);
+    const grant=await f.issueGrant();
+    assert.equal((await dispatch("grant",grant)).status,403);
+    assert.equal((await dispatch("revoke-grant",grant,{grant})).status,403);
+    const wins=await Promise.all([dispatch("create",grant),dispatch("create",grant)]);
+    assert.deepEqual(wins.map(r=>r.status).sort((a,b)=>a-b),[201,403]);
+    const winner=await wins.find(r=>r.status===201).json();
+    assert.equal((await dispatch("create",grant)).status,403);
+    await host.close(winner.owner);
+    const revoked=await f.issueGrant();
+    assert.equal((await dispatch("revoke-grant",operator,{grant:revoked})).status,200);
+    assert.equal((await dispatch("create",revoked)).status,403);
+    console.log("PASS real local workerd scoped create grant: unauthorized issue/revoke, wrong Origin, one concurrent winner, replay/revoke denial");
     const provision=await host.create();
     await host.publish(provision.owner,sdp("abcd"));
     const joins=await Promise.allSettled([guest.join(provision.join),guest.join(provision.join)]);

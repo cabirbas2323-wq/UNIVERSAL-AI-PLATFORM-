@@ -1,0 +1,164 @@
+/** Optional local launcher. No installs, subprocess wrapper, external services,
+ * account setup, production mode or authentication fallback. */
+import { existsSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const usage = [
+  "Universal AI Platform · yerel başlatma",
+  "  node scripts/launch-local.mjs [--check] [--dev] [--memory] [--port N]",
+  "  node scripts/launch-local.mjs --help",
+  "",
+  "Varsayılan kimlik: önceden yapılandırılmış UAP_LOCAL_AUTH_JSON (yerel Bearer).",
+  "--dev: yalnızca kendi cihazınızda, açıkça güvensiz geliştirme kimliği.",
+  "--memory: geçici veri; çalışma tamamlanınca silinir.",
+  "--check: ön kontrol; DB açmaz, sunucu/proses başlatmaz.",
+  "HOST yalnız 127.0.0.1, localhost veya ::1; PORT varsayılan 3000.",
+].join("\n");
+
+class LocalLaunchError extends Error {}
+
+export function supportsNode(version) {
+  const parts = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(version);
+  if (!parts) return false;
+  const major = Number(parts[1]), minor = Number(parts[2]);
+  return major > 22 || (major === 22 && minor >= 13);
+}
+
+function bad(message) {
+  throw new LocalLaunchError(message);
+}
+
+export function launchConfiguration(args, env) {
+  const seen = new Set();
+  let portArg;
+  for (let i = 0; i < args.length; i++) {
+    const option = args[i];
+    if (!["--dev", "--memory", "--check", "--port"].includes(option) || seen.has(option)) {
+      bad("Bilinmeyen, tekrar eden veya eksik seçenek. --help ile bakın.");
+    }
+    seen.add(option);
+    if (option === "--port") {
+      portArg = args[++i];
+      if (portArg === undefined) bad("--port için 0–65535 arasında tam sayı verin.");
+    }
+  }
+  if (env.NODE_ENV !== undefined && env.NODE_ENV !== "" && env.NODE_ENV !== "development") {
+    bad("Yerel başlatıcı yalnız development modu içindir. NODE_ENV production/test veya başka mod olamaz.");
+  }
+  const host = env.HOST || "127.0.0.1";
+  if (!["127.0.0.1", "localhost", "::1"].includes(host)) {
+    bad("HOST yerel loopback olmalıdır; dış ağ adresi reddedildi.");
+  }
+  const portRaw = portArg ?? env.PORT ?? "3000";
+  if (!/^(0|[1-9]\d{0,4})$/.test(portRaw) || Number(portRaw) > 65535) {
+    bad("PORT 0–65535 arasında ondalık tam sayı olmalıdır.");
+  }
+  const dev = seen.has("--dev");
+  const hasBearer = env.UAP_LOCAL_AUTH_JSON !== undefined;
+  if (env.UAP_ENABLE_INSECURE_DEV_AUTH !== undefined &&
+      !["true", "false"].includes(env.UAP_ENABLE_INSECURE_DEV_AUTH)) {
+    bad("UAP_ENABLE_INSECURE_DEV_AUTH yalnız true veya false olabilir.");
+  }
+  if (hasBearer && (dev || env.UAP_ENABLE_INSECURE_DEV_AUTH === "true")) {
+    bad("Yerel Bearer ayarı ile güvensiz geliştirme kimliği birleştirilemez. Birini bilinçli seçin.");
+  }
+  if (!hasBearer && !dev) {
+    bad("UAP_LOCAL_AUTH_JSON yapılandırın veya izole yerel deneme için açıkça --dev seçin.");
+  }
+  if (env.UAP_STORAGE !== undefined && !["memory", "sqlite", ""].includes(env.UAP_STORAGE)) {
+    bad("UAP_STORAGE yalnız memory, sqlite veya boş olabilir.");
+  }
+  return {
+    host: host === "localhost" ? "127.0.0.1" : host,
+    port: portRaw,
+    dev,
+    check: seen.has("--check"),
+    memory: seen.has("--memory") || env.UAP_STORAGE === "memory",
+  };
+}
+
+function regularFile(path) {
+  try { return statSync(path).isFile(); } catch { return false; }
+}
+
+async function dependenciesAndIdentity(config, env) {
+  const entry = join(root, "dist", "server.js");
+  const identityPath = join(root, "dist", "platform", "local-identity.js");
+  const requireLocal = createRequire(join(root, "package.json"));
+  let missingExpress = !existsSync(join(root, "node_modules", "express", "package.json"));
+  try { requireLocal.resolve("express"); } catch { missingExpress = true; }
+  if (missingExpress) {
+    bad("Yerel bağımlılıklar eksik. Güvenilir kaynak kopyasında bun install --frozen-lockfile, ardından npm run build çalıştırın.");
+  }
+  if (!regularFile(entry) || !regularFile(identityPath)) {
+    bad("Derlenmiş uygulama eksik. Güncel kaynak kopyasında npm run build çalıştırın.");
+  }
+  try { await import("node:sqlite"); } catch {
+    bad("Bu Node.js kurulumunda node:sqlite kullanılabilir değil. Node.js 22.13+ kurulumunu doğrulayın.");
+  }
+  let loadLocalIdentity;
+  try { ({ loadLocalIdentity } = await import(pathToFileURL(identityPath).href)); } catch {
+    bad("Derlenmiş yerel kimlik modülü açılamadı. Bağımlılıkları ve npm run build sonucunu kontrol edin.");
+  }
+  try {
+    const identity = loadLocalIdentity({
+      ...env, HOST: config.host, PORT: config.port, NODE_ENV: "development",
+      UAP_ENABLE_INSECURE_DEV_AUTH: config.dev ? "true" : "false",
+    });
+    if (config.dev ? identity !== undefined : identity === undefined) throw new Error();
+  } catch {
+    bad("UAP_LOCAL_AUTH_JSON geçersiz. Gerçek token değil, yerel aktör ve SHA-256 fingerprint dizisi gerekir. Güvensiz moda dönülmedi.");
+  }
+  return entry;
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  if (args.length === 1 && args[0] === "--help") { console.log(usage); return; }
+  if (!supportsNode(process.version)) {
+    bad("Node.js 22.13.0 veya daha yeni sürüm gerekli. node --version ile kontrol edin.");
+  }
+  const config = launchConfiguration(args, process.env);
+  const entry = await dependenciesAndIdentity(config, process.env);
+  const hostText = config.host === "::1" ? "[::1]" : config.host;
+  console.log("Yerel ön kontrol geçti · Node " + process.version +
+    " · " + (config.dev ? "açık güvensiz geliştirme kimliği" : "yapılandırılmış yerel Bearer kimliği") +
+    " · " + (config.memory ? "geçici veri" : "yerel SQLite"));
+  if (config.dev) console.log("DİKKAT: --dev gerçek kimlik doğrulama değildir. Yalnız izole yerel denemede kullanın.");
+  if (config.check) {
+    console.log("Sunucu başlatılmadı; ağ adresi veya portun kullanılabilirliği sınanmadı.");
+    return;
+  }
+  // Process is the original server, not a shell/child supervisor. Existing
+  // SIGINT/SIGTERM listeners retain authority to drain provider sessions.
+  process.chdir(root);
+  process.env.NODE_ENV = "development";
+  process.env.HOST = config.host;
+  process.env.PORT = config.port;
+  process.env.UAP_ENABLE_INSECURE_DEV_AUTH = config.dev ? "true" : "false";
+  if (config.memory) process.env.UAP_STORAGE = "memory";
+  console.log("Yalnız loopback: http://" + hostText + ":" +
+    (config.port === "0" ? "otomatik-port" : config.port) +
+    " · gerçek dinleyici adresini sonraki sunucu satırından alın.");
+  await import(pathToFileURL(entry).href);
+}
+
+function invokedDirectly() {
+  try {
+    return !!process.argv[1] &&
+      realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch { return false; }
+}
+
+if (invokedDirectly()) {
+  try { await main(); } catch (error) {
+    // Only local, fixed validation messages may be printed. Runtime failures
+    // can include arbitrary file/input data, so do not dump errors/env here.
+    console.error(error instanceof LocalLaunchError ? error.message :
+      "Yerel uygulama açılamadı. Derlemeyi, yerel veri dizinini ve portu kontrol edin.");
+    process.exitCode = 1;
+  }
+}

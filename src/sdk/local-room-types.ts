@@ -120,11 +120,13 @@ export interface McpRecommendationInput {
   declarations?: readonly McpCapabilityDeclaration[];
   resources?: readonly string[];
   expectedCatalogRevision?: number;
+  /** Leave undefined for legacy v1; request v2 for Filesystem MCP name hints. */
+  rulesetVersion?: 1 | 2;
 }
 
 export interface McpRoomRecommendations extends Omit<RoomRecommendations, "source" | "unmatchedDeclaredCapabilities"> {
   source: "mcp-tools-list-metadata";
-  rulesetVersion: 1;
+  rulesetVersion: 1 | 2;
   catalogRevision: number;
   candidates: readonly Omit<McpRoomCapabilityCandidate, "serverId" | "toolName">[];
   permissionReview: readonly {

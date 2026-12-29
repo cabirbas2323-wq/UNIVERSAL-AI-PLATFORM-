@@ -59,11 +59,16 @@ function parseBody(raw: unknown): {
   declarations: readonly McpCapabilityDeclaration[];
   resources: readonly string[];
   expectedCatalogRevision?: number;
+  rulesetVersion?: 1 | 2;
 } {
   // An empty POST is allowed; no caller-supplied catalog, server or room IDs,
   // actor identity, execution argument, permission or arbitrary fields.
   const body = record(raw === undefined ? {} : raw, "recommendation body");
-  onlyKeys(body, ["declarations", "resources", "expectedCatalogRevision"], "recommendation body");
+  onlyKeys(body, ["declarations", "resources", "expectedCatalogRevision", "rulesetVersion"], "recommendation body");
+  const rulesetVersion = body.rulesetVersion;
+  if (rulesetVersion !== undefined && rulesetVersion !== 1 && rulesetVersion !== 2) {
+    throw new ValidationError("unsupported MCP classification ruleset version");
+  }
   const expected = body.expectedCatalogRevision;
   if (expected !== undefined && (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 0)) {
     throw new ValidationError("expectedCatalogRevision must be a nonnegative safe integer");
@@ -85,7 +90,7 @@ function parseBody(raw: unknown): {
     return { toolName: name, capabilities: list(declaration.capabilities, 32, CAPABILITY, "capabilities") };
   });
   const resources = list(body.resources === undefined ? [] : body.resources, 64, RESOURCE, "resources");
-  return { declarations, resources, expectedCatalogRevision: expected };
+  return { declarations, resources, expectedCatalogRevision: expected, rulesetVersion };
 }
 
 export function registerMcpRoomRecommendationApi(
@@ -143,7 +148,7 @@ export function registerMcpRoomRecommendationApi(
       } catch {
         throw new PlatformError("registered MCP catalog cannot be classified safely", 502);
       }
-      const classified = classifyMcpToolCatalog({ serverId, tools, declarations:input.declarations, resources:input.resources });
+      const classified = classifyMcpToolCatalog({ serverId, tools, declarations:input.declarations, resources:input.resources, rulesetVersion:input.rulesetVersion });
       const recommendation = recommendRoomTemplates(classified.recommendationInput);
 
       // Do not return raw tools, their descriptions, schema, annotations,

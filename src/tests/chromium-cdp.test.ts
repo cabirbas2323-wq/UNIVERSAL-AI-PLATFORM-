@@ -279,6 +279,97 @@ test("rejects target WebSocket URLs that do not point to loopback", async () => 
   );
 });
 
+test("target discovery rejects misbound same-port local WebSocket targets before connecting", async () => {
+  for (const url of [
+    "ws://127.0.0.1:9222/devtools/page/another-tab",
+    "ws://127.0.0.1:9222/devtools/browser/tab-one",
+    "ws://localhost:9222/devtools/page/tab-one",
+    "ws://[::1]:9222/devtools/page/tab-one",
+    "ws://127.0.0.1:9222/devtools/page/tab-one?session=other",
+    "ws://127.0.0.1:9222/devtools/page/tab-one#other",
+    "ws://127.0.0.1:9222/devtools/page/tab-one?",
+    "ws://127.0.0.1:9222/devtools/page/tab-one#",
+    "ws://127.0.0.1:9222/devtools/page/tab-one%2Fother",
+  ]) {
+    let socketCalls = 0;
+    const adapter = new ChromiumCdpBrowserAdapter({
+      endpoint: "http://127.0.0.1:9222",
+      fetcher: async () => new Response(JSON.stringify([{ ...targetList[0], webSocketDebuggerUrl: url }])),
+      socketFactory: () => { socketCalls++; return new FakeCdpSocket(); },
+    });
+    assert.deepEqual(await adapter.listTargets(), [], url);
+    await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /not found/);
+    assert.equal(socketCalls, 0, url);
+  }
+});
+
+test("target discovery accepts only canonical bounded page identity paths and rejects ambiguous duplicates", async () => {
+  for (const id of ["tab with spaces", "tab?option", "../tab", "t".repeat(129)]) {
+    const { adapter } = makeAdapter({
+      fetcher: async () => new Response(JSON.stringify([{ ...targetList[0], id,
+        webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/" + id }])),
+    });
+    assert.deepEqual(await adapter.listTargets(), [], id);
+  }
+  let sockets = 0;
+  const adapter = new ChromiumCdpBrowserAdapter({
+    endpoint: "http://127.0.0.1:9222",
+    fetcher: async () => new Response(JSON.stringify([targetList[0], { ...targetList[0], url: "https://another.test" }])),
+    socketFactory: () => { sockets++; return new FakeCdpSocket(); },
+  });
+  await assert.rejects(adapter.listTargets(), /ambiguous/);
+  await assert.rejects(adapter.observe({ environmentId: "tab-one", requestedBy: "owner" }), /ambiguous/);
+  assert.equal(sockets, 0);
+  const many = Array.from({ length: 100 }, (_, i) => ({ ...targetList[0], id: "tab-" + i,
+    webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/page/tab-" + i }));
+  const truncated = makeAdapter({ fetcher: async () => new Response(JSON.stringify([...many, many[0]])) });
+  await assert.rejects(truncated.adapter.listTargets(), /ambiguous/);
+});
+
+test("explicit local IPv6 and localhost endpoint bindings remain supported", async () => {
+  for (const host of ["localhost", "[::1]"]) {
+    const { adapter } = makeAdapter({
+      endpoint: "http://" + host + ":9222",
+      fetcher: async () => new Response(JSON.stringify([{ ...targetList[0],
+        webSocketDebuggerUrl: "ws://" + host + ":9222/devtools/page/tab-one" }])),
+    });
+    assert.deepEqual(await adapter.listTargets(), [{ environmentId: "tab-one", pageOrigin: "https://example.test" }]);
+  }
+});
+
+test("target listing stops reading and cancels an oversized byte stream before EOF", async () => {
+  let pulls = 0, cancelled = false, sockets = 0;
+  const chunk = new Uint8Array(128 * 1024).fill(0x61);
+  const adapter = new ChromiumCdpBrowserAdapter({
+    endpoint: "http://127.0.0.1:9222",
+    fetcher: async () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (++pulls > 20) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel() { cancelled = true; },
+    })),
+    socketFactory: () => { sockets++; return new FakeCdpSocket(); },
+  });
+  await assert.rejects(adapter.listTargets(), /response-size limit/);
+  assert.equal(cancelled, true);
+  assert.ok(pulls < 20, "must stop before consuming the entire response");
+  assert.equal(sockets, 0);
+});
+
+test("target listing timeout cancels a stalled body without exposing transport data", async () => {
+  let cancelled = false;
+  const adapter = new ChromiumCdpBrowserAdapter({
+    endpoint: "http://127.0.0.1:9222", commandTimeoutMs: 20,
+    fetcher: async () => new Response(new ReadableStream<Uint8Array>({
+      pull() { return new Promise<void>(resolve => setTimeout(resolve, 80)); },
+      cancel() { cancelled = true; },
+    })),
+  });
+  await assert.rejects(adapter.listTargets(), /target listing timed out/);
+  assert.equal(cancelled, true);
+});
+
 test("does not accept requests for visual evidence", async () => {
   const { adapter, fetchCount } = makeAdapter();
   await assert.rejects(

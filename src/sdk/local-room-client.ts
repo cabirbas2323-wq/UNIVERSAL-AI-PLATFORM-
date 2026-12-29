@@ -241,11 +241,12 @@ export class LocalRoomClient {
   }
 
   async recommendMcpTemplates(roomId: string, serverId: string, input: McpRecommendationInput = {}): Promise<McpRoomRecommendations> {
-    const { declarations = [], resources, expectedCatalogRevision } = input;
+    const { declarations = [], resources, expectedCatalogRevision, rulesetVersion } = input;
     if (typeof serverId !== "string" || !MCP_SERVER.test(serverId) ||
         !Array.isArray(declarations) || declarations.length > 200 ||
         (resources !== undefined && !identifiers(resources, 64, RESOURCE)) ||
-        (expectedCatalogRevision !== undefined && !integer(expectedCatalogRevision))) {
+        (expectedCatalogRevision !== undefined && !integer(expectedCatalogRevision)) ||
+        (rulesetVersion !== undefined && rulesetVersion !== 1 && rulesetVersion !== 2)) {
       throw new LocalRoomClientError("input");
     }
     const names = new Set<string>();
@@ -260,8 +261,9 @@ export class LocalRoomClient {
     });
     return this.#call(`/api/rooms/${localId(roomId)}/mcp/servers/${localId(serverId)}/room-template-recommendations`,
       (value): value is McpRoomRecommendations => isMcpRecommendation(value) &&
-        (expectedCatalogRevision === undefined || value.catalogRevision === expectedCatalogRevision),
-      { declarations: entries, resources, expectedCatalogRevision });
+        (expectedCatalogRevision === undefined || value.catalogRevision === expectedCatalogRevision) &&
+        value.rulesetVersion === (rulesetVersion ?? 1),
+      { declarations: entries, resources, expectedCatalogRevision, rulesetVersion });
   }
 
   async instantiate(workspaceId: string, templateId: string, input: InstantiateRoomsInput = {}): Promise<RoomInstantiation> {

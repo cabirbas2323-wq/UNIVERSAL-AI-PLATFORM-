@@ -1,6 +1,7 @@
 /** Demand-driven polling over an explicitly authorized structural observer. */
 import { ValidationError } from "../platform/models.js";
 import { contextId } from "./context-client-validation.js";
+import { hasUnreliableEventContinuity } from "./context-events.js";
 import type { ContextObserveRequest, ContextScope } from "./context-client.js";
 import type { ObservationReference, StructuralContextUpdate } from "./context.js";
 
@@ -23,10 +24,13 @@ interface WatchEvidence {
   readonly eventCoverage: StructuralContextUpdate["eventSummary"]["coverage"];
   readonly eventsTruncated: boolean;
   readonly eventGap: boolean;
+  /** Explicit integrity warning for this sample, not a history completeness claim. */
+  readonly eventContinuityUnreliable: boolean;
 }
 
 export type ContextWatchUpdateReason = "structural_delta" | "selected_state_changed" |
-  "events_reported" | "coverage_changed" | "event_window_gap";
+  "events_reported" | "coverage_changed" | "event_window_gap" |
+  "event_continuity_unreliable" | "event_continuity_changed";
 
 export type ContextWatchItem = {
   readonly evidence: WatchEvidence;
@@ -64,6 +68,7 @@ function evidenceOf(update: StructuralContextUpdate): WatchEvidence {
     eventCoverage: update.eventSummary.coverage,
     eventsTruncated: update.eventSummary.truncated,
     eventGap: update.eventSummary.gap === "lookback_exceeded",
+    eventContinuityUnreliable: hasUnreliableEventContinuity(update.eventSummary),
   };
 }
 
@@ -196,6 +201,12 @@ export function createContextWatch(
           if (update.delta?.changes.length || update.delta?.windowStateChanged.length) reasons.push("structural_delta");
           if (update.eventSummary.counts.length) reasons.push("events_reported");
           if (evidence.eventGap) reasons.push("event_window_gap");
+          // Even when unreliable counts were withheld and selected structure is
+          // unchanged, an explicit integrity warning must not be coalesced.
+          if (evidence.eventContinuityUnreliable) reasons.push("event_continuity_unreliable");
+          if (prior && evidence.eventContinuityUnreliable !== prior.eventContinuityUnreliable) {
+            reasons.push("event_continuity_changed");
+          }
           if (prior && (evidence.coverage !== prior.coverage || evidence.deltaTruncated !== prior.deltaTruncated ||
               evidence.eventCoverage !== prior.eventCoverage || evidence.eventsTruncated !== prior.eventsTruncated ||
               evidence.eventGap !== prior.eventGap)) reasons.push("coverage_changed");

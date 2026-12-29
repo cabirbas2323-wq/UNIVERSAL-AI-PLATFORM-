@@ -34,11 +34,13 @@ test("contiguous event sequence reports numeric gaps and rejects reordered or re
   assert.equal(gap.eventSummary.sourceContinuity, "continuous");
   assert.equal(gap.eventSummary.eventOrder, "ordered");
   assert.equal(gap.eventSummary.sequenceGap, "detected");
+  assert.deepEqual(gap.eventSummary.counts, []);
   const bad = context.accept(observation("c", 3, 3, [event("z", 3, 8), event("z", 3, 7), event("old", 2, 9)]));
   assert.equal(bad.eventSummary.eventOrder, "reordered");
   assert.equal(bad.eventSummary.sequenceGap, "unknown");
   assert.equal(bad.eventSummary.staleEvents, true);
   assert.equal(bad.eventSummary.duplicateEvents, true);
+  assert.deepEqual(bad.eventSummary.counts, []);
   assert.doesNotMatch(JSON.stringify([gap, bad]), /private|"x"|"y"|"z"|"old"/);
 });
 
@@ -62,4 +64,33 @@ test("scope reset clears revision and replay state before the next authorized ob
   assert.equal(after.sampleSequence, 1);
   assert.equal(after.eventSummary.sourceContinuity, "initial");
   assert.equal(after.eventSummary.counts[0]?.count, 1);
+});
+
+test("missing or incomparable source identity and revision semantics never assert continuity", () => {
+  const context = new StructuralContextSession({ adapterId: "adapter", environmentId: "env" });
+  const withMetadata = (id: string, revision: number, second: number, metadata: Record<string, unknown>) => {
+    const original = observation(id, revision, second);
+    return { ...original, metadata: { ...original.metadata, ...metadata } };
+  };
+  assert.equal(context.accept(withMetadata("a", 1, 1, { sourceIdentity: undefined })).eventSummary.sourceContinuity, "unknown");
+  assert.equal(context.accept(withMetadata("b", 7, 2, { sourceIdentity: "bad-id" })).eventSummary.sourceContinuity, "unknown");
+  assert.equal(context.accept(observation("c", 8, 3)).eventSummary.sourceContinuity, "unknown");
+  assert.equal(context.accept(observation("d", 9, 4)).eventSummary.sourceContinuity, "continuous");
+  assert.equal(context.accept(withMetadata("e", 1, 5, { sourceRevisionSemantics: "monotonic_tick" })).eventSummary.sourceContinuity, "unknown");
+  assert.equal(context.accept(withMetadata("f", 2, 6, { sourceRevisionSemantics: "unrecognized" })).eventSummary.sourceContinuity, "unknown");
+  assert.equal(context.accept(withMetadata("g", 2, 7, { sourceIdentity: undefined })).eventSummary.sourceContinuity, "unknown");
+});
+
+test("reliable sample-only counts resume without reviving previously suppressed event IDs", () => {
+  const context = new StructuralContextSession({ adapterId: "adapter", environmentId: "env" });
+  context.accept(observation("a", 1, 1));
+  const gap = context.accept(observation("b", 3, 2, [event("seen", 2, 1)]));
+  assert.equal(gap.eventSummary.sourceContinuity, "gap");
+  assert.deepEqual(gap.eventSummary.counts, []);
+  const replay = context.accept(observation("c", 4, 3, [event("seen", 3, 1), event("fresh", 3, 2)]));
+  assert.equal(replay.eventSummary.duplicateEvents, true);
+  assert.deepEqual(replay.eventSummary.counts, []);
+  const fresh = context.accept(observation("d", 5, 4, [event("new", 4, 3)]));
+  assert.equal(fresh.eventSummary.duplicateEvents, false);
+  assert.deepEqual(fresh.eventSummary.counts, [{kind: "document_updated", count: 1}]);
 });

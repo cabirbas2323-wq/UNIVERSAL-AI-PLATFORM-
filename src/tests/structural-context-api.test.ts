@@ -234,6 +234,54 @@ test("event summaries use the existing owner-only scope and never expose event p
  }finally{await f.close();}
 });
 
+test("real loopback context watch reports suppressed integrity warnings and recovery without rejecting its own server", async () => {
+  const f = await fixture();
+  try {
+    f.setObserve(async (req, serial) => {
+      const o = sample(req, serial);
+      const warningEvent = serial === 2 || serial === 3;
+      return { ...o, elements: o.elements.map(element => ({ ...element, bounds: { x: 10, y: 0, width: 25, height: 25 } })),
+        metadata: { ...o.metadata, sourceIdentity: "b".repeat(64), sourceRevision: serial === 1 ? 1 : serial + 1,
+          sourceRevisionSemantics: "contiguous_sample_counter", eventCoverage: "sample_only",
+          eventSequenceSemantics: "contiguous_event_counter" },
+        events: warningEvent ? [{ eventId: "sensitive-replayed-id", eventType: "document_updated", occurredAt: o.capturedAt,
+          schemaVersion: 1, sequence: 1, payload: { secret: "private-event-payload" } }] : [] };
+    });
+    const client = createStructuralContextClient({ origin: f.origin, auth: { kind: "development", actorId: "owner" } });
+    const watch = client.watch(scope, { elementIds: ["node"], maxSamples: 4, maxDurationMs: 5_000,
+      minIntervalMs: 250, maxIntervalMs: 250 });
+    try {
+      const first = (await watch.next()).value!;
+      assert.equal(first.kind, "initial");
+      assert.equal(first.evidence.eventContinuityUnreliable, false);
+      const gap = (await watch.next()).value!;
+      assert.equal(gap.kind, "update");
+      if (gap.kind !== "update") assert.fail("expected explicit warning");
+      assert.ok(gap.reasons.includes("event_continuity_unreliable"));
+      assert.ok(gap.reasons.includes("event_continuity_changed"));
+      assert.equal(gap.evidence.eventContinuityUnreliable, true);
+      assert.equal(gap.context.eventSummary.sourceContinuity, "gap");
+      assert.deepEqual(gap.context.eventSummary.counts, []);
+      assert.deepEqual(gap.context.delta?.changes, []);
+      const replay = (await watch.next()).value!;
+      assert.equal(replay.kind, "update");
+      if (replay.kind !== "update") assert.fail("expected explicit replay warning");
+      assert.ok(replay.reasons.includes("event_continuity_unreliable"));
+      assert.equal(replay.context.eventSummary.duplicateEvents, true);
+      assert.deepEqual(replay.context.eventSummary.counts, []);
+      const clean = (await watch.next()).value!;
+      assert.equal(clean.kind, "update");
+      if (clean.kind !== "update") assert.fail("expected explicit warning transition");
+      assert.ok(clean.reasons.includes("event_continuity_changed"));
+      assert.equal(clean.evidence.eventContinuityUnreliable, false);
+      assert.equal(clean.context.eventSummary.sourceContinuity, "continuous");
+      assert.equal((await watch.next()).done, true);
+      assert.equal(f.calls.length, 4);
+      assert.doesNotMatch(JSON.stringify([first, gap, replay, clean]), /sensitive-replayed-id|private-event-payload|b{64}/);
+    } finally { await watch.return!(); }
+  } finally { await f.close(); }
+});
+
 test("owner can request only selected coordinate geometry; invalid/unauthorized requests never observe", async () => {
   const f = await fixture();
   try {
@@ -329,7 +377,7 @@ test("HTTP event summary flags observation gaps beyond the event lookback", asyn
     assert.equal(updates[1].eventSummary.gap, undefined);
     assert.equal(updates[2].sampleSequence, 3);
     assert.deepEqual(updates[2].eventSummary, {
-      coverage: "sample_only", counts: [{ kind: "game_paused", count: 1 }],
+      coverage: "sample_only", counts: [],
       truncated: false, sourceRevision: null, sourceContinuity: "unknown", eventOrder: "unknown",
       sequenceGap: "unknown", staleEvents: true, duplicateEvents: false, gap: "lookback_exceeded",
     });

@@ -28,15 +28,26 @@ export async function trioSmoke({ pages, fixture, posts, output }) {
   };
   async function open() {
     for (const p of trio) await p.fill("#origin", fixture.origin);
-    await owner.fill("#token", fixture.operator);
+    const firstGrant=await fixture.issueGrant(), secondGrant=await fixture.issueGrant();
+    await owner.fill("#token1", firstGrant);
+    await owner.fill("#token2", firstGrant);
+    const beforeDuplicate=posts.filter(p => p.path.endsWith("/create")).length;
+    await owner.click("#create");
+    await owner.waitForFunction(()=>document.querySelector("#feedback").textContent.includes("doğrulanamadı"));
+    assert.equal(posts.filter(p=>p.path.endsWith("/create")).length,beforeDuplicate,"duplicate grants must be rejected before any create POST");
+    await owner.fill("#token1", firstGrant);
+    await owner.fill("#token2", secondGrant);
     await action(owner, "#create");
     await owner.waitForSelector("#slot1");
-    assert.equal(await owner.inputValue("#token"), "");
+    assert.equal(await owner.inputValue("#token1"), "");
+    assert.equal(await owner.inputValue("#token2"), "");
     const codes = await Promise.all(
       ["#slot1", "#slot2"].map((id) => owner.inputValue(id)),
     );
     assert.notEqual(JSON.parse(codes[0]).pair, JSON.parse(codes[1]).pair);
-    const count = posts.length;
+    // Existing owner polls can continue while a guest rejects malformed
+    // invitations; count join dispatches rather than unrelated polling.
+    const count = posts.filter(p=>p.path.endsWith("/join")).length;
     for (const raw of [
       codes[0].replace('"v":3', '"v":1'),
       codes[0].replace('{"v":3', '{"v":2,"v":3'),
@@ -46,7 +57,7 @@ export async function trioSmoke({ pages, fixture, posts, output }) {
       await a.click("#join");
       assert.ok((await a.textContent("#feedback")).includes("doğrulanamadı"));
     }
-    assert.equal(posts.length, count);
+    assert.equal(posts.filter(p=>p.path.endsWith("/join")).length, count);
     for (const [i, p] of [a, b].entries()) {
       await p.fill("#join-code", codes[i]);
       await p.click("#join");
@@ -71,7 +82,7 @@ export async function trioSmoke({ pages, fixture, posts, output }) {
     const [privateOwner, privateGuest] = pages;
     await privateOwner.click("#create");
     await privateOwner.fill("#origin", fixture.origin);
-    await privateOwner.fill("#token", fixture.operator);
+    await privateOwner.fill("#token", await fixture.issueGrant());
     await privateOwner.click("#start");
     await privateOwner.waitForSelector("#code");
     const privateCode = await privateOwner.inputValue("#code");
@@ -163,6 +174,7 @@ export async function trioSmoke({ pages, fixture, posts, output }) {
     console.log(
       "PASS repeated RTC frame retires cohort without private fallback",
     );
+    for(const grant of fixture.issuedGrants)assert.ok(!JSON.stringify(posts).includes(grant),"scoped grants must not enter signaling POST bodies");
   } catch (e) {
     for (const p of trio)
       console.log(

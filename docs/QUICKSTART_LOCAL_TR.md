@@ -1,0 +1,140 @@
+# Universal AI Platform · yerel hızlı başlangıç (Windows / Linux / macOS)
+
+**Bu bir yerel geliştirme önizlemesidir.** Hazır Windows .exe veya üretim
+kurulumu, doğrulanmış internet üzerinden P2P, gerçek AI hesabı kurulumu ve
+OS sandbox'ı değildir. Başlatıcı yalnız loopback'e bağlanır; başka cihazın
+localhost'una veya genel internete sunucu açmaz.
+
+## 1. İlk kurulum
+
+Kendi bilgisayarındaki güvenilir kaynak ZIP'ini ayrı bir klasöre çıkar.
+PowerShell (Windows) veya terminalde **package.json ve scripts/** bulunan
+kaynak kökünü aç.
+
+```text
+node --version
+bun --version
+bun install --frozen-lockfile
+npm run build
+```
+
+Node.js **22.13.0 veya üstü** (22/24 için test matrisi) ve lockfile ile uyumlu
+Bun kurulmalıdır. Bu komutlar kullanıcının bilinçli kurulum/derleme adımlarıdır.
+Başlatıcı kendisi paket indirmez, yüklemez, yükseltmez, shell komutu
+çalıştırmaz veya AI hesabına giriş yapmaz. Kaynak güncellendiğinde yeniden
+frozen install (gerekliyse) ve build çalıştır; ön kontrol eski bir derlemenin
+güncel kaynakla aynı olduğunu kanıtlamaz.
+
+## 2. İlk kez dene: geçici ve bilinçli yerel geliştirme modu
+
+```text
+node scripts/launch-local.mjs --check --dev --memory
+node scripts/launch-local.mjs --dev --memory
+```
+
+İlk komut yalnız Node, bağımlılık, derleme ve kimlik konfigürasyonunu kontrol
+eder. Sunucuyu/DB'yi açmaz veya portu ayırmaz. İkinci komut, geçici bellekte
+yerel runtime'ı başlatır. Terminalin **listening on** satırındaki gerçek
+adresi kendi tarayıcında aç (varsayılan http://127.0.0.1:3000). Panelde açıkça
+geliştirme kimliği modunu ve varsayılan `user_owner` aktörünü seçip alanları
+yükle. Bu aktör, doğrulanmış gerçek kişi veya AI hesabı değildir.
+
+`--dev` gerçek kimlik doğrulama **değildir**; yalnız kendi cihazındaki izole
+denemede kullan. LAN, internet, tünel/reverse proxy veya güvenilmeyen yerel
+süreçlere açma. `--memory` ile yerel durum süreç kapanınca kaybolur. Kalıcı
+yerel veriye ihtiyaç olduğunda ve güvenilir konum seçtiğinde `--memory`
+seçeneğini kullanma (varsayılan yerel SQLite); önceki veri dosyalarını silme.
+Ajanlar başlatılırsa OS hesabının yetkilerini taşıyabilir: yeni uygulama
+başlatıcısı bunları sandbox'lamaz.
+
+## 3. Tercih edilen yerel Bearer kimliği
+
+[Yerel Bearer kimliği](LOCAL_BEARER_IDENTITY_TR.md) deneysel,
+aynı bilgisayardaki API için kimliği ayrı tutar. Sunucuya **ham token değil,
+yalnız SHA-256 özeti** ve aktör adı ver. Token'ı güvenli, yerel
+istemci/şifre kasasında koru; Git, chat, log, URL veya komut geçmişine yazma.
+
+Windows PowerShell'de ilk kez kendi varsayılan yerel aktörün için rastgele
+token oluşturmanın bir yolu (yalnız kendi güvenilir terminalinde):
+
+```powershell
+$random = New-Object byte[] 32
+$rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+try { $rng.GetBytes($random) } finally { $rng.Dispose() }
+$uapToken = [Convert]::ToBase64String($random).TrimEnd('=').Replace('+','-').Replace('/','_')
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try {
+    $fingerprint = [BitConverter]::ToString(
+        $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($uapToken))
+    ).Replace('-','').ToLowerInvariant()
+} finally { $sha.Dispose() }
+$env:UAP_LOCAL_AUTH_JSON = ConvertTo-Json -Compress -InputObject @(
+    @{ actorId = 'user_owner'; sha256 = $fingerprint }
+)
+$env:UAP_ENABLE_INSECURE_DEV_AUTH = 'false'
+node scripts/launch-local.mjs --check
+```
+
+Bu örnek secret'ı stdout'a veya komut satırı argümanına yazmaz. Token
+`$uapToken` değişkeninde, o PowerShell oturumunun belleğindedir. Yetkili
+yerel istemciye güvenli biçimde aktar; örneğin kendin açıkça kullanmak
+istersen, **pano geçmişi ve eşitleme kapalıyken** `Set-Clipboard -Value $uapToken`
+ile geçici olarak kopyala. Pano kopyasını hemen kullanım sonrasında yerel
+olarak temizle; pano geçmişi açıksa geçmiş kopyaları da ayrıca temizlemek
+gerekebilir. Ekran görüntüsü veya ekran paylaşımı yapma. Başlatıcı token
+üretmez, göstermez, saklamaz ve panoya yazmaz.
+
+```powershell
+node scripts/launch-local.mjs
+```
+
+Tarayıcı dashboard'unda **Yerel Bearer** modunu seç: token'ı parola alanına
+girip alanları yükle. Bu modda `--dev` kullanma. `UAP_LOCAL_AUTH_JSON`
+geçersiz/boşsa veya güvensiz kimlik de açıksa başlatıcı durur.
+Yerel Bearer bile üretim kimliği veya aynı OS hesabından belleğe/işleme
+erişime karşı güvenlik garantisi olmaz. Token'ı değiştirmek için runtime'ı
+kapatıp yeni fingerprint ile yeniden başlat. İş bitince PowerShell'deki
+token değişkenini kaldır (belleğin güvenli silinmesi garantisi değildir).
+
+## 4. Başlatıcı ve sorun giderme
+
+- `node scripts/launch-local.mjs --help`: seçenekler.
+- `--check`: çalıştırmadan ön kontrol; portun boş olduğunu, güncel derleme,
+  provider hesabı veya WAN bağlantısını doğrulamaz.
+- `--port 3001`: başka yerel port. `--port 0`: OS port seçer; terminaldeki
+  dinleyici adresini kullan. PORT ortam değişkeni varsayılanı değiştirebilir;
+  yalnız ondalık 0–65535 kabul edilir.
+- HOST yalnız `127.0.0.1`, `localhost` (127.0.0.1'e sabitlenir)
+  veya `::1` olabilir. Dış IP ve üretim/test modu reddedilir.
+- NODE_ENV önceki terminalde production veya test ise bu yerel başlatıcıyı
+  kullanmadan önce, gerçekten yerel deneme istiyorsan, yalnız o terminalde
+  development ayarla.
+- "Bağımlılıklar/derlenmiş uygulama eksik": 1. adımı tamamla.
+- "Port zaten kullanılıyor" veya başlatma hatası: eski kendi UAP oturumunu
+  normal durdur veya `--port 3001` gibi başka boş bir port seç. Başlatıcı
+  başka bir süreci otomatik öldürmez.
+- Uygulamayı kapatmak için çalıştığı terminalde Ctrl+C. Başlatıcı ayrı shell
+  veya supervisor süreci oluşturmaz; mevcut runtime'ın kendi kapanış ve
+  ACP/MCP drain mekanizmasını kullanır. Windows'ta gerçek Ctrl+C/sağlayıcı
+  cleanup davranışı ayrıca sınanmalıdır; zorla kapanan işlemin dış etkisini
+  geri aldığı varsayılamaz.
+- Göreli veri/çalışma dizini ayarları kaynak kökünden çözülür. Başka bir
+  klasörden mutlak başlatıcı yolu ile çağırmak yanlış DB/workspace seçimine
+  yol açmaz. `.env` dosyasını otomatik yüklemez; ayarları çevrim ortamında
+  bilinçli olarak yapılandır. Yeni kimlik veya port seçimi başka bir
+  çalışır durumda olan UAP instance'ını değiştirmez.
+- İlk gerçek araç veya AI hesabı için ayrı, açık yetkilendirme gerekir:
+  [ACP](ACP_SETUP.md), [yerel MCP](MCP_SETUP.md), [P2P deneysel kurulum](PEER_SAFE_SETUP_TR.md).
+
+## Doğrulama komutu
+
+Locked bağımlılıklar kurulduktan ve derleme tamamlandıktan sonra:
+
+```text
+node scripts/local-launch-smoke.mjs
+```
+
+Sadece disposable loopback fixture; iki kimlik akışı, hatalı seçenekler,
+*check* modunun veri oluşturmaması ve yerel HTTP/kapama kontrolü. Gerçek
+hesap, internet veya kullanıcı verisi kullanılmaz; Windows OS davranışı
+yalnız Windows'ta ayrıca doğrulandığında tamamlanmış sayılabilir.

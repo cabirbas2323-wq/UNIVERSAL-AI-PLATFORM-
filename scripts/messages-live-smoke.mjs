@@ -3,6 +3,7 @@
  * Playwright intercepts the synthetic HTTPS origin and dispatches into workerd. */
 import assert from "node:assert/strict";
 import { isAbsolute, join } from "node:path";
+import { createSocket } from "node:dgram";
 import { pathToFileURL } from "node:url";
 import { createLocalWorkerFixture } from "./cloudflare-local-runtime-smoke.mjs";
 const output = process.env.UAP_MESSAGES_OUTPUT;
@@ -31,12 +32,25 @@ await new Promise((resolve, reject) => {
   server.once("error", reject);
 });
 const local = "http://127.0.0.1:" + server.address().port;
-let browser, fixture;
+let browser, fixture, stun;
+let stunRequests = 0;
 const contexts = [],
   posts = [],
   errors = [];
 try {
   fixture = await createLocalWorkerFixture(local);
+  // Disposable IPv4 loopback STUN binding fixture. Respond only to binding
+  // requests from our local test socket, not external network addresses.
+  stun=createSocket("udp4");
+  stun.on("message", (msg, r) => {
+    if (r.address!=="127.0.0.1" || msg.length<20 || msg.readUInt16BE(0)!==1 || msg.readUInt32BE(4)!==0x2112a442) return;
+    stunRequests++;
+    const b=Buffer.alloc(32); b.writeUInt16BE(0x0101,0);b.writeUInt16BE(12,2);msg.copy(b,4,4,20);
+    b.writeUInt16BE(0x0020,20);b.writeUInt16BE(8,22);b[25]=1;
+    b.writeUInt16BE(r.port^0x2112,26);b.writeUInt32BE((0x7f000001^0x2112a442)>>>0,28);stun.send(b,r.port,r.address);
+  });
+  await new Promise((resolve,reject)=>{stun.once("error",reject);stun.bind(0,"127.0.0.1",resolve)});
+  const stunUrl="stun:127.0.0.1:"+stun.address().port;
   browser = await chromium.launch({
     headless: true,
     chromiumSandbox: process.env.UAP_ISOLATED_CHROMIUM !== "1",
@@ -69,6 +83,7 @@ try {
       }
       const method = req.method(),
         headers = await req.allHeaders();
+      assert.notEqual(headers.authorization, "Bearer " + fixture.operator, "master operator secret must never enter browser signaling");
       const body = req.postData();
       if (method === "POST") posts.push({ path: new URL(url).pathname, body });
       const resp = await fixture.worker.dispatchFetch(url, {
@@ -107,7 +122,10 @@ try {
   await owner.click("#create");
   await owner.fill("#label", name);
   await owner.fill("#origin", fixture.origin);
-  await owner.fill("#token", fixture.operator);
+  assert.equal(await owner.inputValue("#ice-mode"),"host-only");
+  await owner.selectOption("#ice-mode","direct-preferred");
+  await owner.fill("#stun-url",stunUrl);
+  await owner.fill("#token", await fixture.issueGrant());
   await owner.click("#start");
   await owner.locator("#code").waitFor({ state: "visible" });
   const raw = await owner.inputValue("#code");
@@ -131,7 +149,10 @@ try {
     for (const field of ["#token", "#guest-code", "#code"])
       assert.equal(await p.inputValue(field), "");
   }
-  assert.equal(await guest.evaluate(() => localStorage.getItem("uap.messaging.trusted-origin.v1")), fixture.origin);
+  assert.ok(stunRequests>0,"main pair explicitly selected STUN must produce a real loopback binding request");
+  assert.equal(await owner.inputValue("#stun-url"),"");
+  console.log("PASS main messaging opted-in local STUN actual binding; no WAN/TURN claim");
+    assert.equal(await guest.evaluate(() => localStorage.getItem("uap.messaging.trusted-origin.v1")), fixture.origin);
   assert.equal(await owner.evaluate(() => localStorage.getItem("uap.messaging.trusted-origin.v1")), null,
     "trusted endpoint preference stays inside the joining device's browser profile");
   assert.deepEqual(await guest.evaluate(() => Object.keys(localStorage)), ["uap.messaging.trusted-origin.v1"],
@@ -276,7 +297,7 @@ try {
   await owner.click("#create");
   await owner.fill("#label", "Araştırma");
   await owner.fill("#origin", fixture.origin);
-  await owner.fill("#token", fixture.operator);
+  await owner.fill("#token", await fixture.issueGrant());
   await owner.click("#start");
   await owner.locator("#code").waitFor({ state: "visible" });
   const raw2 = await owner.inputValue("#code");
@@ -375,6 +396,8 @@ try {
     "second-room-only",
     JSON.parse(raw2).invite.invitation,
     fixture.operator,
+    ...fixture.issuedGrants,
+    stunUrl,
     JSON.parse(raw).invite.invitation,
     name,
   ])
@@ -406,7 +429,7 @@ try {
       await group.fill("#origin", fixture.origin);
       await group.fill("#label", "Oyun Geliştirme Odası");
     }
-    await group.fill("#token", fixture.operator);
+    await group.fill("#token", await fixture.issueGrant());
     await group.click("#start");
     await group.waitForSelector("#code");
     const code = await group.inputValue("#code");
@@ -504,6 +527,7 @@ try {
 } finally {
   await Promise.allSettled(contexts.map((c) => c.close()));
   await browser?.close();
+  if (stun) await new Promise(resolve=>stun.close(resolve));
   await fixture?.dispose();
   await Promise.allSettled([acpManager.stopAll(), mcpManager.stopAll()]);
   server.closeAllConnections();

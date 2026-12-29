@@ -174,3 +174,7 @@ still in memory, and modern remote MCP transports are not yet implemented.
 ### Local registration limits and failed startup cleanup
 
 Room identifiers are normalized consistently before a server is allocated, discovered, invoked or removed; whitespace variants cannot create separate 12-server room quotas. Failed startup reserves its slot until the process actually closes. If cleanup cannot be confirmed, the failed entry remains visible to the room owner and can be removed explicitly. These are local process controls, not an operating-system sandbox or a production multi-process resource guarantee.
+
+### Optional real Filesystem MCP preset and smoke
+
+The separately installed pinned Filesystem MCP process is covered by an opt-in synthetic fixture with real legacy stdio discovery and scoped read authorization. See [the Turkish preset, upstream provenance and license notes](MCP_FORK_PRESETS_TR.md). It requires Node 24 for that external package, does not automatically install any dependency, and is not an OS sandbox or a real account test.

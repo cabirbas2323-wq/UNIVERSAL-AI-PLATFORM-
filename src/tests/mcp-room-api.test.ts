@@ -91,7 +91,7 @@ test("malformed body and caller-forged catalogs rejected before lookup",async()=
     {declarations:[{toolName:"echo",capabilities:["video.edit"]},{toolName:"echo",capabilities:["video.render"]}]},
     {resources:Array(65).fill("media-files")},
     {declarations:Array(201).fill({toolName:"echo",capabilities:[]})},
-    {resources:null},
+    {resources:null}, {rulesetVersion:null}, {rulesetVersion:"2"}, {rulesetVersion:3},
   ];
   for(const body of invalid)assert.equal((await post("alice",body)).status,400,JSON.stringify(body));
   assert.equal(listCalls,n);
@@ -105,17 +105,18 @@ test("authorized owner's and viewer's fake MCP recommendations remain unverified
   const priorGrants=policy.listActionPermissionGrants(room.roomId,"alice");
   const priorServers=manager.listServers(room.roomId,"alice");
   const body={declarations:[{toolName:"echo",capabilities:["document.read","other.custom"]}],resources:["research-question"]};
-  for(const actor of ["alice","bob"]){
-    const response=await post(actor,body);
+  for(const actor of ["alice","bob"]) for (const version of [1,2] as const){
+    const response=await post(actor,version===1?body:{...body,rulesetVersion:version});
     assert.equal(response.status,200);
     assert.equal(response.headers.get("cache-control"),"no-store");
     const result=await response.json() as {
-      source:string; verified:boolean; candidates:Array<{toolId:string;capability:string;source:string;verified:boolean}>;
+      source:string; rulesetVersion:1|2; verified:boolean; candidates:Array<{toolId:string;capability:string;source:string;verified:boolean}>;
       unknownDeclaredCapabilities:string[]; unclassifiedToolCount:number;
       recommendations:Array<{templateVersionId:string;missingDeclaredResources:string[]}>;
       toolsExecuted:boolean;permissionsGranted:boolean;roomsCreated:boolean;resourcesBound:boolean;agentSessionsCreated:boolean;
     };
     assert.equal(result.source,"mcp-tools-list-metadata");
+    assert.equal(result.rulesetVersion,version);
     assert.equal(result.verified,false);
     assert.ok(result.candidates.every(candidate=>candidate.source==="caller-declaration" && candidate.verified===false &&
       /^mcp\.[0-9a-f]{64}$/.test(candidate.toolId) && !("toolName" in candidate)));
