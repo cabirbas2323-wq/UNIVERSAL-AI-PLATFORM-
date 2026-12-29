@@ -10,6 +10,7 @@ import {
 } from "/peer-sdk/peer-negotiation.js";
 import { HttpSignalingProvider, httpSignalingGuidance } from "/peer-sdk/http-signaling.js";
 import { peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
+import { readSelectedPeerIcePath } from "/peer-sdk/peer-sdk.js";
 import { validDistinctCreateGrants } from "/peer-sdk/http-signaling-protocol.js";
 const $ = (id) => document.getElementById(id);
 const slots = ["slot1", "slot2"];
@@ -107,7 +108,22 @@ function draw() {
       const row = document.createElement("div");
       const title = document.createElement("strong");
       title.textContent = owner ? name(l.member) : "Oda sahibi";
-      row.append(title, labels[l.status]);
+      const state = document.createElement("span");
+      state.textContent = labels[l.status];
+      row.append(title, state);
+      if (l.status === "ready") {
+        const path = document.createElement("small");
+        path.textContent = l.icePath === "direct"
+          ? " · Doğrudan P2P"
+          : l.icePath === "relay-tls"
+            ? " · TURN rölesi (TLS)"
+            : l.icePath === "relay-tcp"
+              ? " · TURN rölesi (TCP)"
+              : l.icePath === "relay-udp"
+                ? " · TURN rölesi (UDP)"
+                : " · Bağlantı yolu doğrulanamadı";
+        row.append(path);
+      }
       return row;
     }),
   );
@@ -129,6 +145,33 @@ function draw() {
       : "Onay bekleniyor";
   $("message").disabled = !active;
   $("send").disabled = !active || sending;
+}
+function observeIcePath(l) {
+  l.icePath = "unknown";
+  const connection = l.connection;
+  if (!connection || lifetime.signal.aborted) return;
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), 1000);
+  });
+  void Promise.race([readSelectedPeerIcePath(connection), timeout])
+    .then((path) => {
+      if (lifetime.signal.aborted || links.get(l.member) !== l || l.status !== "ready" || l.connection !== connection) return;
+      l.icePath = path?.kind === "direct"
+        ? "direct"
+        : path?.kind === "relay"
+          ? path.localRelayProtocol === "tls"
+            ? "relay-tls"
+            : path.localRelayProtocol === "tcp"
+              ? "relay-tcp"
+              : path.localRelayProtocol === "udp"
+                ? "relay-udp"
+                : "unknown"
+          : "unknown";
+      draw();
+    })
+    .catch(() => {})
+    .finally(() => clearTimeout(timer));
 }
 function display(author, text) {
   live();
@@ -205,6 +248,7 @@ async function receive(l, raw) {
     check(l.status === "approved");
     active = true;
     l.status = "ready";
+    observeIcePath(l);
     draw();
   } else {
     check(
@@ -305,7 +349,11 @@ async function provision(member, suppliedToken) {
   for (const method of ["publish", "poll", "close"])
     provider[method] = ordinary[method].bind(ordinary);
   const owner = await prepareOwnerNegotiation(options(provider, l));
-  owner.ready.catch(fail);
+  void owner.ready.then((endpoint) => {
+    if (lifetime.signal.aborted || links.get(l.member) !== l) return;
+    l.connection = endpoint.connection;
+    if (l.status === "ready") observeIcePath(l);
+  }).catch(fail);
   live();
   check(owner.join.connectionId === l.pair);
   const invitation = l.handshakeCode;
@@ -400,10 +448,11 @@ $("join").onclick = async () => {
     const l = { member, pair, secret: invitation, status: "connecting" };
     links.set(member, l);
     draw();
-    await joinGuestNegotiation(
+    const endpoint = await joinGuestNegotiation(
       { connectionId: pair, ticket },
       options(new HttpSignalingProvider({ endpoint: origin }), l),
     );
+    l.connection = endpoint.connection;
   } catch (error) {
     invalid(error);
   }
@@ -431,6 +480,7 @@ $("confirm").onclick = () => {
     peers.forEach((l, i) => {
       wire(l, frames[i]);
       l.status = "ready";
+      observeIcePath(l);
     });
     active = true;
     draw();
