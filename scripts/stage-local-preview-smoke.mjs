@@ -1,0 +1,114 @@
+/** Actual local prebuilt staging, manifest/source regressions and loopback
+ * launch. Installed dependencies copied ONLY into disposable test preview. */
+import assert from "node:assert/strict";
+import { createHash,randomBytes } from "node:crypto";
+import { spawn,spawnSync } from "node:child_process";
+import { copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { dirname,join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { copyPortableFixtureTree } from "./portable-fixture-copy.mjs";
+const root=fileURLToPath(new URL("../",import.meta.url)),fixture=mkdtempSync(join(tmpdir(),"uap-prebuilt-smoke-"));
+const entry=join(root,"scripts","stage-local-preview.mjs"),marker="PRIVATE_STAGE_FIXTURE_NEVER_COPIED";
+const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
+const env={PATH:process.env.PATH,HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,SystemRoot:process.env.SystemRoot,
+ TMPDIR:process.env.TMPDIR,TEMP:process.env.TEMP,TMP:process.env.TMP,PATHEXT:process.env.PATHEXT,NODE_ENV:"development",HOST:"127.0.0.1",PORT:"0"};
+function invoke(script,args,expected,code,extra={}){
+ const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,env:{...env,...extra},encoding:"utf8",timeout:180000});
+ const output=(result.stdout||"")+(result.stderr||"");
+ assert.equal(output.includes(marker),false,"private fixture marker exposed");
+ assert.equal(result.status,expected,"unexpected stage/launcher exit; "+(code||"expected success"));
+ if(code)assert.ok(output.includes("UAP-PREVIEW:"+code),"expected fixed failure category absent: "+code);
+ return output;
+}
+const verify=(release,digest)=>invoke(join(release,"scripts","stage-local-preview.mjs"),["--verify",release,"--expect-manifest-sha256",digest],0);
+function stage(sourceScript,out){
+ const text=invoke(sourceScript,["--output",out],0);
+ const digest=/PREVIEW_MANIFEST_SHA256=([a-f0-9]{64})/.exec(text)?.[1];
+ assert.ok(digest);assert.equal(digest,hash(readFileSync(join(out,"PREVIEW-MANIFEST.json"))));
+ return digest;
+}
+function rejects(sourceScript,out,category){
+ invoke(sourceScript,["--output",out],1,category);assert.equal(existsSync(out),false,"invalid input created output");
+}
+let child,done;
+try{
+ const release=join(fixture,"Önizleme Kopyası");
+ const digest=stage(entry,release);
+ const manifestFile=join(release,"PREVIEW-MANIFEST.json"),manifestBytes=readFileSync(manifestFile),manifest=JSON.parse(manifestBytes);
+ assert.ok(manifest.files.length>100&&manifest.files.length<2000);
+ for(const path of ["src","node_modules",".git",".env","profiles","test-logs","dist/tests","data.sqlite","config.json","tsconfig.json"])
+  assert.equal(existsSync(join(release,path)),false,"excluded path unexpectedly created");
+ verify(release,digest);
+ invoke(entry,["--output",release],1,"OUTPUT_EXISTS");assert.equal(hash(readFileSync(manifestFile)),digest);
+ invoke(join(release,"scripts","stage-local-preview.mjs"),["--verify",release,"--expect-manifest-sha256","0".repeat(64)],1,"MANIFEST_HASH");
+ const asset=join(release,"public","dashboard.js"),assetBytes=readFileSync(asset);
+ writeFileSync(asset,Buffer.concat([assetBytes,Buffer.from(marker)]));
+ invoke(entry,["--verify",release],1,"FILE_HASH");writeFileSync(asset,assetBytes);
+ rmSync(asset);invoke(entry,["--verify",release],1,"FILE_MISSING_OR_INVALID");writeFileSync(asset,assetBytes);
+ writeFileSync(join(release,"dist","extra.js"),"// "+marker);
+ invoke(entry,["--verify",release],1,"DIST_LAYOUT");rmSync(join(release,"dist","extra.js"));
+ // Canonical manifest verification rejects duplicate JSON keys; external
+ // trusted hash remains the authenticity comparison, not a signature.
+ const duplicate=manifestBytes.toString("utf8").replace('"format":','"format":"uap-prebuilt-local-preview","format":');
+ writeFileSync(manifestFile,duplicate);invoke(entry,["--verify",release],1,"MANIFEST_FORMAT");writeFileSync(manifestFile,manifestBytes);
+ verify(release,digest);
+ console.log("PASS actual staged Unicode preview: exact content hash, existing output protected, altered/missing file, extra dist, duplicate manifest, wrong expected hash rejected");
+
+ // Local installed dependencies are deliberately NOT in the staged package.
+ // Copy them only in this disposable same-platform fixture to launch it.
+ copyPortableFixtureTree(join(root,"node_modules"),join(release,"node_modules"));
+ verify(release,digest);
+ const token=randomBytes(32).toString("base64url"),fingerprint=hash(token);
+ const auth=JSON.stringify([{actorId:"user_owner",sha256:fingerprint}]);
+ const launch=join(release,"scripts","launch-local.mjs"),privateDir=join(fixture,"must-not-create-data");
+ const runtimeEnv={...env,UAP_LOCAL_AUTH_JSON:auth,UAP_DB_PATH:join(privateDir,"data.sqlite"),UAP_WORKSPACE_ROOT:join(privateDir,"workspaces")};
+ const check=invoke(launch,["--check","--memory"],0,undefined,runtimeEnv);
+ assert.ok(check.includes("ön kontrol geçti"));assert.ok(!check.includes(token)&&!check.includes(fingerprint));
+ child=spawn(process.execPath,[launch,"--memory","--port","0"],{cwd:fixture,env:runtimeEnv,stdio:["ignore","pipe","pipe"],shell:false});
+ let stdout="",stderr="";child.stdout.on("data",part=>stdout+=String(part));child.stderr.on("data",part=>stderr+=String(part));
+ done=once(child,"exit");let port;
+ for(let i=0;i<250&&!port;i++){port=/listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(stdout)?.[1];if(child.exitCode!==null)break;if(!port)await new Promise(r=>setTimeout(r,40));}
+ assert.ok(port,"prebuilt launcher did not start");
+ const base="http://127.0.0.1:"+port;
+ const ui=await fetch(base+"/ui/dashboard.js",{signal:AbortSignal.timeout(5000)});assert.equal(ui.status,200);assert.ok((await ui.text()).length>0);
+ assert.equal((await fetch(base+"/api/identity",{signal:AbortSignal.timeout(5000)})).status,401);
+ const identity=await fetch(base+"/api/identity",{headers:{Authorization:"Bearer "+token},signal:AbortSignal.timeout(5000)});
+ assert.equal(identity.status,200);assert.deepEqual(await identity.json(),{actorId:"user_owner",mode:"local-bearer"});
+ child.kill("SIGTERM");const force=setTimeout(()=>child.kill("SIGKILL"),5000);
+ let stopped;try{stopped=await done;}finally{clearTimeout(force);}
+ if(process.platform!=="win32")assert.deepEqual(stopped,[0,null]);
+ assert.ok(!stdout.includes(token)&&!stderr.includes(token)&&!stdout.includes(fingerprint)&&!stderr.includes(fingerprint));
+ assert.equal(existsSync(join(privateDir,"data.sqlite")),false);
+ await assert.rejects(fetch(base+"/api/identity",{signal:AbortSignal.timeout(1000)}));
+ console.log("PASS actual staged prebuilt loopback Bearer launch, static UI, unauthorized denial and shutdown; no real account/DB");
+
+ // Independent source fixture, never edit the real source checkout.
+ const source=join(fixture,"synthetic source");mkdirSync(source);
+ for(const dir of ["src","dist","public","node_modules"])copyPortableFixtureTree(join(root,dir),join(source,dir));
+ for(const path of ["LICENSE","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh",
+  "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/sqlite-snapshot.mjs",
+  "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
+  "docs/SQLITE_SNAPSHOT_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/PREBUILT_PREVIEW_TR.md"]){
+  const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,...path.split("/")),target);
+ }
+ for(const path of [".env",".git/config","profile/auth.json","data.sqlite","test-logs/private.log","config.json"]){
+  const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});writeFileSync(target,marker);
+ }
+ const clonedEntry=join(source,"scripts","stage-local-preview.mjs"),cleanRelease=join(fixture,"clean synthetic release");
+ stage(clonedEntry,cleanRelease);
+ for(const path of [".env",".git","profile","data.sqlite","test-logs","config.json","src","dist/tests","node_modules"])assert.equal(existsSync(join(cleanRelease,path)),false);
+ const built=join(source,"dist","server.js"),original=readFileSync(built);
+ writeFileSync(built,Buffer.concat([original,Buffer.from("\n// "+marker)]));
+ rejects(clonedEntry,join(fixture,"stale-out"),"STALE_OR_CHANGED_DIST");writeFileSync(built,original);
+ writeFileSync(join(source,"dist","platform","obsolete.js"),"// "+marker);
+ rejects(clonedEntry,join(fixture,"extra-out"),"STALE_OR_EXTRA_DIST");rmSync(join(source,"dist","platform","obsolete.js"));
+ rmSync(built);rejects(clonedEntry,join(fixture,"missing-out"),"STALE_OR_EXTRA_DIST");writeFileSync(built,original);
+ rmSync(join(source,"public","dashboard.js"));rejects(clonedEntry,join(fixture,"missing-public-out"),"PUBLIC_LAYOUT");
+ console.log("PASS source markers excluded; stale/changed/missing/extra compiled artifacts, unsafe build config and missing public asset fail before output creation");
+ console.log("PASS complete prebuilt staging smoke; no dependency installation/network outside loopback, user accounts or installer");
+}finally{
+ if(child&&child.exitCode===null&&child.signalCode===null){child.kill("SIGKILL");await done;}
+ rmSync(fixture,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+}

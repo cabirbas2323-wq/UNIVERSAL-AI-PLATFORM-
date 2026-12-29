@@ -47,7 +47,10 @@ Mevcut generic HTTP action-authorize ve action-begin yolları `structural_action
 
 `scripts/verified-action-browser-smoke.mjs` yalnız host'un kendi sentetik
 loopback sayfasındaki tek düğme için ayrı izin verilen, sabit test callback'i
-kullanır. Kullanıcıdan veya API'den JS, selector, hedef URL ya da komut
+kullanır. Callback Playwright'ın gerçek Chromium mouse input'u ile düğmeye
+tıklar; düğmenin kendi sabit yerel click handler'ı görünür konumu değiştirir
+veya son durumda düğmeyi kaldırır. Callback doğrudan DOM stilini/varlığını
+değiştirmez. Kullanıcıdan veya API'den JS, selector, hedef URL ya da komut
 almaz; normal platforma genel bir eyleyici eklemez. Geometri bilgisi
 gerçek Chromium'un read-only CDP adaptöründen, callback öncesi/sonrası
 taze örneklerle gelir. Otomatik unit testler sahte eyleyici kullanmaya
@@ -63,8 +66,13 @@ export CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium
 node scripts/verified-action-browser-smoke.mjs
 ~~~
 
-Script araçları kendisi indirmez, kişisel tarayıcı profilini açmaz ve
-sandbox olmadan yeniden denemez. Uygulama istekleri yalnız kendi
+Varsayılan çalıştırma Chromium sandbox'ını zorunlu tutar. Yalnız ayrı ve
+atılabilir test bilgisayarında, sistem Chromium sandbox yardımcısı düzgün
+root sahipliğiyle kurulmamışsa açık `UAP_ISOLATED_CHROMIUM=1` opt-in'iyle
+sandbox dışı sentetik fixture çalıştırılabilir; başarı çıktısı bu seçimi
+`isolatedDisposableOptIn` alanında raporlar. Script araçları kendisi
+indirmez, kişisel tarayıcı profilini açmaz ve sandbox hatasında otomatik
+olarak sandbox dışına düşmez. Uygulama istekleri yalnız kendi
 127.0.0.1 HTTP fixture ve loopback CDP portuna gider. Context sayfa
 istekleri bu fixture dışında engellenir. Screenshot, görsel veri,
 özel label ve title istenmez. Normal tarayıcı/host işletim sistemi
@@ -73,9 +81,9 @@ için ağ izolasyonu veya üretim yetkilendirme kanıtı değildir.
 Kontrol edilen koşullar:
 
 - Varsayılan ret ve beklenen minimum mesafesi farklı grant: sıfır gözlem,
-  sıfır callback.
-- Tam ayrı izin: gerçek CDP öncesi/sonrası düğme 170 CSS piksel yer
-  değiştirir (beklenen en az 100); SUCCEEDED ve kanıt digest.
+  sıfır dispatch ve sıfır mouse input.
+- Tam ayrı izin: tek Chromium mouse click'i sonrası gerçek CDP öncesi/sonrası
+  düğme 170 CSS piksel yer değiştirir (beklenen en az 100); SUCCEEDED ve kanıt digest.
 - Aynı idempotency key tekrarında ek callback veya gözlem yok.
 - Host yalnız 10 piksel hareket ettirir, beklenen en az 100: FAILED
   ve gözlenmiş başarısız koşul digest.
@@ -90,6 +98,13 @@ içerir. Ham gözlem, URL, hedef/actor kimliği, özel label, gerçek kullanıc�
 uygulaması veya ekran görüntüsü yazılmaz. Hata/engelde yalnız sabit
 aşama kodu çıkar; başarılı yapısal kanıt iddia edilmez.
 
-Gerçek betik, Node 24.24.0 ve 22.13.0 üzerinde sabit araç
-sürümleriyle başarılı çalıştı; geçici tarayıcı/HTTP fixture temizliği
-tamamlandı. Bu yalnız sahip olunan sentetik fixture kanıtıdır.
+Bu yalnız sahip olunan sentetik fixture kanıtıdır.
+
+29 Aralık birleşik yerel doğrulaması: Node 22.13.0 ve 24.24.0 üzerinde
+gerçek Chromium click ve CDP önce/sonra kanıtı iki runtime içinde geçti.
+Varsayılan ret ve yanlış grant 0 girdi/0 gözlem; izinli 170 CSS piksel
+hareketinin digest sonucu succeeded; aynı idempotency key 0 ek girdi,
+10 piksel yetersiz hareket failed; izin iptali ve hedef kaybı unverified.
+Ayrı atılabilir cloud test bilgisayarında açık sandbox dışı opt-in kullanıldı,
+normal sandbox varsayılanı değiştirilmedi. Fixture kaynakları kapatıldı.
+Genel kullanıcı tarayıcısı, üretim eyleyici veya nedensellik garantisi değildir.

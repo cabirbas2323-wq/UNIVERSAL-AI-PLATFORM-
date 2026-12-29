@@ -7,6 +7,11 @@ localhost'una veya genel internete sunucu açmaz.
 
 ## 1. İlk kurulum
 
+Güvenilir yayıncıdan **önceden derlenmiş yerel önizleme** paketi aldıysanız
+[önizleme rehberini](PREBUILT_PREVIEW_TR.md) kullanın: hedef işletim sisteminde
+kendi kilitli bağımlılıklarınızı kurarsınız, kaynak derleme adımını atlayabilirsiniz.
+Bu bir .exe kurucusu veya taşınabilir node_modules paketi değildir.
+
 Kendi bilgisayarındaki güvenilir kaynak ZIP'ini ayrı bir klasöre çıkar.
 PowerShell (Windows) veya terminalde **package.json ve scripts/** bulunan
 kaynak kökünü aç. Önceki kurulumu üzerine yazma. Başlatıcı hataları için sabit [tanı kategorileri](LOCAL_LAUNCH_DIAGNOSTICS_TR.md) vardır; hesabın/tokenın veya ham ortam verisinin loglanması gerekmez. Yayımlayan kişi ZIP için

@@ -74,6 +74,9 @@ jobs:
       - name: Offline local launcher and asset preflight
         run: node scripts/local-launch-smoke.mjs
 
+      - name: Offline prebuilt preview staging and manifest checks
+        run: node scripts/stage-local-preview-smoke.mjs
+
       - name: Native Windows ACP npm shim fixture
         if: runner.os == 'Windows'
         run: node scripts/acp-windows-shim-smoke.mjs

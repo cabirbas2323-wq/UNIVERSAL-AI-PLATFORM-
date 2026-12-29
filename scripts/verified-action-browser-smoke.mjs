@@ -14,6 +14,7 @@ import { ActionPolicy, ActionStatus, PermissionEffect, PrincipalType } from "../
 
 const module = process.env.PLAYWRIGHT_MODULE;
 const executablePath = process.env.CHROMIUM_EXECUTABLE_PATH;
+const isolatedChromium = process.env.UAP_ISOLATED_CHROMIUM === "1";
 let versions;
 const listen = async server => {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
@@ -48,14 +49,14 @@ try {
   server = createServer((req, res) => {
     if (req.method !== "GET" || req.url !== "/") { res.writeHead(404); res.end(); return; }
     res.setHeader("content-type", "text/html; charset=utf-8");
-    res.setHeader("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
+    res.setHeader("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'");
     res.setHeader("cache-control", "no-store");
-    res.end('<!doctype html><title>PRIVATE_SYNTHETIC_TITLE</title><style>body{margin:0}button{position:absolute;left:50px;top:30px;width:100px;height:28px}</style><button id="fixture-target">PRIVATE_SYNTHETIC_LABEL</button>');
+    res.end('<!doctype html><title>PRIVATE_SYNTHETIC_TITLE</title><style>body{margin:0}button{position:absolute;left:50px;top:30px;width:100px;height:28px}</style><button id="fixture-target">PRIVATE_SYNTHETIC_LABEL</button><script>let n=0;const target=document.getElementById("fixture-target");target.addEventListener("click",()=>{n++;if(n===4){target.remove();return;}target.style.left=["220px","230px","300px"][n-1];});</script>');
   });
   const port = await listen(server);
   const origin = "http://127.0.0.1:" + port;
-  stage = "sandboxed_browser";
-  browser = await chromium.launch({ headless: true, chromiumSandbox: true, executablePath, timeout: 15_000,
+  stage = isolatedChromium ? "isolated_disposable_browser" : "sandboxed_browser";
+  browser = await chromium.launch({ headless: true, chromiumSandbox: !isolatedChromium, executablePath, timeout: 15_000,
     args: ["--remote-debugging-address=127.0.0.1", "--remote-debugging-port=" + debugPort,
       "--disable-background-networking", "--disable-component-update"] });
   const context = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1,
@@ -160,13 +161,13 @@ try {
   }
   const summary = {};
   stage = "exact_grant_and_success";
-  const success = createCase("fixture.move", 100, async () => {
-    await page.evaluate(() => { document.getElementById("fixture-target").style.left = "220px"; });
-  });
+  const clickFixture = async () => { await page.locator("#fixture-target").click(); };
+  const success = createCase("fixture.move", 100, clickFixture);
   const denied = await success.run();
   assert.equal(denied.action.status, ActionStatus.DENIED);
   assert.equal(denied.dispatchAttempted, false);
   assert.equal(success.observations.length, 0);
+  assert.equal(success.dispatchCount(), 0);
   success.grant();
   const wrongGrant = await success.run({ ...success.input, idempotencyKey: "different-expectation",
     expectation: { ...success.input.expectation, minDistance: 101 } });
@@ -191,9 +192,7 @@ try {
   summary.replay = { status: replay.action.status, replayed: true, additionalCaptures: 0, additionalDispatches: 0 };
 
   stage = "wrong_postcondition";
-  const short = createCase("fixture.short_move", 100, async () => {
-    await page.evaluate(() => { document.getElementById("fixture-target").style.left = "230px"; });
-  });
+  const short = createCase("fixture.short_move", 100, clickFixture);
   short.grant();
   const failed = await short.run();
   assert.equal(failed.action.status, ActionStatus.FAILED);
@@ -204,9 +203,7 @@ try {
     evidenceDigest: evidenceDigest(failed) };
 
   stage = "permission_revoked_after_dispatch";
-  const revoked = createCase("fixture.revoke_move", 50, async () => {
-    await page.evaluate(() => { document.getElementById("fixture-target").style.left = "300px"; });
-  }, true);
+  const revoked = createCase("fixture.revoke_move", 50, clickFixture, true);
   revoked.grant();
   const deniedAfter = await revoked.run();
   assert.equal(deniedAfter.action.status, ActionStatus.UNVERIFIED);
@@ -218,9 +215,7 @@ try {
   summary.revocation = { status: deniedAfter.action.status, captures: 1, dispatches: 1, evidenceDigest: false };
 
   stage = "target_unavailable_after_dispatch";
-  const gone = createCase("fixture.remove_target", 20, async () => {
-    await page.evaluate(() => { document.getElementById("fixture-target").remove(); });
-  });
+  const gone = createCase("fixture.remove_target", 20, clickFixture);
   gone.grant();
   const missing = await gone.run();
   assert.equal(missing.action.status, ActionStatus.UNVERIFIED);
@@ -232,8 +227,9 @@ try {
   assert.equal(gone.observations[1].elements.some(e => e.elementId === elementId), false);
   summary.unavailable = { status: missing.action.status, captures: 2, dispatches: 1, evidenceDigest: false, targetObservedAfter: false };
 
-  report = { status: "passed", structuralEvidenceVerified: true, syntheticFixture: true, sandboxRequired: true, versions,
-    observationMethod: "actual_cdp_structure", executor: "fixed_host_fixture_callback", noScreenshotOrPrivateLabelOutput: true,
+  report = { status: "passed", structuralEvidenceVerified: true, syntheticFixture: true,
+    sandboxRequired: !isolatedChromium, isolatedDisposableOptIn: isolatedChromium, versions,
+    observationMethod: "actual_cdp_structure", executor: "fixed_host_playwright_mouse_click", noScreenshotOrPrivateLabelOutput: true,
     outcomes: summary };
 } catch {
   // Never print raw CDP URLs, identifiers, payloads, or exception details.
