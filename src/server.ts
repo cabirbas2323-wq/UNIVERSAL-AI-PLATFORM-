@@ -191,6 +191,7 @@ const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, impo
 app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
 app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
 app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
+app.get("/ui/mcp-room-register.js", (_req, res) => res.sendFile(uiFile("mcp-room-register.js"), { cacheControl: false }));
 app.get("/ui/room-repositories.js", (_req, res) => res.sendFile(uiFile("room-repositories.js"), { cacheControl: false }));
 
 // Standalone message-only peer prototype. The runtime serves only this exact

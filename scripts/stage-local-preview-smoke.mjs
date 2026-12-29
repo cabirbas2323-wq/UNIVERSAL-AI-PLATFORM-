@@ -79,6 +79,7 @@ try{
  assert.ok(port,"prebuilt launcher did not start");
  const base="http://127.0.0.1:"+port;
  const ui=await fetch(base+"/ui/dashboard.js",{signal:AbortSignal.timeout(5000)});assert.equal(ui.status,200);assert.ok((await ui.text()).length>0);
+ const mcpRegistration=await fetch(base+"/ui/mcp-room-register.js",{signal:AbortSignal.timeout(5000)});assert.equal(mcpRegistration.status,200);assert.ok((await mcpRegistration.text()).length>0);
  assert.equal((await fetch(base+"/api/identity",{signal:AbortSignal.timeout(5000)})).status,401);
  const identity=await fetch(base+"/api/identity",{headers:{Authorization:"Bearer "+token},signal:AbortSignal.timeout(5000)});
  assert.equal(identity.status,200);assert.deepEqual(await identity.json(),{actorId:"user_owner",mode:"local-bearer"});
@@ -96,7 +97,7 @@ try{
  for(const path of ["LICENSE","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh",
   "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
   "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
-  "docs/SQLITE_SNAPSHOT_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md"]){
+  "docs/SQLITE_SNAPSHOT_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md"]){
   const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,...path.split("/")),target);
  }
  for(const path of [".env",".git/config","profile/auth.json","data.sqlite","test-logs/private.log","config.json"]){

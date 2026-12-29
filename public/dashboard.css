@@ -674,3 +674,18 @@ body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
 @media(max-width:370px) {
   #pref-results .icon {display:none}
 }
+
+/* Owner's local MCP connection manager, scoped to this dialog. */
+.admin.mcp-room-register {width:min(700px,calc(100vw - 2rem));max-width:calc(100vw - 2rem);max-height:90vh;padding:1rem;}
+.mcp-register-header {display:flex;justify-content:space-between;align-items:center;gap:.75rem;position:sticky;top:-1rem;padding:.75rem 0;background:var(--card);z-index:1;border-bottom:1px solid var(--stroke);}
+.mcp-register-header h2 {margin:0;}
+.mcp-register-header button {flex:none;margin:0;}
+.mcp-room-register fieldset {border:1px solid var(--stroke);border-radius:.65rem;margin:.7rem 0;padding:.55rem .75rem .75rem;}
+.mcp-room-register legend {padding:0 .25rem;}
+.mcp-room-register label:not(.mcp-register-consent) {margin-top:.6rem;}
+.mcp-room-register .notice {margin:.55rem 0;}
+.mcp-register-actions {display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;}
+.mcp-room-register .mcp-register-consent {display:flex;gap:.65rem;align-items:flex-start;margin-top:.8rem;font-weight:600;}
+.mcp-room-register .mcp-register-consent input {width:1.2em;height:1.2em;min-height:0;flex:none;margin:.2em 0 0;accent-color:#6941db;}
+.mcp-room-register :is(input,textarea)::placeholder {color:var(--soft);opacity:.85;}
+@media(max-width:480px){.admin.mcp-room-register{padding:.75rem;width:calc(100vw - 1rem);max-width:calc(100vw - 1rem)}.mcp-register-header{top:-.75rem}.mcp-room-register fieldset{padding:.45rem .5rem .5rem}.mcp-register-actions button{max-width:100%;white-space:normal;}}

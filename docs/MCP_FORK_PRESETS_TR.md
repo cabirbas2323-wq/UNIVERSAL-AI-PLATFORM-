@@ -44,7 +44,7 @@ UAP_FILESYSTEM_MCP_ENTRY=/absolute/path/node_modules/@modelcontextprotocol/serve
 node scripts/mcp-filesystem-fork-smoke.mjs
 ```
 
-Kontroller: gerçek stdio MCP legacy başlatma ve katalog; sahip dışında kayıt reddi; yazma araçlarının yokluğu; izin verilmemiş oturum/araç/diğer oda reddi; izinli sentetik metin okuması ve `unverified`; idempotency tekrarının reddi; izinli dizin dışındaki mutlak yol, `..` geçişi ve symlink sızıntısının reddi; izin iptali, server removal ve sentetik dosyaların değişmediğinin kontrolü. Symlink desteklenmiyorsa test bunu açıkça bildirir. `envKeys: []` ile gerçek hesap anahtarı veya canlı servis yoktur. Bu test ayrı npm paketini otomatik indirmez, ekleme/çalıştırma eylemini normal UAP akışına bağlamaz.
+Kontroller: gerçek stdio MCP legacy başlatma, açık onaylı yerel SDK kayıt makbuzu ve bağımsız oda listesi doğrulaması; sahip dışında doğrudan API ve SDK kayıt reddi; yazma araçlarının yokluğu; izin verilmemiş oturum/araç/diğer oda reddi; izinli sentetik metin okuması ve `unverified`; idempotency tekrarının reddi; izinli dizin dışındaki mutlak yol, `..` geçişi ve symlink sızıntısının reddi; izin iptali, server removal ve sentetik dosyaların değişmediğinin kontrolü. Symlink desteklenmiyorsa test bunu açıkça bildirir. `envKeys: []` ile gerçek hesap anahtarı veya canlı servis yoktur. Bu test ayrı npm paketini otomatik indirmez, ekleme/çalıştırma eylemini normal UAP akışına bağlamaz.
 
 ## Diğer değerlendirilen forklar (henüz entegre değil)
 

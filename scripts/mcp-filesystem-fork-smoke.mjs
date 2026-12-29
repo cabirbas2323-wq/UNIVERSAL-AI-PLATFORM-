@@ -74,10 +74,15 @@ try {
   const roomPath = `/rooms/${room.roomId}`, registration = `${roomPath}/mcp/servers`;
   const config = { name: "Pinned read-only filesystem fixture", command: process.execPath, args: [entry, "--read-only", "--confine-roots", allowed], envKeys: [] };
   await request(editor, "POST", registration, config, 403);
+  await assert.rejects(agent.registerMcpServer(room.roomId, { ...config, confirmLocalProcessStart: true }), { code: "http", status: 403 });
   assert.deepEqual(await ownerSdk.listMcpServers(room.roomId), []);
-  const { server: registered } = await request(owner, "POST", registration, config, 201);
-  assert.equal(registered.state, "connected");
+  const registered = await ownerSdk.registerMcpServer(room.roomId, { ...config, confirmLocalProcessStart: true });
+  assert.equal(registered.status, "verified");
   const { serverId } = registered;
+  assert.match(serverId, /^mcp_[a-f0-9]{32}$/);
+  assert.deepEqual(Object.keys(registered).sort(), ["roomId", "serverId", "status", "toolCount"]);
+  const connected = await ownerSdk.listMcpServers(room.roomId);
+  assert.ok(connected.some(item => item.serverId === serverId && item.state === "connected"));
   const catalog = await agent.readMcpCatalog(room.roomId, serverId);
   const names = new Set(catalog.toolNames);
   for (const n of ["read_text_file", "list_directory"]) assert.ok(names.has(n));
@@ -85,7 +90,7 @@ try {
   assert.equal(catalog.executionRequiresGrant, true);
   await assert.rejects(outsiderSdk.readMcpCatalog(room.roomId, serverId), { code: "http", status: 403 });
   await assert.rejects(agent.readMcpCatalog(otherRoom.roomId, serverId), { code: "http", status: 404 });
-  console.log("PASS real pinned Filesystem MCP process, legacy initialization/catalog, owner-only registration, no write tools, room isolation");
+  console.log("PASS real pinned Filesystem MCP process, verified typed SDK registration/readback, legacy catalog, owner-only registration, no write tools, room isolation");
   const legacy = await agent.recommendMcpTemplates(room.roomId, serverId, {expectedCatalogRevision:catalog.catalogRevision});
   assert.equal(legacy.rulesetVersion, 1);
   const recommendation = await agent.recommendMcpTemplates(room.roomId, serverId, {rulesetVersion:2,expectedCatalogRevision:catalog.catalogRevision});

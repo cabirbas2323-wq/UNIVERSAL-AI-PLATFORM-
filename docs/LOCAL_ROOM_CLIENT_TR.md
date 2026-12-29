@@ -81,6 +81,24 @@ Devam eden işi alıcı sahibi `cancelHandoffExecution(sessionId, taskId)` ile i
 
 `setMessaging`, görev teklifi ve karar ayrı çağrılardır. İki taraf da mesajlaşmaya izin vermelidir. Kullanıcının erişimi ya da onayı eksikse `error.status === 403` durumunu ele alın. Revizyon değiştiğinde, karar mevcut durumla uyuşmadığında veya tekrar anahtarı çakıştığında `error.status === 409` durumunda güncel kaydı inceleyin. İstemci beklenmeyen yanıt alanlarını, istekle uyuşmayan dönüş kimliklerini ve bearer anahtarını yansıtan yanıtları reddeder. MCP öneri yanıtı oda ve sunucu kimliğini tekrar etmez. Kapsamı istek yolu ve sunucunun erişim denetimi belirler.
 
+## Yerel MCP sunucusunu açıkça kaydetmek
+
+`registerMcpServer(roomId, input)` yalnızca kullanıcı güvenilir, önceden yerelde kurulmuş bir MCP stdio çalıştırıcısını seçip gerçek yerel süreç başlatmayı kabul ettiğinde çağrılır. Bu işlem yalnızca keşif değildir: yerel süreç başlatır, MCP bağlantısını kurar ve ilk araç kataloğunu okur. Oda sahibi ve mevcut yerel süreç operatörü yetkilendirmesi sunucuda değişmeden uygulanır.
+
+```ts
+const registration = await rooms.registerMcpServer("user_selected_room", {
+  confirmLocalProcessStart: true,
+  name: "Yerel araç",
+  command: trustedAbsoluteExecutablePath,
+  args: userApprovedArguments,
+  envKeys: ["USER_APPROVED_ENV_NAME"],
+});
+```
+
+Mutlak, bu işletim sistemine uygun çalıştırıcı yolu ve varsa çalışma alanına göreli dizin açıkça kullanıcı tarafından seçilir. SDK kurulum yapmaz, kimlik bilgisi değerlerini göndermez, izin vermez veya araç çağırmaz. `envKeys` yalnız değişken adlarıdır; komut, ad veya argümanlara sır yazmayın. Yerel süreç işletim sistemi hesabının yetkileriyle çalışır; bu bir işletim sistemi sandbox'ı değildir.
+
+`verified`, 201 yanıtındaki yeni sunucu kimliği ve bağlı yapılandırmanın aynı oda kayıtlarında ayrıca okunarak doğrulandığını belirtir. Çalışma dizininin sunucuda gerçek çözümü ve işletim sistemi izinleri sunucuya aittir; bu doğrulama dış hizmet, kimlik bilgisi veya araç sonucu garantisi değildir. Makbuz yalnızca oda/sunucu kimliği, durum ve araç sayısı içerir; ham yollar, komut, argümanlar, ortam değişkenleri ve sunucu bilgileri makbuza aktarılmaz. 401/403 yetki reddidir. Başlatma veya sonraki okuma belirsiz kaldığında `unknown` döner; süreç çalışıyor olabilir. Önce oda kayıtlarını açıkça inceleyin; hiçbir durumda otomatik yeniden kayıt göndermeyin.
+
 ## Kayıtlı MCP araçları için açık çağrı
 
 `listMcpServers(roomId)` erişebildiğiniz odadaki sunucuların kısa özetini verir. Sunucu sahibi için API yanıtında bulunabilen çalıştırma komutu, argümanlar, çalışma dizini ve ortam değişkeni adları istemci sonucuna geçirilmez. `readMcpCatalog(roomId, serverId)` kayıtlı sunucudan araç adlarını ve katalog revizyonunu okur. Araç açıklamaları ve ham şemalar özet dışında kalır. Argüman sözleşmesini önceden onaylanmış araç tanımından alın.
@@ -99,7 +117,7 @@ const outcome = await rooms.callMcpTool("room_from_overview", serverId, "approve
 });
 ```
 
-Çağrı, kayıtlı ve bağlı bir sunucu ile o odadaki çağırana ait yetkili bir oturum gerektirir. İstemci sunucu kaydı, süreç başlatma veya izin verme isteği göndermez. Argüman sınırı sunucuyla uyumlu olarak 64.000 bayttır. Araç sonucu için üst sınır 128.000 bayttır ve ham çıktı loglanmaz.
+Çağrı, kayıtlı ve bağlı bir sunucu ile o odadaki çağırana ait yetkili bir oturum gerektirir. Tek başına araç çağrısı sunucu kaydetmez, süreç başlatmaz veya izin vermez. Argüman sınırı sunucuyla uyumlu olarak 64.000 bayttır. Araç sonucu için üst sınır 128.000 bayttır ve ham çıktı loglanmaz.
 
 HTTP 200, işlemin doğrulandığı anlamına gelmez. İstemci, erişim denetiminden geçen çıktıyı `outcome: "unverified"` ve `verified: false` ile sunar. Aracın kendi hata sonucu `outcome: "failed"` döner. 403 durumunda izinleri inceleyin. 409 durumunda katalog revizyonu değişmiş veya tekrar anahtarı kullanılmış olabilir. Yeniden çağrı göndermeden önce katalog ve işlemin durumunu inceleyin. SDK otomatik yeniden deneme yapmaz. Katalog API'si oda ve sunucu kimliğini yanıtta tekrarlamaz; kapsam mevcut yetkilendirilmiş istek yoluyla belirlenir.
 

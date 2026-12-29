@@ -13,14 +13,14 @@ export type { RoomRecommendationInput, RoomRecommendations } from "../platform/r
 export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
-  LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
+  LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
   LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
   LocalAcpEvent, LocalAcpPermission, LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalActionState, LocalAuditCategory,
-  LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
+  LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery, LocalEmptyRoomCloneReceipt,
   HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
@@ -43,6 +43,8 @@ import { ACP_PROVIDER, ACP_EVENT_KINDS, acpUuid, acpSummary, isAcpProviders, isA
 import type { WireAcpPrompt, WireAcpEvent, WireAcpPermission } from "./local-room-acp-guards.js";
 import { MAX_MCP_ARGUMENT_BYTES, isMcpServerList, mcpToolName, isMcpCatalog, isBoundedMcpObject, isMcpResult, mcpServerPath } from "./local-room-mcp-guards.js";
 import type { WireMcpResult } from "./local-room-mcp-guards.js";
+import { registrationInput, isRegistrationList, isRegistrationReply, sameRegistration, type WireRegistrationRecord } from "./local-room-mcp-registration-guards.js";
+import { parseStrictJson } from "../mcp-host/strict-json.js";
 import { isPluginManifestPreview } from "./local-room-plugin-guards.js";
 import { createPluginDescriptorRegistry, MAX_PLUGIN_MANIFEST_BYTES, parsePluginDescriptorManifest } from "../platform/plugin-descriptors.js";
 
@@ -676,6 +678,46 @@ export class LocalRoomClient {
       serverId, roomId, name, state, ...(protocolVersion === undefined ? {} : { protocolVersion }), toolCount,
       ...(catalogStale === true ? { catalogStale } : {}), createdAt,
     }));
+  }
+
+  /** Starts exactly one explicitly approved local MCP process through the
+   * existing room owner/process operator route. No tools or grants are used. */
+  async registerMcpServer(roomId: string, input: LocalMcpRegistrationInput): Promise<LocalMcpRegistrationReceipt> {
+    const path = mcpServerPath(roomId);
+    const selected = registrationInput(input);
+    if (roomId !== roomId.trim() || this.#transport.containsCredential(roomId) ||
+        this.#transport.containsCredential(JSON.stringify(selected))) throw new LocalRoomClientError("input");
+    const list = () => this.#transport.call(path,
+      (value): value is { servers: WireRegistrationRecord[] } =>
+        isRegistrationList(value,roomId) && !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson);
+    // The exact returned ID must be new, not an existing duplicate-looking record.
+    const before = await list();
+    const previousIds = new Set(before.servers.map(server=>server.serverId));
+    const unknown: LocalMcpRegistrationReceipt = {roomId,status:"unknown",serverId:null,toolCount:null};
+    let reply: { server: WireRegistrationRecord };
+    try {
+      reply = await this.#transport.call(path,
+        (value): value is { server: WireRegistrationRecord } =>
+          isRegistrationReply(value,roomId,selected,previousIds) && !this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"POST",undefined,201,parseStrictJson);
+    } catch (error) {
+      // The existing local registration route denies authority before spawn.
+      // Later authority loss is reported as 503, not 401/403.
+      if (error instanceof LocalRoomClientError && error.code === "http" &&
+          (error.status === 401 || error.status === 403)) throw error;
+      return unknown;
+    }
+    try {
+      const after = await list();
+      if(after.servers.some(server=>sameRegistration(reply.server,server))) {
+        return {roomId,status:"verified",serverId:reply.server.serverId,toolCount:reply.server.toolCount};
+      }
+    } catch {
+      // The process may already exist. Never automatically retry any POST,
+      // including a readback denial, timeout, malformed receipt or uncertain cleanup.
+    }
+    return unknown;
   }
 
   async readMcpCatalog(roomId: string, serverId: string): Promise<LocalMcpCatalog> {

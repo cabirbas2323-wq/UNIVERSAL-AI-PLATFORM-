@@ -35,6 +35,30 @@ If the server needs a token, configure that variable in the platform process env
 
 Only the room owner may register or remove a server. The envKeys array contains environment-variable **names**, not values.
 
+### Yerel dashboard üzerinden
+
+Alt odanın menüsündeki **Eklenti Ekle** veya **Yerel MCP ekle / kaldır**
+ile güvenilir, önceden kurulmuş yerel stdio sunucusunu bağlayabilirsiniz.
+Eklenti adı, mutlak yerel çalıştırılabilir dosya yolu ve JSON argüman dizisini
+belirtin. Windows'ta `node.exe` gibi yerel executable kullanın; `.cmd` ve
+`.bat` kabuk sarmalayıcıları kabul edilmez. Bu basit arayüz ek ortam değişkeni
+adlarını devretmez (bunlar gerekirse aşağıdaki ayrı yerel API rehberini inceleyin).
+Gizli anahtarları argümanlara yazmayın; yalnız güvendiğiniz kurulu programı
+seçin. Bu işlem, yerel OS hesabının izinlerini taşıyan gerçek bir süreç
+başlatır; sandbox veya otomatik paket kurma değildir. Onay kutusu ve
+**Bağla ve başlat** eylemi gerekir. Başarı ancak kayıt, bağlantı ve güncel oda
+listesi eşleşirse gösterilir; AI araç izinleri ayrıca ve açıkça verilir.
+
+**Seçili sunucuyu durdur ve kaldır** yalnız açık onayla işler. Yanıt kaybolur
+veya kayıt doğrulanamazsa arayüz otomatik tekrar göndermez; **Kayıtları yenile**
+ile durum kontrol edilir. Önceki ekleme ile eşleşen yeni bir kayıt bulunamazsa
+belirsizlik korunur; diğer yerel çalışmalarınızı tamamladıktan sonra güvenli
+biçimde runtime'ı yeniden başlatmak gerekebilir. Arayüz komut/argümanları veya
+ham sağlayıcı hatalarını sonuç olarak ekrana yazmaz. Bu geçici arayüz engeli
+sayfa belleğindedir, güvenilir işletim sistemi izolasyonu değildir.
+
+### Yerel API (ileri seviye)
+
 ~~~powershell
 $headers = @{
   "x-actor-user-id" = "user_owner"

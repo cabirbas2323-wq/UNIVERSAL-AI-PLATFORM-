@@ -108,6 +108,24 @@ export interface LocalMcpServer {
   createdAt: string;
 }
 
+/** A host operator must select and approve this already installed process.
+ * Never supply credential values as command arguments or environment keys. */
+export interface LocalMcpRegistrationInput {
+  confirmLocalProcessStart: true;
+  name: string;
+  command: string;
+  args?: readonly string[];
+  workingDirectory?: string;
+  /** Environment variable names only; values stay in the local host environment. */
+  envKeys?: readonly string[];
+}
+
+/** Verified means the exact new connected local registration was read back.
+ * It does not certify a tool, credential, executable or external side effect. */
+export type LocalMcpRegistrationReceipt =
+  | {roomId: string; status: "verified"; serverId: string; toolCount: number}
+  | {roomId: string; status: "unknown"; serverId: null; toolCount: null};
+
 export interface LocalMcpCatalog {
   catalogRevision: number;
   executionRequiresGrant: true;

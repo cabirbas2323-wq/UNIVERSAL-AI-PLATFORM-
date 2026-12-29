@@ -1591,6 +1591,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   };
   const mcpAction = label => btn(label, mcpScope() && globalThis.UapMcpRoomAdmin
     ? () => globalThis.UapMcpRoomAdmin.open({ api, scope: mcpScope }) : null);
+  const mcpRegistrationScope = () => {
+    const current = mcpScope(), access = workspaceRole();
+    return current && current.role === "owner" && mayWrite(access) ? { ...current, workspaceRole: access } : null;
+  };
+  const mcpRegistrationAction = label => btn(label, mcpRegistrationScope() && globalThis.UapMcpRoomRegister
+    ? () => globalThis.UapMcpRoomRegister.open({ api, scope: mcpRegistrationScope,
+        containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase())) }) : null);
   const pluginPreviewScope = () => {
     const current = mcpScope(), access = workspaceRole();
     return current && mayWrite(current.role) && mayWrite(access) ? { ...current, workspaceRole: access } : null;
@@ -2655,7 +2662,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
           btn(marked("minus", "AI Kaldır")),
           mcpAction(marked("plugin", "Eklenti Kataloğu")),
-          btn(marked("add", "Eklenti Ekle")),
+          mcpRegistrationAction(marked("add", "Eklenti Ekle")),
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
           btn(marked("folder", "Kaynak Ekle")),
           btn(marked("rooms", "Oda Türünü Değiştir")),
@@ -2990,6 +2997,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               action(marked("task", "Görevler ve plan"), "handoff-refresh"),
               repositoryAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
+              mcpRegistrationAction(marked("add", "Yerel MCP ekle / kaldır")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler ve erişim", "shield"),
               btn(marked("settings", "Oda Ayarları"), open("room")),
