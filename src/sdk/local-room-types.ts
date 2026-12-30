@@ -372,6 +372,21 @@ export interface LocalSessionConfiguration extends Omit<LocalAcpSession, "status
   status: SessionStatus.CREATED;
 }
 
+export interface LocalSessionConfigurationInput {
+  workspaceId:string;
+  roomId:string;
+  sessionId:string;
+  provider:string;
+  label:string;
+}
+
+/** Verified means valid create response and readback; observed is read-only
+ * evidence of the exact current record, not attribution of a past write. */
+export type LocalSessionConfigurationReceipt =
+  | {status:"verified"|"observed";sessionId:string;roomId:string;configuration:LocalSessionConfiguration}
+  | {status:"unknown";sessionId:string;roomId:string;configuration:null};
+
+
 
 /** Room-shared structural status. Labels of other owners are not projected. */
 export type LocalRoomSessionSummary = Omit<LocalAcpSession, "label"> & {

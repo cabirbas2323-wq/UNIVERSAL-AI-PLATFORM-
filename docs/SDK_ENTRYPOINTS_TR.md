@@ -55,3 +55,25 @@ döner. Değişmeyen profil sürümü artmaz. Diğer belirsiz sonuçlarda
 Hesap anahtarı veya özel metin oda profiline eklenmemelidir; SDK kendi
 Bearer/fingerprint yansımalarını reddeder. Bu yerel metadata yönetimidir,
 AI planlama/oda seçimi ya da kullanıcılar arası paylaşım değildir.
+
+### Belirsiz AI yapılandırma kaydını güvenle kontrol etme
+
+Eski `createSessionConfiguration(roomId, provider, label)` imzası
+uyumluluk için korunur. Daha güvenli yeni yöntem
+`createSessionConfigurationVerified({workspaceId, roomId, sessionId, provider, label})`:
+kullanıcı/bağlı AI kendi benzersiz kayıt kimliğini açıkça seçer.
+Önceden bulunan aynı kimlikte POST yapılmaz. Başarılı tek POST ve
+bağımsız, yetkili tam okuma eşleşirse `status: "verified"` ve yapılandırma
+döner. Belirsiz yanıt veya okuma `status: "unknown"` ve
+`configuration: null` döndürür; otomatik tekrar veya yeni kimlik yoktur.
+Doğrudan reddedilen yetki/çakışma hataları hata olarak gelir.
+
+Aynı girdilerle `recoverSessionConfiguration(input)` çağrısı salt
+okunurdur. Yalnız doğru odada, doğru sahibin, aynı sağlayıcı/etikete sahip
+CREATED ve mesajlaşması kapalı kaydı güncel erişimle bulursa
+`status: "observed"` döndürür. Bu, geçmiş isteğin kesin olarak işlendiği
+anlamına gelmez; mevcut kayıt gözlemidir. Kayıt yoksa, başka durumda
+veya yetki doğrulanamıyorsa `unknown` kalır. Yeni gönderim otomatik
+değildir. Bu işlem süreç başlatmaz, sağlayıcı hesabı/izni oluşturmaz.
+SQLite geçici yerel fixture sunucusunda kapanış ve yeniden başlatmadan
+sonra aynı kaydın okunması test edilmiştir.
