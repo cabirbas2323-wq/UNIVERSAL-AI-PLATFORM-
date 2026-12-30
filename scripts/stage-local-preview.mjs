@@ -24,9 +24,11 @@ const PUBLIC=[
 const FIXED=new Map([
  ...["LICENSE","package.json","bun.lock","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh",
  "scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
- "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/stage-local-preview.mjs",
+ "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/signaling-device-admin.mjs","scripts/stage-local-preview.mjs",
  "docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md","docs/SQLITE_SNAPSHOT_TR.md",
- "docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md",...PUBLIC].map(path=>[path,path]),
+ "docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md",
+ "docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/SESSION_LABEL_TR.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
+ "docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md",...PUBLIC].map(path=>[path,path]),
  ["README-ONIZLEME.md","docs/PREBUILT_PREVIEW_TR.md"],
 ]);
 const REQUIRED_DIST=["dist/server.js","dist/server.d.ts","dist/platform/local-identity.js","dist/platform/sqlite-snapshot.js","dist/collaboration/peer-sdk.js","dist/sdk/index.js","dist/environment/sdk.js","dist/mcp-host/stdio.js"];

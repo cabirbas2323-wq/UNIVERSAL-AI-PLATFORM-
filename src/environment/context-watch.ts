@@ -9,6 +9,8 @@ export interface ContextWatchOptions {
   /** The same explicit target list is applied to diagnoses, delta and opt-in geometry. */
   readonly elementIds: readonly string[];
   readonly includeGeometry?: boolean;
+  /** Opt in to target state; an empty elementIds selection is valid only with this option. */
+  readonly includeTargetState?: boolean;
   readonly maxSamples: number;
   readonly maxDurationMs: number;
   readonly minIntervalMs?: number;
@@ -28,7 +30,7 @@ interface WatchEvidence {
   readonly eventContinuityUnreliable: boolean;
 }
 
-export type ContextWatchUpdateReason = "structural_delta" | "selected_state_changed" |
+export type ContextWatchUpdateReason = "structural_delta" | "selected_state_changed" | "target_state_changed" |
   "events_reported" | "coverage_changed" | "event_window_gap" |
   "event_continuity_unreliable" | "event_continuity_changed";
 
@@ -82,6 +84,16 @@ function selectedStateKey(update: StructuralContextUpdate): string {
   ]);
 }
 
+function targetStateKey(update: StructuralContextUpdate): string | undefined {
+  const t = update.targetState;
+  if (t === undefined) return undefined;
+  if (t === null) return "unknown";
+  // Compare typed scalar fields only, not the fresh observation reference
+  // (which changes even on quiet polls). No labels or metadata are retained.
+  return JSON.stringify([t.kind,t.frameId,t.width,t.height,t.unit,
+    ...(t.kind === "browser_visual_viewport" ? [t.visualScale] :
+      [t.screenOffsetX,t.screenOffsetY,t.windowActive,t.windowVisible])]);
+}
 function refreshReason(update: StructuralContextUpdate, previous: WatchEvidence) {
   const delta = update.delta;
   if (!delta) return "server_baseline_lost" as const;
@@ -117,19 +129,21 @@ export function createContextWatch(
   options: ContextWatchOptions,
   timer = clock,
 ): AsyncIterableIterator<ContextWatchItem, undefined> {
-  const { elementIds, includeGeometry, maxSamples, maxDurationMs, signal: callerSignal } = options;
+  const { elementIds, includeGeometry, includeTargetState, maxSamples, maxDurationMs, signal: callerSignal } = options;
   const minInterval = options.minIntervalMs ?? 500;
   const maxInterval = options.maxIntervalMs ?? Math.max(minInterval, 4_000);
-  if (!Array.isArray(elementIds) || !within(elementIds.length, 1, MAX_TARGETS) ||
+  if (!Array.isArray(elementIds) || !within(elementIds.length, includeTargetState === true ? 0 : 1, MAX_TARGETS) ||
       !Array.from(elementIds).every(contextId) || new Set(elementIds).size !== elementIds.length ||
       (includeGeometry !== undefined && typeof includeGeometry !== "boolean") ||
+      (includeTargetState !== undefined && typeof includeTargetState !== "boolean") ||
       !within(minInterval, 250, 10_000) || !within(maxInterval, minInterval, 10_000) ||
       !within(maxSamples, 1, 128) || !within(maxDurationMs, 100, 300_000)) {
     throw new ValidationError("Invalid structural context watch scope or limits");
   }
   const targets = Object.freeze([...elementIds]);
   const request = Object.freeze({ ...scope, deltaElementIds: targets, diagnoseElementIds: targets,
-    ...(includeGeometry === true ? { geometryElementIds: targets } : {}) });
+    ...(includeGeometry === true ? { geometryElementIds: targets } : {}),
+    ...(includeTargetState === true ? { includeTargetState: true } : {}) });
   const controller = new AbortController();
   const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal;
   let active = false;
@@ -143,6 +157,7 @@ export function createContextWatch(
   let quiet = 0;
   let previous: WatchEvidence | undefined;
   let previousKey: string | undefined;
+  let previousTargetKey: string | undefined;
   const done = { done: true, value: undefined } as const;
   function stop() {
     cancelDeadline?.();
@@ -198,6 +213,9 @@ export function createContextWatch(
           const key = selectedStateKey(update);
           const reasons: ContextWatchUpdateReason[] = [];
           if (key !== previousKey) reasons.push("selected_state_changed");
+          const targetKey = targetStateKey(update);
+          if (includeTargetState === true && targetKey !== previousTargetKey) reasons.push("target_state_changed");
+          previousTargetKey = targetKey;
           if (update.delta?.changes.length || update.delta?.windowStateChanged.length) reasons.push("structural_delta");
           if (update.eventSummary.counts.length) reasons.push("events_reported");
           if (evidence.eventGap) reasons.push("event_window_gap");

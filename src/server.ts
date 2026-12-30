@@ -34,7 +34,7 @@ import {
   PrincipalType,
 } from "./platform/security.js";
 import { InMemoryPlatformStore, requiredText } from "./platform/store.js";
-import { loadLocalIdentity, type LocalIdentityProvider } from "./platform/local-identity.js";
+import { loadLocalIdentity, localBearerFingerprint, type LocalIdentityProvider } from "./platform/local-identity.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 import { recommendRoomTemplates } from "./platform/room-recommendations.js";
@@ -42,6 +42,7 @@ import { createPluginDescriptorRegistry, MAX_PLUGIN_MANIFEST_BYTES, parsePluginD
 import { TaskHandoffQueue } from "./platform/task-handoff.js";
 import { registerMcpPermissionApi } from "./platform/mcp-permission-api.js";
 import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
+import { parseStrictJson } from "./mcp-host/strict-json.js";
 
 // Validate runtime settings before creating persistent stores, seeds, or managers.
 const localIdentity = runtimeIdentityFromConfiguration(process.env);
@@ -74,6 +75,16 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
   next();
 });
+// For the narrow label mutation only, parse the bounded raw body before the
+// global parser loses duplicate decoded key names. Legacy routes are unchanged.
+app.patch("/api/rooms/:roomId/sessions/:sessionId/label", express.raw({ type: "application/json", limit: "2kb", inflate: false }),
+  (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      if (!Buffer.isBuffer(req.body)) throw new ValidationError("Session label requires JSON.");
+      req.body = parseStrictJson(new TextDecoder("utf-8", { fatal: true }).decode(req.body));
+    } catch { throw new ValidationError("Invalid session label JSON."); }
+    next();
+  });
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
@@ -303,6 +314,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/sessions",
       "POST /api/sessions/:sessionId/move",
       "GET /api/sessions/:sessionId/configuration",
+      "GET /api/rooms/:roomId/sessions/:sessionId/label",
+      "PATCH /api/rooms/:roomId/sessions/:sessionId/label",
       "PATCH /api/sessions/:sessionId/status",
       "PATCH /api/sessions/:sessionId/messaging",
       "POST /api/messages",
@@ -818,6 +831,34 @@ app.get("/api/sessions/:sessionId/configuration", (req: Request, res: Response) 
   store.requireRoomRole(room.roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
   store.requireWorkspaceRole(room.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
   res.set("Cache-Control", "no-store").json({ session });
+});
+
+// Narrow metadata-only editor; only the owner of an unstarted session can use it.
+// Prevent accidental storage or echo of this authenticated local bearer or its
+// fingerprint. This is not a generic secret detector for arbitrary labels.
+function assertSessionLabelCredentialFree(req: Request, value: unknown): void {
+  if (!localIdentity) return;
+  const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization") ?? "")?.[1];
+  if (!token) throw new AccessDeniedError("Session label credential unavailable.");
+  const text = JSON.stringify(value).toLowerCase();
+  if (text.includes(token.toLowerCase()) || text.includes(localBearerFingerprint(token)))
+    throw new ValidationError("Session label metadata must not contain the local credential.");
+}
+
+app.get("/api/rooms/:roomId/sessions/:sessionId/label", (req: Request, res: Response) => {
+  if (Object.keys(req.query).length !== 0) throw new ValidationError("Session label accepts no query parameters.");
+  const actor = actorFrom(req), roomId = param(req,"roomId"), sessionId = param(req,"sessionId");
+  assertSessionLabelCredentialFree(req,{roomId,sessionId});
+  const label = store.getSessionLabel(roomId,actor,sessionId);
+  assertSessionLabelCredentialFree(req,label);
+  res.set("Cache-Control","no-store").json(label);
+});
+app.patch("/api/rooms/:roomId/sessions/:sessionId/label", (req: Request, res: Response) => {
+  if (Object.keys(req.query).length !== 0) throw new ValidationError("Session label accepts no query parameters.");
+  const actor = actorFrom(req), roomId = param(req,"roomId"), sessionId = param(req,"sessionId");
+  assertSessionLabelCredentialFree(req,{roomId,sessionId,input:req.body});
+  const label = store.updateSessionLabel(roomId,actor,sessionId,req.body);
+  res.set("Cache-Control","no-store").json(label);
 });
 
 app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {

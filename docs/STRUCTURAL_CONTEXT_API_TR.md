@@ -404,3 +404,93 @@ yanıt önceki gibi kalır. SDK beklenmeyen katalog, başka kapsam, yanlış
 referans, çoğaltılmış/sırasız satır, çelişkili aynı örnek bulgusu ve hassas
 bearer/fingerprint içeren çıktıyı reddeder. Katalogdan otomatik eylem, görüntü
 yakalama, AI planlayıcısı veya başka kullanıcıya/sunucuya aktarım yoktur.
+
+## Hedef düzeyinde durum ve element olmadan izleme
+
+Seçili yerel Chromium veya Touchpoint hedefinin mevcut boyutunu/aktiflik
+durumunu görmek için artık her zaman bir element kimliği gerekmiyor.
+`includeTargetState: true` aynı yetkili gözlemden sınırlı hedef
+projeksiyonu ister; ek gözlem başlatmaz. Alan isteğe bağlıdır ve
+varsayılan davranış değişmez.
+
+```ts
+const sample = await client.observe({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+  includeTargetState: true,
+  deltaElementIds: [], // target-only; element geometri kutuları istenmez
+});
+console.log(sample.targetState);
+```
+
+- Chromium: `browser_visual_viewport`, CSS pixel genişlik/yükseklik,
+  visual viewport scale ve viewport frame kimliği. Layout viewport
+  fallback, ölçüsü/ölçeği bilinmeyen veya yetersiz kanıt içeren durum
+  `null` döner. Fiziksel pencere/ekran ölçüsü, DPI veya zoom nedeni
+  olarak sunulmaz.
+- Touchpoint: `desktop_window`, backend tarafından raporlanan pencere
+  genişliği/yüksekliği, ekran ofseti ve açık aktif/görünür bayrakları.
+  Yerel backend koordinatları fiziksel DPI doğrulaması değildir.
+  Gizli pencere zaten gözlem erişiminde reddedilir; gözlenmemiş
+  görünürlük için false varsayılmaz. Bu örnek aynı gözlem için rapordur;
+  farklı native lifetime/window handle'larının aynı hedef olduğunu
+  doğrulamaz.
+- Bilinmeyen veya desteklenmeyen hedef durumunda `targetState: null`;
+  opt-in yoksa alan hiç dönmez. Referans/scope/koordinat birimleri ve
+  sınırları doğrulanır. Ham URL/origin, başlık, etiket, form değeri,
+  screenshot veya raw metadata döndürülmez.
+- `deltaElementIds: []` kullanmak eski davranış gibi geniş frame/element
+  delta listesini de kapatır. Target-state değerini güncel örneğin
+  `targetState` alanından okuyun; yalnız yeni observation referansı
+  oluştu diye gerçek bir değişim varsaymayın.
+
+Bir boş tarayıcı sayfası veya element seçiminden bağımsız pencere için:
+
+```ts
+const watch = client.watch({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+}, {
+  elementIds: [], // yalnız includeTargetState:true iken geçerli
+  includeTargetState: true,
+  maxSamples: 16,
+  maxDurationMs: 30_000,
+});
+for await (const event of watch) {
+  if (event.kind === "initial" || event.kind === "update") {
+    console.log(event.context.targetState);
+  }
+}
+```
+
+Yalnız tüketici sonraki örneği istediğinde mevcut yetkili ve sınırlı
+watch mekanizması çalışır; izin değişiklikleri ve deadline kontrolleri
+değişmez. Hedef projeksiyonu değerleri değişirse
+`target_state_changed` bildirilir. Gerçek değişiklik olmadan yeni
+observation ID oluşması hedef değişimi sayılmaz. Bilinen durumun
+`null` olması da bir durum değişimidir. Reload/başka belge ve baseline
+kopukluğunda mevcut refresh davranışı korunur; aynı native identity'nin
+ömür boyu geçerli olduğu iddia edilmez.
+
+Gerçek Chromium, owner-only loopback HTTP SDK ve sentetik boş sayfa
+fixture'ı:
+
+```sh
+npm run build
+UAP_TARGET_WATCH_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/context-target-watch-chromium.mjs
+```
+
+Disposable test browser'da emulated CSS viewport 800×600→900×700,
+element olmadan size update, unauthorized ret sıfır çağrı, demand yokken
+sıfır ek çağrı, quiet checkpoint ve reload refresh doğrulanır. Bu
+fiziksel pencere veya harici kullanıcı hesabı testi değildir. Yalnız
+ayrı atılabilir test bilgisayarında açık `UAP_ISOLATED_CHROMIUM=1`
+opt-in ile sandbox dışı çalıştırma yapılabilir.
+
+Yerel dashboard'da **Ortam Algısı** veya oda yönetiminde **Ortamı incele**
+penceresini açın, yerel hedefi açıkça seçin, **Yalnız hedef boyutu ve
+pencere durumu** seçeneğini işaretleyin ve **Tek gözlem al** düğmesine basın.
+Bu modda öğe kataloğu ve öğe tanısı gönderilmez. Seçenek değiştirmek veya
+hedef seçmek kendi başına hiçbir gözlem başlatmaz. Bilinmeyen durum aynı
+örnekte doğrulanamadı olarak gösterilir; fiziki ekran bilgisi iddia edilmez.

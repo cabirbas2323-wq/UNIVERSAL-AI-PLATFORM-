@@ -1107,6 +1107,29 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     return this.applyCreatedAgentSessionMove(move);
   }
 
+  override updateSessionLabel(roomId: unknown, actorUserId: string, sessionId: unknown, input: unknown) {
+    const result = this.prepareSessionLabelUpdate(roomId, actorUserId, sessionId, input);
+    const {previous, session} = result;
+    try {
+      withTransaction(this.database, () => {
+        if (result.changed) {
+          // Exact previous durable row CAS. This path neither rewrites the snapshot nor touches authority ledgers.
+          const changed = this.database.prepare("UPDATE agent_sessions SET label=?,updated_at=? WHERE session_id=? AND room_id=? AND owner_user_id=? AND provider=? AND label=? AND status=? AND messaging_enabled=? AND created_at=? AND updated_at=?")
+            .run(session.label, session.updatedAt, previous.sessionId, previous.roomId, previous.ownerUserId, previous.provider,
+              previous.label, previous.status, previous.messagingEnabled ? 1 : 0, previous.createdAt, previous.updatedAt);
+          if (Number(changed.changes) !== 1) throw new Error("Session label write not confirmed.");
+        }
+        const row = this.database.prepare("SELECT session_id,room_id,owner_user_id,provider,label,status,messaging_enabled,created_at,updated_at FROM agent_sessions WHERE session_id=?").get(session.sessionId);
+        if (!row || row.session_id !== session.sessionId || row.room_id !== session.roomId ||
+            row.owner_user_id !== session.ownerUserId || row.provider !== session.provider || row.label !== session.label ||
+            row.status !== session.status || row.messaging_enabled !== (session.messagingEnabled ? 1 : 0) ||
+            row.created_at !== session.createdAt || row.updated_at !== session.updatedAt)
+          throw new Error("Session label readback not confirmed.");
+      });
+    } catch { throw new PlatformError("Session label could not be saved; refresh before retrying.",503); }
+    return this.applySessionLabelUpdate(result);
+  }
+
   override updateAgentSessionStatus(
     sessionId: string,
     actorUserId: string,

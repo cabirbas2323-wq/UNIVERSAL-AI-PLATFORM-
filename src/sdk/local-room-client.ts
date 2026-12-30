@@ -37,6 +37,11 @@ import type { RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList, RoomR
   RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";
 import type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
 export type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
+import type { SessionLabel, SessionLabelUpdate } from "../platform/session-label-contract.js";
+import type { LocalSessionLabelUpdateReceipt } from "./local-room-types.js";
+export type { SessionLabel, SessionLabelUpdate } from "../platform/session-label-contract.js";
+export type { LocalSessionLabelUpdateReceipt } from "./local-room-types.js";
+import { sessionLabelPath, sessionLabelInput, isSessionLabel, sameSessionLabel, matchesSessionLabelEdit } from "./local-room-session-label-guards.js";
 import type { RoomTask, RoomTaskCreate, RoomTaskUpdate, RoomTaskList } from "../platform/room-task-contract.js";
 import type { LocalRoomTaskMutationReceipt } from "./local-room-types.js";
 export type { RoomTask, RoomTaskCreate, RoomTaskUpdate, RoomTaskList } from "../platform/room-task-contract.js";
@@ -252,6 +257,48 @@ export class LocalRoomClient {
       if (matches(profile)) return { roomId, status: "verified", profile };
     } catch { /* A readback error cannot prove a prior PATCH failed. */ }
     return { roomId, status: "unknown", profile: null };
+  }
+
+  #sessionLabelPath(roomId: string, sessionId: string): string {
+    const path = sessionLabelPath(roomId,sessionId);
+    if (this.#transport.containsCredential(roomId) || this.#transport.containsCredential(sessionId))
+      throw new LocalRoomClientError("input");
+    return path;
+  }
+
+  /** Private owner metadata for a known unstarted session; no provider operation. */
+  async getSessionLabel(roomId: string, sessionId: string): Promise<SessionLabel> {
+    return this.#transport.call(this.#sessionLabelPath(roomId,sessionId),
+      (value): value is SessionLabel => isSessionLabel(value,roomId,sessionId) &&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson);
+  }
+
+  /** Exact pre-read, one PATCH, and independent exact GET readback. Never replay an uncertain mutation. */
+  async updateSessionLabel(roomId: string, sessionId: string, input: SessionLabelUpdate): Promise<LocalSessionLabelUpdateReceipt> {
+    const path = this.#sessionLabelPath(roomId,sessionId), selected = sessionLabelInput(input);
+    if (this.#transport.containsCredential(selected.label) || this.#transport.containsCredential(selected.expectedLabel))
+      throw new LocalRoomClientError("input");
+    const previous = await this.getSessionLabel(roomId,sessionId);
+    if (previous.label !== selected.expectedLabel || previous.updatedAt !== selected.expectedUpdatedAt)
+      throw new LocalRoomClientError("session_label_conflict");
+    const unknown: LocalSessionLabelUpdateReceipt = {roomId,sessionId,status:"unknown",record:null};
+    let reply: SessionLabel;
+    try {
+      reply = await this.#transport.call(path,
+        (value):value is SessionLabel => isSessionLabel(value,roomId,sessionId) &&
+          matchesSessionLabelEdit(value,previous,selected) && !this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"PATCH",undefined,200,parseStrictJson);
+    } catch (error) {
+      if (error instanceof LocalRoomClientError && error.code === "http" && error.status !== undefined &&
+          [400,401,403,404,409,413,429].includes(error.status)) throw error;
+      return unknown;
+    }
+    try {
+      const current = await this.getSessionLabel(roomId,sessionId);
+      if (sameSessionLabel(current,reply)) return {roomId,sessionId,status:"verified",record:{...reply}};
+    } catch { /* A readback failure does not prove the explicit patch failed. */ }
+    return unknown;
   }
 
   #taskPath(roomId: string): string {

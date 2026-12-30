@@ -8,6 +8,8 @@ import type { ElementSnapshot, EnvironmentObservation, WorldGeometry3D } from ".
 import { ValidationError } from "../platform/models.js";
 import { summarizeContextEvents, type ContextEventSummary } from "./context-events.js";
 import { projectStructuralElementCatalog, validElementCatalogLimit, type StructuralElementCatalog } from "./context-element-catalog.js";
+import { projectStructuralTargetState, type StructuralTargetState } from "./context-target-state.js";
+export type { StructuralTargetState } from "./context-target-state.js";
 export type { StructuralElementCatalog, StructuralElementCatalogEntry, ElementCatalogRole } from "./context-element-catalog.js";
 
 const MAX_ITEMS = 5_000;
@@ -387,6 +389,8 @@ export interface StructuralContextUpdate {
   readonly geometry?: readonly StructuralElementGeometry[];
   /** Absent unless the caller explicitly asks for bounded observed IDs. */
   readonly elementCatalog?: StructuralElementCatalog;
+  /** Omitted by default; null means target-level state is not safely available. */
+  readonly targetState?: StructuralTargetState | null;
   /** Monotonic within this sampling session; reset starts a new sequence. */
   readonly sampleSequence: number;
   readonly eventSummary: ContextEventSummary;
@@ -420,7 +424,11 @@ export class StructuralContextSession {
     geometryIds: readonly string[] = [],
     deltaElementIds?: readonly string[],
     elementCatalogLimit?: number,
+    includeTargetState?: boolean,
   ): StructuralContextUpdate {
+    if (includeTargetState !== undefined && typeof includeTargetState !== "boolean") {
+      throw new ValidationError("Invalid structural target state opt-in");
+    }
     if (elementCatalogLimit !== undefined && !validElementCatalogLimit(elementCatalogLimit)) {
       throw new ValidationError("Invalid structural element catalog limit");
     }
@@ -527,10 +535,13 @@ export class StructuralContextSession {
     const geometry = geometryIds.length ? projectGeometry(indexForSelection(), geometryIds) : undefined;
     const elementCatalog = elementCatalogLimit === undefined ? undefined :
       projectStructuralElementCatalog(snapshot, indexForSelection().elements, elementCatalogLimit);
+    // Project the trusted current sample, not the minimal baseline from
+    // which raw evidence, private origin and source metadata were stripped.
+    const targetState = includeTargetState === true ? projectStructuralTargetState(observation) : undefined;
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;
     return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}),
-      ...(elementCatalog ? { elementCatalog } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
+      ...(elementCatalog ? { elementCatalog } : {}), ...(targetState !== undefined ? { targetState } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

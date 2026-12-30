@@ -47,12 +47,12 @@ function id(value: unknown, field: string): string {
   }
   return value;
 }
-function parseBody(raw: unknown, observe: boolean): { adapterId: string; environmentId: string; diagnoseIds: string[]; geometryIds: string[]; deltaElementIds?: string[]; elementCatalogLimit?: number } {
+function parseBody(raw: unknown, observe: boolean): { adapterId: string; environmentId: string; diagnoseIds: string[]; geometryIds: string[]; deltaElementIds?: string[]; elementCatalogLimit?: number; includeTargetState?: boolean } {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new ValidationError("A JSON object is required");
   }
   const body = raw as Record<string, unknown>;
-  const keys = observe ? new Set(["adapterId", "environmentId", "diagnoseElementIds", "geometryElementIds", "deltaElementIds", "elementCatalogLimit"]) :
+  const keys = observe ? new Set(["adapterId", "environmentId", "diagnoseElementIds", "geometryElementIds", "deltaElementIds", "elementCatalogLimit", "includeTargetState"]) :
     new Set(["adapterId", "environmentId"]);
   for (const key of Object.keys(body)) if (!keys.has(key)) throw new ValidationError("Unsupported context request field");
   const adapterId = id(body.adapterId, "adapterId");
@@ -70,8 +70,12 @@ function parseBody(raw: unknown, observe: boolean): { adapterId: string; environ
   if (elementCatalogLimit !== undefined && !validElementCatalogLimit(elementCatalogLimit)) {
     throw new ValidationError("Invalid structural element catalog limit");
   }
+  const includeTargetState = body.includeTargetState;
+  if (includeTargetState !== undefined && typeof includeTargetState !== "boolean") {
+    throw new ValidationError("Invalid structural target state opt-in");
+  }
   return {
-    adapterId, environmentId, elementCatalogLimit,
+    adapterId, environmentId, elementCatalogLimit, includeTargetState,
     diagnoseIds: targets("diagnoseElementIds"),
     geometryIds: targets("geometryElementIds"),
     deltaElementIds: body.deltaElementIds === undefined ? undefined : targets("deltaElementIds"),
@@ -153,7 +157,7 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
     res.set("Cache-Control", "no-store");
     const actor = id(options.authorizeOwner(req), "authenticated actor");
     ensureOpen();
-    const { adapterId, environmentId, diagnoseIds, geometryIds, deltaElementIds, elementCatalogLimit } = parseBody(req.body, true);
+    const { adapterId, environmentId, diagnoseIds, geometryIds, deltaElementIds, elementCatalogLimit, includeTargetState } = parseBody(req.body, true);
     const adapter = resolveEnabledAdapter(adapterId, actor);
     const key = scopeKey(actor, adapterId, environmentId);
     let entry = entries.get(key);
@@ -237,7 +241,7 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
       }
       let update;
       try {
-        update = active.session.accept(observation, diagnoseIds, geometryIds, deltaElementIds, elementCatalogLimit);
+        update = active.session.accept(observation, diagnoseIds, geometryIds, deltaElementIds, elementCatalogLimit, includeTargetState);
       } catch {
         throw new PlatformError("Structural adapter returned incompatible observation", 502);
       }

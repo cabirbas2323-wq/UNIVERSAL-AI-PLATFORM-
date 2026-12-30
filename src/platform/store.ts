@@ -28,6 +28,10 @@ import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, parseRoomRepositoryInpu
 import { GLOBAL_ROOM_TASK_LIMIT, ROOM_TASK_LIMIT, parseRoomTaskCreate, parseRoomTaskUpdate, roomTaskId,
   roomTaskRoomId, validateRoomTaskRecords, type RoomTask, type RoomTaskList } from "./room-task-contract.js";
 
+import { parseSessionLabelUpdate, projectSessionLabel, sessionLabelScope, nextSessionLabelTime, type SessionLabel } from "./session-label-contract.js";
+
+interface SessionLabelEdit { readonly previous: AgentSession; readonly session: AgentSession; readonly changed: boolean }
+
 interface RoomTaskEdit { readonly previous: RoomTask; readonly task: RoomTask; readonly changed: boolean }
 
 export interface RoomCreationInput {
@@ -878,6 +882,42 @@ export class InMemoryPlatformStore {
     this.sessions.set(move.sourceSession.sessionId, move.sourceSession);
     this.sessions.set(move.session.sessionId, move.session);
     return move;
+  }
+
+  private requireSessionLabelScope(roomId: unknown, actorUserId: string, sessionId: unknown): AgentSession {
+    const room = sessionLabelScope(roomId), id = sessionLabelScope(sessionId);
+    const actor = requiredText("actor_user_id", actorUserId, 128);
+    this.requireRoomRole(room, actor, ROOM_OPERATORS);
+    this.requireWorkspaceRole(this.rooms.get(room)!.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+    const current = this.sessions.get(id);
+    // An ID in another room or another owner's private record is indistinguishable from absence.
+    if (!current || current.roomId !== room || current.ownerUserId !== actor)
+      throw new NotFoundError("Session label record not found.");
+    if (current.status !== SessionStatus.CREATED || current.messagingEnabled)
+      throw new ConflictError("Only an owned unstarted session label can be edited.");
+    return current;
+  }
+
+  getSessionLabel(roomId: unknown, actorUserId: string, sessionId: unknown): SessionLabel {
+    return projectSessionLabel(this.requireSessionLabelScope(roomId, actorUserId, sessionId));
+  }
+
+  protected prepareSessionLabelUpdate(roomId: unknown, actorUserId: string, sessionId: unknown, input: unknown): SessionLabelEdit {
+    const previous = { ...this.requireSessionLabelScope(roomId, actorUserId, sessionId) };
+    const current = projectSessionLabel(previous), edit = parseSessionLabelUpdate(input);
+    if (edit.expectedLabel !== current.label || edit.expectedUpdatedAt !== current.updatedAt)
+      throw new ConflictError("Session label changed; refresh before editing.");
+    if (edit.label === previous.label) return {previous, session: {...previous}, changed:false};
+    return {previous, session: {...previous, label:edit.label, updatedAt:nextSessionLabelTime(previous.updatedAt)}, changed:true};
+  }
+
+  protected applySessionLabelUpdate(result: SessionLabelEdit): SessionLabel {
+    if (result.changed) this.sessions.set(result.session.sessionId, result.session);
+    return projectSessionLabel(result.session);
+  }
+
+  updateSessionLabel(roomId: unknown, actorUserId: string, sessionId: unknown, input: unknown): SessionLabel {
+    return this.applySessionLabelUpdate(this.prepareSessionLabelUpdate(roomId, actorUserId, sessionId, input));
   }
 
   getAgentSession(sessionId: string, requestedBy: string): AgentSession {

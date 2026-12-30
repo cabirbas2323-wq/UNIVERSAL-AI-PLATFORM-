@@ -407,3 +407,8 @@ export type LocalRoomRepositoryRemoveReceipt =
 export type LocalRoomTaskMutationReceipt =
   | { readonly roomId: string; readonly status: "verified"; readonly task: import("../platform/room-task-contract.js").RoomTask }
   | { readonly roomId: string; readonly status: "unknown"; readonly task: null };
+
+/** Exact immediate readback of local unstarted-session metadata, not provider work. */
+export type LocalSessionLabelUpdateReceipt =
+  | { readonly roomId: string; readonly sessionId: string; readonly status: "verified"; readonly record: import("../platform/session-label-contract.js").SessionLabel }
+  | { readonly roomId: string; readonly sessionId: string; readonly status: "unknown"; readonly record: null };

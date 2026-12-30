@@ -31,7 +31,8 @@ try{
   for(let i=0;i<80&&!debuggable;i++){try{debuggable=(await fetch(debugOrigin+"/json/version")).ok;}catch{}if(!debuggable)await wait(100)}
   assert.ok(debuggable,"disposable Chromium CDP ready");
   observedBrowser=await chromium.connectOverCDP(debugOrigin);
-  const observed=observedBrowser.contexts()[0].pages().find(p=>p.url().startsWith(origin));
+  let observed;
+  for(let i=0;i<80&&!observed;i++){observed=observedBrowser.contexts().flatMap(c=>c.pages()).find(p=>p.url().startsWith(origin));if(!observed)await wait(100);}
   assert.ok(observed);await observed.waitForLoadState("domcontentloaded");
   process.env.UAP_CHROME_CDP_URL=debugOrigin;process.env.NODE_ENV="test";process.env.UAP_STORAGE="memory";
   delete process.env.UAP_LOCAL_AUTH_JSON;delete process.env.UAP_TOUCHPOINT_ENABLED;
@@ -52,11 +53,16 @@ try{
   console.log("PASS public typed SDK enumerates actual selected local Chromium target, owner-only, no labels or native auto activation");
   browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:executable});
   const ctx=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:"block"});
-  let holdPost=false, spoofCatalog=false, held, release;
+  let holdPost=false, spoofCatalog=false, spoofTarget=false, held, release;
   await ctx.route("**/*",async route=>{
     const req=route.request(),url=req.url();
     if(!url.startsWith(local+"/")){errors.push("unexpected external destination");return route.abort()}
     const path=new URL(url).pathname;calls.push({method:req.method(),path,body:req.method()==="POST"?req.postDataJSON():null});
+    if(spoofTarget&&path==="/api/environment/context/observe"){
+      spoofTarget=false;const resp=await route.fetch();assert.equal(resp.status(),200);
+      const value=await resp.json();assert.ok(value.context.targetState);value.context.targetState.environmentId="PRIVATE-TARGET-FIXTURE";
+      await resp.dispose();return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(value)});
+    }
     if(spoofCatalog&&path==="/api/environment/context/observe"){
       spoofCatalog=false;const resp=await route.fetch();assert.equal(resp.status(),200);
       const value=await resp.json();value.context.elementCatalog.entries[0].role="PRIVATE-ROLE-FIXTURE";
@@ -181,10 +187,26 @@ try{
   assert.doesNotMatch(await dialog.textContent(),/PRIVATE-ROLE-FIXTURE/);
   await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
   console.log("PASS mismatched catalog role is rejected without disclosing arbitrary text or retry");
+  // Target-only UI on the same real browser, now with an empty page.
+  await observed.setContent("<!doctype html><title>PRIVATE-EMPTY-TARGET</title><body></body>");
+  const cdp=await observed.context().newCDPSession(observed);
+  await cdp.send("Emulation.setDeviceMetricsOverride",{width:800,height:600,deviceScaleFactor:1,mobile:false});
+  await open();const stateTarget=await chooseBrowser(),targetOnly=dialog.getByLabel("Yalnız hedef boyutu ve pencere durumu");
+  await targetOnly.check();assert.equal(observationCalls().length,8);assert.ok(await discover.isDisabled());
+  await observe.click();await result.getByText(/800 × 600 CSS piksel/).waitFor();
+  assert.deepEqual(observationCalls()[8].body,{adapterId:"chromium-cdp-browser",environmentId:stateTarget,includeTargetState:true,deltaElementIds:[],diagnoseElementIds:[]});
+  await cdp.send("Emulation.setDeviceMetricsOverride",{width:900,height:700,deviceScaleFactor:1,mobile:false});
+  await observe.click();await result.getByText(/900 × 700 CSS piksel/).waitFor();
+  assert.equal(observationCalls().length,10);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-EMPTY-TARGET/);
+  if(output)await page.screenshot({path:join(output,"direct-context-target-size.png")});
+  spoofTarget=true;await observe.click();await status.getByText(/Yerel istek doğrulanamadı/).waitFor();
+  assert.equal(observationCalls().length,11);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-TARGET-FIXTURE/);
+  await cdp.detach();await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
+  console.log("PASS real target-only UI on empty page, 800x600 to 900x700 CSS viewport; wrong target response denied, explicit observations only");
   await connect("fixture_outsider");await open();await adapter.selectOption("chromium-cdp-browser");await list.click();
   await page.waitForFunction(()=>document.querySelector(".direct-context-status").textContent.includes("yalnız platform sahibi"));
   assert.equal(await observe.isDisabled(),true);assert.equal(await target.inputValue(),"");
-  assert.equal(observationCalls().length,8);
+  assert.equal(observationCalls().length,11);
   assert.deepEqual(errors,[]);
   console.log("PASS separate non-owner is denied before any observation, no raw errors or external requests");
 }finally{

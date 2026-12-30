@@ -1751,6 +1751,32 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       (!index||catalog.entries[index-1].elementId<entry.elementId)))throw Error("invalid_catalog");
     return catalog;
   }
+  function safeDirectTargetState(context,adapter,environmentId){
+    if(!context||!Object.hasOwn(context,"targetState")||!Array.isArray(context.diagnoses)||context.diagnoses.length!==0||
+      (context.geometry!==undefined&&(!Array.isArray(context.geometry)||context.geometry.length!==0))||
+      (context.delta!==null&&(!Array.isArray(context.delta?.changes)||context.delta.changes.length!==0)))throw Error("invalid_target_state");
+    const state=context.targetState;
+    if(state===null)return "Hedef boyutu veya pencere durumu bu örnekte doğrulanamadı.";
+    const exact=(value,keys)=>value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).sort().join(",")===[...keys].sort().join(",");
+    const browser=adapter==="chromium-cdp-browser",base=["environmentId","observation","frameId","width","height","kind","adapterId","unit"];
+    if(!exact(state,browser?[...base,"visualScale"]:[...base,"screenOffsetX","screenOffsetY","windowActive","windowVisible"])||
+      state.adapterId!==adapter||state.environmentId!==environmentId||state.frameId!==(browser?"viewport:":"window:")+environmentId||
+      !exact(state.observation,["observationId","capturedAt"])||!boundedContextId(state.observation.observationId)||
+      state.observation.observationId!==context.observation?.observationId||state.observation.capturedAt!==context.observation?.capturedAt||
+      typeof state.observation.capturedAt!=="string"||!Number.isFinite(Date.parse(state.observation.capturedAt))||
+      new Date(state.observation.capturedAt).toISOString()!==state.observation.capturedAt||
+      ![state.width,state.height].every(v=>typeof v==="number"&&Number.isFinite(v)&&v>0&&v<=100000))throw Error("invalid_target_state");
+    const size=state.width+" × "+state.height;
+    if(browser){
+      if(state.kind!=="browser_visual_viewport"||state.unit!=="css_pixel"||
+        typeof state.visualScale!=="number"||!Number.isFinite(state.visualScale)||state.visualScale<=0||state.visualScale>100)throw Error("invalid_target_state");
+      return "Görsel tarayıcı alanı: "+size+" CSS piksel · ölçek "+state.visualScale+". Fiziksel ekran boyutu değildir.";
+    }
+    if(adapter!=="touchpoint-native-desktop"||state.kind!=="desktop_window"||state.unit!=="backend_window_unit"||
+      ![state.screenOffsetX,state.screenOffsetY].every(v=>typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=1e9)||
+      typeof state.windowActive!=="boolean"||state.windowVisible!==true)throw Error("invalid_target_state");
+    return "Yerel pencere: "+size+" (adaptör birimi) · ekran ofseti ("+state.screenOffsetX+", "+state.screenOffsetY+") · "+(state.windowActive?"etkin":"etkin değil")+" · görünür. Fiziksel DPI doğrulanmadı.";
+  }
   function directContextDialog() {
     const openedScope = contextScope();
     if (!openedScope || document.querySelector("dialog[open]")) return;
@@ -1768,6 +1794,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     elements.rows = 2; elements.maxLength = 32832; elements.autocomplete = "off"; elements.spellcheck = false;
     const subset = make("input",""); subset.type = "checkbox";
     subset.id = "direct-context-subset";
+    const targetOnly=make("input","");targetOnly.type="checkbox";targetOnly.id="direct-context-target-only";
     const status = make("p","direct-context-status","Önce ortam türünü seçip yerel hedefleri listeleyin.");
     status.setAttribute("role","status"); status.setAttribute("aria-live","polite");
     const result = make("pre","direct-context-result","Henüz gözlem alınmadı.");
@@ -1804,7 +1831,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const field = (label,control) => { const l=make("label","",label,control); l.htmlFor=control.id;return l; };
     const clearTargets = () => {
       targets = [];target.replaceChildren(new Option("Önce hedefleri listeleyin",""));target.value="";clearCatalog();
-      elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";
+      elements.value="";subset.checked=false;targetOnly.checked=false;result.textContent="Henüz gözlem alınmadı.";
     };
     const list = btn("Yerel hedefleri listele",listTargets);
     const observe = btn("Tek gözlem al",()=>operate(true),"primary");
@@ -1816,9 +1843,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       adapter.disabled = disabled;
       list.disabled = disabled || !contextTargetTypes.has(adapter.value);
       target.disabled = disabled || !targets.length;
-      elements.disabled = subset.disabled = disabled || !chosen;
-      observe.disabled = reset.disabled = discover.disabled = disabled || !chosen;
-      catalogSelect.disabled=disabled||!chosen||!catalogEntries.length;
+      targetOnly.disabled=disabled||!chosen;
+      elements.disabled = subset.disabled = disabled || !chosen || targetOnly.checked;
+      observe.disabled = reset.disabled = disabled || !chosen;
+      discover.disabled=disabled||!chosen||targetOnly.checked;
+      catalogSelect.disabled=disabled||!chosen||targetOnly.checked||!catalogEntries.length;
       catalogAdd.disabled=catalogSelect.disabled||!catalogEntries.some(item=>item.elementId===catalogSelect.value);
     };
     const stale = () => {
@@ -1863,12 +1892,14 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       const chosenAdapter=adapter.value, chosen=targets.find(item=>item.id===target.value);
       if(!chosen)return;
       const raw=elements.value, ids=raw.split(/\r?\n/).filter(Boolean);
-      if(observing&&!cataloging&&(raw.length>32832||ids.length>64||ids.some(id=>!boundedContextId(id)||(token&&id.toLowerCase().includes(token.toLowerCase())))||new Set(ids).size!==ids.length||
+      if(observing&&!cataloging&&!targetOnly.checked&&(raw.length>32832||ids.length>64||ids.some(id=>!boundedContextId(id)||(token&&id.toLowerCase().includes(token.toLowerCase())))||new Set(ids).size!==ids.length||
           (subset.checked&&!ids.length))) {
         status.textContent="En fazla 64 benzersiz opak eleman kimliği girin; seçili fark için en az bir kimlik gerekir.";return;
       }
+      const targetStateRequested=observing&&!cataloging&&targetOnly.checked;
       const body={adapterId:chosenAdapter,environmentId:chosen.id};
-      if(cataloging){
+      if(targetStateRequested){body.includeTargetState=true;body.deltaElementIds=[];body.diagnoseElementIds=[];clearCatalog();}
+      else if(cataloging){
         body.elementCatalogLimit=64;body.deltaElementIds=[];clearCatalog();elements.value="";subset.checked=false;
       }else if(observing){body.diagnoseElementIds=ids;if(subset.checked)body.deltaElementIds=ids;}
       else clearCatalog();
@@ -1891,10 +1922,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         if(observing){
           if(cataloging)setCatalog(safeContextCatalog(reply?.context,chosenAdapter,chosen.id,64));
           else if(reply?.context?.elementCatalog!==undefined)throw Error("unexpected_catalog");
-          const summary=safeContextOutput(reply?.context,true);
+          if(!targetStateRequested&&reply?.context&&Object.hasOwn(reply.context,"targetState"))throw Error("unexpected_target_state");
+          const summary=safeContextOutput(reply?.context,true)+(targetStateRequested?"\n"+safeDirectTargetState(reply.context,chosenAdapter,chosen.id):"");
           if(token&&summary.toLowerCase().includes(token.toLowerCase()))throw new Error("invalid_context");
           result.textContent=summary;
-          status.textContent=cataloging?"Öğe kataloğu doğrulandı. Bir öğeyi seçip tanı listesine ekleyebilirsiniz; eylem veya yeni gözlem gönderilmedi.":"Tek gözlem tamamlandı. Yalnız yapısal farklar ve tanılar; görüntü, etiket veya eylem yok.";
+          status.textContent=cataloging?"Öğe kataloğu doğrulandı. Bir öğeyi seçip tanı listesine ekleyebilirsiniz; eylem veya yeni gözlem gönderilmedi.":targetStateRequested?"Tek hedef durumu gözlemi tamamlandı; belirsiz sonuçlar ayrıca belirtilir.":"Tek gözlem tamamlandı. Yalnız yapısal farklar ve tanılar; görüntü, etiket veya eylem yok.";
         }else{
           if(reply?.reset!==true)throw new Error("invalid_context");
           result.textContent="Karşılaştırma tabanı sıfırlandı.";
@@ -1905,7 +1937,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     }
     adapter.addEventListener("change",()=>{clearTargets();status.textContent="Seçili ortam türü için yerel hedefleri listeleyin.";update();});
     catalogSelect.addEventListener("change",update);
-    target.addEventListener("change",()=>{clearCatalog();elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";status.textContent=target.value?"Hedef seçildi. Tek gözlem açık onayla başlar.":"Bir yerel hedef seçin.";update();});
+    target.addEventListener("change",()=>{clearCatalog();elements.value="";subset.checked=false;targetOnly.checked=false;result.textContent="Henüz gözlem alınmadı.";status.textContent=target.value?"Hedef seçildi. Tek gözlem açık onayla başlar.":"Bir yerel hedef seçin.";update();});
+    targetOnly.addEventListener("change",()=>{clearCatalog();result.textContent="Gözlem kapsamı değişti. Yeni gözlem alın.";status.textContent="Hedef durumu seçimi değişti; otomatik gözlem yapılmaz.";update();});
     for(const control of [elements,subset])control.addEventListener("input",()=>{
       result.textContent="Seçili tanı kapsamı değişti. Yeni gözlem alın.";
       status.textContent="Tanı kapsamı değişti; otomatik gözlem yapılmaz.";
@@ -1917,6 +1950,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       make("p","small","Yalnız bu bilgisayardaki yetkili platform sahibi. Ekran görüntüsü, metin/etiket, AI'ya veya başka kullanıcıya otomatik gönderim yok."),
       field("Ortam türü",adapter),list,field("Listelenen yerel hedef",target),
       make("p","small","Tarayıcı kökeni anlık bilgidir. Başlık, URL yolu veya masaüstü uygulama adı gösterilmez. İlk gözlem karşılaştırma tabanıdır; sonraki gözlemler fark üretir."),
+      make("label","direct-context-check",targetOnly," Yalnız hedef boyutu ve pencere durumu"),
       discover,catalogHint,field("Gözlenen yapısal öğe",catalogSelect),catalogAdd,
       advanced,box("direct-context-actions",observe,reset),status,result,
       make("p","small","Gözlemler otomatik izleme veya eylem yürütme değildir. Chromium ayrı, loopback debug profili; masaüstü etkin yerel Touchpoint gerektirir."));
@@ -3005,6 +3039,99 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       controls();
     }
   }
+  // Rename only a selected, own, never-started local AI configuration.
+  // No provider lifecycle action, grant or message is performed here.
+  const uncertainAgentLabels = new Map();
+  const mayRenameAgent = () => {
+    const record=selected();
+    return !busy&&!pending&&!dirtyIdentity()&&mayWrite(workspaceRole())&&mayWrite(roomRole())&&
+      record?.ownerUserId===actor&&record.roomId===$("room").value&&record.status==="created";
+  };
+  function agentLabelDialog(){
+    if(!mayRenameAgent()||document.querySelector("dialog[open]"))return;
+    const candidate=selected(),owner=actor,stamp=scopeStamp(),id=candidate.sessionId,roomId=candidate.roomId;
+    const scopeKey=stamp+"\u0000"+id;
+    const endpoint="/api/rooms/"+path(roomId)+"/sessions/"+path(id)+"/label";
+    const field=make("input","");field.id="agent-label-new";field.maxLength=120;field.required=true;
+    field.autocomplete="off";field.disabled=true;
+    const hint=box("small","Yalnız kendi başlatılmamış AI kaydınızın görünen adını değiştirir. Sağlayıcı hesabı, süreç, geçmiş, izin ve görevler değişmez.");
+    const feedback=box("notice","Önce güncel kayıt doğrulanacak.");feedback.setAttribute("role","status");feedback.id="agent-label-status";
+    field.setAttribute("aria-describedby",feedback.id);
+    const form=make("form","stack"),save=make("button","primary","Etiketi kaydet");save.type="submit";save.disabled=true;
+    const refresh=btn("Güncel etiketi oku",()=>void read());
+    refresh.id="agent-label-refresh";
+    const close=btn("Kapat",()=>modal.close(),"dismiss");
+    form.append(hint,make("label","","Yeni AI oturum etiketi",field),feedback,line(refresh,close,save));
+    const modal=make("dialog","admin agent-label-dialog",title("AI oturum etiketini düzenle"),form);
+    modal.setAttribute("aria-label","AI oturum etiketini düzenle");
+    const safeLabel=v=>typeof v==="string"&&v===v.trim()&&v.length>0&&v.length<=120&&
+      !/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(v)&&(!token||!v.toLowerCase().includes(token.toLowerCase()));
+    const validTime=v=>typeof v==="string"&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+    const exact=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join(",")==="label,roomId,sessionId,updatedAt"&&
+      v.roomId===roomId&&v.sessionId===id&&safeLabel(v.label)&&validTime(v.updatedAt);
+    let observed=null,writing=false;
+    const current=()=>modal.open&&scopeStamp()===stamp&&owner===actor&&!dirtyIdentity()&&
+      mayWrite(workspaceRole())&&mayWrite(roomRole())&&selected()?.sessionId===id;
+    const renderForm=()=>{
+      const allowed=current()&&!writing&&!uncertainAgentLabels.has(scopeKey)&&Boolean(observed);
+      field.disabled=!allowed;save.disabled=!allowed||!safeLabel(field.value)||field.value===observed?.label;
+      refresh.disabled=!current()||writing;close.disabled=writing;
+    };
+    const readExact=async()=>{
+      const data=await api("GET",endpoint,undefined,{...roomDialogDeadline(),expectedStatus:200});
+      if(!current()||!exact(data))throw Error("scope");
+      return data;
+    };
+    function apply(data){
+      if(!current())throw Error("scope");
+      const index=sessions.findIndex(r=>r.sessionId===id&&r.roomId===roomId&&r.ownerUserId===owner&&r.status==="created");
+      if(index<0)throw Error("scope");
+      sessions=sessions.map((row,i)=>i===index?{...row,label:data.label,updatedAt:data.updatedAt}:row);
+      fill("session",sessions,"sessionId",row=>row.label+" · "+row.provider+" · "+row.status,"Oturum yok");
+      $("session").value=id;syncRecipients();controls();
+    }
+    async function read(){
+      if(writing||!current())return;
+      writing=true;observed=null;renderForm();
+      try{
+        const data=await readExact(),uncertain=uncertainAgentLabels.get(scopeKey);
+        apply(data);observed=data;field.value=data.label;
+        if(uncertain&&data.updatedAt===uncertain.before.updatedAt&&data.label===uncertain.before.label){
+          feedback.textContent="Önceki işlemin sonucu hâlâ belirsiz; eski istek tekrar gönderilmez. Daha sonra güncel kaydı okuyun.";
+        }else{
+          uncertainAgentLabels.delete(scopeKey);
+          feedback.textContent=uncertain?"Güncel etiket okundu; önceki işlemin nedeni doğrulanmadı.":"Güncel kayıt doğrulandı.";
+        }
+      }catch{feedback.textContent="Kayıt okunamadı veya artık düzenlenebilir değil. Etiket gönderilmedi.";}
+      finally{writing=false;renderForm();}
+    }
+    field.addEventListener("input",renderForm);
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();
+      if(save.disabled||writing||!current()||!observed||!safeLabel(field.value)||uncertainAgentLabels.has(scopeKey))return;
+      if(uncertainAgentLabels.size>=32){feedback.textContent="Belirsiz işlem sınırı; önce mevcut kayıtları kontrol edin.";return;}
+      const before=observed,label=field.value;
+      writing=true;uncertainAgentLabels.set(scopeKey,{before});renderForm();
+      feedback.textContent="Etiket kaydediliyor; güncel kayıt ayrıca okunacak…";
+      try{
+        const reply=await api("PATCH",endpoint,{expectedLabel:before.label,expectedUpdatedAt:before.updatedAt,label},{...roomDialogDeadline(),expectedStatus:200});
+        if(!current()||!exact(reply)||reply.label!==label||Date.parse(reply.updatedAt)<=Date.parse(before.updatedAt))throw Error("receipt");
+        const seen=await readExact();
+        if(seen.label!==reply.label||seen.updatedAt!==reply.updatedAt)throw Error("readback");
+        apply(seen);observed=seen;uncertainAgentLabels.delete(scopeKey);field.value=seen.label;
+        feedback.textContent="Etiket kaydedildi ve güncel kayıt doğrulandı.";
+      }catch{observed=null;feedback.textContent="Etiket değişikliği doğrulanamadı; tekrar gönderilmedi. Güncel etiketi oku ile kontrol edin.";}
+      finally{writing=false;renderForm();}
+    });
+    modal.addEventListener("cancel",e=>{if(writing)e.preventDefault();});
+    modal.addEventListener("close",()=>modal.remove());
+    document.body.append(modal);modal.showModal();refresh.focus();void read();
+  }
+  const renameAgentButton=()=>{
+    const control=btn("AI etiketini düzenle",mayRenameAgent()?agentLabelDialog:null);
+    if(control.disabled)control.title="Yalnız size ait başlatılmamış AI kaydı ve oda/alan yazma izni ile düzenlenebilir.";
+    return control;
+  };
   const addAgent = () => btn(marked("bot","AI Ekle"), mayRegisterAgent() ? agentSetupDialog : null);
   const startConfiguredButton = () => btn("Kayıtlı AI'yı başlat", mayStartConfiguredAgent() ? startConfiguredAgent : null);
   // Selected-room permanent stop is a separate explicit action. Never infer
@@ -3468,7 +3595,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       : null;
     const identityChanged = identity !== generation;
     if (identityChanged) {
-      notes.clear(); uncertainStarts.clear(); uncertainAgentCreates.clear(); bulkStopUncertain.clear();
+      notes.clear(); uncertainStarts.clear(); uncertainAgentCreates.clear(); uncertainAgentLabels.clear(); bulkStopUncertain.clear();
       roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
       identity = generation;
     }
@@ -3604,6 +3731,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           "popup",
           adminButton("edit", "Odayı düzenle", "edit"),
           addAgent(),
+          renameAgentButton(),
           action(marked("stop", "AI Durdur"), "stop"),
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
           blockedRoomControl(marked("minus", "AI kaydını sil (desteklenmiyor)"),
@@ -4059,6 +4187,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 action("İptal", "cancel-prompt"),
                 btn(selected()?.messagingEnabled ? "Ajan iletişimini kapat" : "Ajan iletişimini aç", !locked && !$("consent").disabled ? () => $("consent").click() : null),
                 startConfiguredButton(),
+                renameAgentButton(),
                 action("AI yönetimi", "provider"),
               ),
             ),

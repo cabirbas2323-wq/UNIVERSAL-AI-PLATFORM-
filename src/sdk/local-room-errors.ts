@@ -1,5 +1,6 @@
 const MESSAGES = {
   input: "Invalid local room client input.",
+  session_label_conflict: "Session label metadata changed before editing; refresh it.",
   task_conflict: "Room task revision changed or reached its limit; refresh the checklist.",
   task_missing: "Room task was not found in the selected room checklist.",
   profile_conflict: "Room profile revision changed before update.",

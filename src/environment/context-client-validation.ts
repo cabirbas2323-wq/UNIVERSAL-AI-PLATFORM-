@@ -2,6 +2,7 @@ import { CONTEXT_EVENT_KINDS, hasUnreliableEventContinuity } from "./context-eve
 import { AxisDirection, CoordinateOrigin, CoordinateSpace, CoordinateUnit } from "./coordinates.js";
 import type { ObservationReference, StructuralContextUpdate } from "./context.js";
 import { ELEMENT_CATALOG_ROLES, MAX_ELEMENT_CATALOG_LIMIT, MAX_ELEMENT_CATALOG_OBSERVED_COUNT, validCatalogElementId, validElementCatalogLimit } from "./context-element-catalog.js";
+import { targetStateDimension, targetStateOffset, targetStateScale, targetStateId, targetStateTimestamp } from "./context-target-state.js";
 
 type JsonRecord = Record<string, unknown>;
 type Check = (value: unknown) => boolean;
@@ -97,6 +98,17 @@ const elementCatalog: Check = value => shape(value, {
   })),
 });
 
+const targetStateFields = {
+  environmentId: targetStateId, observation: (value:unknown) => shape(value,{observationId:targetStateId,capturedAt:targetStateTimestamp}), frameId: targetStateId,
+  width: targetStateDimension, height: targetStateDimension,
+};
+const targetState: Check = value => value === null ||
+  shape(value, { ...targetStateFields, kind:oneOf("browser_visual_viewport"), adapterId:oneOf("chromium-cdp-browser"),
+    unit:oneOf("css_pixel"),visualScale:targetStateScale }) ||
+  shape(value, { ...targetStateFields, kind:oneOf("desktop_window"), adapterId:oneOf("touchpoint-native-desktop"),
+    unit:oneOf("backend_window_unit"),screenOffsetX:targetStateOffset,screenOffsetY:targetStateOffset,
+    windowActive:bool,windowVisible:oneOf(true) });
+
 interface RequestScope {
   readonly adapterId: string;
   readonly environmentId: string;
@@ -104,13 +116,14 @@ interface RequestScope {
   readonly geometryElementIds?: readonly string[];
   readonly deltaElementIds?: readonly string[];
   readonly elementCatalogLimit?: number;
+  readonly includeTargetState?: boolean;
 }
 
 export function contextResponse(value: unknown, scope: RequestScope): StructuralContextUpdate | undefined {
   if (!shape(value, { context: item => shape(item, {
     schemaVersion: oneOf(1), observation: reference, delta, diagnoses: list(64, diagnosis),
     sampleSequence: n => typeof n === "number" && Number.isSafeInteger(n) && n > 0, eventSummary,
-  }, { geometry: list(64, geometry), elementCatalog }) })) return undefined;
+  }, { geometry: list(64, geometry), elementCatalog, targetState }) })) return undefined;
   const result = value.context as StructuralContextUpdate;
   const sameRef = (sample: ObservationReference) => sample.observationId === result.observation.observationId &&
     sample.capturedAt === result.observation.capturedAt;
@@ -146,6 +159,30 @@ export function contextResponse(value: unknown, scope: RequestScope): Structural
         result.delta?.changes.some(item => item.subject === "element" &&
           conflicts(item.id, item.kind !== "no_longer_observed"))) return undefined;
   }
+  const target = result.targetState;
+  if (scope.includeTargetState === true) {
+    if (target === undefined) return undefined;
+    if (target !== null) {
+      if (target.adapterId !== scope.adapterId || target.environmentId !== scope.environmentId ||
+          !sameRef(target.observation) ||
+          target.frameId !== (target.kind === "browser_visual_viewport" ? "viewport:" : "window:") + scope.environmentId) return undefined;
+      // Known browser/desktop projections describe their one structural frame.
+      // Selected element geometry from the same sample must not contradict it.
+      for (const item of result.geometry ?? []) {
+        if (item.world3D !== null) return undefined;
+        const f = item.local2D?.frame;
+        if (f && (f.frameId !== target.frameId || f.width !== target.width || f.height !== target.height ||
+            f.space !== (target.kind === "browser_visual_viewport" ? CoordinateSpace.VIEWPORT : CoordinateSpace.WINDOW) ||
+            f.unit !== CoordinateUnit.PIXEL || f.origin !== CoordinateOrigin.TOP_LEFT ||
+            f.xAxis !== AxisDirection.POSITIVE_RIGHT || f.yAxis !== AxisDirection.POSITIVE_DOWN || f.scaleFactor !== 1 ||
+            f.screenOffsetX !== (target.kind === "desktop_window" ? target.screenOffsetX : null) ||
+            f.screenOffsetY !== (target.kind === "desktop_window" ? target.screenOffsetY : null))) return undefined;
+      }
+      if (result.diagnoses.some(d => d.findings.some(f => f.code === "window_reported_hidden" ||
+          (f.code === "window_reported_inactive" && (target.kind !== "desktop_window" || target.windowActive)))) ||
+          result.delta?.changes.some(item => item.subject === "frame" && item.id === target.frameId && item.kind === "no_longer_observed")) return undefined;
+    }
+  } else if (target !== undefined) return undefined;
   const currentDelta = result.delta;
   if (currentDelta) {
     const elapsed = Date.parse(currentDelta.current.capturedAt) - Date.parse(currentDelta.previous.capturedAt);

@@ -30,6 +30,8 @@ export interface ContextObserveRequest extends ContextScope {
   readonly deltaElementIds?: readonly string[];
   /** Explicit bounded catalog of observed structural IDs; never labels or raw geometry. */
   readonly elementCatalogLimit?: number;
+  /** Read current target-level structural state from the same authorized sample. */
+  readonly includeTargetState?: boolean;
 }
 export interface ContextCallOptions {
   readonly signal?: AbortSignal;
@@ -162,12 +164,15 @@ export function createStructuralContextClient(options: ContextClientOptions) {
   }
 
   async function observe(input: ContextObserveRequest, call: ContextCallOptions = {}): Promise<StructuralContextUpdate> {
+    if (input.includeTargetState !== undefined && typeof input.includeTargetState !== "boolean") {
+      throw new StructuralContextClientError("invalid_input");
+    }
     if (input.elementCatalogLimit !== undefined && !validElementCatalogLimit(input.elementCatalogLimit)) {
       throw new StructuralContextClientError("invalid_input");
     }
     const payload = { ...readScope(input), diagnoseElementIds: selection(input.diagnoseElementIds),
       geometryElementIds: selection(input.geometryElementIds), deltaElementIds: selection(input.deltaElementIds),
-      elementCatalogLimit: input.elementCatalogLimit };
+      elementCatalogLimit: input.elementCatalogLimit, includeTargetState: input.includeTargetState };
     const result = contextResponse(await request("observe", payload, call), payload);
     if (!result || containsProtectedCredential(result)) {
       throw new StructuralContextClientError("invalid_response");

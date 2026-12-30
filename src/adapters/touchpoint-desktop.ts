@@ -353,6 +353,7 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
       evidence: [{
         source: EvidenceSource.STRUCTURAL,
         description: "Native accessibility metadata from the Touchpoint sidecar; no page values or screenshots.",
+        reference: window.id,
         capturedAt,
       }],
       metadata: {

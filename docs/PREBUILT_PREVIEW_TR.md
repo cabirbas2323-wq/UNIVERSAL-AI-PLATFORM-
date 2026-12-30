@@ -69,3 +69,18 @@ kullanıcı dosyası ve başka konfigürasyonlar kopyalanmaz.
 Mevcut çıktı üstüne yazılmaz; kısmi çıktı doğrulanmış değildir ve
 yeniden kullanım için yeni klasör gerekir. Son manifestin SHA-256
 değeri yazdırılır. Arşiv oluşturmak, imzalamak ve dağıtmak ayrı işlemdir.
+
+## Bu önizlemenin kullanım rehberleri
+
+- [Manuel oda görevleri](ROOM_TASKS_TR.md) ve [oda görev SDK'sı](ROOM_TASK_SDK_TR.md).
+- [Başlatılmamış kişisel AI kaydının etiketini düzenleme](SESSION_LABEL_TR.md).
+- [Deneysel, operatör onaylı cihaz daveti](DEVICE_ENROLLMENT_INVITES_TR.md). 
+  Yerel önizleme kendi başına canlı Worker kurmaz veya ayarlarını değiştirmez.
+  Operatör CLI'sı sadece ayrı ve açıkça yetkilendirilmiş staging işlemi içindir;
+  normal kullanıcının operatör anahtarı girmesi gerekmez. Gerçek hesap ve internet
+  cihazları arasındaki bağlantı doğrulaması ayrı gereklidir.
+
+Paket yalnız kaynak dışındaki derlenmiş çalışma dosyalarını, sabit arayüz
+varlıkları, gerekli kurulum/kılavuz dosyaları ve kilitli bağımlılık tanımını
+içerir. Operatör anahtarı, kişisel profil, AI hesabı, çalışma deposu ve yerel
+veritabanı içermez.
