@@ -256,16 +256,16 @@ let selected,
   owner = true;
 const roleLabel = (role) => (role === "owner" ? "Oda sahibi" : "Misafir");
 const stateLabel = (state) =>
-  ({ idle: "Oda açılmadı", connecting: "Onay bekleniyor", ready: "P2P bağlı", closed: "Oda kapandı" })[state];
+  ({ idle: "Oda açılmadı", connecting: "Onay bekleniyor", ready: "P2P bağlı", reconnecting: "Bağlantı kesildi · toparlanma bekleniyor", closed: "Oda kapandı" })[state];
 const isReady = (room) => room?.view?.state === "ready";
 function selectedIceSummary(view) {
   if (view?.state !== "ready") return "";
   const path = view.icePath;
   return selectedIcePathSummary(path);
 }
-const active = (room) => isReady(room) || room.view.state === "connecting";
+const active = (room) => isReady(room) || room.view.state === "connecting" || room.view.state === "reconnecting";
 const participants = (room) =>
-  !room?.view.role ? [] : isReady(room) ? ["owner", "guest"] : [room.view.role];
+  !room?.view.role ? [] : (isReady(room) || room.view.state === "reconnecting") ? ["owner", "guest"] : [room.view.role];
 const avatar = (role) => node("span", "avatar " + role, role === "owner" ? "O" : "M");
 const searchText = (s) => s.normalize("NFC").toLocaleLowerCase("tr");
 function directory() {
@@ -360,7 +360,8 @@ function draw() {
     : "Oda oluşturun veya özel bir davetle katılın.";
   $("status").textContent = [
     selected?.preferenceNotice,
-    view?.error || (view?.state === "connecting" ? "Şifreli bağlantı onayı bekleniyor…" : ""),
+    view?.state === "reconnecting" ? "Bağlantı geçici olarak kesildi; gönderim yeniden hazır olana kadar durduruldu." :
+      view?.error || (view?.state === "connecting" ? "Şifreli bağlantı onayı bekleniyor…" : ""),
     selectedIceSummary(view),
   ].filter(Boolean).join(" ");
   $("invite").hidden = !view?.invite;

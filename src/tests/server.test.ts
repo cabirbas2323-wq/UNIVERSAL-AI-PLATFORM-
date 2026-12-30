@@ -604,6 +604,11 @@ test("local dashboard serves separated assets with CSP and accessible labels", a
   assert.equal(script.status, 200);
   assert.match(script.headers.get("content-type") ?? "", /javascript/);
   assert.doesNotMatch(await script.text(), /innerHTML|localStorage|sessionStorage/);
+  assert.match(html, /src="\/ui\/mcp-room-register\.js"/);
+  const mcpRegister = await fetch(baseUrl + "/ui/mcp-room-register.js");
+  assert.equal(mcpRegister.status, 200);
+  assert.match(mcpRegister.headers.get("content-type") ?? "", /javascript/);
+  assert.doesNotMatch(await mcpRegister.text(), /innerHTML|localStorage|sessionStorage/);
   const css = await fetch(baseUrl + "/ui/dashboard.css");
   assert.equal(css.status, 200);
   assert.match(await css.text(), /:focus-visible/);

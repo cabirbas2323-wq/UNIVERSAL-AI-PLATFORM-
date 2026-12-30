@@ -8,6 +8,7 @@ on:
       - "feat/**"
       - "dot/dec28-1800"
       - "dot/dec29-1800"
+      - "dot/dec30-1000"
   pull_request:
   workflow_dispatch:
 
@@ -16,8 +17,8 @@ permissions:
 
 # Cancel superseded integration-branch checks, not other branches or PRs.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800') && 'integration' || github.run_id }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000') && 'integration' || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000' }}
 
 jobs:
   validate:
@@ -96,7 +97,7 @@ jobs:
       # runner may not provide an interactive UIA desktop. Report blocked
       # explicitly rather than presenting a capability probe as native proof.
       - name: Optional native Windows own-window UIA diagnostic
-        if: runner.os == 'Windows' && matrix.node-version == 24 && (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800')
+        if: runner.os == 'Windows' && matrix.node-version == 24 && (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000')
         shell: pwsh
         run: |
           $venv = Join-Path $env:RUNNER_TEMP ("uap-touchpoint-" + [Guid]::NewGuid().ToString("N"))

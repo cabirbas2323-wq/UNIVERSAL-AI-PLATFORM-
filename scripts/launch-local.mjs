@@ -129,7 +129,7 @@ function regularFile(path) {
 // routes. A partial extraction can otherwise pass dependency/identity checks
 // and serve an HTTP 200 shell with a missing script. Presence is not integrity.
 const PUBLIC_RELEASE_FILES = [
-  "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js", "room-repositories.js",
+  "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js", "mcp-room-register.js", "room-repositories.js",
   "trio.html", "trio.js", "trio.css", "messages.html", "messages-group.js",
   "messages.css", "messages.js", "peer-room.html", "peer-room.css",
   "peer-room-ui.js", "peer-group.html", "peer-group-ui.js", "device-setup.html", "device-setup.js", "device-setup.css",

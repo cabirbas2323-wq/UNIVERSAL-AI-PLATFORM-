@@ -99,6 +99,39 @@ seçeneğini kullanma (varsayılan yerel SQLite); önceki veri dosyalarını sil
 Ajanlar başlatılırsa OS hesabının yetkilerini taşıyabilir: yeni uygulama
 başlatıcısı bunları sandbox'lamaz.
 
+### İlk çalışma alanınızı açın
+
+Yerel bağlantı doğrulandıktan sonra **Ana Ekran → İlk çalışma odanızı oluşturun**
+ile yalnız çalışma alanının adını yazın. Ana ekrana dönüp **İlk alt odanızı
+oluşturun** ile bir çalışma odası ekleyin. Bu işlemler AI hesabı açmaz, AI
+başlatmaz, P2P daveti veya araç izni oluşturmaz. Hiç çalışma alanınız yoksa
+**Odalar → Hazır odalar** bölümünden bir şablon da seçebilirsiniz. Önce adını
+verdiğiniz boş çalışma alanı oluşturulur; ardından hangi alt odaların
+ekleneceğini ayrı bir pencerede onaylarsınız. İkinci adımı iptal ederseniz
+boş çalışma alanı kalır, alt oda veya AI oluşturulmaz. Mevcut bir çalışma
+alanına hazır oda eklemek için düzenleme yetkisi gerekir. İlk oluşturma yanıtı
+doğrulanamadığında şablon otomatik başlatılmaz; **Yenile** ile mevcut durumu
+kontrol edin. AI bağlamak isterseniz
+alt odanın üç noktalı menüsünden **AI Ekle**'yi seçin: yapılandırma kaydı
+ve kendi kurulu sağlayıcınızı başlatma ayrı işlemlerdir. Kayıt oluşturma
+cevabı doğrulanamıyorsa **AI Ekle → Kaydı kontrol et** ile aynı kayıt
+kimliğini salt okunur sorgulayın. Önceki POST yeniden gönderilmez. Kayıt
+bulunmazsa gecikmiş işlemin olmadığı kanıtlanamaz; **Bu denemeyi bırak**
+yalnızca açık onayla ayrı bir yeni kayıt oluşturmaya izin verir. Kontrol
+bilgisi bu sayfa ve bağlı yerel kimlik açıkken bellektedir, tarayıcı
+yeniden açıldığında veya kimlik değiştirildiğinde korunmaz. Böyle bir
+durumda yeniden kayıt eklemeden önce mevcut oda listesini kontrol edin.
+Bu akış AI süreci başlatmaz veya başka cihazla paylaşım yapmaz.
+Ana Ekran'da **AI Oturumları / Bağlı Yapay Zekâlar → Yönet** veya
+sağlayıcı kartındaki **Oturumları gör** ile ayarlara gitmeden seçili
+çalışma alanının alt odalarını inceleyebilirsiniz. Alt oda seçip
+**Oturumları getir** düğmesine basın. Sağlayıcı ve durum filtreleri
+okunan yerel kayıtlar üzerinde çalışır; diğer oda üyelerinin oturum
+etiketleri bu listede gösterilmez. **Odayı aç** yalnız odayı açar,
+**Oturumu aç** kendi seçtiğiniz kaydı yeniden doğrulayıp oda yönetimine
+götürür. Kullanıcı ayrıca başlatmadıkça sağlayıcı çalışmaz. Buradaki
+durumlar yerel oturum kayıtlarıdır, hesap veya kurulum doğrulaması değildir.
+
 ## 3. Kalıcı yerel sahip profili (yeni ve ayrı)
 
 Tek bir yerel sahip için elle JSON yazmadan yerel SQLite kullanabilirsin.
@@ -256,3 +289,16 @@ Sadece disposable loopback fixture; iki kimlik akışı, hatalı seçenekler,
 *check* modunun veri oluşturmaması ve yerel HTTP/kapama kontrolü. Gerçek
 hesap, internet veya kullanıcı verisi kullanılmaz; Windows OS davranışı
 yalnız Windows'ta ayrıca doğrulandığında tamamlanmış sayılabilir.
+
+### Ana ekran ve oda özetleri
+
+Özet, seçili yerel çalışma alanındaki izinli oda ve oturum kayıtlarını
+sınırlı sayfalarda okur. Yanlış alan/rol, yinelenen oda veya oturum kimliği,
+bozuk sayfa ilerlemesi veya cevap kaybında doğrulanmayan sayaç ve durum
+rozetleri gösterilmez (— / —). Eksik oturum örneğinde görünen sayılar
+`≥` ile alt sınır olarak gösterilir; genel oran bilinmez ve ilerleme
+çubuğu gizlenir. İzinli oda listesi boş ve başarılı okuma tamamlanmışsa
+gerçek sıfır gösterilebilir. Özet bir hesap/kurulum doğrulaması değildir.
+Sayfalama için sunucu atomik snapshot tokenı sağlamadığından eşzamanlı
+içerik değişimlerinde tam atomik anlık ölçüm garantisi yoktur; Yenile ile
+güncel kapsamı tekrar kontrol edin.

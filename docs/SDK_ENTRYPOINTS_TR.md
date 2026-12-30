@@ -40,3 +40,40 @@ credential içermeyen anlık kanıt olarak döner. Aday seçimini tarayıcı yap
 Ayrıntı ve gerçek yerel deney için PEER_BROWSER_SDK_TR.md'ye bakın. Doğrudan
 seçim ve karma TLS relay kanıtı fiziksel WAN/NAT veya kesinti sonrası otomatik
 yeniden bağlanma garantisi değildir.
+
+### Yerel oda profili
+
+`LocalRoomClient.getRoomProfile(roomId)` yalnız açıkça seçilen odanın adını,
+açıklamasını ve revision değerini döndürür. Oda üyeleri okuyabilir.
+`updateRoomProfile(roomId, { name, description, expectedRevision })`
+önce güncel profili okur; sürüm değişmişse hiçbir PATCH göndermez
+(`profile_conflict`). Sunucu güncel oda sahipliği ve workspace yazma
+yetkisini tekrar denetler, yarışta HTTP 409 verebilir. Tek PATCH ve
+bağımsız GET okuması aynı değişiklik/sürümle eşleşirse `verified`
+döner. Değişmeyen profil sürümü artmaz. Diğer belirsiz sonuçlarda
+`unknown`; otomatik tekrar veya başka odaya düşme yoktur.
+Hesap anahtarı veya özel metin oda profiline eklenmemelidir; SDK kendi
+Bearer/fingerprint yansımalarını reddeder. Bu yerel metadata yönetimidir,
+AI planlama/oda seçimi ya da kullanıcılar arası paylaşım değildir.
+
+### Belirsiz AI yapılandırma kaydını güvenle kontrol etme
+
+Eski `createSessionConfiguration(roomId, provider, label)` imzası
+uyumluluk için korunur. Daha güvenli yeni yöntem
+`createSessionConfigurationVerified({workspaceId, roomId, sessionId, provider, label})`:
+kullanıcı/bağlı AI kendi benzersiz kayıt kimliğini açıkça seçer.
+Önceden bulunan aynı kimlikte POST yapılmaz. Başarılı tek POST ve
+bağımsız, yetkili tam okuma eşleşirse `status: "verified"` ve yapılandırma
+döner. Belirsiz yanıt veya okuma `status: "unknown"` ve
+`configuration: null` döndürür; otomatik tekrar veya yeni kimlik yoktur.
+Doğrudan reddedilen yetki/çakışma hataları hata olarak gelir.
+
+Aynı girdilerle `recoverSessionConfiguration(input)` çağrısı salt
+okunurdur. Yalnız doğru odada, doğru sahibin, aynı sağlayıcı/etikete sahip
+CREATED ve mesajlaşması kapalı kaydı güncel erişimle bulursa
+`status: "observed"` döndürür. Bu, geçmiş isteğin kesin olarak işlendiği
+anlamına gelmez; mevcut kayıt gözlemidir. Kayıt yoksa, başka durumda
+veya yetki doğrulanamıyorsa `unknown` kalır. Yeni gönderim otomatik
+değildir. Bu işlem süreç başlatmaz, sağlayıcı hesabı/izni oluşturmaz.
+SQLite geçici yerel fixture sunucusunda kapanış ve yeniden başlatmadan
+sonra aynı kaydın okunması test edilmiştir.

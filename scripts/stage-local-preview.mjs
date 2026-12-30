@@ -16,7 +16,7 @@ const SHA=/^[a-f0-9]{64}$/;
 const RUNTIME_DIRS=new Set(["adapters","collaboration","environment","local-git","mcp-host","platform","sdk"]);
 const ROOT_DIST=["server.js","server.d.ts"];
 const PUBLIC=[
- "index.html","dashboard.css","dashboard.js","mcp-room-admin.js","room-repositories.js",
+ "index.html","dashboard.css","dashboard.js","mcp-room-admin.js","mcp-room-register.js","room-repositories.js",
  "trio.html","trio.js","trio.css","messages.html","messages-group.js","messages.css","messages.js",
  "peer-room.html","peer-room.css","peer-room-ui.js","peer-group.html","peer-group-ui.js",
  "device-setup.html","device-setup.js","device-setup.css","file-pair.html","file-pair.css","file-pair-ui.js",
@@ -26,7 +26,7 @@ const FIXED=new Map([
  "scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
  "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/stage-local-preview.mjs",
  "docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md","docs/SQLITE_SNAPSHOT_TR.md",
- "docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md",...PUBLIC].map(path=>[path,path]),
+ "docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md",...PUBLIC].map(path=>[path,path]),
  ["README-ONIZLEME.md","docs/PREBUILT_PREVIEW_TR.md"],
 ]);
 const REQUIRED_DIST=["dist/server.js","dist/server.d.ts","dist/platform/local-identity.js","dist/platform/sqlite-snapshot.js","dist/collaboration/peer-sdk.js","dist/sdk/index.js","dist/environment/sdk.js","dist/mcp-host/stdio.js"];

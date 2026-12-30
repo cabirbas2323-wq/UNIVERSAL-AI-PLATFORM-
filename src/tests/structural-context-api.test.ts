@@ -346,6 +346,12 @@ test("HTTP selected deltas omit unrelated identities before applying the output 
     assert.equal(full.context.delta.previous.observationId, "o-3");
     assert.equal(full.context.delta.changes.length, 1_000);
     assert.equal(full.context.delta.outputTruncated, true);
+    assert.deepEqual(f.calls.slice(0,2).map(call=>call.geometryTargetIds),[["node","never-observed"],["node","never-observed"]]);
+    assert.deepEqual(f.calls[2].geometryTargetIds,[]);
+    assert.equal(f.calls[3].geometryTargetIds,undefined);
+    // If the union cannot fit the local hint budget, preserve broad geometry.
+    await f.send("observe",{...scope,deltaElementIds:Array.from({length:64},(_,i)=>"d"+i),geometryElementIds:["node"]},"owner");
+    assert.equal(f.calls[4].geometryTargetIds,undefined);
   } finally {
     await f.close();
   }

@@ -35,6 +35,30 @@ If the server needs a token, configure that variable in the platform process env
 
 Only the room owner may register or remove a server. The envKeys array contains environment-variable **names**, not values.
 
+### Yerel dashboard üzerinden
+
+Alt odanın menüsündeki **Eklenti Ekle** veya **Yerel MCP ekle / kaldır**
+ile güvenilir, önceden kurulmuş yerel stdio sunucusunu bağlayabilirsiniz.
+Eklenti adı, mutlak yerel çalıştırılabilir dosya yolu ve JSON argüman dizisini
+belirtin. Windows'ta `node.exe` gibi yerel executable kullanın; `.cmd` ve
+`.bat` kabuk sarmalayıcıları kabul edilmez. Bu basit arayüz ek ortam değişkeni
+adlarını devretmez (bunlar gerekirse aşağıdaki ayrı yerel API rehberini inceleyin).
+Gizli anahtarları argümanlara yazmayın; yalnız güvendiğiniz kurulu programı
+seçin. Bu işlem, yerel OS hesabının izinlerini taşıyan gerçek bir süreç
+başlatır; sandbox veya otomatik paket kurma değildir. Onay kutusu ve
+**Bağla ve başlat** eylemi gerekir. Başarı ancak kayıt, bağlantı ve güncel oda
+listesi eşleşirse gösterilir; AI araç izinleri ayrıca ve açıkça verilir.
+
+**Seçili sunucuyu durdur ve kaldır** yalnız açık onayla işler. Yanıt kaybolur
+veya kayıt doğrulanamazsa arayüz otomatik tekrar göndermez; **Kayıtları yenile**
+ile durum kontrol edilir. Önceki ekleme ile eşleşen yeni bir kayıt bulunamazsa
+belirsizlik korunur; diğer yerel çalışmalarınızı tamamladıktan sonra güvenli
+biçimde runtime'ı yeniden başlatmak gerekebilir. Arayüz komut/argümanları veya
+ham sağlayıcı hatalarını sonuç olarak ekrana yazmaz. Bu geçici arayüz engeli
+sayfa belleğindedir, güvenilir işletim sistemi izolasyonu değildir.
+
+### Yerel API (ileri seviye)
+
 ~~~powershell
 $headers = @{
   "x-actor-user-id" = "user_owner"
@@ -57,6 +81,37 @@ $serverId = $registered.server.serverId
 ~~~
 
 The process starts immediately. A successful registration means the child process completed MCP initialization and returned a valid tool catalog. It does not mean any tool has permission to execute.
+
+### Stop the selected process through the Node SDK
+
+`stopMcpServer` requires the room and server ID selected by the caller plus a
+separate literal stop confirmation. It reads the server list before DELETE,
+uses the existing owner-only route once, and reads the list again. A verified
+receipt distinguishes an absent room registration from process closure: the
+closure flag is true only when the DELETE endpoint acknowledged success (the
+host sends that response after awaiting the child exit) and the exact record is
+absent on readback. An absent record after a timeout or malformed response
+proves removal only; process closure remains unknown. Unknown results must not
+be retried automatically. Raw launch arguments and environment values are not
+returned.
+
+~~~js
+import { LocalRoomClient } from "./dist/sdk/index.js";
+
+const client = new LocalRoomClient({
+  baseUrl: "http://127.0.0.1:3000",
+  auth: { mode: "development", actorId: "user_owner" },
+});
+const result = await client.stopMcpServer(
+  "room_default",
+  selectedServerId,
+  true, // explicit confirmation to stop this local process
+);
+if (result.status !== "verified") {
+  // Inspect fresh local state before deciding what to do. Do not replay DELETE.
+  console.log(result.registrationRemoved, result.processStopped);
+}
+~~~
 
 The working directory must resolve inside UAP_WORKSPACE_ROOT. Absolute paths, parent traversal, and symlinks that resolve outside that root are rejected.
 

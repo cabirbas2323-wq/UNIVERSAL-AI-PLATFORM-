@@ -175,9 +175,16 @@ export function registerStructuralContextRoutes(router: Router, options: Structu
     // Resolve an actual adapter return or sync throw in a Promise microtask.
     // Only the authorized actor is sent; no labels, page title, visual evidence
     // or arbitrary polling/cursors/metadata request can be selected by caller.
+    // Prioritize already selected opaque geometry/diagnosis/delta targets within
+    // one bounded local observation; no raw selectors reach the adapter.
+    const geometryTargets = [...new Set([...geometryIds, ...diagnoseIds, ...(deltaElementIds ?? [])])];
+    // A broad delta request must retain legacy full geometry coverage.
+    const geometryTargetIds = deltaElementIds !== undefined && geometryTargets.length <= 64
+      ? Object.freeze(geometryTargets) : undefined;
     const observationWork = Promise.resolve().then(() => adapter.observe({
       environmentId, requestedBy: actor,
       includeVisualEvidence: false, includeLabels: false, includePageTitle: false,
+      ...(geometryTargetIds === undefined ? {} : { geometryTargetIds }),
     })).then((observation: EnvironmentObservation) => {
       settled = true;
       if (timedOut) release(key, active, false);

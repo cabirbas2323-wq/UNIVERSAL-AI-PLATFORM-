@@ -21,7 +21,17 @@ async function close(server: Server): Promise<void> {
 test("typed room client works against the real local routes with explicit side effects", async () => {
   process.env.NODE_ENV = "test";
   const { app, store, mcpManager } = await import("../server.js");
-  const server = createServer(app);
+  let failReadAfterMove=false,movePosts=0,moveCommitted=false;
+  const server = createServer((req,res)=>{
+    if(req.method==="POST" && req.url?.endsWith("/move")) {
+      movePosts++;
+      if(failReadAfterMove) res.once("finish",()=>{moveCommitted=true;});
+    }
+    if(failReadAfterMove && moveCommitted && req.method==="GET" && req.url?.endsWith("/configuration")){
+      res.writeHead(502,{"content-type":"application/json"});res.end('{"error":"synthetic readback failure"}');return;
+    }
+    app(req,res);
+  });
   const baseUrl = await listen(server);
   try {
     const owner = "sdk-owner";
@@ -86,6 +96,50 @@ test("typed room client works against the real local routes with explicit side e
     assert.equal(moved.session.status, SessionStatus.CREATED);
     assert.equal(moved.session.roomId, target.roomId);
 
+    await assert.rejects(outsider.moveCreatedSessionVerified({ workspaceId: workspace.workspaceId,
+      sourceRoomId: source.roomId, destinationRoomId: target.roomId, sessionId: moved.session.sessionId }),
+    { code: "http", status: 403 });
+    const wrongScopeSource = store.createAgentSession(source.roomId, owner, "local", "Wrong scope fixture");
+    const foreignWorkspace = store.createWorkspace("Foreign move scope", owner);
+    const foreignRoom = store.createRoom(foreignWorkspace.workspaceId, owner, "Foreign destination");
+    await assert.rejects(client.moveCreatedSessionVerified({ workspaceId: workspace.workspaceId,
+      sourceRoomId: source.roomId, destinationRoomId: foreignRoom.roomId, sessionId: wrongScopeSource.sessionId }),
+    { code: "http", status: 403 });
+    assert.equal(store.getAgentSession(wrongScopeSource.sessionId, owner).status, SessionStatus.CREATED);
+    const verifiedSource = store.createAgentSession(source.roomId, owner, "local", "Verified move candidate");
+    const verified = await client.moveCreatedSessionVerified({ workspaceId: workspace.workspaceId,
+      sourceRoomId: source.roomId, destinationRoomId: target.roomId, sessionId: verifiedSource.sessionId });
+    assert.equal(verified.status, "verified");
+    if (verified.status === "verified") {
+      assert.equal(verified.sourceSession.sessionId, verifiedSource.sessionId);
+      assert.equal(verified.sourceSession.status, SessionStatus.STOPPED);
+      assert.equal(verified.sourceSession.messagingEnabled, false);
+      assert.equal(verified.session.roomId, target.roomId);
+      assert.equal(verified.session.ownerUserId, owner);
+      assert.equal(verified.session.provider, verifiedSource.provider);
+      assert.equal(verified.session.label, verifiedSource.label);
+      assert.equal(verified.session.status, SessionStatus.CREATED);
+      assert.equal(verified.session.messagingEnabled, false);
+    }
+
+    const uncertainSource = store.createAgentSession(source.roomId, owner, "local", "Unknown readback fixture");
+    const priorPosts=movePosts;failReadAfterMove=true;moveCommitted=false;
+    const uncertain = await client.moveCreatedSessionVerified({ workspaceId: workspace.workspaceId,
+      sourceRoomId: source.roomId, destinationRoomId: target.roomId, sessionId: uncertainSource.sessionId });
+    assert.equal(uncertain.status,"unknown");assert.equal(movePosts,priorPosts+1);
+    assert.equal(store.getAgentSession(uncertainSource.sessionId,owner).status,SessionStatus.STOPPED);
+    failReadAfterMove=false;
+    const deniedUrl=baseUrl+"/api/sessions/"+verifiedSource.sessionId+"/configuration";
+    assert.equal((await fetch(deniedUrl,{headers:{"x-actor-user-id":"sdk-outsider"}})).status,403);
+
+    const removedActor="sdk-move-removed";
+    store.addWorkspaceMember(workspace.workspaceId,owner,removedActor,WorkspaceRole.EDITOR);
+    store.addRoomMember(source.roomId,owner,removedActor,RoomRole.EDITOR);
+    const removedSession=store.createAgentSession(source.roomId,removedActor,"local","Removed access");
+    const removedUrl=baseUrl+"/api/sessions/"+removedSession.sessionId+"/configuration";
+    assert.equal((await fetch(removedUrl,{headers:{"x-actor-user-id":removedActor}})).status,200);
+    store.removeRoomMember(source.roomId,owner,removedActor);
+    assert.equal((await fetch(removedUrl,{headers:{"x-actor-user-id":removedActor}})).status,403);
     const recipient = store.createAgentSession(target.roomId, peer, "local", "Handoff receiver");
     for (const session of [moved.session, recipient]) {
       store.updateAgentSessionStatus(session.sessionId, session.ownerUserId, SessionStatus.CONNECTING);

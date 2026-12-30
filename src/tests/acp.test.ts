@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { ACPPlatformSessionManager, type ProviderCommand } from "../adapters/acp.js";
-import { AccessDeniedError, RoomRole, SessionStatus, ValidationError, WorkspaceRole } from "../platform/models.js";
+import { ACPPlatformSessionManager, publicExistingAcpStartupDiagnostic, type ProviderCommand } from "../adapters/acp.js";
+import { AccessDeniedError, PlatformError, RoomRole, SessionStatus, ValidationError, WorkspaceRole } from "../platform/models.js";
 import { InMemoryPlatformStore } from "../platform/store.js";
 import { SQLitePlatformStore } from "../platform/sqlite.js";
 import { TaskHandoffQueue } from "../platform/task-handoff.js";
@@ -1150,4 +1150,19 @@ test("ACP graceful stop with a failed consent write never mints a resume grant e
     await manager.stopAll();
     rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});
   }
+});
+
+
+test("existing ACP startup public diagnostic admits exact safe categories only", () => {
+  const auth = "Codex sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.";
+  const missing = "Gemini ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.";
+  const permissions = "Claude ACP komutu için yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.";
+  for(const fixed of [auth,missing,permissions]) {
+    assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed,503)),fixed);
+    assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed+" secret/path",503)),undefined);
+    assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed,403)),undefined);
+    assert.equal(publicExistingAcpStartupDiagnostic(new Error(fixed)),undefined);
+  }
+  assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError("ACP başlatma başarısız; sağlayıcı sürecinin kapanışı henüz doğrulanmadı.",503)),undefined);
+  assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError("private provider error",503)),undefined);
 });

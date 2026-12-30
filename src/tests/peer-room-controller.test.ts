@@ -65,7 +65,7 @@ test("create status guidance is bounded and the controller explains a rejected g
   const rejected = new HttpSignalingStatusError("create", 403);
   const guidance = httpSignalingGuidance(rejected);
   assert.match(guidance ?? "", /güncel Worker sürümünü/);
-  assert.equal(httpSignalingGuidance(new HttpSignalingStatusError("join",403)), null);
+  assert.match(httpSignalingGuidance(new HttpSignalingStatusError("join",403)) ?? "", /yeni bir davet isteyin/);
   const p = setup({provider:(_origin, secret)=>({ ...provider(), create:async()=>{
     if(secret)throw new HttpSignalingStatusError("create",403);
     return provider().create();
@@ -234,4 +234,104 @@ test("failure reports stay generic even when provider error contains secret", as
   assert.equal(JSON.stringify(p.views).includes(token), false);
   assert.match(p.controller.view.error,/relay-only modunda doğrudan bağlantıya geçiş yoktur/);
   assert.doesNotMatch(JSON.stringify(p.controller.view),/secret-user|fixture-turn-secret|relay\.example/);
+});
+test("a rejected one-use guest invitation gives recovery guidance instead of ICE troubleshooting", async () => {
+  const rejected = new HttpSignalingStatusError("join", 403);
+  const p = setup({
+    provider: () => ({ ...provider(), join: async () => { throw rejected; } }),
+    joinGuest: async (code, options) => {
+      assert.deepEqual(code, invite);
+      await options.signaling.join({ connectionId: invite.connectionId, ticket: invite.ticket });
+      return new FakeRoom("guest");
+    },
+  });
+  await p.controller.join(url, wrappedInvite);
+  assert.equal(p.controller.view.state, "closed");
+  assert.match(p.controller.view.error, /Davet kullanılmış/);
+  assert.match(p.controller.view.error, /yeni bir davet isteyin/);
+  assert.doesNotMatch(p.controller.view.error, /TURN|aynı yerel ağ/);
+});
+
+test("temporary transport outage disables pair sending, invalidates stale ICE stats and refreshes after recovery", async () => {
+  const first=deferred<unknown>(),second=deferred<unknown>();
+  let calls=0, room!:FakeRoom, ownerOptions!:BrowserRoomOptions;
+  const p=setup({createOwner:async options=>{
+    ownerOptions=options;
+    room=Object.assign(new FakeRoom("owner"),{getSelectedIcePath:()=> (++calls===1?first.promise:second.promise)});
+    await options.signaling.create();return room as BrowserOwnerPeerRoom;
+  }});
+  const pending=p.controller.create(url,token);
+  await delay(0);room.markReady();await pending;await delay(0);
+  assert.equal(calls,1);
+  assert.ok(await p.controller.send("accepted before outage"));
+  ownerOptions.onTransportAvailability?.(false);
+  assert.equal(p.controller.view.state,"reconnecting");
+  assert.equal(p.controller.view.icePath,null);
+  assert.equal(p.controller.view.invite,"");
+  assert.equal(await p.controller.send("blocked during outage"),false);
+  assert.deepEqual(room.messages,["accepted before outage"]);
+  assert.equal(p.controller.view.transcript.length,1);
+  ownerOptions.onMessage({sender:"guest",text:"authenticated delayed packet"});
+  assert.equal(p.controller.view.transcript.length,2);
+  ownerOptions.onTransportAvailability?.(true);
+  await delay(0);assert.equal(calls,2);
+  assert.equal(p.controller.view.state,"ready");
+  assert.equal(p.controller.view.icePath,null);
+  first.resolve({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"});
+  await delay(0);
+  assert.equal(p.controller.view.icePath,null,"pre-outage stats cannot reappear after recovery");
+  second.resolve({kind:"direct",local:"host",remote:"host",localRelayProtocol:null});
+  await delay(0);
+  assert.deepEqual(p.controller.view.icePath,{kind:"direct",local:"host",remote:"host",localRelayProtocol:null});
+  assert.ok(await p.controller.send("accepted after recovery"));
+  ownerOptions.onTransportAvailability?.(false);
+  ownerOptions.onState?.("closed");
+  ownerOptions.onTransportAvailability?.(true);
+  assert.equal(p.controller.view.state,"closed");
+  assert.equal(p.controller.view.icePath,null);
+  assert.deepEqual(p.controller.view.transcript,[]);
+  assert.equal(await p.controller.send("late"),false);
+});
+
+test("outage during initial authentication cannot expose false readiness or preserve a used invite", async()=>{
+  const p=setup(),pending=p.controller.create(url,token);
+  await delay(0);
+  p.ownerOptions.onTransportAvailability?.(false);
+  assert.equal(p.controller.view.state,"connecting");
+  p.ownerRoom.markReady();await pending;
+  assert.equal(p.controller.view.state,"reconnecting");
+  assert.equal(p.controller.view.invite,"");
+  assert.equal(await p.controller.send("blocked"),false);
+  p.ownerOptions.onTransportAvailability?.(true);
+  assert.equal(p.controller.view.state,"ready");
+  assert.ok(await p.controller.send("recovered"));
+  p.controller.close();
+});
+
+test("guest outage fences in-flight sends and terminal owner closure cannot revive local state", async () => {
+  const p=setup(),joining=p.controller.join(url,wrappedInvite);
+  await delay(0);p.guestRoom.markReady();await joining;
+  const inFlight=deferred<void>();p.guestRoom.pending=inFlight;
+  const accepted=p.controller.send("already accepted by local transport");
+  await delay(0);
+  p.guestOptions.onTransportAvailability?.(false);
+  assert.equal(p.controller.view.state,"reconnecting");
+  assert.equal(p.controller.view.sending,true);
+  assert.equal(await p.controller.send("must not queue"),false);
+  inFlight.resolve();assert.equal(await accepted,true);
+  assert.equal(p.controller.view.sending,false);
+  assert.deepEqual(p.controller.view.transcript,[{sender:"guest",text:"already accepted by local transport"}]);
+  p.guestOptions.onTransportAvailability?.(true);
+  assert.equal(p.controller.view.state,"ready");
+  const late=deferred<void>();p.guestRoom.pending=late;
+  const lateSend=p.controller.send("late send after owner closure");
+  await delay(0);
+  p.guestOptions.onTransportAvailability?.(false);
+  p.guestOptions.onState?.("closed");
+  late.resolve();assert.equal(await lateSend,false);
+  p.guestOptions.onTransportAvailability?.(true);
+  p.guestOptions.onMessage?.({sender:"owner",text:"late packet"});
+  assert.equal(p.controller.view.state,"closed");
+  assert.deepEqual(p.controller.view.transcript,[]);
+  assert.equal(p.controller.view.sending,false);
 });

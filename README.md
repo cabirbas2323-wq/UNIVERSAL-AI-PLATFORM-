@@ -6,7 +6,7 @@
 
 The platform is not another foundation model and has no platform-owned planner or visual interpretation model. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early local prototype / not production-ready (29 Dec development checkpoints).** Substantial local implementation and real synthetic-runtime evidence exist, but no general-purpose cross-device production deployment, live Cloudflare service, physical WAN/NAT test, real AI account acceptance, production authentication or OS process sandbox. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for the difference between passing fixtures and finished product features.
+> **Status: early local prototype / not production-ready (29–30 Dec development checkpoints).** Substantial local implementation and real synthetic-runtime evidence exist. The project owner reported manually deploying the Cloudflare signaling pilot and obtaining HTTP 403 on an unauthorized create request; this branch does not independently verify that live deployment or its current configuration. General-purpose cross-device production use, physical WAN/NAT tests, real AI account acceptance, production authentication and OS process isolation remain unverified. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for the difference between passing fixtures and finished product features.
 
 ## Current source layout
 
@@ -74,6 +74,16 @@ The platform is not another foundation model and has no platform-owned planner o
 - Optional real pinned Filesystem MCP fixture (Node 24) verifies exact read grant and path/traversal/symlink denial inside disposable fixture; no real account or OS isolation guarantee.
 - Platform, environment, SQLite restart, SDK and HTTP regression tests. The verification matrix distinguishes mocks, real synthetic fixtures and unverified external use.
 
+## 30 December candidate checkpoint
+
+At `bbfdf49a38d98acebc1d01b51306b1892d9cd710`, the separate candidate branch recorded 742/742 local tests on Node 22.13 and Node 24.24, eight offline smoke scenarios per runtime, and four successful Windows/Linux CI matrix jobs ([run 52655447649](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52655447649)). This evidence is for that exact checkpoint, not every later commit.
+
+- Direct room profile editing, local room-name search, selected local structural observation and private text preview were tested in disposable local Chromium. The preview is not a room attachment or AI data transfer.
+- Typed local agent-message SDK now uses an explicitly scoped room endpoint; incorrect selected-room writes are rejected before persistence. The existing same-room consent and authorization requirements remain.
+- Temporary local peer outage recovery was exercised with a controlled synthetic disconnect in real loopback Chromium WebRTC; it does not establish automatic new signaling, physical WAN or public TURN recovery.
+- Optional source-only Chromium/Edge desktop window experiment (`packaging/desktop`) was checked with a fake browser process and local Node/SQLite. It is not a packaged native application, a verified real desktop window or a Windows installer.
+- 50 concurrent mock ACP subprocesses were verified locally; no real provider account, physical peer device or live signaling configuration was exercised during these checks.
+
 ## Known limitations
 
 - Production authentication and secure session/token validation are not implemented. Production startup is deliberately blocked.
@@ -88,7 +98,7 @@ The platform is not another foundation model and has no platform-owned planner o
 - MCP server registrations are currently in memory and must be added again after restart. Only local stdio and the legacy 2025-era lifecycle are implemented; remote Streamable HTTP, OAuth, the 2026-07-28 stateless protocol, resources/prompts, sampling and elicitation are not yet supported. Windows .cmd/.bat wrappers are rejected; use a native executable with explicit arguments.
 - Local MCP child processes run with the platform account. Working-directory and environment controls are not an OS sandbox; use only trusted servers.
 - No full plugin manifest/install/automatic discovery lifecycle (generic registry handles declared metadata only), secret manager, complete cross-environment Context Engine, universal live game/desktop action executor or production dashboard. Host-owned adapters require trusted readers; live external integrations need independent validation.
-- No live Cloudflare deployment, measured deployed quotas, WAN/NAT/two-device interoperability, external TURN provider or automatic fallback/network-change recovery. Real local TLS TURN evidence does not establish these. Owner-local multi-pair messaging is not full group mesh.
+- No independently verified live Cloudflare deployment of this exact source, measured deployed quotas, WAN/NAT/two-device interoperability, external TURN provider or automatic fallback/network-change recovery. The owner-reported manually configured pilot is distinct from this development branch; see [signaling notes](docs/CLOUDFLARE_SIGNALING_TR.md). Real local TLS TURN evidence does not establish these. Owner-local multi-pair messaging is not full group mesh.
 - Local membership removal revokes selected-room access and grants, but the runtime cleanup receipt is process-local and physical OS process termination cannot be carried across a crash as verified proof.
 
 ## Verification scope at recorded December checkpoints

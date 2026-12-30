@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, type RequestListener } from "node:http";
 import { test } from "node:test";
 import { createStructuralContextClient, StructuralContextClientError } from "../environment/context-client.js";
@@ -181,5 +182,75 @@ test("client rejects contradictory delta history and impossible bounded event su
     response = { ...valid, delta: { ...delta, previous: { ...previous, capturedAt: "2026-12-27T23:59:59.999Z" } },
       eventSummary: { ...events, gap: "lookback_exceeded" } };
     assert.equal((await client.observe(scope)).eventSummary.gap, "lookback_exceeded");
+  } finally { await host.close(); }
+});
+
+test("explicit typed local target enumeration uses only fixed owner routes, never observes or follows the origin", async () => {
+  const visits: string[] = [];
+  const host = await serve((req, res) => {
+    visits.push(req.method + " " + req.url);
+    assert.equal(req.headers.authorization, "Bearer " + auth.token);
+    assert.equal(req.headers["cache-control"], "no-store");
+    assert.equal(req.headers["content-length"], undefined);
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/browser/targets") res.end(JSON.stringify({ targets: [
+      { environmentId: "opaque-1", pageOrigin: "https://example.invalid" },
+    ] }));
+    else if (req.url === "/api/desktop/targets") res.end(JSON.stringify({ targets: [
+      { environmentId: "uia:fixture" },
+    ] }));
+    else assert.fail("Unexpected target route");
+  });
+  try {
+    const client = createStructuralContextClient({ origin: host.origin, auth });
+    assert.deepEqual(visits, []);
+    await assert.rejects(client.listLocalTargets("game-state-3d" as never), { code: "invalid_input" });
+    await assert.rejects(client.listLocalTargets("../observe" as never), { code: "invalid_input" });
+    assert.deepEqual(visits, []);
+    assert.deepEqual(await client.listLocalTargets("chromium-cdp-browser"), [
+      { adapterId: "chromium-cdp-browser", environmentId: "opaque-1", pageOrigin: "https://example.invalid" },
+    ]);
+    assert.deepEqual(await client.listLocalTargets("touchpoint-native-desktop"), [
+      { adapterId: "touchpoint-native-desktop", environmentId: "uia:fixture" },
+    ]);
+    assert.deepEqual(visits, ["GET /api/browser/targets", "GET /api/desktop/targets"]);
+  } finally { await host.close(); }
+});
+
+test("local target SDK rejects ambiguous lists, raw private fields, credentials, non-origin URL and unauthorized response", async () => {
+  const browser = { environmentId: "opaque", pageOrigin: "https://example.invalid" };
+  const invalid = [
+    { targets: [browser, browser] },
+    { targets: [{ ...browser, title: "private" }] },
+    { targets: [{ ...browser, environmentId: "opaque\n" }] },
+    { targets: [{ ...browser, pageOrigin: "https://example.invalid/path?secret=x" }] },
+    { targets: [{ ...browser, pageOrigin: "https://user:secret@example.invalid" }] },
+    { targets: [{ ...browser, pageOrigin: "file://local" }] },
+    { targets: [{ ...browser, pageOrigin: "https://" + auth.token.toLowerCase() + ".example.invalid" }] },
+    { targets: [{ ...browser, environmentId: auth.token }] },
+    { targets: [{ ...browser, environmentId:createHash("sha256").update(auth.token).digest("hex") }] },
+    '{"targets":[{"environmentId":"old","environmentId":"replacement","pageOrigin":"https://example.invalid"}]}',
+    '{"targets":[],"targets":[{"environmentId":"opaque","pageOrigin":"https://example.invalid"}]}',
+    { targets: Array.from({ length: 513 }, (_, n) => ({ ...browser, environmentId: "x" + n })) },
+  ];
+  let index = 0,desktopIndex=0;
+  const host = await serve((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    if (req.url === "/api/desktop/targets") {
+      const entry=desktopIndex++===0?{environmentId:"window",title:"private"}:{environmentId:"window\u202e"};
+      res.end(JSON.stringify({ targets:[entry] }));
+    } else if (index < invalid.length) {
+      const body=invalid[index++];res.end(typeof body==="string"?body:JSON.stringify(body));
+    } else if(index++===invalid.length) {
+      res.statusCode=201;res.end(JSON.stringify({targets:[browser]}));
+    } else { res.writeHead(403); res.end(JSON.stringify({ error: "private secret" })); }
+  });
+  try {
+    const client = createStructuralContextClient({ origin: host.origin, auth });
+    for (const _ of invalid) await assert.rejects(client.listLocalTargets("chromium-cdp-browser"), { code: "invalid_response" });
+    await assert.rejects(client.listLocalTargets("touchpoint-native-desktop"), { code: "invalid_response" });
+    await assert.rejects(client.listLocalTargets("touchpoint-native-desktop"), { code: "invalid_response" });
+    await assert.rejects(client.listLocalTargets("chromium-cdp-browser"), { code: "invalid_response" });
+    await assert.rejects(client.listLocalTargets("chromium-cdp-browser"), { code: "http_error", status: 403 });
   } finally { await host.close(); }
 });

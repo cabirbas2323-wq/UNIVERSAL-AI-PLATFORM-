@@ -108,6 +108,31 @@ export interface LocalMcpServer {
   createdAt: string;
 }
 
+/** A host operator must select and approve this already installed process.
+ * Never supply credential values as command arguments or environment keys. */
+export interface LocalMcpRegistrationInput {
+  confirmLocalProcessStart: true;
+  name: string;
+  command: string;
+  args?: readonly string[];
+  workingDirectory?: string;
+  /** Environment variable names only; values stay in the local host environment. */
+  envKeys?: readonly string[];
+}
+
+/** Verified means the exact new connected local registration was read back.
+ * It does not certify a tool, credential, executable or external side effect. */
+export type LocalMcpRegistrationReceipt =
+  | {roomId: string; status: "verified"; serverId: string; toolCount: number}
+  | {roomId: string; status: "unknown"; serverId: null; toolCount: null};
+
+/** A verified stop requires the owner DELETE acknowledgement (which is sent
+ * only after the host has awaited child-process closure) and an absent exact
+ * room/server record on the independent post-read. */
+export type LocalMcpStopReceipt =
+  | {roomId: string; serverId: string; status: "verified"; registrationRemoved: true; processStopped: true}
+  | {roomId: string; serverId: string; status: "unknown"; registrationRemoved: boolean | null; processStopped: null};
+
 export interface LocalMcpCatalog {
   catalogRevision: number;
   executionRequiresGrant: true;
@@ -164,6 +189,58 @@ export interface LocalRoomClientOptions {
   timeoutMs?: number;
 }
 
+/** Profile data read from one explicitly selected local room. */
+export interface LocalRoomProfile {
+  roomId: string;
+  name: string;
+  description: string;
+  revision: number;
+}
+
+/** Owner-only profile change guarded by the revision previously read. */
+export interface LocalRoomProfileUpdate {
+  name: string;
+  description: string;
+  expectedRevision: number;
+}
+
+/** A write with no validated exact-room response may have committed. */
+export type LocalRoomProfileUpdateReceipt =
+  | { roomId: string; status: "verified"; profile: LocalRoomProfile }
+  | { roomId: string; status: "unknown"; profile: null };
+
+export interface LocalAgentMessage {
+  messageId: string;
+  roomId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  body: string;
+  createdAt: string;
+}
+
+/** One explicit, owner-authenticated local send. The caller supplies the
+ * exact room; the server checks it before writing and the client checks the receipt. */
+export interface LocalAgentMessageInput {
+  roomId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  body: string;
+}
+
+export interface LocalAgentMessagePageQuery {
+  limit?: number;
+  before?: string;
+  /** Optional local response fence using a room ID already known to the caller. */
+  expectedRoomId?: string;
+  /** Optional local response fence when this history is expected to involve one peer. */
+  peerSessionId?: string;
+}
+
+export interface LocalAgentMessagePage {
+  messages: LocalAgentMessage[];
+  nextBefore: string | null;
+}
+
 export interface InstantiateRoomsInput {
   roomKeys?: readonly string[];
   idempotencyKey?: string;
@@ -199,6 +276,13 @@ export interface SessionMove {
   sourceSession: AgentSession & { status: SessionStatus.STOPPED; messagingEnabled: false };
   session: AgentSession & { status: SessionStatus.CREATED; messagingEnabled: false };
 }
+
+/** Immediate local readback result; unknown means the write may have committed. */
+export type VerifiedSessionMove =
+  | { readonly status: "verified"; readonly sourceSession: AgentSession & { status: SessionStatus.STOPPED; messagingEnabled: false };
+      readonly session: AgentSession & { status: SessionStatus.CREATED; messagingEnabled: false } }
+  | { readonly status: "unknown"; readonly sourceSessionId: string; readonly workspaceId: string;
+      readonly sourceRoomId: string; readonly destinationRoomId: string };
 
 export type HandoffState = (typeof HANDOFF_STATES)[number];
 export interface HandoffQuery {
@@ -287,6 +371,21 @@ export type LocalEmptyRoomCloneReceipt =
 export interface LocalSessionConfiguration extends Omit<LocalAcpSession, "status"> {
   status: SessionStatus.CREATED;
 }
+
+export interface LocalSessionConfigurationInput {
+  workspaceId:string;
+  roomId:string;
+  sessionId:string;
+  provider:string;
+  label:string;
+}
+
+/** Verified means valid create response and readback; observed is read-only
+ * evidence of the exact current record, not attribution of a past write. */
+export type LocalSessionConfigurationReceipt =
+  | {status:"verified"|"observed";sessionId:string;roomId:string;configuration:LocalSessionConfiguration}
+  | {status:"unknown";sessionId:string;roomId:string;configuration:null};
+
 
 
 /** Room-shared structural status. Labels of other owners are not projected. */

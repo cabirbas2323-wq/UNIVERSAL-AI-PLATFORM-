@@ -127,11 +127,39 @@ bir veri erişim yöntemi değildir; backend aynı AX tree alanlarını yeniden
 getirebilir, fakat ham label/value/metadata karşılaştırılmaz/aktarılmaz,
 label yalnız açık opt-in ile kontrol edilir.
 
-Bu bounded ikinci okuma geometriyi yeniden ölçmez; yalnız koordinatı
-değişen fakat AX semantiği aynı kalan element, çok hızlı move-and-return
-(ABA) ve son AX okumasından sonraki değişiklikler hâlâ mümkün. Gerçek
-atomiklik, sürekli izleme, OS focus/window visibility veya fiziksel DPI
-doğruluğu iddiası yok. Hızla değişen sayfalarda retry gerekebilir.
+Geometri iki bounded paralel box-model turunda kontrol edilir; yalnız
+ilk ve ikinci turun eşit sayısal dikdörtgeni dışarı verilir. İlk turda
+geçersiz ya da ikinci turda değişen/kaybolan rectangle için elementin
+semantik kaydı korunur, `bounds: null` döner. Geometri yokluğu gizlenme,
+silinme veya hareket kanıtı değildir. Ham gözlemin `geometryCoverage`,
+`geometryReconciledCount`, `geometryWithheldCount` ve
+`geometryUnstableCount` metadata alanları kapsamı açıkça bildirir.
+Context okuyucusunda seçili eksik geometry `geometry_unavailable` /
+`local2D: null`; eylem hareket doğrulamasında sonuç `unverified` olur.
+
+Geniş gözlem önceki 120 seçili AX node geometrisini korur (en fazla
+240 box çağrısı, önceki 120 yerine; ilk geçersiz sonuç yeniden okunmaz).
+Her paralel tur mevcut 5 sn CDP komut zaman aşımıyla sınırlıdır.
+Seçili delta ile Context API, seçili geometry/diagnosis/delta kimlikleri
+birlikte en fazla 64 ise adapter'a sadece bu opak ID'leri iletir
+(en fazla 128 box çağrısı). Geniş delta veya daha büyük birleşik seçim
+geniş gözlem kapsamını korur. Host SDK'nın position_changed doğrulaması
+tek hedef bildirir. Bu seçim dışındaki elementler semantik olarak
+korunur, geometrileri bilinmez; seçim değişirse bounds delta'sı kanıt
+erişilebilirliğinin değişmesini de gösterebilir, fiziksel hareketi kanıtlamaz.
+Doğrudan mevcut `POST /api/browser/observe` ve alias geniş kalır.
+
+İsteğe bağlı yerel eşleştirilmiş benchmark: `CHROMIUM_EXECUTABLE_PATH=/absolute/trusted/chromium UAP_RTC_LOOPBACK=1 node scripts/chromium-geometry-selection-benchmark.mjs`.
+Yalnız sentetik 48 düğmeli sayfada, üç seçili hedef ile geniş okumanın aynı
+konum kanıtını üretmesini ve semantik kayıtların korunmasını sınar. Geniş
+96 ve seçili 6 box okuması beklentisi iki turdaki kararlı düğüm sayısından
+türetilir; ağ paket ölçümü değildir. Süreler tek ortamın ölçümüdür, genel
+model hızı veya görev süresi garantisi değildir.
+
+Çok hızlı move-and-return (ABA) ve son okumadan sonraki değişiklikler
+hâlâ mümkün. Gerçek atomiklik, sürekli izleme, OS focus/window visibility
+veya fiziksel DPI doğruluğu iddiası yok. Hızla değişen sayfalarda
+geometri bilinmiyor kalabilir.
 
 ### Sınırlı olay örneklemesi
 Yalnız açık, yetkilendirilmiş ve read-only CDP örnek bağlantısı sırasında dört tanınmış Page/DOM/AX bildiriminin türü kaydedilir. Ham parametreler saklanmaz, 256 olay sınırı ve `eventsTruncated` vardır. WebSocket kapandığında toplama biter; uzun süreli event stream, iframe ve Windows kapsamı henüz yok.

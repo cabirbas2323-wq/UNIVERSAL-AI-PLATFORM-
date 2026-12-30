@@ -1,13 +1,15 @@
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { IncomingMessage } from "node:http";
+import { createHash } from "node:crypto";
+import { parseStrictJson } from "../mcp-host/strict-json.js";
 import type { StructuralContextUpdate } from "./context.js";
 import { projectEnvironmentAdapterDiscovery, type DiscoveredEnvironmentAdapter } from "./adapter-discovery.js";
 import { createContextWatch, type ContextWatchOptions } from "./context-watch.js";
-import { contextId, contextResponse, resetResponse, type ContextResetResult } from "./context-client-validation.js";
+import { contextId, contextResponse, resetResponse, localTargetResponse, type LocalStructuralAdapterId, type LocalStructuralTarget, type ContextResetResult } from "./context-client-validation.js";
 
 export type { ContextWatchOptions, ContextWatchItem, ContextWatchUpdateReason } from "./context-watch.js";
-export type { ContextResetResult } from "./context-client-validation.js";
+export type { ContextResetResult, LocalStructuralAdapterId, LocalStructuralTarget } from "./context-client-validation.js";
 export type ContextClientAuth =
   | { readonly kind: "bearer"; readonly token: string }
   | { readonly kind: "development"; readonly actorId: string };
@@ -67,7 +69,7 @@ function selection(value: readonly string[] | undefined): readonly string[] | un
   return [...value];
 }
 
-async function readJson(response: IncomingMessage, maxBytes: number): Promise<unknown> {
+async function readJson(response: IncomingMessage, maxBytes: number, strict = false): Promise<unknown> {
   const bytes = Number(response.headers["content-length"]);
   if (bytes > maxBytes) throw new StructuralContextClientError("response_too_large");
   if (!/^application\/json(?:\s*;|\s*$)/i.test(response.headers["content-type"] ?? "") ||
@@ -82,7 +84,8 @@ async function readJson(response: IncomingMessage, maxBytes: number): Promise<un
     chunks.push(chunk);
   }
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total)));
+    const text=new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
+    return strict?parseStrictJson(text):JSON.parse(text);
   } catch {
     throw new StructuralContextClientError("invalid_response");
   }
@@ -113,23 +116,25 @@ export function createStructuralContextClient(options: ContextClientOptions) {
   const send = secure ? httpsRequest : httpRequest;
   const hostname = origin.hostname === "[::1]" ? "::1" : "127.0.0.1";
 
-  async function request(route: "observe" | "reset" | "discovery", payload: ContextScope | undefined, call: ContextCallOptions): Promise<unknown> {
+  async function request(route: "observe" | "reset" | "discovery" | "browser-targets" | "desktop-targets", payload: ContextScope | undefined, call: ContextCallOptions): Promise<unknown> {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = call.signal ? AbortSignal.any([call.signal, deadline]) : deadline;
     let response: IncomingMessage | undefined;
     try {
       signal.throwIfAborted();
-      const body = route === "discovery" ? undefined : JSON.stringify(payload);
+      const readOnly = route !== "observe" && route !== "reset";
+      const body = readOnly ? undefined : JSON.stringify(payload);
       response = await new Promise<IncomingMessage>((resolve, reject) => {
         const req = send({
           hostname, port: origin.port || undefined,
-          path: route === "discovery" ? "/api/adapters" : "/api/environment/context/" + route,
-          method: route === "discovery" ? "GET" : "POST",
+          path: route === "discovery" ? "/api/adapters" : route === "browser-targets" ? "/api/browser/targets" :
+            route === "desktop-targets" ? "/api/desktop/targets" : "/api/environment/context/" + route,
+          method: readOnly ? "GET" : "POST",
           ...(secure && origin.hostname === "localhost" ? { servername: "localhost" } : {}),
           agent: false, signal,
           headers: { ...headers, Host: origin.host, "Accept": "application/json",
             ...(body === undefined ? {} : { "Content-Type": "application/json", "Content-Length": String(Buffer.byteLength(body)) }),
-            ...(route === "discovery" ? { "Cache-Control": "no-store" } : {}) },
+            ...(readOnly ? { "Cache-Control": "no-store" } : {}) },
         }, resolve);
         req.once("error", reject);
         req.end(body);
@@ -138,7 +143,9 @@ export function createStructuralContextClient(options: ContextClientOptions) {
       if (status === undefined || status < 200 || status >= 300) {
         throw new StructuralContextClientError("http_error", status);
       }
-      return await readJson(response, maxBytes);
+      const localTargets=route==="browser-targets"||route==="desktop-targets";
+      if(localTargets&&status!==200)throw new StructuralContextClientError("invalid_response");
+      return await readJson(response, maxBytes, localTargets);
     } catch (error) {
       if (signal.aborted) throw new StructuralContextClientError(signal.reason === deadline.reason ? "timeout" : "aborted");
       if (error instanceof StructuralContextClientError) throw error;
@@ -163,6 +170,20 @@ export function createStructuralContextClient(options: ContextClientOptions) {
     async discoverAdapters(call: ContextCallOptions = {}): Promise<readonly DiscoveredEnvironmentAdapter[]> {
       const result = projectEnvironmentAdapterDiscovery(await request("discovery", undefined, call));
       if (!result || (secret && JSON.stringify(result).includes(secret))) {
+        throw new StructuralContextClientError("invalid_response");
+      }
+      return result;
+    },
+    /** Explicit owner-only local target enumeration; never invoked by observe/watch/discovery. */
+    async listLocalTargets(adapterId: LocalStructuralAdapterId, call: ContextCallOptions = {}): Promise<readonly LocalStructuralTarget[]> {
+      if (adapterId !== "chromium-cdp-browser" && adapterId !== "touchpoint-native-desktop") {
+        throw new StructuralContextClientError("invalid_input");
+      }
+      const route = adapterId === "chromium-cdp-browser" ? "browser-targets" : "desktop-targets";
+      const result = localTargetResponse(await request(route, undefined, call), adapterId);
+      const projected=result?JSON.stringify(result).toLowerCase():"";
+      if (!result || (secret && (projected.includes(secret.toLowerCase())||
+          projected.includes(createHash("sha256").update(secret).digest("hex"))))) {
         throw new StructuralContextClientError("invalid_response");
       }
       return result;

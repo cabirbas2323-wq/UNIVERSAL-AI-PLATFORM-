@@ -37,6 +37,29 @@ if (page.nextOffset !== null) {
 }
 ```
 
+## Açık yerel mesaj gönderimi ve geçmişi
+
+`sendMessage` yalnız doğrudan çağrıldığında tek bir `POST /api/rooms/:roomId/messages` isteği gönderir. Gönderen oturum, alıcı oturum ve beklenen oda kimliği çağrıda açıkça belirtilir; sunucu seçilen oda kimliğini mesaj kaydedilmeden önce kesin olarak eşleştirir ve mevcut oturum sahipliği, aynı oda, iki oturumun mesajlaşma izni ve etkin durum kurallarını uygulamaya devam eder. Eski sunucularda kapsamlı uç yoktur; SDK eski, kapsamı belirsiz uca geri dönmez. Mesaj API'sinde idempotency anahtarı yoktur. İstemci otomatik tekrar denemez; yalnız tam olarak `201` ve istenen oda/oturum/peer/gövde ile eşleşen yanıtı başarı sayar. Zaman aşımı veya başka belirsiz sonuç sonrası yeniden gönderim yapmayın.
+
+```ts
+const message = await rooms.sendMessage({
+  roomId: "room_from_authorized_overview",
+  senderSessionId: "my_owned_session",
+  recipientSessionId: "peer_session_in_same_room",
+  body: "Kullanıcının açıkça seçtiği mesaj",
+});
+
+const latest = await rooms.listMessages("my_owned_session", { limit: 50 });
+if (latest.nextBefore !== null) {
+  const older = await rooms.listMessages("my_owned_session", {
+    limit: 50,
+    before: latest.nextBefore,
+  });
+}
+```
+
+Geçmiş yalnız belirtilen oturum sahibine açıktır. Sayfa boyutu 1–100 arasındadır; `before` imleci aynı oturumun geçmişinden alınmalıdır. Gelen sayfalarda her mesajın belirtilen oturuma ait olduğu, önceki imlecin dahil edilmediği ve kimliklerin yinelenmediği doğrulanır. Çakışan JSON alanları, beklenmedik HTTP durumları ve istemcinin kimlik anahtarı/özetiyle eşleşen içerik reddedilir. Çağıran taraf yetkili kaynaktan biliyorsa `expectedRoomId` ve `peerSessionId` de vererek sayfa yanıtını bu odaya ve eşe karşı sınırlandırabilir. Bu işlemler UAP içindeki yerel oturumlar arasındadır; insan kullanıcılarının P2P mesajlaşma özelliği ve Cloudflare aktarımıyla bağlantılı değildir. Mesaj gövdesini, alıcıyı ve göndereni uygulama/planner seçmez; çağıran taraf kullanıcı tarafından açıkça seçilmiş değerleri iletmelidir.
+
 Örneği kendi oda ve oturum kimliklerinizle uyarlayın. İlk iki okuma yeni oda veya oturum oluşturmaz. Oda oluşturma yetki vermez, ajan başlatmaz ve kaynak bağlamaz. Taşıma, kaynak CREATED oturumunu kapatıp yeni kimlikle hedefte başlatılmamış bir oturum kaydı oluşturur. Önce yetkili özette sonucu kontrol edin, özellikle POST zaman aşımına uğradıysa ilk isteğin sunucuda tamamlanmış olması mümkündür. İstemci otomatik tekrar deneme yapmaz.
 
 Yanıt gövdesi en fazla 2 MiB olabilir. Bağlantı ve gövde okuması aynı zaman aşımına tabidir. Yönlendirmeler ve geçersiz yanıtlar reddedilir. `LocalRoomClientError` sabit bir `code` ve varsa HTTP `status` değeri sunar. Kimlik bilgisi, sunucu hata gövdesi ve yönlendirme adresi hata metnine eklenmez. Özet yerel oturum durumunu gösterir. Canlı sağlayıcı sağlığı ayrıca doğrulanmalıdır.
@@ -81,6 +104,24 @@ Devam eden işi alıcı sahibi `cancelHandoffExecution(sessionId, taskId)` ile i
 
 `setMessaging`, görev teklifi ve karar ayrı çağrılardır. İki taraf da mesajlaşmaya izin vermelidir. Kullanıcının erişimi ya da onayı eksikse `error.status === 403` durumunu ele alın. Revizyon değiştiğinde, karar mevcut durumla uyuşmadığında veya tekrar anahtarı çakıştığında `error.status === 409` durumunda güncel kaydı inceleyin. İstemci beklenmeyen yanıt alanlarını, istekle uyuşmayan dönüş kimliklerini ve bearer anahtarını yansıtan yanıtları reddeder. MCP öneri yanıtı oda ve sunucu kimliğini tekrar etmez. Kapsamı istek yolu ve sunucunun erişim denetimi belirler.
 
+## Yerel MCP sunucusunu açıkça kaydetmek
+
+`registerMcpServer(roomId, input)` yalnızca kullanıcı güvenilir, önceden yerelde kurulmuş bir MCP stdio çalıştırıcısını seçip gerçek yerel süreç başlatmayı kabul ettiğinde çağrılır. Bu işlem yalnızca keşif değildir: yerel süreç başlatır, MCP bağlantısını kurar ve ilk araç kataloğunu okur. Oda sahibi ve mevcut yerel süreç operatörü yetkilendirmesi sunucuda değişmeden uygulanır.
+
+```ts
+const registration = await rooms.registerMcpServer("user_selected_room", {
+  confirmLocalProcessStart: true,
+  name: "Yerel araç",
+  command: trustedAbsoluteExecutablePath,
+  args: userApprovedArguments,
+  envKeys: ["USER_APPROVED_ENV_NAME"],
+});
+```
+
+Mutlak, bu işletim sistemine uygun çalıştırıcı yolu ve varsa çalışma alanına göreli dizin açıkça kullanıcı tarafından seçilir. SDK kurulum yapmaz, kimlik bilgisi değerlerini göndermez, izin vermez veya araç çağırmaz. `envKeys` yalnız değişken adlarıdır; komut, ad veya argümanlara sır yazmayın. Yerel süreç işletim sistemi hesabının yetkileriyle çalışır; bu bir işletim sistemi sandbox'ı değildir.
+
+`verified`, 201 yanıtındaki yeni sunucu kimliği ve bağlı yapılandırmanın aynı oda kayıtlarında ayrıca okunarak doğrulandığını belirtir. Çalışma dizininin sunucuda gerçek çözümü ve işletim sistemi izinleri sunucuya aittir; bu doğrulama dış hizmet, kimlik bilgisi veya araç sonucu garantisi değildir. Makbuz yalnızca oda/sunucu kimliği, durum ve araç sayısı içerir; ham yollar, komut, argümanlar, ortam değişkenleri ve sunucu bilgileri makbuza aktarılmaz. 401/403 yetki reddidir. Başlatma veya sonraki okuma belirsiz kaldığında `unknown` döner; süreç çalışıyor olabilir. Önce oda kayıtlarını açıkça inceleyin; hiçbir durumda otomatik yeniden kayıt göndermeyin.
+
 ## Kayıtlı MCP araçları için açık çağrı
 
 `listMcpServers(roomId)` erişebildiğiniz odadaki sunucuların kısa özetini verir. Sunucu sahibi için API yanıtında bulunabilen çalıştırma komutu, argümanlar, çalışma dizini ve ortam değişkeni adları istemci sonucuna geçirilmez. `readMcpCatalog(roomId, serverId)` kayıtlı sunucudan araç adlarını ve katalog revizyonunu okur. Araç açıklamaları ve ham şemalar özet dışında kalır. Argüman sözleşmesini önceden onaylanmış araç tanımından alın.
@@ -99,7 +140,7 @@ const outcome = await rooms.callMcpTool("room_from_overview", serverId, "approve
 });
 ```
 
-Çağrı, kayıtlı ve bağlı bir sunucu ile o odadaki çağırana ait yetkili bir oturum gerektirir. İstemci sunucu kaydı, süreç başlatma veya izin verme isteği göndermez. Argüman sınırı sunucuyla uyumlu olarak 64.000 bayttır. Araç sonucu için üst sınır 128.000 bayttır ve ham çıktı loglanmaz.
+Çağrı, kayıtlı ve bağlı bir sunucu ile o odadaki çağırana ait yetkili bir oturum gerektirir. Tek başına araç çağrısı sunucu kaydetmez, süreç başlatmaz veya izin vermez. Argüman sınırı sunucuyla uyumlu olarak 64.000 bayttır. Araç sonucu için üst sınır 128.000 bayttır ve ham çıktı loglanmaz.
 
 HTTP 200, işlemin doğrulandığı anlamına gelmez. İstemci, erişim denetiminden geçen çıktıyı `outcome: "unverified"` ve `verified: false` ile sunar. Aracın kendi hata sonucu `outcome: "failed"` döner. 403 durumunda izinleri inceleyin. 409 durumunda katalog revizyonu değişmiş veya tekrar anahtarı kullanılmış olabilir. Yeniden çağrı göndermeden önce katalog ve işlemin durumunu inceleyin. SDK otomatik yeniden deneme yapmaz. Katalog API'si oda ve sunucu kimliğini yanıtta tekrarlamaz; kapsam mevcut yetkilendirilmiş istek yoluyla belirlenir.
 

@@ -47,6 +47,9 @@ try{
   await page.locator("#connect").click();
   await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
   assert.equal(await page.locator("#token").inputValue(),"");
+  assert.equal(await page.locator("#bar").getByRole("button",{name:"Yerel anahtar doğrulandı",exact:true}).count(),1);
+  assert.match(await page.locator("#signals").textContent(),/Yerel anahtar doğrulandı/);
+  assert.doesNotMatch(await page.locator("#bar").textContent(),/güvensiz/);
   assert.ok(!await page.evaluate(t=>JSON.stringify(localStorage).includes(t)||JSON.stringify(sessionStorage).includes(t),token));
   await page.locator("#rooms-page").click();
   if(run===0){

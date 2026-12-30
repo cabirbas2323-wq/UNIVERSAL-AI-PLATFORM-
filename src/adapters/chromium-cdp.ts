@@ -105,6 +105,7 @@ const MAX_TARGETS_RESPONSE_BYTES = 1_000_000;
 const TARGET_ID = /^[A-Za-z0-9_-]{1,128}$/;
 const MAX_AX_NODES = 5_000;
 const MAX_INTERACTIVE_ELEMENTS = 120;
+const MAX_GEOMETRY_TARGETS = 64;
 const MAX_LABEL_LENGTH = 160;
 const INTERACTIVE_ROLES = new Set([
   "button",
@@ -649,6 +650,14 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       throw new ValidationError("This adapter is structural-only and does not capture screenshots.");
     }
 
+    const hints = request.geometryTargetIds;
+    if (hints !== undefined && (!Array.isArray(hints) || hints.length > MAX_GEOMETRY_TARGETS ||
+        hints.some(id => typeof id !== "string" || id.length === 0 || id.length > 512 ||
+          id !== id.trim() || /[\u0000-\u001f\u007f]/u.test(id)) || new Set(hints).size !== hints.length)) {
+      throw new ValidationError("Invalid bounded geometry target identities.");
+    }
+    // Snapshot explicit selection before awaiting any I/O.
+    const requestedGeometry = hints === undefined ? undefined : new Set(hints);
     const targets = await this.fetchTargets();
     const selected = request.environmentId
       ? targets.find((target) => target.id === request.environmentId)
@@ -698,35 +707,44 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
       const initialAccessibility = selectAccessibility(accessibility, selected.id, documentBefore.identity);
       const selectedNodes = initialAccessibility.selectedNodes;
 
-      const elements = await Promise.all(
-        selectedNodes.map(async ({ node, role, backendId, elementId }): Promise<ElementSnapshot> => {
-          let bounds: Rect | null = null;
-          if (backendId !== undefined) {
-            try {
-              const box = await connection.send("DOM.getBoxModel", {
-                backendNodeId: backendId,
-              });
-              if (isRecord(box.model)) {
-                bounds = readBounds(box.model.border, pageX, pageY);
-              }
-            } catch {
-              // Detached or non-layout nodes remain useful without geometry.
-            }
-          }
+      // Only already selected AX node identities can lead to a box read. A
+      // caller cannot supply a backend node ID or selector. Broad discovery
+      // retains all semantic nodes and preserves the existing 120-node ceiling.
+      const eligibleNodes = selectedNodes.filter(item => item.backendId !== undefined &&
+        (requestedGeometry === undefined || requestedGeometry.has(item.elementId)));
+      const geometryNodes = eligibleNodes.slice(0, requestedGeometry === undefined ? MAX_INTERACTIVE_ELEMENTS : MAX_GEOMETRY_TARGETS);
+      const readBox = async (backendNodeId: number): Promise<Rect | null> => {
+        try {
+          const box = await connection.send("DOM.getBoxModel", { backendNodeId });
+          return isRecord(box.model) ? readBounds(box.model.border, pageX, pageY) : null;
+        } catch {
+          // Detached, timed-out or non-layout nodes are still semantic evidence.
+          return null;
+        }
+      };
+      // Two bounded parallel rounds, with the existing 5s per-command timeout.
+      // Only successful first reads need reconciliation. Never invent a
+      // coordinate for an unselected, invalid or changing box.
+      const first = await Promise.all(geometryNodes.map(async item => ({
+        item, bounds: await readBox(item.backendId!),
+      })));
+      const stable = new Map<string, Rect>();
+      let unstableGeometryCount = 0;
+      await Promise.all(first.filter(result => result.bounds !== null).map(async ({ item, bounds }) => {
+        const next = await readBox(item.backendId!);
+        if (next && bounds && next.x === bounds.x && next.y === bounds.y &&
+            next.width === bounds.width && next.height === bounds.height) stable.set(item.elementId, next);
+        else unstableGeometryCount++;
+      }));
+      const elements: ElementSnapshot[] = selectedNodes.map(({ node, role, elementId }) => ({
+        elementId,
+        bounds: stable.get(elementId) ?? null,
+        frameId: "viewport:" + selected.id,
+        ...projectedSemantics(node, role, request.includeLabels === true),
+      }));
 
-          const snapshot: ElementSnapshot = {
-            elementId,
-            bounds,
-            frameId: "viewport:" + selected.id,
-            ...projectedSemantics(node, role, request.includeLabels === true),
-          };
-          return snapshot;
-        })
-      );
-
-      // AX state and DOM box models are separate CDP reads. One bounded
-      // second AX read detects selected semantic/identity churn even when no
-      // notification was emitted. This does not make the sample atomic.
+      // AX, both box reads, viewport and document are separate CDP reads.
+      // Reconciliation detects selected changes but is not an atomic sample.
       const finalAccessibility = selectAccessibility(await connection.send("Accessibility.getFullAXTree", { depth: 20 }),
         selected.id, documentBefore.identity);
       const viewportAfter = structuralViewport(await connection.send("Page.getLayoutMetrics"));
@@ -789,6 +807,12 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
           cookiesAndStorageCollected: false,
           pageTextCollected: false,
           screenshotsCollected: false,
+          geometryCoverage: stable.size === selectedNodes.length && !initialAccessibility.treeIncomplete &&
+            !initialAccessibility.elementsTruncated ? "all_selected_reported" : "bounded_or_unknown",
+          geometryReconciledCount: stable.size,
+          geometryWithheldCount: selectedNodes.length - stable.size,
+          geometryUnstableCount: unstableGeometryCount,
+          geometryTargetLimit: requestedGeometry === undefined ? MAX_INTERACTIVE_ELEMENTS : MAX_GEOMETRY_TARGETS,
           totalAccessibilityNodes: initialAccessibility.rawNodeCount,
           totalInteractiveNodes: initialAccessibility.totalInteractiveNodes,
           elementsTruncated: initialAccessibility.elementsTruncated,

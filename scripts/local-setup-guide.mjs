@@ -14,6 +14,17 @@ const initializer = join(root, "scripts", "local-owner-profile.mjs");
  * may still be a successful graceful exit. */
 export const setupChildSucceeded = (code, signal, preparatory, interrupted) =>
   code === 0 && !signal && !(preparatory && interrupted);
+const SAFE_SETUP_FAILURES = new Set([
+  "Node.js 22.13+ ve açık geçerli çağrı gerekli.",
+  "Etkileşimli terminal gerekli.",
+  "Açık mutlak yerel profil yolu gerekli.",
+  "Seçim geçersiz; hiçbir işlem başlatılmadı.",
+]);
+export function setupFailureMessage(error) {
+  const message = error instanceof Error ? error.message : "";
+  return SAFE_SETUP_FAILURES.has(message) ? message :
+    "Sihirbaz beklenmeyen bir hatayla durdu. Güvenlik kontrollerini atlamayın; yeniden denemeden önce son aşamayı kontrol edin.";
+}
 const runChild = (script, args, io) => new Promise((resolve, reject) => {
   const posix = process.platform !== "win32";
   // On POSIX isolate the child process group, retain inherited terminal
@@ -111,5 +122,5 @@ async function main() {
 function direct() { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)); } catch { return false; } }
 if (direct()) {
   try { await main(); }
-  catch { console.error("Sihirbaz durdu. Hiçbir güvenlik kontrolü atlanmadı; önceki profil değiştirilmedi."); process.exitCode = 1; }
+  catch (error) { console.error(setupFailureMessage(error)); process.exitCode = 1; }
 }

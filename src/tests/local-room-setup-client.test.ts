@@ -76,14 +76,28 @@ test("workspace setup SDK uses actual bearer auth and starts only the explicitly
       await assert.rejects(viewer.createRoom(context.workspaceId, "Denied room"), { code: "http", status: 403 });
       await assert.rejects(viewer.listRoomSessions(templateRoom.roomId), { code: "http", status: 403 });
       await assert.rejects(viewer.createSessionConfiguration(custom.roomId, "gemini", "Denied config"), { code: "http", status: 403 });
+      await assert.rejects(viewer.createSessionConfigurationVerified({workspaceId:context.workspaceId,roomId:custom.roomId,
+        sessionId:"session_viewer_denied",provider:"gemini",label:"Denied"}),{code:"http",status:403});
 
       const first = await client.createSessionConfiguration(custom.roomId, " GEMINI ", " Research ");
       const second = await client.createSessionConfiguration(custom.roomId, "gemini", "Review");
       const third = await client.createSessionConfiguration(templateRoom.roomId, "gemini", "Assets");
+      const exact = await client.createSessionConfigurationVerified({workspaceId:context.workspaceId,roomId:custom.roomId,
+        sessionId:"session_caller_selected",provider:" GEMINI ",label:" Caller selected "});
+      assert.deepEqual(exact,{status:"verified",sessionId:"session_caller_selected",roomId:custom.roomId,
+        configuration:{sessionId:"session_caller_selected",roomId:custom.roomId,provider:"gemini",label:"Caller selected",status:"created"}});
+      const observation=await client.recoverSessionConfiguration({workspaceId:context.workspaceId,roomId:custom.roomId,
+        sessionId:"session_caller_selected",provider:"gemini",label:"Caller selected"});
+      assert.deepEqual(observation,{...exact,status:"observed"});
+      await assert.rejects(client.createSessionConfigurationVerified({workspaceId:context.workspaceId,roomId:custom.roomId,
+        sessionId:exact.sessionId,provider:"gemini",label:"Caller selected"}),{code:"http",status:409});
+      await assert.rejects(client.createSessionConfigurationVerified({workspaceId:context.workspaceId,roomId:templateRoom.roomId,
+        sessionId:exact.sessionId,provider:"gemini",label:"Caller selected"}),{code:"http",status:409});
+      assert.equal(providerRequests.mock.callCount(), 0);
       assert.notEqual(first.sessionId, second.sessionId);
       assert.deepEqual(first, { sessionId: first.sessionId, provider: "gemini", label: "Research", status: "created", roomId: custom.roomId });
       assert.deepEqual(new Set((await viewer.listRoomSessions(custom.roomId)).map((entry) => entry.sessionId)),
-        new Set([first.sessionId, second.sessionId]));
+        new Set([first.sessionId, second.sessionId, exact.sessionId]));
       assert.deepEqual(await client.listRoomSessions(templateRoom.roomId), [{...third, ownedBySelf:true}]);
       const sharedAgentStatus=await viewer.listRoomSessions(custom.roomId);
       assert.ok(sharedAgentStatus.every(entry=>entry.ownedBySelf===false&&!Object.hasOwn(entry,"label")&&!Object.hasOwn(entry,"ownerUserId")));
@@ -203,4 +217,80 @@ test("workspace setup SDK rejects escaped scope, incoherent roles, leaked fields
   } finally {
     await close(server);
   }
+});
+
+test("verified exact session create uses one POST and exact read-only recovery on local HTTP", async () => {
+  const token=randomBytes(32).toString("base64url"), actorId="sdk_exact_owner";
+  const createdAt="2026-12-28T12:00:00.000Z";
+  let session:Record<string,unknown>|null=null, posts=0,
+    mode:"bad-status"|"wrong-owner"|"wrong-room"|"wrong-provider"|"wrong-label"|"wrong-status"|"consented"|"missing"|"lost"|"duplicate"="bad-status";
+  const ownerSession=()=>({sessionId:"session%raw",roomId:"room%raw",ownerUserId:actorId,provider:"gemini",label:"Exact",
+    status:"created",messagingEnabled:false,createdAt,updatedAt:createdAt});
+  const server=createServer((req,res)=>{
+    assert.equal(req.headers.authorization,`Bearer ${token}`);
+    const url=req.url??"";
+    res.setHeader("content-type","application/json");
+    if(url==="/api/identity") return res.end(JSON.stringify({actorId,mode:"local-bearer"}));
+    if(url==="/api/workspaces") return res.end(JSON.stringify({workspaces:[{workspaceId:"ws_exact",name:"Manual",ownerUserId:actorId,
+      createdAt,selfRole:"owner"}]}));
+    if(url==="/api/workspaces/ws_exact/rooms") return res.end(JSON.stringify({rooms:[{roomId:"room%raw",workspaceId:"ws_exact",name:"Manual",
+      ownerUserId:actorId,templateId:null,createdAt,selfRole:"owner"}]}));
+    if(url==="/api/rooms/room%25raw/session-summaries") return res.end(JSON.stringify({sessions:session?[{
+      sessionId:session.sessionId,roomId:session.roomId,provider:session.provider,status:session.status,ownedBySelf:session.ownerUserId===actorId,
+      ...(session.ownerUserId===actorId?{label:session.label}:{})}]:[]}));
+    if(url.startsWith("/api/sessions/")&&url.endsWith("/configuration")) {
+      if(session) return res.end(JSON.stringify({session}));
+      res.statusCode=404;return res.end(JSON.stringify({error:"missing"}));
+    }
+    if(req.method==="POST") {
+      posts++;
+      assert.equal(url,"/api/rooms/room%25raw/sessions");
+      let body="";req.setEncoding("utf8");req.on("data",chunk=>body+=chunk);req.on("end",()=>{
+        const parsed=JSON.parse(body) as {sessionId:string;provider:string;label:string};
+        const invalid=mode==="wrong-owner"?{ownerUserId:"other_owner"}:mode==="wrong-room"?{roomId:"elsewhere"}:
+          mode==="wrong-provider"?{provider:"claude"}:mode==="wrong-label"?{label:"Different"}:
+          mode==="wrong-status"?{status:"ready"}:mode==="consented"?{messagingEnabled:true}:{};
+        session=mode==="missing"?null:{...ownerSession(),...parsed,...invalid};
+        if(mode==="lost"){res.statusCode=502;return res.end('{"error":"missing response"}')}
+        if(mode==="duplicate"){res.statusCode=201;return res.end('{"session":'+JSON.stringify(session)+',"session":'+JSON.stringify(session)+'}')}
+        res.statusCode=mode==="bad-status"?200:201;res.end(JSON.stringify({session}));
+      });return;
+    }
+    res.statusCode=404;res.end(JSON.stringify({error:"missing"}));
+  });
+  const baseUrl=await listen(server);
+  try {
+    const client=new LocalRoomClient({baseUrl,auth:{mode:"bearer",token}});
+    const result=await client.createSessionConfigurationVerified({workspaceId:"ws_exact",roomId:"room%raw",sessionId:"session%raw",provider:" GEMINI ",label:" Exact "});
+    assert.deepEqual(result,{status:"unknown",sessionId:"session%raw",roomId:"room%raw",configuration:null});
+    const recovered=await client.recoverSessionConfiguration({workspaceId:"ws_exact",roomId:"room%raw",sessionId:"session%raw",provider:"gemini",label:"Exact"});
+    assert.deepEqual(recovered,{status:"observed",sessionId:"session%raw",roomId:"room%raw",
+      configuration:{sessionId:"session%raw",roomId:"room%raw",provider:"gemini",label:"Exact",status:"created"}});
+    assert.equal(posts,1); // only the supplied ID was written, once
+    await assert.rejects(client.createSessionConfigurationVerified({workspaceId:"ws_exact",roomId:"room%raw",sessionId:"session%raw",
+      provider:"gemini",label:"Exact"}),{code:"http",status:409});
+    assert.equal(posts,1); // a pre-existing exact ID never triggers POST
+    for(const [index,invalid] of ["wrong-owner","wrong-room","wrong-provider","wrong-label","wrong-status","consented"].entries()) {
+      session=null;mode=invalid as typeof mode;
+      const wrongInput={workspaceId:"ws_exact",roomId:"room%raw",sessionId:`session_bad_${index}`,provider:"gemini",label:"Exact"};
+      assert.equal((await client.createSessionConfigurationVerified(wrongInput)).status,"unknown");
+      assert.equal((await client.recoverSessionConfiguration(wrongInput)).status,"unknown");
+      assert.equal(posts,index+2); // mismatched wire values never mean success or retry
+    }
+    session=null;mode="missing";
+    const absent={workspaceId:"ws_exact",roomId:"room%raw",sessionId:"session_missing",provider:"gemini",label:"Exact"};
+    assert.equal((await client.createSessionConfigurationVerified(absent)).status,"unknown");
+    assert.equal((await client.recoverSessionConfiguration(absent)).status,"unknown");
+    assert.equal(posts,8); // no exact readback is uncertain, never proof of failure or retry
+    for(const transport of ["lost","duplicate"] as const){
+      session=null;mode=transport;
+      const input={workspaceId:"ws_exact",roomId:"room%raw",sessionId:"session_"+transport,provider:"gemini",label:"Exact"};
+      const before:number=posts;assert.equal((await client.createSessionConfigurationVerified(input)).status,"unknown");
+      assert.equal((await client.recoverSessionConfiguration(input)).status,"observed");
+      assert.equal(posts,before+1);
+    }
+    session=null;const before:number=posts;
+    await assert.rejects(client.createSessionConfigurationVerified({...absent,label:token}),{code:"input"});
+    assert.equal(posts,before);
+  } finally { await close(server); }
 });

@@ -309,3 +309,46 @@ watch coverage unknown başlar. Süre sınırı, önceden başarıyla ve yetkili
 olarak alınmış sessiz örnekleri coalescing sırasında keserse son kabul
 edilmiş gözlemin kısa checkpoint'i bir kez döner. Açık çağıran iptali,
 iterator return, izin veya taşıma hatasında sonra veri döndürülmez.
+
+### Normal arayüzden açık yerel hedef seçimi (30 Aralık)
+
+Ana Ekran → **Ortam Algısı** veya alt oda yönetiminde **Ortamı incele**
+düğmesi yerel, salt okunur gözlem penceresini açar. Önce Chromium tarayıcı
+veya (etkinse) Touchpoint masaüstünü seçin. **Yerel hedefleri listele**
+düğmesi mevcut owner-only listeleme rotasını çağırır. Hedef otomatik
+seçilmez: kullanıcı listeden bir sekme/pencereyi açıkça seçer.
+Tarayıcı yalnız sayfa kökeni ve kısa opak kimlik gösterir, URL yolu/sorgusu,
+sekme başlığı veya etiket göstermez. Masaüstü yalnız pencere kimliği gösterir.
+
+**Tek gözlem al** önce aynı hedefi yeniden listeden kontrol eder; hedef
+kaybolmuş veya tarayıcı kökeni değişmişse POST gönderilmez, yeniden seçim
+gerekir. Listeleme ile gözlem arasında sayfa yine değişebilir; gerçek
+adaptörün belge/geometri sınırları ayrıca geçerlidir. İlk örnek karşılaştırma
+tabanıdır, sonraki örnekler Türkçe açıklanan farkları verir. İsteğe bağlı
+opak eleman kimlikleriyle tanı ve seçili fark kapsamı kullanılabilir.
+**Karşılaştırma tabanını sıfırla** sonraki örneği yeni taban yapar.
+Pencere kapanınca yerel seçim/sonuç temizlenir; in-flight yanıt yeni pencereye
+yazılmaz. Sunucu tabanı kendi TTL veya açık sıfırlama sınırına tabidir.
+Yetki, kayıp hedef veya adaptör hatasında güvenli yerel açıklama gösterilir;
+otomatik gözlem, otomatik tekrar, AI/oda/P2P paylaşımı ve eylem yürütme yoktur.
+
+Gerçek yerel Chromium ve ayrı disposable CDP hedefiyle
+`scripts/dashboard-context-target-smoke.mjs` kontrolü yapılabilir:
+`UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=/absolute/path/playwright/index.mjs CHROMIUM_EXECUTABLE_PATH=/absolute/path/chromium node scripts/dashboard-context-target-smoke.mjs`.
+`UAP_CONTEXT_TARGET_OUTPUT` mutlak dizine sentetik fixture ekran görüntüsü
+alır. Gerçek kullanıcı tarayıcısı, fiziksel Windows, etkin native Touchpoint
+veya dış ağ bu testte kullanılmaz. İlk kullanım için ayrı loopback CDP profil
+kurulumu [BROWSER_OBSERVATION_SETUP.md](BROWSER_OBSERVATION_SETUP.md) belgesinde.
+
+### SDK ile açık yerel hedef listeleme
+
+`client.listLocalTargets("chromium-cdp-browser")` veya
+`client.listLocalTargets("touchpoint-native-desktop")` yalnız çağıranın
+açık isteğiyle, mevcut owner-only loopback hedef rotasını çağırır.
+Tarayıcı sonucu opak ortam kimliği ve canonical HTTP(S) kökeni, masaüstü
+sonucu yalnız opak pencere kimliği taşır. Köken hassas olabilir; kayıt veya
+otomatik AI/oda paylaşımı yapılmaz. İstemci kökene bağlanmaz, hedefi
+kendiliğinden seçmez ve gözlem başlatmaz. Kullanıcı seçtikten sonra
+`observe({ adapterId, environmentId })` ayrı çağrıdır; listeleme anı ile
+gözlem arasında hedef değişebilir. Liste bir erişim izni veya sürekli
+canlılık kanıtı değildir. Oyun/host SDK kaynakları bu rotalara eklenmez.

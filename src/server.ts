@@ -1,8 +1,9 @@
 import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membership-contract.js";
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { fileURLToPath } from "node:url";
 import express, { NextFunction, Request, Response } from "express";
-import { ACPPlatformSessionManager, listProviderCommands } from "./adapters/acp.js";
+import { ACPPlatformSessionManager, listProviderCommands, publicExistingAcpStartupDiagnostic } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
 import { TouchpointDesktopAdapter } from "./adapters/touchpoint-desktop.js";
 import { McpPlatformManager, McpToolExecutionError, type McpServerInput } from "./adapters/mcp-stdio.js";
@@ -191,6 +192,7 @@ const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, impo
 app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
 app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
 app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
+app.get("/ui/mcp-room-register.js", (_req, res) => res.sendFile(uiFile("mcp-room-register.js"), { cacheControl: false }));
 app.get("/ui/room-repositories.js", (_req, res) => res.sendFile(uiFile("room-repositories.js"), { cacheControl: false }));
 
 // Standalone message-only peer prototype. The runtime serves only this exact
@@ -300,6 +302,7 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/rooms/:roomId/session-summaries",
       "POST /api/rooms/:roomId/sessions",
       "POST /api/sessions/:sessionId/move",
+      "GET /api/sessions/:sessionId/configuration",
       "PATCH /api/sessions/:sessionId/status",
       "PATCH /api/sessions/:sessionId/messaging",
       "POST /api/messages",
@@ -789,6 +792,18 @@ app.get("/api/rooms/:roomId/session-summaries", (req: Request, res: Response) =>
   })) });
 });
 
+// Owner-only single-record projection for exact configuration verification.
+// This avoids returning every room member's private session details.
+app.get("/api/sessions/:sessionId/configuration", (req: Request, res: Response) => {
+  if (Object.keys(req.query).length !== 0) throw new ValidationError("Session configuration readback accepts no query parameters.");
+  const actor = actorFrom(req);
+  const session = store.getAgentSession(param(req, "sessionId"), actor);
+  const room = store.getRoom(session.roomId, actor);
+  store.requireRoomRole(room.roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+  store.requireWorkspaceRole(room.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+  res.set("Cache-Control", "no-store").json({ session });
+});
+
 app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
   const actor = actorFrom(req);
   const { provider, label, sessionId } = req.body ?? {};
@@ -853,12 +868,22 @@ app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) =>
   res.json({ session: store.setAgentMessaging(sessionId, actor, enabled) });
 });
 
-app.post("/api/messages", (req: Request, res: Response) => {
+function sendAgentMessage(req: Request, res: Response, expectedRoomId?: string) {
   const actor = actorFrom(req);
+  if (expectedRoomId !== undefined && (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+      Object.keys(req.body).length !== 3 || !["senderSessionId", "recipientSessionId", "body"].every(key => Object.hasOwn(req.body,key)))) {
+    throw new ValidationError("The scoped send requires only senderSessionId, recipientSessionId and body.");
+  }
   const { senderSessionId, recipientSessionId, body } = req.body ?? {};
   // Owner-authenticated store checks below remain authoritative; this barrier
   // also prevents new messages entering a managed process being retired.
   const allowed = store.validateAgentMessage(senderSessionId, recipientSessionId, actor, body);
+  // The selected room must be verified BEFORE any message is stored. A
+  // post-response mismatch cannot undo a write. The store checks stay
+  // authoritative; this synchronous handler does not yield between checks.
+  if (expectedRoomId !== undefined && allowed.roomId !== expectedRoomId) {
+    throw new AccessDeniedError("Selected room does not match the agent sessions.");
+  }
   acpManager.assertNotStopping(allowed.senderSessionId);
   acpManager.assertNotStopping(allowed.recipientSessionId);
   const message = store.sendAgentMessage(
@@ -868,7 +893,12 @@ app.post("/api/messages", (req: Request, res: Response) => {
     body
   );
   res.status(201).json({ message });
-});
+}
+// Legacy endpoint remains for existing clients. The scoped SDK route fails
+// closed on older servers (404 rather than silently ignoring a room fence).
+app.post("/api/messages", (req, res) => sendAgentMessage(req, res));
+app.post("/api/rooms/:roomId/messages", (req, res) =>
+  sendAgentMessage(req, res, requiredText("room_id", param(req, "roomId"), 128)));
 
 app.get("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
   const sessionId = param(req, "sessionId").trim();
@@ -1430,10 +1460,10 @@ app.post("/api/acp/sessions/:sessionId/start", async (req: Request, res: Respons
   } catch (error) {
     const localized = acpAuthorizationError(error);
     if (localized !== error) throw localized;
-    // This surface only exposes configuration state, never private command,
-    // working directory, upstream ID or spawn diagnostics.
+    // Only the fixed provider install/login categories may be shown here.
+    // Never reveal private command, path, upstream ID or raw spawn diagnostics.
     if (error instanceof PlatformError && error.statusCode === 503) {
-      throw new PlatformError("Mevcut ACP yapılandırması başlatılamadı. Oturum durumunu ve yerel sağlayıcı kurulumunu kontrol edin; özel tanılar gösterilmedi.", 503);
+      throw new PlatformError(publicExistingAcpStartupDiagnostic(error) ?? "Mevcut ACP yapılandırması başlatılamadı. Oturum durumunu ve yerel sağlayıcı kurulumunu kontrol edin; özel tanılar gösterilmedi.", 503);
     }
     throw error;
   }
@@ -1652,6 +1682,11 @@ export function startServer() {
     const address = server.address();
     const actualPort = address && typeof address !== "string" ? address.port : port;
     console.log(`Universal AI Platform listening on http://${host === "::1" ? "[::1]" : host}:${actualPort}`);
+    // Explicit app-owned in-process readiness signal: not a generic Node
+    // listener event, not exposed via HTTP, no token or profile metadata.
+    const ready = channel("uap.local-runtime.listening.v1");
+    if (ready.hasSubscribers) ready.publish({ server });
+
   });
   let drain: Promise<PromiseSettledResult<void>[]> | undefined;
   const beginDrain = () => {
