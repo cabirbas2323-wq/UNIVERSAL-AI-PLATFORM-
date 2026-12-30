@@ -298,3 +298,10 @@ job 163290200280, mevcut varsayılan Node/Python helper subprocess yolunda
 aynı seçili pencerenin yapısal geometrisini doğruladı
 (defaultTransportVerified=true). Genel kullanıcı masaüstü anlamına gelmez;
 yerel Dot ortamındaki AF_UNIX kısıtı devam eder.
+
+Ek hosted run 52759688669 (Ubuntu Node 24, job 163296976112): kendi GTK
+fixture'ı örnek düğmesini içeriden 12 mantıksal Y birimi taşıdı. İkinci
+açık salt okunur varsayılan subprocess gözlemi ve seçili bounds delta
+doğrulandı (dynamicFixtureVerified=true). UAP tıklama/yazma yapmadı;
+gerçek olay aboneliği, kullanıcı masaüstü veya fiziksel ekran kanıtı
+değildir.

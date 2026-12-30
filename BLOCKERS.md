@@ -91,3 +91,9 @@ Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı ka
   subprocess taşımasını da doğruladı (defaultTransportVerified=true).
   Bu kullanıcının masaüstü, fiziksel ekran veya genel Linux uygulama
   uyumluluğu değildir. Yerel AF_UNIX engeli sürüyor.
+
+- Hosted run 52759688669 aynı özel GTK örnek uygulamasındaki sentetik
+  düğmenin içeriden +12 Y yer değiştirmesini ikinci açık default
+  subprocess gözlemi ve seçili bounds delta ile doğruladı. Native
+  desktop sürekli olay aboneliği, fiziksel ekran ve genel kullanıcı
+  uygulamaları henüz ayrı doğrulama gerektirir.

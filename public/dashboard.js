@@ -2525,7 +2525,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   }
   const providerManagerAction=(label,key="")=>{
     const button=btn(label,!busy&&!pending&&!dirtyIdentity()&&$("workspace").value?()=>providerSessionsDialog(key):null);
-    button.dataset.providerManager=key||"all";return button;
+    button.dataset.providerManager=key||"all";
+    // Repeated card labels alone are indistinguishable in screen-reader
+    // button navigation. Preserve the visible text and name each filter.
+    if(key){
+      const name=(key==="__other__"?"Diğer AI":providerName(key))+" · "+label;
+      button.setAttribute("aria-label",name);
+      if(!button.disabled)button.title=name;
+    }
+    return button;
   };
 
   // Normal room creation stays in the room view instead of sending the user

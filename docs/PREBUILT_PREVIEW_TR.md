@@ -148,3 +148,12 @@ kendi klasörüne kopyalayıp mutlak Bun cache bağlantılarını o kopyanın
 içine taşıyarak yapıldı. Yeni hedef OS'de bağımlılık kurulumunun,
 fiziksel Windows kullanımının, gerçek AI hesabının veya canlı
 Cloudflare'ın doğrulandığı anlamına gelmez.
+
+Ayrıca aynı 16.15 arşivinden çıkarılmış önceden derlenmiş uygulamada,
+PATH yalnız geçici sahte ACP fixture ve Node ile sınırlıyken, gerçek
+Chromium oda yönetiminden tek sentetik Codex kaydı oluşturuldu. Açık
+başlatmada fixture hazır oldu; bir sentetik echo isteminin yanıtı
+arayüzde göründü; açık durdurma ve son okuma sonrası fixture PID
+kapanmıştı. Yerel sunucu temiz sonlandı. SHA-256 ve 334/334 manifest
+yeniden eşleşti. Bu gerçek model veya gerçek Codex hesabı değil,
+dağıtılmış önizlemenin sentetik ACP süreç entegrasyon kabulüdür.

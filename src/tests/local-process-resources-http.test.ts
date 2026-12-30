@@ -32,6 +32,12 @@ test("real UAP process-only sample requires secure default workspace owner and e
   for(const route of ["GET /api/local-process/resources","GET /api/acp/sessions/:sessionId/plan-counts","GET /api/rooms/:roomId/tasks"])
     assert.ok(index.endpoints.includes(route));
   assert.doesNotMatch(JSON.stringify(index),/rssBytes|cpuTotalSeconds|uptimeSeconds|provider-reported-session-checklist/);
+  // A newly created local profile uses Turkish display names, stable IDs
+  // and no seeded AI processes; existing persisted names are not rewritten.
+  const defaults=await sdk.listWorkspaces();
+  assert.equal(defaults.find(w=>w.workspaceId==="ws_default")?.name,"Varsayılan Çalışma Alanı");
+  const defaultRooms=await sdk.listRooms("ws_default");
+  assert.equal(defaultRooms.find(r=>r.roomId==="room_default")?.name,"Genel İş Birliği Odası");
   store.addWorkspaceMember("ws_default",owner,other,WorkspaceRole.EDITOR);
   store.createWorkspace("Unrelated resource owner",other);
   const beforeCpu=process.cpuUsage(),beforeUptime=process.uptime();

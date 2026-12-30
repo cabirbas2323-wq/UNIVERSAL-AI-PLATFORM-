@@ -157,7 +157,7 @@ try{
   console.log("PASS closure clears selected target and late held observation cannot repopulate a new dialog");
   await page.locator("#settings").click();await page.locator("#theme-choice").selectOption("light");
   await page.locator("#rooms-page").click();
-  await screen.locator(".roomrow button").filter({hasText:"General Collaboration Room"}).first().click();
+  await screen.locator(".roomrow button").filter({hasText:"Genel İş Birliği Odası"}).first().click();
   await page.waitForFunction(()=>document.querySelector("#screen").getAttribute("aria-label")==="Oda yönetimi");
   await page.setViewportSize({width:320,height:800});
   await screen.getByRole("button",{name:"Ortamı incele",exact:true}).click();await dialog.waitFor();

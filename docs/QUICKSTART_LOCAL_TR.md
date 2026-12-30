@@ -345,3 +345,9 @@ otomatik tarayıcı açmaya başlamaz; terminal kapanınca yerel sunucu da
 kapanır. Tarayıcı normal adres çubuğunu korur; native .exe/installer değildir.
 İşletim sistemi pencere devri fiziksel test edilmediyse URL'yi kendiniz
 terminalden açın, gerçek açılış iddia edilmez.
+
+Yeni boş yerel profil, sabit kimlikleri korunmuş Türkçe adlandırılmış
+“Varsayılan Çalışma Alanı” ve “Genel İş Birliği Odası” ile açılır.
+Bunlar örnek bot veya bağlı AI hesabı değildir; AI oturumu otomatik
+başlatılmaz. Mevcut kayıtlı profilinizdeki oda/alan adları yeniden
+yazılmaz.

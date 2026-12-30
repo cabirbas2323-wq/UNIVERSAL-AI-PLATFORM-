@@ -177,3 +177,12 @@ only bounds changed. This is not a desktop event subscription, automatic
 watch, physical screen calibration or user application interaction.
 Static native and default transport results remain separate if this
 additional fixture phase is blocked or fails.
+
+The optional dynamic phase passed at commit e527ac9, GitHub Actions run
+52759688669, Ubuntu Node 24 job 163296976112: nativeVerified=true,
+defaultTransportVerified=true and dynamicFixtureVerified=true. The owned
+GTK fixture itself moved its synthetic button 12 logical Y units.
+The second explicit read through the existing default transport preserved
+identity/frame/size and yielded the selected bounds-only context delta.
+This does not establish event subscription, auto observation, calibration,
+user desktop access or UAP control of another application.

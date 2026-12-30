@@ -80,3 +80,42 @@ seçici denetimleri yalnız açıkça başlatılan sentetik ACP süreçleriyle
 yapıldı; sağlayıcının bildirdiği seçenek gerçek çıkarım modeli kanıtı
 değildir. Kapalı/koşullu özellikler ayrı kalır; bütün olası tıklamalar,
 gerçek hesaplar veya fiziksel cihazlar test edilmiş sayılmaz.
+
+## 30 Aralık sonrasında görünür kontrol envanteri
+
+Gerçek Chromium 1440×960, sentetik yerel Bearer/bellek profilinde:
+Ana Ekran 23 erişilebilir kontrol örneği (0 kapalı), Odalar 45 (0),
+oda yönetimi 45 (7), üç nokta menüsü açıkken 58 (10), Ayarlar 68 (15),
+bağlantısız Mesajlaşma 28 (9). Bunlar görünüm başına AX rol
+örnekleridir; aynı kontrol farklı görünümde tekrar sayılabilir.
+**Her etkin kontrol tek tek tıklanıp uçtan uca doğrulanmış değildir.**
+
+Temsili gerçek işlemler: dört sağlayıcı filtresi, oda arama/filtre ve
+oda seçimi, üç nokta klavye/Escape, Kaynaklar/Kod-Dosyalar/AI Ekle
+pencerelerini yalnız açma/kapama; bir sentetik manuel görev oluşturma/
+tamamlama ve gerçek geri okuma; Ayarlar tema/arama; Mesajlaşma davet
+formu açma/kapama/odak. Bu denetimde gerçek AI/hesap, dış ağ, dosya
+değişikliği veya sağlayıcı çalıştırma yok; iki sentetik görev yazması
+dışında başka yazma gönderilmedi.
+
+Ana Ekran'da dört sağlayıcı kartı başlangıçta aynı erişilebilir ada
+sahipti. Görünen yazısı ve işlemi korunarak sağlayıcıya özgü erişilebilir
+ad/title eklendi; gerçek klavye ile dört ayrı filtre penceresi
+doğrulandı. Temsili tıklamalarda başka gerçek no-op gözlenmedi.
+
+Kasıtlı desteklenmeyenler: oda menüsünde AI kaydını sil, oda türünü
+değiştir ve odayı sil; mesajlaşmada ayrı DM, sesli/görüntülü arama,
+ekran paylaşımı, sohbet içi dosya gönderme ve sesli mesaj. Başlat,
+gönder, iptal ve gözlem gibi diğer eylemler mevcut yerel kimlik, oda,
+yetki, sağlayıcı oturumu ya da bağlantı gerektirir. Kapalı oldukları
+bozuk oldukları anlamına gelmez. Ayrı deneysel dosya aktarımı ve grup
+özellikleri kendi kabul sınırlarına tabidir.
+
+Denetimin açık, yalnız yerel fixture çalıştırıcısı:
+
+~~~sh
+UAP_ACCEPTANCE_OUTPUT=/mutlak/test-cikti PLAYWRIGHT_MODULE=/mutlak/playwright/index.mjs CHROMIUM_EXECUTABLE_PATH=/mutlak/chromium UAP_RTC_LOOPBACK=1 node scripts/dashboard-clickability-acceptance-smoke.mjs
+~~~
+
+Gerçek kullanıcı verisi, cihaz, AI hesabı veya dış ağ bu fixture için
+kullanılmaz. Geliştirme derlemesi ve güvenilir yerel araçlar önkoşuldur.

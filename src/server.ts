@@ -207,13 +207,13 @@ if (touchpointDesktopEnabled) registry.register(touchpointDesktopAdapter);
 const DEFAULT_USER = "user_owner";
 const defaultWorkspace =
   store.listWorkspacesForUser(DEFAULT_USER).find((item) => item.workspaceId === "ws_default") ??
-  store.createWorkspace("Default Workspace", DEFAULT_USER, { workspaceId: "ws_default" });
+  store.createWorkspace("Varsayılan Çalışma Alanı", DEFAULT_USER, { workspaceId: "ws_default" });
 const defaultRoom =
   store.listRooms(defaultWorkspace.workspaceId, DEFAULT_USER).find((item) => item.roomId === "room_default") ??
   store.createRoom(
     defaultWorkspace.workspaceId,
     DEFAULT_USER,
-    "General Collaboration Room",
+    "Genel İş Birliği Odası",
     { roomId: "room_default" }
   );
 
