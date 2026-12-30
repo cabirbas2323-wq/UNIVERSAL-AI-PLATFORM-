@@ -8,6 +8,9 @@ localhost'una veya genel internete sunucu açmaz.
 Bağımlılık kurulumundan sonra seçenekli yerel başlatma rehberi için Windows'ta
 Start-UAP-Setup.cmd, Linux/macOS'ta sh Start-UAP-Setup.sh kullanabilirsiniz.
 Ayrıntılar: [Yerel kurulum sihirbazı](LOCAL_SETUP_GUIDE_TR.md).
+Temiz önceden derlenmiş önizleme paketinde sihirbazın ayrı 4. seçeneği,
+mevcut Bun ile kilitli bağımlılıkları açık onaydan sonra kurabilir; kaynak
+paketinde bu seçenek yoktur. Otomatik profil/token/sunucu açılmaz.
 
 ## 1. İlk kurulum
 

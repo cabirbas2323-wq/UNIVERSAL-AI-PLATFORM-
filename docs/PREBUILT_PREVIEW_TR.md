@@ -26,6 +26,19 @@ node scripts/launch-local.mjs --check --temporary-owner
 node scripts/launch-local.mjs --temporary-owner
 ```
 
+Alternatif olarak ilk kez hazırlanan **temiz** önizleme klasöründe kendi
+etkileşimli terminalinizden `Start-UAP-Setup` sihirbazının 4. seçeneğini
+kullanabilirsiniz (Windows: `Start-UAP-Setup.cmd`, Linux/macOS:
+`sh Start-UAP-Setup.sh`). Mevcut güvenilir Bun yolu ve tam
+`bun install --frozen-lockfile` komutu gösterilir; açık onaydan sonra
+manifest doğrulanır ve kilitli bağımlılıklar kurulur. Ağ/disk kullanımı
+ve geçici ayrı önbellek vardır; Bun'un izinli paket kurulum betikleri
+çalışabilir. Bun otomatik indirilmez; npm fallback, profil/token/sunucu
+ve tarayıcı açma yoktur. Sonunda salt okunur hazırlık kontrolü yapılır;
+başarılıysa sihirbazı yeniden açıp 1/2/3 seçin. Var olan node_modules,
+ek config veya temiz olmayan klasörde bu seçenek çalışmaz; hata halinde
+otomatik kurulum tekrarlanmaz. [Ayrıntılar](LOCAL_SETUP_GUIDE_TR.md).
+
 Yayıncının manifest SHA-256 değerini bağımsız güvenilir kanaldan aldıysanız
 `--verify <mutlak-yol> --expect-manifest-sha256 <sha256>` kullanın.
 Manifest yalnız listelenmiş uygulama dosyalarının boyutunu ve hash'ini

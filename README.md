@@ -269,3 +269,18 @@ Bu yerel prototip kanıtları başka kullanıcıların bilgisayarına/hesabına 
 ### Bağlı AI için MCP ve yerel sağlayıcı protokol tanısı
 
 [Mevcut salt okunur MCP host](docs/MCP_HOST_BRIDGE_TR.md) isteğe bağlı sabit çalışma alanı/oda/aktör kapsamı ve yerleşik hazır oda katalog özeti sunar. AI kendisi planlar; araç otomatik etkinleşmez, görev/sağlayıcı başlatılmaz. [Çevrimdışı ACP initialize denemesi](docs/ACP_SETUP.md) yalnız Linux, kullanıcının açıkça güvendiği kurulu komut ve ayrı boş profil ile ağ/PID namespace içinde çalışır. Gerçek hesap, login, model isteği veya filesystem sandbox garantisi değildir.
+
+### Oda ve ilk açılış kullanım akışı
+
+Seçilen odada **Kaynaklar** tek bir girişten repo/fork, oda referans
+bağlantıları ve yalnız yerel dosya önizlemesini ayrı işlemler olarak
+açar. Alt oda adı ve yerel kayıt durumu birlikte filtrelenebilir;
+belirsiz veya kısmi oturum kayıtları yanlış biçimde pasif sayılmaz.
+Filtreleme üyelik, süreç veya geçmişi değiştirmez. Gerçek oda silme
+ve AI kayıt silme güvenli yaşam döngüsü tamamlanana kadar kapalıdır.
+
+Taze önceden derlenmiş ZIP'te [kurulum sihirbazı](docs/LOCAL_SETUP_GUIDE_TR.md)
+isteğe bağlı 4. seçeneği ile, kullanıcının açık onayından sonra mevcut
+güvenilir Bun üzerinden yalnız sabit kilitli bağımlılık kurulumunu
+başlatabilir. Kaynak paketindeki seçenekler değişmez. İndirme test
+fixture'ında yapılmadı; gerçek fiziksel Windows kurulumu açık kalır.

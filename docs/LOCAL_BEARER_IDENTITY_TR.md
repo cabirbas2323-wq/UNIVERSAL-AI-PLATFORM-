@@ -47,8 +47,7 @@ veya Bağlantıyı kes düğmesine basınca kimlik ve önceki kapsam temizlenir;
 geç gelen yanıtlar yeni kimlikle gösterilmez. Bu işlem sunucuda zaten
 başlatılmış ajan/proses işlemlerini iptal etmez ve token'ı sunucuda iptal
 etmez. Sayfa yenilenince yeniden bağlanmak gerekir. Dashboard otomatik
-bağlanmaz. Gerçek tarayıcı render/autofill ve erişilebilirlik smoke testi
-yapılmadı; Node VM DOM sözleşmesi ve gerçek localhost HTTP test edildi.
+bağlanmaz. Yerel gerçek Chromium ile sentetik Bearer giriş, alan/oda ve kişisel not/oda kaynak bağlantıları doğrulandı. Fiziksel Windows, gerçek kullanıcı hesabı ve bütün ekran okuyucu/autofill kombinasyonları doğrulanmadı; Node VM DOM ve localhost HTTP kapsamı ayrıca mevcut.
 
 ## Doğrulama
 `src/tests/local-identity.test.ts` sentetik token'larla özet eşleştirme,

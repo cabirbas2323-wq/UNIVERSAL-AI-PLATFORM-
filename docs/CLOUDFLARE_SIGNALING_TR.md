@@ -166,3 +166,7 @@ uyarlanabilir geri çekilir; 5 dakikalık son bağlantı süresi aşılmaz.
 Yerel P2P veri kanalı kurulduğunda uygulama mesajları sinyal Worker'ına
 gönderilmez. Gerçek bağlantı gecikme, preflight, hata ve kota davranışı
 ayrıca ölçülmeden günlük kullanıcı sayısı garantisi verilmez.
+
+### Normal kullanıcı: ağ yolu seçimi
+
+Sinyal adresi yalnız cihazların bağlantı bilgilerini değiştirir; sohbet mesajlarını saklamaz veya iletmez. Aynı yerel ağda önce varsayılanı deneyin (dış STUN/TURN yok). Farklı internet ağlarında doğrudan bağlantı için kullanıcı kendi güvenilir STUN adresini ve gerekiyorsa kısa ömürlü TLS TURN bilgisini açıkça seçer; TURN ücreti/erişimi sağlayıcıya bağlıdır. Yalnız röle modunda adres, kullanıcı ve parola zorunludur. Bu seçenekler bağlantı talebidir, seçilmiş gerçek ICE yolu daha sonra doğrulanır. Canlı WAN veya otomatik fallback garantisi yoktur. Misafir yalnız özel davet kodunu kullanır; operatör ana anahtarını veya AI hesabını girmez.

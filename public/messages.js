@@ -222,8 +222,16 @@ function readIcePolicy() {
 function updateIceFields() {
   const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
   $("ice-server-fields").hidden = !enabled;
-  $("stun-url").hidden = relayOnly;
+  $("stun-url").hidden = $("stun-url-label").hidden = relayOnly;
   for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+  // Describe the requested policy, never claim the actual selected network
+  // path before the peer connection's verified ICE statistics.
+  const description = mode === "host-only"
+    ? "Aynı yerel ağda ilk deneme; dış bağlantı servisi kullanılmaz. Farklı ağlarda bağlantı garanti değildir."
+    : mode === "direct-preferred"
+      ? "Farklı ağlarda kendi STUN adresiniz ve gerekirse geçici TLS TURN bilgisiyle doğrudan bağlantı denenir. Başarı ve otomatik röle kullanımı garanti değildir."
+      : "Yalnız kendi TLS TURN röleniz kullanılır. Geçici adres, kullanıcı adı ve parola zorunludur; röle bağlantısı ve maliyet sağlayıcıya bağlıdır.";
+  if($("ice-mode-explanation").textContent!==description)$("ice-mode-explanation").textContent=description;
 }
 $("ice-mode").addEventListener("change", updateIceFields);
 function configureConnectDialog(asOwner, currentSerial) {
@@ -422,7 +430,7 @@ const groupDeviceGrant={
 };
 if (groupView) {
   const { startGroup } = await import("/messages-group.js");
-  startGroup({ $, node, symbol, clearPreview, groupDeviceGrant });
+  startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, renderIceChoice:updateIceFields });
 } else startPairs();
 
 function startPairs() {

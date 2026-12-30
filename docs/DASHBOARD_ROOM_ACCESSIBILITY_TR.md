@@ -115,3 +115,28 @@ yetki sınırı, gecikmiş özet, 320 px, tema ve klavye davranışı test edili
 `UAP_ROOM_SEARCH_OUTPUT` mutlak dizine gerçek test ekran görüntülerini
 kaydetmek için isteğe bağlıdır. Arama API'si, sunucu taraflı indeksleme
 veya tüm cihazlar için erişilebilirlik garantisi değildir.
+
+
+### Alt oda kayıt durumu filtresi
+
+Alt oda adı aramasıyla birlikte üç yerel görünüm seçeneği kullanılır:
+**Tümü**, **Etkin/bağlanıyor veya belirsiz**, **Etkin kaydı yok**.
+Bağlanıyor/ready/busy kaydı görüldüyse etkin grubuna girer; yüklenmeyen,
+alınamayan veya kısmi listede etkin kayıt gözlenmediyse belirsiz kalır.
+Yalnız eksiksiz doğrulanmış oturum listesinde connecting/ready/busy yoksa
+etkin kaydı yok grubuna girer (boş, created, failed veya stopped kayıtlar).
+Bu registry metadata'sıdır; gerçek süreç/hesap sağlığı veya oda kapanışı
+kanıtı değildir. Kısmi ve bilinmeyen kayıtlar pasif kabul edilmez.
+
+Filtreler yalnız ekranda çizilmiş alt oda kartlarına uygulanır. Oda seçimi,
+genel sayaçlar, AI yönetimi, kopyalama/taşıma seçenekleri ve izinler
+değişmez. Ağ isteği yazma veya saklama yoktur. Aynı kapsam
+yenilenince filtre korunur; kimlik, ana oda ya da geçerli rol kapsamı
+değişirse sıfırlanır. Temizle aramayı, Filtreleri temizle iki seçeneği
+sıfırlar. Gecikmiş/başarısız özet kartları yenilese de seçim odağı korunur.
+
+Gerçek yerel Chromium: `scripts/dashboard-room-status-filter-smoke.mjs`
+(aynı açık loopback/Playwright koşulu). `UAP_ROOM_STATUS_OUTPUT` mutlak
+dizin ile gerçek sentetik fixture ekran görüntüsü isteğe bağlıdır.
+Karışık kayıt durumları, kısmi ve başarısız overview, rol/kimlik/kapsam,
+320px, forced-colors, sıfır yazma ve dış bağlantı doğrulanır.

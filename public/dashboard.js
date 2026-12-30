@@ -2199,6 +2199,50 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   const referenceAction = label => btn(label, repositoryScope() && globalThis.UapRoomReferences
     ? () => globalThis.UapRoomReferences.open({api,scope:repositoryScope,
         containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))}) : null);
+  // One resource navigation entry instead of two competing toolbar tabs.
+  // Each underlying feature retains its own explicit action and permission checks.
+  function roomResourcesDialog(){
+    const captured=repositoryScope();
+    if(!captured||document.querySelector("dialog[open]"))return;
+    const current=()=>{
+      const now=repositoryScope();
+      return now&&now.stamp===captured.stamp&&now.roomId===captured.roomId&&now.workspaceId===captured.workspaceId&&
+        now.actorId===captured.actorId&&now.role===captured.role&&now.workspaceRole===captured.workspaceRole;
+    };
+    const opener=document.activeElement,dialog=make("dialog","admin room-resources-hub");
+    dialog.setAttribute("aria-label","Oda kaynakları");
+    let next=null;
+    const close=btn("Kapat",()=>dialog.close(),"dismiss");
+    const item=(icon,heading,description,available,openFeature)=>{
+      const choice=btn(marked(icon,heading),available?()=>{
+        if(!current())return;
+        next=openFeature;dialog.close();
+      }:null,"resource-hub-choice");
+      return box("resource-hub-row",choice,box("small",description));
+    };
+    dialog.append(title("Oda kaynakları"),box("small",captured.roomName+" · Kaynak işlemleri birbirinden ayrıdır; otomatik erişim izni verilmez."),
+      item("fork","Repo / Fork","Odaya ait GitHub bağlantı kayıtlarını görüntüleyin veya yetkiniz varsa yönetin.",
+        Boolean(globalThis.UapRoomRepositories),()=>globalThis.UapRoomRepositories.open({api,scope:repositoryScope,initialKind:"repo",
+          containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))})),
+      item("folder","Kaynak bağlantıları","Herkese açık olması amaçlanan adresleri odaya ekleyin veya kopyalayın; içerik indirilmez.",
+        Boolean(globalThis.UapRoomReferences),()=>globalThis.UapRoomReferences.open({api,scope:repositoryScope,
+          containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))})),
+      item("code","Yerel dosya önizleme","Yalnız açıkça seçtiğiniz bu cihazdaki metin/kod dosyasını görüntüleyin; paylaşılmaz.",
+        Boolean(localPreviewScope()),()=>localFilePreviewDialog()),
+      close);
+    const monitor=new MutationObserver(()=>{
+      if(!current()){next=null;dialog.close();}
+    });
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    monitor.observe($("screen"),{childList:true,subtree:true});
+    dialog.addEventListener("close",()=>{
+      monitor.disconnect();dialog.remove();
+      restoreRoomFocus(opener);
+      if(next&&current())next();
+    },{once:true});
+    document.body.append(dialog);dialog.showModal();close.focus();
+  }
+  const resourcesHubAction=label=>btn(label,repositoryScope()?roomResourcesDialog:null);
   const choose = (id, value, next) => {
     if (pending || busy || dirtyIdentity()) return;
     $(id).value = value;
@@ -3717,9 +3761,23 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     if (view==="settings" && !window.confirm(question)) event.stopImmediatePropagation();
   },true);
   let identity = generation;
-  // Search is only a presentation filter over already authorized, loaded names.
-  // It never changes the selected room or makes a network request.
-  const roomSearch = { workspace: "", child: "", workspaceId: "" };
+  // Search/status are presentation-only filters over the authorized room rows.
+  // All room/overview records, selections and aggregate metrics remain intact.
+  const roomSearch = { workspace: "", child: "", workspaceId: "", childStatus: "all", roleStamp: "" };
+  const roomStatusStates = new Set(["created","connecting","ready","busy","failed","stopped"]);
+  const roomActiveRegistryStates = new Set(["connecting","ready","busy"]);
+  function clearChildRoomFilters(){
+    roomSearch.child="";roomSearch.childStatus="all";
+  }
+  function childRoomRegistryStatus(room,overviewState){
+    if(!["ready","partial"].includes(overviewState)||!Array.isArray(room.sessions)||
+       room.sessions.some(s=>!s||!roomStatusStates.has(s.status)))return "unknown";
+    if(room.sessions.some(s=>roomActiveRegistryStates.has(s.status)))return "active";
+    // An observed active row is positive evidence even in a bounded list.
+    // Absence of active rows is meaningful only for a complete verified list.
+    return room.sessionsTruncated===false&&Number.isSafeInteger(room.sessionCount)&&
+      room.sessionCount===room.sessions.length?"inactive":"unknown";
+  }
   const searchableRoomName = value => String(value).toLocaleLowerCase("tr")
     .normalize("NFKD").replace(/\p{M}/gu, "").replace(/ı/g, "i");
   function roomNameFilter(key, label, rows, emptyLabel) {
@@ -3733,6 +3791,20 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const field = make("label", "room-filter-label", label);
     field.htmlFor = input.id;
     const counter = make("p", "small room-filter-count");
+    const statusSelect=key==="child"?make("select","room-filter-state"):null;
+    const stateLabel=statusSelect?make("label","room-filter-label","Alt oda durumu"):null;
+    const stateHelp=statusSelect?make("p","small room-filter-help",
+      "Yalnız yerel oturum kayıtları; çalışan süreç, hesap bağlantısı veya oda kapanışı garantisi değildir. Belirsiz kayıtlar etkin olmayan odalar olarak gösterilmez."):null;
+    if(statusSelect){
+      statusSelect.id="room-filter-child-state";
+      stateLabel.htmlFor=statusSelect.id;
+      stateHelp.id=statusSelect.id+"-help";
+      for(const [value,name] of [["all","Tümü"],["active_or_unknown","Etkin/bağlanıyor veya belirsiz"],["inactive","Etkin kaydı yok"]]){
+        const option=make("option","",name);option.value=value;statusSelect.append(option);
+      }
+      statusSelect.value=roomSearch.childStatus;
+      statusSelect.setAttribute("aria-describedby",stateHelp.id+" "+input.id+"-status");
+    }
     counter.id = input.id + "-status";
     counter.setAttribute("role", "status");
     counter.setAttribute("aria-atomic", "true");
@@ -3743,12 +3815,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       let visible = 0;
       for (const entry of entries) {
         const name = searchableRoomName(entry.dataset.roomSearchName);
-        entry.hidden = !parts.every(part => name.includes(part));
+        const state=statusSelect?.value||"all",observed=entry.dataset.roomRegistryStatus;
+        const matchesState=state==="all"||(state==="inactive"&&observed==="inactive")||
+          (state==="active_or_unknown"&&observed!=="inactive");
+        entry.hidden = !parts.every(part => name.includes(part))||!matchesState;
         if (!entry.hidden) visible++;
       }
+      const stateFiltered=Boolean(statusSelect&&statusSelect.value!=="all");
       const message = !entries.length ? (busy ? "Oda listesi yenileniyor…" : emptyLabel)
-        : visible === 0 ? "Eşleşen oda yok. Aramayı temizleyin."
-        : visible === entries.length && !parts.length ? entries.length + " oda"
+        : visible === 0 ? (stateFiltered?"Eşleşen oda yok. Filtreleri temizleyin.":"Eşleşen oda yok. Aramayı temizleyin.")
+        : visible === entries.length && !parts.length&&!stateFiltered ? entries.length + " oda"
         : visible + " / " + entries.length + " oda gösteriliyor.";
       if (counter.textContent !== message) counter.textContent = message;
     };
@@ -3769,6 +3845,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         apply();
       }
     });
+    if(statusSelect){
+      statusSelect.addEventListener("change",()=>{
+        roomSearch.childStatus=["all","active_or_unknown","inactive"].includes(statusSelect.value)?statusSelect.value:"all";
+        statusSelect.value=roomSearch.childStatus;
+        apply();
+      });
+      const clearBoth=btn("Filtreleri temizle",()=>{
+        clearChildRoomFilters();input.value="";statusSelect.value="all";apply();input.focus();
+      },"room-filter-clear");
+      clearBoth.setAttribute("aria-label","Alt oda filtrelerini temizle");
+      return {input,statusSelect,apply,element:box("room-filter",field,box("room-filter-controls",input,clear),
+        stateLabel,statusSelect,stateHelp,clearBoth,counter)};
+    }
     return {input, apply, element: box("room-filter", field, box("room-filter-controls", input, clear), counter)};
   }
   function render() {
@@ -3776,13 +3865,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     overviewController?.abort(); overviewController=null;
     register.disabled = $("start").disabled;
     const activeFilter = document.activeElement;
-    const filterFocus = activeFilter?.matches?.(".room-filter-input")
-      ? {id:activeFilter.id,start:activeFilter.selectionStart,end:activeFilter.selectionEnd,direction:activeFilter.selectionDirection}
+    const filterFocus = activeFilter?.matches?.(".room-filter-input,.room-filter-state")
+      ? {id:activeFilter.id,search:activeFilter.matches(".room-filter-input"),
+        start:activeFilter.selectionStart,end:activeFilter.selectionEnd,direction:activeFilter.selectionDirection}
       : null;
     const identityChanged = identity !== generation;
     if (identityChanged) {
       notes.clear(); uncertainRoomNotes.clear(); uncertainStarts.clear(); uncertainAgentCreates.clear(); uncertainAgentLabels.clear(); bulkStopUncertain.clear();
-      roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
+      roomSearch.workspace=roomSearch.workspaceId=roomSearch.roleStamp="";
+      clearChildRoomFilters();
       identity = generation;
     }
     if(activeBulkStop&&!activeBulkStop.current())activeBulkStop.retire();
@@ -3802,13 +3893,25 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const detail = view === "detail",
       home = view === "home",
       settings = view === "settings";
-    if (!connected) roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
+    if (!connected) {
+      roomSearch.workspace=roomSearch.workspaceId=roomSearch.roleStamp="";
+      clearChildRoomFilters();
+    }
     const workspaceId = ws?.workspaceId || (connected && busy ? $("workspace").value || roomSearch.workspaceId : "");
     if (workspaceId !== roomSearch.workspaceId) {
-      roomSearch.child = "";
+      clearChildRoomFilters();roomSearch.roleStamp="";
       roomSearch.workspaceId = workspaceId;
     }
-    if (view !== "rooms") roomSearch.workspace = roomSearch.child = "";
+    // During a normal refresh rooms are temporarily cleared. Compare only the
+    // settled authorized role scope, so same-scope refresh keeps user filters.
+    if(connected&&!busy&&ws){
+      const validRoles=rooms.every(r=>r?.workspaceId===workspaceId&&["owner","editor","viewer"].includes(r.selfRole));
+      const roleStamp=validRoles?JSON.stringify([ws.selfRole,
+        rooms.map(r=>[r.roomId,r.selfRole]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))) ]):"";
+      if(!roleStamp||(roomSearch.roleStamp&&roleStamp!==roomSearch.roleStamp))clearChildRoomFilters();
+      roomSearch.roleStamp=roleStamp;
+    }
+    if (view !== "rooms"){roomSearch.workspace="";clearChildRoomFilters();}
     $("astra").hidden = false;
     document.body.dataset.view = view;
     if (settings) syncPreferences(connected,ws,room);
@@ -4026,7 +4129,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             ? [...new Set(r.sessions.map((s) => s.provider))].map(providerTag)
             : [r.sessions ? "Boş" : "Bilgi alınamadı"]),
         );
-        const badge = box(
+        const registryStatus=childFilter?childRoomRegistryStatus(r,overviewState):null;
+        const passiveKind=registryStatus==="inactive"&&r.sessions.length&&
+          r.sessions.every(s=>s.status===r.sessions[0].status)?r.sessions[0].status:null;
+        const passiveLabel={created:"Kayıtlı · etkin yok",stopped:"Durduruldu · etkin yok",failed:"Hata · etkin yok"}[passiveKind]||"Etkin kayıt yok";
+        const badge = registryStatus?box(registryStatus==="active"?"online badge":"small badge",
+          registryStatus==="active"?(r.sessions.some(s=>s.status==="connecting")&&!r.sessions.some(active)?"Bağlanıyor kaydı":"Etkin kayıt"):
+          registryStatus==="inactive"?passiveLabel:r.sessionsTruncated?"Kısmi · belirsiz":"Durum belirsiz"):box(
           r.sessions?.some(active) ? "online badge" : "small badge",
           !r.sessions ? "Durum bilinmiyor" : r.sessions.some(active)
             ? "Aktif"
@@ -4052,7 +4161,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         b.dataset.roomFocusId = dots.dataset.roomFocusId = r.roomId;
         b.dataset.roomFocusAction = "open"; dots.dataset.roomFocusAction = "manage";
         const row = box("roomrow", b, dots);
-        if (childFilter) row.dataset.roomSearchName = r.name;
+        if (childFilter){row.dataset.roomSearchName = r.name;row.dataset.roomRegistryStatus=registryStatus;}
         (home ? recent : list).append(row);
       }
       childFilter?.apply();
@@ -4060,7 +4169,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         const replacement = Array.from((home ? recent : list).querySelectorAll("[data-room-focus-id]"))
           .find(button => button.dataset.roomFocusId === focusedRoom.id &&
             button.dataset.roomFocusAction === focusedRoom.action);
-        restoreRoomFocus(replacement);
+        restoreRoomFocus(replacement?.getClientRects().length?replacement:childFilter?.statusSelect);
       }
       const metrics = [
         ["rooms", "Alt oda", unavailable ? "—" : items.length],
@@ -4226,8 +4335,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 "primary",
               ),
               roomTasksAction(marked("task", "Görevler")),
-              repositoryAction(marked("folder", "Kaynaklar")),
-              referenceAction(marked("folder", "Kaynak bağlantıları")),
+              resourcesHubAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler", "shield"),
@@ -4305,8 +4413,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               action(marked("bot", "AI ve ajan yönetimi"), "session"),
               bulkStopButton(),
               roomTasksAction(marked("task", "Görevler ve plan")),
-              repositoryAction(marked("folder", "Kaynaklar")),
-              referenceAction(marked("folder", "Kaynak bağlantıları")),
+              resourcesHubAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               mcpRegistrationAction(marked("add", "Yerel MCP ekle / kaldır")),
               adminButton("members", "Üyeler", "users"),
@@ -4413,9 +4520,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     }
     if (filterFocus && !identityChanged && connected && !document.querySelector("dialog[open]")) {
       const replacement = document.getElementById(filterFocus.id);
-      if (replacement?.matches(".room-filter-input") && replacement.getClientRects().length) {
+      if (replacement?.matches(".room-filter-input,.room-filter-state") && replacement.getClientRects().length) {
         replacement.focus({preventScroll:true});
-        replacement.setSelectionRange(filterFocus.start, filterFocus.end, filterFocus.direction);
+        if(filterFocus.search&&replacement.matches(".room-filter-input"))
+          replacement.setSelectionRange(filterFocus.start, filterFocus.end, filterFocus.direction);
       }
     }
     if (!ws || busy) return;

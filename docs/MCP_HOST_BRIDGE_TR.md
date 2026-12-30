@@ -10,8 +10,10 @@ aşağıdaki açık yapılandırmayla kullanılabilir.
 
 ## Hazırlık ve çalıştırma
 
-1. Node 22.13+ veya desteklenen Node 24 ile mevcut kilitli bağımlılık
-   kurulumunu ve `npm run check`, `npm run build` adımlarını tamamlayın.
+1. Node 22.13+ veya desteklenen Node 24 ile kilitli bağımlılıkları
+   kurun. Kaynak sürümünde `npm run check` ve `npm run build` çalıştırın;
+   [önceden derlenmiş önizleme](PREBUILT_PREVIEW_TR.md) derleme gerektirmez,
+   paketin manifestini ve bağımlılık kurulumunu doğrulayın.
    UAP yerel sunucusunu yalnızca 127.0.0.1 üzerinde açık Bearer kimliği
    ile başlatın; köprü sunucu başlatmaz.
 2. [Yerel Bearer kimliği](LOCAL_BEARER_IDENTITY_TR.md) belgesini izleyin.
@@ -33,7 +35,7 @@ aşağıdaki açık yapılandırmayla kullanılabilir.
 | UAP_MCP_HOST_ACTOR_ID | Açıkça seçtiğiniz yerel Bearer aktörünün kimliği |
 | UAP_MCP_HOST_ROOM_ID | Açıkça seçtiğiniz tek odanın tam, benzersiz kimliği |
 | UAP_MCP_HOST_WORKSPACE_ID | İsteğe bağlı: seçtiğiniz odanın tam workspace kimliği; tüm araçlara ek scope kontrolü |
-| UAP_MCP_HOST_TEMPLATES | İsteğe bağlı: yalnızca `1`; `UAP_MCP_HOST_WORKSPACE_ID` ile birlikte hazır şablon aracı açılır |
+| UAP_MCP_HOST_TEMPLATES | İsteğe bağlı: yalnızca `1`; `UAP_MCP_HOST_WORKSPACE_ID` ile birlikte hazır şablon katalog ve detay araçları açılır |
 | UAP_MCP_HOST_BEARER | Yetkili yerel istemciye ait kanonik 43 karakterlik token (gizli) |
 | UAP_MCP_HOST_TIMEOUT_MS | İsteğe bağlı: tüm okuma için 250–10000 ms; varsayılan 5000 |
 | UAP_MCP_HOST_ADAPTER_ID | İsteğe bağlı: yalnızca `chromium-cdp-browser` veya `touchpoint-native-desktop` |
@@ -72,6 +74,26 @@ kimlik yapılandırmasını değiştirip yeniden başlatın.
   edilir; daha büyük veya farklı katalogda sonuç verilmez. Model
   şablonu seçip planlayabilir, işlemleri ayrıca kullanıcının yetkili
   yerel arayüzü/SDK'sı ile açıkça yürütmesi gerekir.
+- `uap_room_template_detail({ "templateId": "software-development", "version": 1 })`:
+  Aynı açık workspace + templates opt-in'iyle sunulur. Önce katalogdaki
+  tam yerleşik şablon ID'sini ve sürümünü seçin; iki alan zorunlu, başka
+  argüman kabul edilmez. Bilinmeyen ID/sürüm, seçili room/workspace yerine
+  başka scope, URL veya ekstra alan ağ isteği başlatmadan reddedilir.
+  Detay için de aynı sabit loopback katalog API'si ve aynı sürümdeki
+  derlenmiş yerleşik katalog birebir doğrulanır; aktör, workspace, oda
+  ve roller tamamlanınca tekrar doğrulanır. Sonuç yalnız sabit ID,
+  sürüm/ad, `requiredResourceTypes` (kaynak türü ID'leri, dosya yolu
+  veya gerçek kaynak değil), alt oda key/ad, `recommendedAgentRole`
+  ve `capabilityHints` (düz statik yetenek önerileri) içerir. Açıklama,
+  amaç/iş talimatı, kullanıcı odası adı, dosya/hesap/gizli bilgi veya
+  gerçek yetki dönmez. `capabilityHintsOnly:true`,
+  `permissionsGranted:false`, `resourcesBound:false` ve
+  `agentSessionsCreated:false` bu sınırları açıkça belirtir.
+  Kendi AI'nız bu metadata ile uygun hazır odayı ve gerekli araç
+  türlerini karşılaştırabilir; aracı çalıştırmak hiçbir odayı
+  kurmaz/planlamaz, herhangi bir AI başlatmaz ve işlem yetkisi kazandırmaz.
+  Çıkış 3300 baytlık JSON ile sınırlıdır; MCP'nin text ve structured
+  kopyaları 8 KiB tel sınırında kalır.
 - `uap_environment_adapter_status({})`: Yalnızca açıkça seçilen
   yerleşik adaptörün kayıtlı olup olmadığı ve sınırlı tanımlayıcı
   metadata. Mevcut `GET /api/adapters` platform sahibi izin kontrolünü
@@ -83,9 +105,10 @@ kimlik yapılandırmasını değiştirip yeniden başlatın.
   canonical GitHub URL metadata. [Mevcut kapsam ve sınırlar](MCP_HOST_REPOSITORIES_TR.md).
   Workspace sabitlenmişse ekstra depo doğrulamasından sonra da workspace/oda
   rolü ve kimlik yeniden kontrol edilir; bu araç depoya erişmez.
-- Tüm araçlar yalnızca boş bir argüman nesnesi kabul eder; oda, workspace,
-  şablon seçici, oturum, başka endpoint/URL, dosya, komut veya model
-  parametresi almaz. Room/actor/workspace seçimi host yapılandırmasıdır,
+- Şablon detail aracı yukarıdaki tam sabit yerleşik ID/sürümü alır;
+  diğer tüm araçlar yalnızca boş bir argüman nesnesi kabul eder.
+  Hiçbiri oda, workspace, oturum, başka endpoint/URL, dosya, komut
+  veya model parametresi almaz. Room/actor/workspace seçimi host yapılandırmasıdır,
   modelin değiştirebileceği argüman değildir. Eski room-only yapılandırmada
   workspace/oda listesi okunmaz. Workspace açıkça sabitlenirse mevcut
   yetkili `GET /api/workspaces` ve yalnız seçilmiş workspace'in
@@ -149,9 +172,11 @@ ayrı stdio çocuk süreci, kontrollü sahte bir MCP sunucu kaydı ve
 kötü/bozuk loopback API fixture kullanır. Gerçek MCP aracını çalıştırma,
 AI hesabı, dış ağ, Cloudflare veya üretim dağıtımı sınanmaz.
 
-Workspace doğrulaması ve şablon testi ayrıca projedeki mevcut stdio
-MCP istemcisinin sentetik, ayrı bir bridge sürecine açıkça bağlanmasını
-sınar. Gerçek viewer rolü ve iki workspace, yanlış oda/workspace,
+Workspace doğrulaması, şablon katalog ve detay testleri ayrıca projedeki
+mevcut stdio MCP istemcisinin sentetik, ayrı bir bridge sürecine açıkça
+bağlanmasını sınar. Tüm mevcut yerleşik şablonların sabit detail verileri,
+geçersiz ID/sürümün ağ isteği olmadan reddi, gerçek iki kopyalı tel boyutu
+ve detail sırasında role değişimi/iptal de kontrol edilir. Gerçek viewer rolü ve iki workspace, yanlış oda/workspace,
 rol farklılaşması, oda üyeliği iptali, sentetik son kimlik remap'i,
 katalog değişikliği ve gizli bilgi echo denemeleri işlenir. Bu test
 otomatik eklenti kaydı veya gerçek model sağlayıcısı başlatmaz.

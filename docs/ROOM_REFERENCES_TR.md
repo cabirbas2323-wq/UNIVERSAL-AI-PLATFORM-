@@ -29,7 +29,7 @@ parola, özel dosya veya özel adres yazmayın.**
 
 ## Arayüz
 
-Seçilen odanın üç nokta menüsünden **Kaynak bağlantıları** bölümünü açın. Oda sahibi başlık ve adresi girip önce inceleme, ardından paylaşım onayı verir. Liste tekrar okunduktan sonra kayıt doğrulanır. Üyeler yalnızca görünen metni seçebilir veya açıkça **Adresi kopyala** düğmesine basabilir; pano desteği yoksa elle kopyalama kullanılır. Herhangi bir dış sekme açılmaz. Kaldırma yalnız yerel kayıt için ayrı onay gerektirir.
+Seçilen odanın **Kaynaklar** sekmesinden veya üç nokta menüsünden **Kaynak bağlantıları** bölümünü açın. Repo/fork ve yerel dosya önizleme aynı kaynak merkezinde ayrı işlemlerdir. Oda sahibi başlık ve adresi girip önce inceleme, ardından paylaşım onayı verir. Liste tekrar okunduktan sonra kayıt doğrulanır. Üyeler yalnızca görünen metni seçebilir veya açıkça **Adresi kopyala** düğmesine basabilir; pano desteği yoksa elle kopyalama kullanılır. Herhangi bir dış sekme açılmaz. Kaldırma yalnız yerel kayıt için ayrı onay gerektirir.
 
 ## Local SDK
 

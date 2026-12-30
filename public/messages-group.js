@@ -2,7 +2,7 @@ import { PeerGroupController } from "/peer-sdk/peer-group-controller.js";
 import { BrowserOwnerPeerGroup } from "/peer-sdk/peer-owner-group.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
-export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) {
+export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, renderIceChoice }) {
   const directory = $("directory"),
     message = $("message"),
     send = $("send"),
@@ -118,10 +118,7 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
     return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
   }
   function updateIceFields() {
-    const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
-    $("ice-server-fields").hidden = !enabled;
-    $("stun-url").hidden = relayOnly;
-    for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+    renderIceChoice();
     $("ice-mode").disabled = !!view?.active || !!view?.adding;
     for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).disabled = !!view?.active || !!view?.adding;
   }

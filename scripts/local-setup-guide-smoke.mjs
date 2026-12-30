@@ -55,3 +55,39 @@ assert.equal(setupChildSucceeded(0, null, false, true),true,"graceful runtime Ct
 assert.equal(setupChildSucceeded(1, null, true, false),false);
 assert.equal(setupChildSucceeded(0, "SIGTERM", true, false),false);
 console.log("PASS setup guide choices, cancel, TTY gate, argv allowlist, no auto-open, preflight stop and cancellation latch");
+
+const previewPlan=Object.freeze({root:at("verified preview"),bun:at("installed bun"),manifestHash:"a".repeat(64),bunIdentity:[1,2,3,4]});
+async function previewScenario(answers,{preview=true,executeResult=[true,true,true],installResult=true,prepareResult=[previewPlan]}={}){
+  const queue=[...answers],calls=[],installs=[],output={text:"",write(value){this.text+=value;}};
+  let prepares=0;
+  const result=await runSetupGuide({input:{},output,isTTY:true,preview,choose:async()=>queue.shift(),
+    prepareInstall:()=>prepareResult[Math.min(prepares++,prepareResult.length-1)],
+    execute:async(script,args,stdio)=>{calls.push({script,args,stdio});return executeResult[calls.length-1];},
+    installPreview:async(plan,stdio)=>{installs.push({plan,stdio});return installResult;}});
+  return {result,calls,installs,output:output.text,prepares};
+}
+const previewRejected=await previewScenario(["4","hayır"]);
+assert.equal(previewRejected.result,"cancelled");assert.deepEqual(previewRejected.calls,[]);assert.deepEqual(previewRejected.installs,[]);
+assert.match(previewRejected.output,/bun install --frozen-lockfile/);assert.match(previewRejected.output,/Ağdan kilitli paketleri/);
+assert.match(previewRejected.output,/yerleşik|yayıncı imzası/);assert.match(previewRejected.output,/node_modules/);
+const verifyFailed=await previewScenario(["4","evet"],{executeResult:[false]});
+assert.equal(verifyFailed.result,"dependency_verify_failed");assert.equal(verifyFailed.calls.length,1);assert.deepEqual(verifyFailed.installs,[]);
+const installFailed=await previewScenario(["4","evet"],{installResult:false});
+assert.equal(installFailed.result,"dependency_install_failed");assert.equal(installFailed.calls.length,1);assert.equal(installFailed.installs.length,1);
+const postVerifyFailed=await previewScenario(["4","evet"],{executeResult:[true,false]});
+assert.equal(postVerifyFailed.result,"dependency_postcheck_failed");assert.equal(postVerifyFailed.calls.length,2);
+const checkFailed=await previewScenario(["4","evet"],{executeResult:[true,true,false]});
+assert.equal(checkFailed.result,"dependency_postcheck_failed");assert.equal(checkFailed.calls.length,3);
+const verifyArgs=["--verify",previewPlan.root,"--expect-manifest-sha256",previewPlan.manifestHash];
+const previewSuccess=await previewScenario(["4","evet"]);
+assert.equal(previewSuccess.result,"dependencies_prepared");assert.deepEqual(previewSuccess.calls.map(c=>c.args),[verifyArgs,verifyArgs,["--check-new-profile"]]);
+assert.ok(previewSuccess.calls.slice(0,2).every(c=>c.script.endsWith("stage-local-preview.mjs")));
+assert.ok(previewSuccess.calls.at(-1).script.endsWith("launch-local.mjs"));
+assert.deepEqual(previewSuccess.installs,[{plan:previewPlan,stdio:"inherit"}]);
+assert.match(previewSuccess.output,/yeniden açıp 1, 2 veya 3/);
+const changedAfterConsent=await previewScenario(["4","evet"],{prepareResult:[previewPlan,{...previewPlan,manifestHash:"b".repeat(64)}]});
+assert.equal(changedAfterConsent.result,"dependency_setup_failed");assert.deepEqual(changedAfterConsent.calls,[]);assert.deepEqual(changedAfterConsent.installs,[]);
+const changedAfterVerify=await previewScenario(["4","evet"],{prepareResult:[previewPlan,previewPlan,{...previewPlan,bun:at("other bun")}]});
+assert.equal(changedAfterVerify.result,"dependency_setup_failed");assert.equal(changedAfterVerify.calls.length,1);assert.deepEqual(changedAfterVerify.installs,[]);
+await assert.rejects(previewScenario(["4","evet"],{preview:false}),/Seçim geçersiz/);
+console.log("PASS explicit prebuilt-only dependency menu, consent/no subprocess on deny, exact pinned verification, no install on verify failure, no launch/profile on install/check failure, changed plan blocked, success readiness only");

@@ -69,7 +69,7 @@
     <div class="spread"><h2 id="setup-title"></h2><button type="button" id="cancel" data-icon="x" aria-label="Kapat"></button></div>
     <p id="origin-change-notice" role="status" aria-live="polite" hidden></p>
     <div id="room-name-field"><label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required></div>
-    <div id="origin-field"><label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false"><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
+    <div id="origin-field"><label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false" aria-describedby="origin-role-help"><small id="origin-role-help">Sinyal servisi (örneğin Cloudflare) cihazları tanıştırır; sohbet içeriğini taşımaz.</small><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
     <p id="selected-origin" class="selected-origin" hidden></p>
     <div id="owner-fields">
       <label for="token">Tek oda için kısa ömürlü create kodu</label>
@@ -84,11 +84,12 @@
     </div>
     <div id="guest-fields"><label for="guest-code">Özel davet kodu</label><textarea id="guest-code" maxlength="2048" autocapitalize="off" rows="4" autocomplete="off" spellcheck="false"></textarea></div>
     <fieldset id="ice-fields" aria-describedby="ice-help"><legend>Bağlantı yolu · isteğe bağlı</legend>
-      <label for="ice-mode">Ağ yolu</label><select id="ice-mode"><option value="host-only" selected>Yalnız yerel ağ · varsayılan</option><option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option><option value="relay-only">Yalnız TLS TURN rölesi</option></select>
-      <div id="ice-server-fields" hidden><label for="stun-url">STUN adresi · direct modda isteğe bağlı</label><input id="stun-url" type="text" maxlength="320" placeholder="stun:stun.example:3478" autocomplete="off" spellcheck="false"><label for="turn-url">Geçici TLS TURN adresi</label><input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false"><label for="turn-user">Geçici TURN kullanıcı adı</label><input id="turn-user" type="text" maxlength="256" autocomplete="off" spellcheck="false"><label for="turn-secret">Geçici TURN parolası</label><input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></div>
-      <small id="ice-help">Host-only varsayılandır. STUN seçilirse sağlayıcı public IP adayını görebilir. Her cihaz kendi kısa ömürlü TURN bilgisini kendisi girer; ICE bilgileri davete veya signaling'e eklenmez ve sayfa kapanınca temizlenir.</small>
+      <label for="ice-mode">Ağ yolu</label><select id="ice-mode" aria-describedby="ice-mode-explanation ice-help"><option value="host-only" selected>Yalnız yerel ağ · varsayılan</option><option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option><option value="relay-only">Yalnız TLS TURN rölesi</option></select>
+      <p id="ice-mode-explanation" class="selected-origin" role="status" aria-live="polite">Aynı yerel ağda ilk deneme; dış bağlantı servisi kullanılmaz. Farklı ağlarda bağlantı garanti değildir.</p>
+      <div id="ice-server-fields" hidden><label id="stun-url-label" for="stun-url">STUN adresi · direct modda isteğe bağlı</label><input id="stun-url" type="text" maxlength="320" placeholder="stun:stun.example:3478" autocomplete="off" spellcheck="false"><label for="turn-url">Geçici TLS TURN adresi</label><input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false"><label for="turn-user">Geçici TURN kullanıcı adı</label><input id="turn-user" type="text" maxlength="256" autocomplete="off" spellcheck="false"><label for="turn-secret">Geçici TURN parolası</label><input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false"></div>
+      <small id="ice-help">STUN seçilirse dış servis bağlantı IP adayınızı görebilir. Her cihaz kendi geçici TURN bilgisini girer; bu ayarlar davete veya sinyal servisine eklenmez. Sayfa kapanınca temizlenir. Röle sağlayıcısının erişimini ve ücretini kendiniz doğrulayın.</small>
     </fieldset>
-    <p>Sinyal adresini davetten bağımsız doğrulayın; global operator secret'ı değil, yetkili operatörün verdiği tek oda create kodunu kullanın. Mesajlar doğrudan şifreli eş bağlantısıyla iletilir. Sekmeyi kapatınca geçmiş silinir.</p>
+    <p>Sinyal adresini davetten ayrı doğrulayın. Oda sahibi bir defalık oluşturma kodu kullanır; misafir yalnız kendisine verilen davet kodunu girer. Operatörün ana anahtarını veya AI hesabınızı girmeyin. Mesajlar şifreli eş kanallarında iletilir; sekme kapanınca yerel sohbet geçmişi silinir.</p>
     <button class="primary" type="submit" id="start"></button>
   </form>
 </dialog>

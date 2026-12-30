@@ -54,19 +54,36 @@ try{
  const waitNotice=async text=>{try{await page.waitForFunction(expected=>document.querySelector("dialog.room-reference-admin [role=status]")?.textContent.includes(expected),text,{timeout:15000});}
  catch(e){console.error("Fixture status:",await notice.textContent().catch(()=>"(closed)"),"room",await page.locator("#room").inputValue());throw e;}};
 
- const choose=async()=>{
+ const choose=async(allResourceBranches=false)=>{
   if(await page.locator("#workspace").inputValue()!==w.workspaceId)await page.locator("#screen").getByRole("button",{name:/Synthetic reference UI workspace/}).click();
   // Explicitly open the desired child rather than relying on DB timestamp
   // ordering when two fixture rooms are created in the same millisecond.
   await page.locator("#screen").getByRole("button",{name:/Synthetic reference room/}).first().click();
   await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();
   await page.waitForFunction(expected=>document.querySelector("#room").value===expected,room.roomId);
-  await page.locator("#screen").getByRole("button",{name:"Kaynak bağlantıları",exact:true}).click();await dlg.waitFor();
+  const openHub=()=>page.locator("#screen").getByRole("button",{name:"Kaynaklar",exact:true}).click();
+  await openHub();const hub=page.locator("dialog.room-resources-hub");await hub.waitFor();
+  assert.equal(await hub.getByRole("button",{name:"Repo / Fork",exact:true}).count(),1);
+  assert.equal(await hub.getByRole("button",{name:"Yerel dosya önizleme",exact:true}).count(),1);
+  if(allResourceBranches){
+    if(output){await (await import("node:fs/promises")).mkdir(output,{recursive:true});await page.screenshot({path:join(output,"resources-hub.png")});}
+    await hub.getByRole("button",{name:"Repo / Fork",exact:true}).click();
+    const repo=page.locator("dialog.room-repository-admin:not(.room-reference-admin)");
+    await repo.getByRole("status").getByText("0 bağlantı kaydı doğrulandı.",{exact:true}).waitFor();
+    assert.equal(await hub.count(),0);await repo.getByRole("button",{name:"Kapat",exact:true}).click();
+    await openHub();await hub.getByRole("button",{name:"Yerel dosya önizleme",exact:true}).click();
+    const file=page.locator("dialog.local-file-preview-dialog");await file.waitFor();
+    assert.equal(await hub.count(),0);assert.match(await file.textContent(),/yalnız bu tarayıcı sekmesinde/);
+    await file.getByRole("button",{name:"Kapat",exact:true}).click();await openHub();
+    assert.equal(count("POST"),0);assert.equal(count("DELETE"),0);
+    console.log("PASS actual compact resource hub opens repo, local preview, reference separately; no mutation");
+  }
+  await hub.getByRole("button",{name:"Kaynak bağlantıları",exact:true}).click();await dlg.waitFor();assert.equal(await hub.count(),0);
  };
  async function newLink(value,name="API güvenli kaynak"){
   await title.fill(name);await url.fill(value);await add.click();await approve.waitFor();await approve.click();
  }
- await connect(owner);await choose();await waitNotice("0 bağlantı kaydı doğrulandı");
+ await connect(owner);await choose(true);await waitNotice("0 bağlantı kaydı doğrulandı");
  assert.equal(await dlg.locator("a").count(),0);
  await title.fill("Safe public fixture");
  for(const invalid of ["https://docs.example.com/X?token=synthetic-fixture","https://localhost/","https://127.0.0.1/X","https://x.nip.io/","https://docs.example.com/../X","https://docs.example.com/%2f"]){
@@ -132,7 +149,8 @@ try{
  await rolePage.getByRole("main",{name:"Oda yönetimi"}).waitFor();
  const roleDlg=rolePage.locator("dialog.room-reference-admin");
  holdRolePath="/api/rooms/"+roleRoom.roomId+"/references";
- await rolePage.locator("#screen").getByRole("button",{name:"Kaynak bağlantıları",exact:true}).click();await roleDlg.waitFor();await roleReadArrived;
+ await rolePage.locator('summary[aria-label="Oda işlemleri"]').click();
+ await rolePage.locator('details.menu[open] .popup').getByRole("button",{name:"Kaynak bağlantıları",exact:true}).click();await roleDlg.waitFor();await roleReadArrived;
  store.addWorkspaceMember(roleWorkspace.workspaceId,roleOwner,roleEditor,WorkspaceRole.VIEWER);
  releaseRoleRead?.();
  await roleDlg.getByText(/yetki değişti ya da doğrulanamadı/).waitFor();

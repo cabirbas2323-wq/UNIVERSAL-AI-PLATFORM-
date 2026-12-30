@@ -13,7 +13,7 @@ import { localBearerFingerprint } from "../platform/local-identity.js";
 import { RoomRole, WorkspaceRole } from "../platform/models.js";
 import { listRoomTemplates } from "../platform/room-templates.js";
 import { LEGACY_MCP_VERSION } from "../mcp-host/session.js";
-import { readHostBridgeConfig } from "../mcp-host/metadata.js";
+import { readHostBridgeConfig, parseHostTemplateSelector } from "../mcp-host/metadata.js";
 import { McpPlatformManager } from "../adapters/mcp-stdio.js";
 
 const root=fileURLToPath(new URL("../../",import.meta.url));
@@ -89,6 +89,16 @@ const summary=()=>({
   total:listRoomTemplates().length,templates:listRoomTemplates().map(t=>({templateId:t.templateId,version:t.version,name:t.name,roomCount:t.rooms.length,requiredResourceCount:t.requiredResources.length})),
   agentSessionsCreated:false,resourcesBound:false,permissionsGranted:false,workspaceRole:"viewer",roomRole:"viewer",
 });
+const detailSelector={templateId:"game-development",version:1};
+const detailSummary=(templateId:string,version:number)=>{
+  const selected=listRoomTemplates().find(t=>t.templateId===templateId&&t.version===version);assert.ok(selected);
+  return {source:"built_in_room_template_detail",scope:"configured_workspace_room",
+    templateId:selected.templateId,version:selected.version,name:selected.name,
+    requiredResourceTypes:[...selected.requiredResources],
+    rooms:selected.rooms.map(r=>({key:r.key,name:r.name,recommendedAgentRole:r.recommendedAgentRole,capabilityHints:[...r.capabilityHints]})),
+    capabilityHintsOnly:true,agentSessionsCreated:false,resourcesBound:false,permissionsGranted:false,
+    workspaceRole:"viewer",roomRole:"viewer"};
+};
 function success(r:Frame){
   assert.equal(r.result?.isError,false);
   assert.equal(r.result?.content?.[0]?.type,"text");
@@ -114,6 +124,20 @@ test("workspace scope and template catalog are explicitly opt-in; invalid IDs, c
   ])assert.throws(()=>readHostBridgeConfig({...base,...extra}),{message:"Invalid opt-in UAP MCP host configuration."});
 });
 
+test("template selector is a detached exact known built-in ID/version; getters, foreign fields and unsupported versions fail",()=>{
+  const input={...detailSelector},selected=parseHostTemplateSelector(input);
+  assert.deepEqual(selected,detailSelector);assert.ok(Object.isFrozen(selected));
+  input.version=2;input.templateId="research";assert.deepEqual(selected,detailSelector);
+  let accesses=0;
+  const accessor=Object.defineProperty({version:1},"templateId",{get(){accesses++;return detailSelector.templateId;}});
+  for(const invalid of [null,[],{},detailSelector.templateId,{templateId:detailSelector.templateId},
+    {...detailSelector,roomId:"foreign"},{...detailSelector,version:"1"},{...detailSelector,version:2},
+    {...detailSelector,version:1.5},{...detailSelector,version:0},{...detailSelector,version:Number.MAX_SAFE_INTEGER+1},
+    {...detailSelector,templateId:"../game-development"},{...detailSelector,templateId:"GAME-DEVELOPMENT"},
+    {...detailSelector,templateId:"unknown-built-in"},accessor,Object.create(detailSelector),{...detailSelector,[Symbol()]:true}])
+    assert.equal(parseHostTemplateSelector(invalid),undefined);
+  assert.equal(accesses,0);
+});
 test("actual scoped UAP HTTP and MCP stdio process: catalog, current roles, fixed empty args, existing client, revoke/remap/mismatch and no secret or user titles",async t=>{
   const temp=mkdtempSync(join(tmpdir(),"uap-workspace-host-"));
   process.env.NODE_ENV="test";process.env.UAP_STORAGE="memory";process.env.HOST="127.0.0.1";process.env.PORT="0";
@@ -172,14 +196,18 @@ test("actual scoped UAP HTTP and MCP stdio process: catalog, current roles, fixe
     const legacy=make({});await legacy.init();
     assert.deepEqual((await legacy.request(2,"tools/list")).result?.tools.map((x:any)=>x.name),["uap_room_status"]);
     assert.equal((await legacy.call(3)).error?.code,-32602);
+    assert.equal((await legacy.call(4,"uap_room_template_detail",detailSelector)).error?.code,-32602);
     const scopeOnly=make(wsOpt);await scopeOnly.init();
     assert.deepEqual((await scopeOnly.request(2,"tools/list")).result?.tools.map((x:any)=>x.name),["uap_room_status"]);
     assert.equal((await scopeOnly.call(3)).error?.code,-32602);
+    assert.equal((await scopeOnly.call(31,"uap_room_template_detail",detailSelector)).error?.code,-32602);
     const c=make();await c.init();
     const tools=(await c.request(2,"tools/list")).result?.tools;
-    assert.deepEqual(tools.map((x:any)=>x.name),["uap_room_status","uap_room_template_catalog"]);
+    assert.deepEqual(tools.map((x:any)=>x.name),["uap_room_status","uap_room_template_catalog","uap_room_template_detail"]);
     assert.deepEqual(tools[1].inputSchema,{type:"object",properties:{},additionalProperties:false});
     assert.equal(tools[1].annotations.readOnlyHint,true);
+    assert.deepEqual(tools[2].inputSchema.required,["templateId","version"]);
+    assert.equal(tools[2].inputSchema.additionalProperties,false);assert.equal(tools[2].annotations.readOnlyHint,true);
     const before=requests.length;
     for(const [id,args] of [[3,{workspaceId:foreign.workspaceId}],[4,{roomId:foreignRoom.roomId}],[5,{actorId:owner}],[6,{templateId:"anything"}],[7,{url:"https://outside.invalid"}]] as const)
       assert.equal((await c.call(id,"uap_room_template_catalog",args)).error?.code,-32602);
@@ -188,6 +216,33 @@ test("actual scoped UAP HTTP and MCP stdio process: catalog, current roles, fixe
     const lastReads=["GET /api/workspaces","GET "+workspaceRooms,"GET "+catalog,"GET /api/identity"];
     const value=success(await c.call(8));
     assert.deepEqual(value,summary());assert.deepEqual(requests.slice(before),[...scopedReads,"GET /api/room-templates",...lastReads]);
+    const detailClient=make();await detailClient.init();
+    const invalidStart:number=requests.length;
+    let invalidId=20;
+    for(const args of [{},{templateId:"game-development"},{...detailSelector,version:"1"},{...detailSelector,version:2},
+      {...detailSelector,version:1.5},{...detailSelector,version:0},{...detailSelector,version:Number.MAX_SAFE_INTEGER+1},
+      {...detailSelector,templateId:"unknown-template"},{...detailSelector,templateId:"../../api/identity"},
+      {...detailSelector,roomId:foreignRoom.roomId},{...detailSelector,workspaceId:foreign.workspaceId},
+      {...detailSelector,actorId:owner},{...detailSelector,url:"https://outside.invalid"}])
+      assert.equal((await detailClient.call(invalidId++,"uap_room_template_detail",args)).error?.code,-32602);
+    detailClient.child.stdin.write('{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"uap_room_template_detail","arguments":{"templateId":"game-development","version":1,"version":2}}}\n');
+    assert.equal((await detailClient.read(null)).error?.code,-32700);
+    assert.equal(requests.length,invalidStart,"unknown/invalid detail selectors must not contact loopback");
+    let detailId=100;
+    for(const template of listRoomTemplates()){
+      const selector={templateId:template.templateId,version:template.version},offset:number=requests.length;
+      const frame=await detailClient.call(detailId++,"uap_room_template_detail",selector);
+      const detail=success(frame);
+      assert.deepEqual(detail,detailSummary(selector.templateId,selector.version));
+      assert.deepEqual(requests.slice(offset),[...scopedReads,"GET /api/room-templates",...lastReads]);
+      assert.ok(Buffer.byteLength(JSON.stringify(detail),"utf8")<=3300);
+      assert.ok(Buffer.byteLength(JSON.stringify(frame)+"\n","utf8")<=8192,"both MCP representations remain within wire limit");
+      for(const forbidden of ["description","purpose","roomId","workspaceId","actorId","ownerUserId"])
+        assert.ok(!JSON.stringify(detail).includes('"'+forbidden+'"'));
+    }
+    corruptTemplate="instruction";
+    denied(await detailClient.call(detailId++,"uap_room_template_detail",detailSelector),"invalid_response");
+    corruptTemplate=undefined;
     const start=requests.length;
     const status=success(await scopeOnly.call(4,"uap_room_status"));
     assert.equal(status.workspaceRole,"viewer");assert.equal(status.role,"viewer");assert.equal(status.sessions.total,1);
@@ -246,6 +301,25 @@ test("actual scoped UAP HTTP and MCP stdio process: catalog, current roles, fixe
     try{await bounded(repoEntered);store.addWorkspaceMember(workspace.workspaceId,owner,viewer,WorkspaceRole.EDITOR);}
     finally{release();}
     denied(await changedDuringRepo,"scope_changed");store.addWorkspaceMember(workspace.workspaceId,owner,viewer,WorkspaceRole.VIEWER);
+    // Detail has exactly the same final scope fence and cancellation, not
+    // cached static data returned without checking membership.
+    const detailEntered=new Promise<void>(r=>entered=r),detailWait=new Promise<void>(r=>release=r);
+    gate={path:"/api/workspaces",skip:1,entered,wait:detailWait};
+    const detailChanged=detailClient.call(detailId++,"uap_room_template_detail",detailSelector);
+    try{await bounded(detailEntered);store.addWorkspaceMember(workspace.workspaceId,owner,viewer,WorkspaceRole.EDITOR);}
+    finally{release();}
+    denied(await detailChanged,"scope_changed");store.addWorkspaceMember(workspace.workspaceId,owner,viewer,WorkspaceRole.VIEWER);
+    const detailCancelEntered=new Promise<void>(r=>entered=r),detailCancelClosed=new Promise<void>(r=>httpClosed=r),detailCancelWait=new Promise<void>(r=>release=r);
+    gate={path:"/api/room-templates",skip:0,entered,closed:httpClosed,wait:detailCancelWait};
+    const cancelDetailId=detailId++;
+    detailClient.send({jsonrpc:"2.0",id:cancelDetailId,method:"tools/call",params:{name:"uap_room_template_detail",arguments:detailSelector}});
+    try{
+      await bounded(detailCancelEntered);
+      detailClient.send({jsonrpc:"2.0",method:"notifications/cancelled",params:{requestId:cancelDetailId}});
+      await bounded(detailCancelClosed);
+    }finally{release();}
+    assert.deepEqual((await detailClient.request(detailId++,"ping")).result,{});
+    await delay(100);assert.ok(!detailClient.frames.some(f=>f.id===cancelDetailId));
     // Existing production stdio client, with explicitly registered disposable
     // process and synthetic viewer Bearer. Not auto-registration by the bridge.
     const config=hostEnv(port,room.roomId,viewer,viewerToken,opted);
@@ -260,11 +334,13 @@ test("actual scoped UAP HTTP and MCP stdio process: catalog, current roles, fixe
     }
     assert.ok(registered);
     const listed=await manager.listTools(room.roomId,registered.serverId,owner);
-    assert.deepEqual(listed.map(x=>x.name),["uap_room_status","uap_room_template_catalog"]);
+    assert.deepEqual(listed.map(x=>x.name),["uap_room_status","uap_room_template_catalog","uap_room_template_detail"]);
     const actual=await manager.callTool(room.roomId,registered.serverId,"uap_room_template_catalog",{},owner,()=>undefined);
     assert.equal(actual.isError,false);assert.deepEqual(actual.structuredContent,summary());
+    const actualDetail=await manager.callTool(room.roomId,registered.serverId,"uap_room_template_detail",detailSelector,owner,()=>undefined);
+    assert.equal(actualDetail.isError,false);assert.deepEqual(actualDetail.structuredContent,detailSummary(detailSelector.templateId,detailSelector.version));
     for(const secret of [...credentials,...credentials.map(localBearerFingerprint),...marks])
-      assert.ok(!JSON.stringify(actual).toLowerCase().includes(secret.toLowerCase()));
+      assert.ok(!JSON.stringify([actual,actualDetail]).toLowerCase().includes(secret.toLowerCase()));
     await manager.removeServer(room.roomId,registered.serverId,owner);
     assert.equal(providerStart.mock.callCount(),0);assert.equal(autoMcp.mock.callCount(),0);
     assert.equal(store.listRooms(workspace.workspaceId,owner).length,2);

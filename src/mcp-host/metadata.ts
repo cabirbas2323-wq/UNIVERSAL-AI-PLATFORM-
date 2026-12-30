@@ -8,7 +8,8 @@ import { projectEnvironmentAdapterDiscovery, type DiscoverableEnvironmentAdapter
 import { validateRoomRepositoryRecords, type RoomRepositoryLink } from "../platform/room-repository-contract.js";
 import { parseStrictJson } from "./strict-json.js";
 import { isCatalog } from "../sdk/local-room-projections.js";
-import { listRoomTemplates } from "../platform/room-templates.js";
+import { listRoomTemplates, type RoomTemplate } from "../platform/room-templates.js";
+import { CAPABILITY, RESOURCE } from "../sdk/local-room-validation.js";
 
 const EXACT_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 const SERVER_ID = /^mcp_[a-f0-9]{32}$/;
@@ -18,8 +19,30 @@ const MAX_HTTP_BYTES = 512 * 1024;
 const MAX_SERVERS = 12;
 const MAX_TEMPLATES = 16;
 const MAX_TEMPLATE_RESULT_BYTES = 3300;
+const TEMPLATE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 
-export type HostTool = "uap_room_status" | "uap_environment_adapter_status" | "uap_room_repository_links" | "uap_room_template_catalog";
+export type HostTool = "uap_room_status" | "uap_environment_adapter_status" | "uap_room_repository_links" | "uap_room_template_catalog" | "uap_room_template_detail";
+export interface HostTemplateSelector {readonly templateId:string;readonly version:number}
+export const HOST_TEMPLATE_SELECTOR_SCHEMA=Object.freeze({type:"object" as const,additionalProperties:false,
+  required:Object.freeze(["templateId","version"]),properties:Object.freeze({
+    templateId:Object.freeze({type:"string" as const,pattern:TEMPLATE_ID.source,minLength:1,maxLength:64}),
+    version:Object.freeze({type:"integer" as const,minimum:1,maximum:Number.MAX_SAFE_INTEGER}),
+  }),
+});
+/** Accept only a pinned pair actually present in this distribution's static
+ * catalog. No selector is ever interpolated into a URL or command. */
+export function parseHostTemplateSelector(value:unknown):HostTemplateSelector|undefined{
+  try{
+    if(!record(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value)))return;
+    const fields=Object.getOwnPropertyDescriptors(value);
+    if(Reflect.ownKeys(fields).length!==2||!Object.hasOwn(fields,"templateId")||!Object.hasOwn(fields,"version")||
+      !Object.hasOwn(fields.templateId,"value")||!Object.hasOwn(fields.version,"value"))return;
+    const templateId=fields.templateId.value,version=fields.version.value;
+    if(typeof templateId!=="string"||!TEMPLATE_ID.test(templateId)||!Number.isSafeInteger(version)||version<1||
+      !listRoomTemplates().some(t=>t.templateId===templateId&&t.version===version))return;
+    return Object.freeze({templateId,version});
+  }catch{return;}
+}
 export interface HostBridgeConfig {
   readonly port: number;
   readonly actor: string;
@@ -175,7 +198,7 @@ export class HostMetadataBridge {
     return {workspaceRole:selectedWorkspace.selfRole,roomRole:selectedRoom.selfRole};
   }
 
-  async #templates(signal:AbortSignal):Promise<Record<string,unknown>>{
+  async #readBuiltInTemplates(signal:AbortSignal):Promise<RoomTemplate[]>{
     const sample=await this.#get("templates",signal),builtin=listRoomTemplates();
     // The current API is exactly the built-in catalog. Compare every field
     // to this distribution's compiled immutable catalog, and only project
@@ -186,10 +209,38 @@ export class HostMetadataBridge {
       builtin.some(t=>!/^[a-z][a-z0-9-]{0,63}$/.test(t.templateId)||!Number.isSafeInteger(t.version)||t.version<1||
         !t.name.length||t.name.length>80||t.rooms.length<1||t.rooms.length>8||t.requiredResources.length>16)||
       new Set(builtin.map(t=>t.templateId+"@"+t.version)).size!==builtin.length)return invalidResponse();
+    return builtin;
+  }
+
+  async #templates(signal:AbortSignal):Promise<Record<string,unknown>>{
+    const builtin=await this.#readBuiltInTemplates(signal);
     const result={source:"built_in_room_template_catalog",scope:"configured_workspace_room",
       total:builtin.length,templates:builtin.map(t=>({templateId:t.templateId,version:t.version,name:t.name,
         roomCount:t.rooms.length,requiredResourceCount:t.requiredResources.length})),
       agentSessionsCreated:false,resourcesBound:false,permissionsGranted:false};
+    if(Buffer.byteLength(JSON.stringify(result),"utf8")>MAX_TEMPLATE_RESULT_BYTES)return invalidResponse();
+    return result;
+  }
+
+  async #templateDetail(selector:HostTemplateSelector,signal:AbortSignal):Promise<Record<string,unknown>>{
+    const builtin=await this.#readBuiltInTemplates(signal);
+    const template=builtin.find(t=>t.templateId===selector.templateId&&t.version===selector.version);
+    if(!template)return invalidResponse();
+    const tokenList=(values:readonly string[],pattern:RegExp,max:number)=>values.length<=max&&
+      values.every(v=>typeof v==="string"&&pattern.test(v))&&new Set(values).size===values.length;
+    const safeLabel=(value:string)=>value.length>0&&value.length<=80&&!/[\p{Cc}\p{Cs}\p{Cf}]/u.test(value);
+    if(!safeLabel(template.name)||!tokenList(template.requiredResources,RESOURCE,16)||
+      new Set(template.rooms.map(r=>r.key)).size!==template.rooms.length||
+      template.rooms.some(r=>!TEMPLATE_ID.test(r.key)||!TEMPLATE_ID.test(r.recommendedAgentRole)||
+        !safeLabel(r.name)||!tokenList(r.capabilityHints,CAPABILITY,16)))return invalidResponse();
+    // Only compiled fixed declaration identifiers/labels. No descriptions,
+    // instructions, user data, resource paths, actual grants or effects.
+    const result={source:"built_in_room_template_detail",scope:"configured_workspace_room",
+      templateId:template.templateId,version:template.version,name:template.name,
+      requiredResourceTypes:[...template.requiredResources],
+      rooms:template.rooms.map(r=>({key:r.key,name:r.name,recommendedAgentRole:r.recommendedAgentRole,
+        capabilityHints:[...r.capabilityHints]})),
+      capabilityHintsOnly:true,agentSessionsCreated:false,resourcesBound:false,permissionsGranted:false};
     if(Buffer.byteLength(JSON.stringify(result),"utf8")>MAX_TEMPLATE_RESULT_BYTES)return invalidResponse();
     return result;
   }
@@ -205,8 +256,11 @@ export class HostMetadataBridge {
     }catch{return invalidResponse();}
   }
 
-  async call(name:HostTool,signal:AbortSignal):Promise<Record<string,unknown>>{
-    if((name==="uap_room_repository_links"&&!this.repositoriesEnabled)||(name==="uap_room_template_catalog"&&!this.templatesEnabled))return unavailable();
+  async call(name:HostTool,signal:AbortSignal,selector?:HostTemplateSelector):Promise<Record<string,unknown>>{
+    const detail=name==="uap_room_template_detail",selected=detail?parseHostTemplateSelector(selector):undefined;
+    if((name==="uap_room_repository_links"&&!this.repositoriesEnabled)||
+      ((name==="uap_room_template_catalog"||detail)&&!this.templatesEnabled)||
+      (detail&&!selected)||(!detail&&selector!==undefined))return unavailable();
     await this.#identity(signal);
     const firstScope=await this.#workspaceScope(signal);
     const first=await this.#room(signal);
@@ -231,6 +285,8 @@ export class HostMetadataBridge {
         connectedMcpServerCount:first.connectedServers,liveProviderHealth:"not_verified"};
     }else if(name==="uap_room_template_catalog"&&this.templatesEnabled){
       result=await this.#templates(signal);
+    }else if(name==="uap_room_template_detail"&&selected&&this.templatesEnabled){
+      result=await this.#templateDetail(selected,signal);
     }else if(name==="uap_room_repository_links"&&this.repositoriesEnabled){
       repositorySample=await this.#repositories(signal);
       const links: Pick<RoomRepositoryLink,"url"|"kind"|"verified">[]=[];
@@ -270,7 +326,7 @@ export class HostMetadataBridge {
       lastScope&&lastScope.roomRole!==lastRoom.role)throw new HostBridgeError("scope_changed");
     if(lastScope){
       result.workspaceRole=lastScope.workspaceRole;
-      if(name==="uap_room_template_catalog")result.roomRole=lastScope.roomRole;
+      if(name==="uap_room_template_catalog"||detail)result.roomRole=lastScope.roomRole;
     }
     if(repositorySample){
       // Re-read exact records after the ordinary identity/room recheck:
@@ -290,7 +346,11 @@ export class HostMetadataBridge {
       }
     }
     if(name==="uap_room_status")result.connectedMcpServerCount=lastRoom.connectedServers;
-    if(this.containsSecret(JSON.stringify(result)))return invalidResponse();
+    const serialized=JSON.stringify(result);
+    // MCP repeats this in text and structuredContent; keep both bounded
+    // including the final verified role metadata.
+    if((name==="uap_room_template_catalog"||detail)&&Buffer.byteLength(serialized,"utf8")>MAX_TEMPLATE_RESULT_BYTES)return invalidResponse();
+    if(this.containsSecret(serialized))return invalidResponse();
     return result;
   }
 }

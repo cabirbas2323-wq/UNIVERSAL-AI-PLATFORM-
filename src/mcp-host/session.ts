@@ -1,6 +1,6 @@
 /** Legacy MCP 2025-11-25 stdio session: fixed metadata-only tools.
  * The client cannot select a room, adapter, URI, command or endpoint. */
-import { HostMetadataBridge, HostBridgeError, type HostTool } from "./metadata.js";
+import { HostMetadataBridge, HostBridgeError, HOST_TEMPLATE_SELECTOR_SCHEMA, parseHostTemplateSelector, type HostTool, type HostTemplateSelector } from "./metadata.js";
 
 export const LEGACY_MCP_VERSION="2025-11-25";
 export const MAX_WIRE_LINE_BYTES=16_384;
@@ -58,7 +58,10 @@ function tools(bridge:HostMetadataBridge):Record<string,unknown>[] {
       inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},
     ...(bridge.templatesEnabled?[{name:"uap_room_template_catalog",
       description:"Read the verified built-in ready-room template catalog, only for the explicitly configured local actor/workspace/room. Returns fixed template names, IDs, versions and counts; no custom instructions, room creation, permissions, resources bound or agent execution.",
-      inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]:[]),
+      inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}},
+      {name:"uap_room_template_detail",
+        description:"Read one verified built-in room template pinned by templateId and version from the catalog. Returns fixed labels, subroom keys, recommended roles, capability hints and required resource types only; not permissions, actions, custom instructions, room creation or agent execution.",
+        inputSchema:HOST_TEMPLATE_SELECTOR_SCHEMA,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]:[]),
     ...(bridge.repositoriesEnabled?[{name:"uap_room_repository_links",
       description:"Read only explicitly room-shared GitHub URL metadata for the one operator-configured local room. The repo/fork kinds are user declarations, not verified. No repository access, navigation, clone, credentials, remote calls, or write permissions. Large results may be explicitly truncated.",
       inputSchema,annotations:{readOnlyHint:true,destructiveHint:false,openWorldHint:false}}]:[]),
@@ -144,14 +147,20 @@ export class McpHostSession {
     }
     if(this.#state!=="ready"){await this.#send(protocolError(id,"init"));return;}
     if(method==="tools/list"){
-      // Static at most four entries; no cursor is ever issued.
+      // Static at most five entries; no cursor is ever issued.
       await this.#send(emptyParams(params)?result(id,{tools:tools(this.#bridge)}):protocolError(id,"params"));
       return;
     }
     if(!allowed(params,["name"],["arguments","_meta"])||!meta(params)||
       !boundedText(params.name,128)||
-      (params.name!=="uap_room_status"&&!(params.name==="uap_environment_adapter_status"&&this.#bridge.adapterEnabled)&&!(params.name==="uap_room_repository_links"&&this.#bridge.repositoriesEnabled)&&!(params.name==="uap_room_template_catalog"&&this.#bridge.templatesEnabled))||
-      (Object.hasOwn(params,"arguments")&&(!isRecord(params.arguments)||Object.keys(params.arguments).length!==0))){
+      (params.name!=="uap_room_status"&&!(params.name==="uap_environment_adapter_status"&&this.#bridge.adapterEnabled)&&
+        !(params.name==="uap_room_repository_links"&&this.#bridge.repositoriesEnabled)&&
+        !((params.name==="uap_room_template_catalog"||params.name==="uap_room_template_detail")&&this.#bridge.templatesEnabled))){
+      await this.#send(protocolError(id,"params"));return;
+    }
+    const detail=params.name==="uap_room_template_detail";
+    const selector=detail?parseHostTemplateSelector(params.arguments):undefined;
+    if(detail?!selector:Object.hasOwn(params,"arguments")&&(!isRecord(params.arguments)||Object.keys(params.arguments).length!==0)){
       await this.#send(protocolError(id,"params"));return;
     }
     if(this.#active){await this.#send(protocolError(id,"busy"));return;}
@@ -161,16 +170,16 @@ export class McpHostSession {
     this.#reads.push(now);
     const active:Active={id,controller:new AbortController(),cancelled:false,done:Promise.resolve()};
     this.#active=active;
-    active.done=this.#read(active,params.name as HostTool);
+    active.done=this.#read(active,params.name as HostTool,selector);
     // No blocking the input reader on metadata HTTP: cancellation can abort
     // the one outstanding request, and a second one is rejected as busy.
   }
-  async #read(active:Active,tool:HostTool):Promise<void>{
+  async #read(active:Active,tool:HostTool,selector?:HostTemplateSelector):Promise<void>{
     const deadline=AbortSignal.timeout(this.#bridge.timeoutMs);
     const signal=AbortSignal.any([deadline,active.controller.signal]);
     let payload:Record<string,unknown>;
     try{
-      const data=await this.#bridge.call(tool,signal);
+      const data=await this.#bridge.call(tool,signal,selector);
       signal.throwIfAborted();
       payload=toolResult(data);
     }catch(error){payload=toolFailure(deadline.aborted?new HostBridgeError("timeout"):error);}
