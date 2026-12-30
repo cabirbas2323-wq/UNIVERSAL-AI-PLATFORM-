@@ -13,13 +13,13 @@ $env:UAP_DESKTOP_BROWSER = 'C:\Program Files (x86)\Microsoft\Edge\Application\ms
 node --import ./packaging/desktop/window.mjs scripts/launch-local.mjs --profile 'C:\Users\Example\AppData\Local\UAP\Trial' --port 0
 ```
 
-Linux ve macOS'ta aynı Node komutuna mutlak profil yolu verin, değişkeni export ile ayarlayın. macOS'ta .app içindeki gerçek ikili gerekir. Node tabanı 22.13+, deney yalnız 24.22.3 Linux x64 üzerinde sınandı. [Node dinleme olayı](https://nodejs.org/api/diagnostics_channel.html) sürüme bağlıdır. Başlatıcının tek HTTP dinleyicisi olduğu varsayılır. İlk dinleyici başka bir hizmet olursa kullanmayın. Olay yoksa pencere açılmaz. Başlatıcı yine çalışabilir. Port önceden ayrılmaz, log ayrıştırılmaz. Başka süreçten hazır mesajı kabul edilmez.
+Linux ve macOS'ta aynı Node komutuna mutlak profil yolu verin, değişkeni export ile ayarlayın. macOS'ta .app içindeki gerçek ikili gerekir. Node tabanı 22.13+. Deney yalnız Linux sentetik süreçlerle sınandı. Platform kendi bağlanan HTTP sunucusunun süreç içi hazır olma olayını yayınlar; genel Node dinleyici olayı, diğer dinleyiciler veya log ayrıştırması kullanılmaz. Olay yoksa pencere açılmaz. Port önceden ayrılmaz ve başka süreçten hazır mesajı kabul edilmez. Aynı süreç kodu güvenilmelidir.
 
 Başlatıcı development modunda kalır. Yalnız --profile ve --port 0 kabul edilir. Geçici sahip TTY kuralı ve --dev yolu kullanılmaz. Sunucu 127.0.0.1 üzerinde gerçek portu seçer. src/server.ts Host ve portu, varsa Origin eşleşmesini denetler. Bearer mevcut arayüzden elle girilir. Tarayıcıya URL, dosya veya ortam üzerinden kimlik aktarılmaz. owner-auth.json yalnız özeti saklar. Profilde workspace.sqlite ve workspaces kalır. Windows'ta kullanıcıya özel ACL doğrulayın, POSIX'te profil 0700 ve kimlik 0600 olsun. Profil, geçici tarayıcı verisi ve sürüm dizinlerini ayrı tutun. Önerilen kalıcı kökler LocalAppData, XDG_DATA_HOME ve ~/Library/Application Support altında UAP.
 
 [Her açılışta yeni tarayıcı dizini](https://chromium.googlesource.com/chromium/src/+/HEAD/docs/user_data_dir.md) işletim sisteminin güvenilir kullanıcı geçici alanında uap-window- önekiyle oluşturulur. Politika dizin seçimini geçersiz kılabiliyorsa kullanmayın. Tarayıcı ağ trafiği oluşturabilir, ilk kurulum ekranı gösterebilir, dış bağlantı açabilir ve veri bırakabilir. App-mode gezinmeyi sınırlamaz. Adres çubuğu görünmediğinden ve sunucu kapanınca port yeniden kullanılabileceğinden gerçek sırlarla kullanmayın. Aynı OS hesabındaki kötü amaçlı sürece karşı koruma yok.
 
-Önce pencereyi kapatın, ardından terminalde bir kez Ctrl+C verin ve çıkışı bekleyin. SIGINT/SIGTERM ile sunucu istek kabulünü durdurur, MCP ve ACP oturumlarını sonlandırır, SQLite'ı kapatır. Pencere çıkışı güvenilir bir kapanış sinyali değildir. Tarayıcı çalıştırılamazsa terminali kontrol edin. Geri dönüş için --import ve onu izleyen modül yolunu çıkarın, ortam değişkenini kaldırın. Tarayıcı tamamen durunca yalnız bu denemenin geçici dizinini temizleyin. Profil silinmez.
+Önce pencereyi kapatın, ardından terminalde bir kez Ctrl+C verin ve çıkışı bekleyin. SIGINT/SIGTERM ile sunucu istek kabulünü durdurur, MCP ve ACP oturumlarını sonlandırır, SQLite'ı kapatır. Pencere çıkışı güvenilir bir kapanış sinyali değildir. Sunucu kapanırken yalnız gerçekten başlatılmış ve takip edilen doğrudan tarayıcı sürecine durma sinyali gönderilir; üç saniye sonra gerekirse aynı süreç zorla kapatılmaya çalışılır. Ayrılan pencere/alt süreçlerin tamamen kapanması garanti değildir. Tarayıcı çalıştırılamazsa terminali kontrol edin. Geri dönüş için --import ve onu izleyen modül yolunu çıkarın, ortam değişkenini kaldırın. Tarayıcı tamamen durunca yalnız bu denemenin geçici dizinini temizleyin. Profil silinmez.
 
 ## Alternatifler
 
@@ -76,3 +76,24 @@ tek kullanımlık deneme profiliyle ve gerçek kişisel veriler, AI hesapları
 veya kalıcı anahtarlar olmadan inceleyin. Güvenli kapalı yerel gezinme,
 host-pencere ömrü yönetimi ve imzalı platform paketi doğrulanana kadar
 genel kullanıma sunmayın. Gerçek Windows/macOS pencere testi yok.
+
+## 30 Aralık sonraki yaşam döngüsü kontrolü
+
+Kaynak prototip artık genel ilk HTTP dinleyicisini kullanmaz; UAP'ın
+kendi gerçek dinleyicisi hazır olduğunda süreç içi sinyal alır. Ayrı
+test dinleyicisi açık tutulduğunda bile doğru UAP portunu seçer.
+Linux'ta grafik oturumu ipucu yoksa çalıştırma önceden reddedilir.
+Metadata ve mevcut deneme profili için aynı komutun sonuna
+`--check` eklenebilir; hiçbir tarayıcı, sunucu veya DB başlatılmaz.
+Bu kontrol kurulum, imza ve gerçek pencere doğrulaması değildir.
+Tarayıcıya arka plan ağı, uzantılar ve otomatik bileşen güncellemesini
+azaltmayı amaçlayan bayraklar verilir; ağ izolasyonu garantisi değildir.
+
+Node 22.13 ve 24.24 Linux testinde dört deney testi geçmiştir:
+hatalı seçenek, doğru portlu yerel SQLite/sahte tarayıcı, başka
+dinleyiciyi yok sayma ve doğrudan takip edilen sahte tarayıcıyı sunucu
+kapanınca durdurma, ayrıca salt ön kontrol ve grafik oturumsuz durumda
+başlatmayı reddetme. Bu çalışma bilgisayarında tam Chromium yürütülebilir
+dosyası ve X11/Wayland oturumu yoktu; **gerçek yerel masaüstü penceresi
+doğrulanmadı**. Mevcut headless Chromium UI testleri ayrı kanıttır.
+Önizleme ZIP'i hâlâ yerel tarayıcı arayüzüdür, masaüstü EXE değildir.

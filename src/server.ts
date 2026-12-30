@@ -1,5 +1,6 @@
 import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membership-contract.js";
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { fileURLToPath } from "node:url";
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands, publicExistingAcpStartupDiagnostic } from "./adapters/acp.js";
@@ -1681,6 +1682,11 @@ export function startServer() {
     const address = server.address();
     const actualPort = address && typeof address !== "string" ? address.port : port;
     console.log(`Universal AI Platform listening on http://${host === "::1" ? "[::1]" : host}:${actualPort}`);
+    // Explicit app-owned in-process readiness signal: not a generic Node
+    // listener event, not exposed via HTTP, no token or profile metadata.
+    const ready = channel("uap.local-runtime.listening.v1");
+    if (ready.hasSubscribers) ready.publish({ server });
+
   });
   let drain: Promise<PromiseSettledResult<void>[]> | undefined;
   const beginDrain = () => {
