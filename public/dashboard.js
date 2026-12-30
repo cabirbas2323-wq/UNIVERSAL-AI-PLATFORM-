@@ -5,6 +5,8 @@ const mode = () => $("auth-mode").value === "bearer" ? "bearer" : "dev";
 const dirtyIdentity = () => !actor || (mode() === "bearer" ? !token : Boolean(token) || $("actor").value.trim() !== actor);
 const STALE = Symbol("stale identity scope");
 let actor = "", workspaces = [], rooms = [], sessions = [], catalog = [], busy = false, pending = false;
+const OVERVIEW_PAGE_SIZE = 20, OVERVIEW_MAX_PAGES = 100, OVERVIEW_MAX_ROOMS = OVERVIEW_PAGE_SIZE * OVERVIEW_MAX_PAGES;
+const OVERVIEW_MAX_SESSIONS = 10_000, OVERVIEW_MAX_DECLARED_SESSIONS = 100_000;
 let scopeRefreshRevision = 0;
 let pendingPrompt = null;
 let mcpCatalogServers = [], mcpRevision = 0, contextRevision = 0;
@@ -1651,6 +1653,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   let view = "home",
     theme = "auto",
     revision = 0;
+  let overviewController = null;
   const active = (s) => ["ready", "busy"].includes(s.status);
   const templates = [
     ["code", "Yazılım Geliştirme", "software-development"],
@@ -3200,6 +3203,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   }
   function render() {
     const stamp = ++revision;
+    overviewController?.abort(); overviewController=null;
     register.disabled = $("start").disabled;
     const activeFilter = document.activeElement;
     const filterFocus = activeFilter?.matches?.(".room-filter-input")
@@ -3365,7 +3369,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       });
       return d;
     };
-    function populate(data) {
+    function populate(data, overviewState = "loading") {
       const activeBefore = document.activeElement;
       const focusedRoom = activeBefore && (list.contains(activeBefore) || recent.contains(activeBefore)) &&
         activeBefore.dataset?.roomFocusId !== undefined
@@ -3373,18 +3377,23 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         : null;
       const items = (connected ? rooms : []).map((r) => ({
         ...r,
-        sessions: r === room ? sessions : null,
+        sessions: null,
         ...data.get(r.roomId),
       }));
       const all = items.flatMap((r) => r.sessions || []);
       const running = all.filter(active);
-      const partial = items.some((r) => !r.sessions || r.sessionsTruncated);
-      const count = (n) => (partial ? "≥ " + n : String(n));
-      totals.replaceChildren(marked("bot", count(running.length) + " aktif AI"));
+      const partial = overviewState === "partial" || (overviewState === "ready" && items.some((r) => !r.sessions || r.sessionsTruncated));
+      const unavailable = overviewState === "idle" || overviewState === "loading" || overviewState === "failed" || (overviewState === "partial" && data.size === 0);
+      const count = (n) => (unavailable ? "—" : partial ? "≥ " + n : String(n));
+      totals.replaceChildren(marked("bot", unavailable ? (overviewState === "idle" ? "Alan seçilmedi" : overviewState === "loading" ? "Özet yükleniyor…" : overviewState === "partial" ? "Özet kısmi" : "Özet alınamadı") : count(running.length) + " aktif AI"));
       const providers = [...new Set(["codex", "claude", "gemini", ...all.map((s) => s.provider)])];
       if (providers.length === 3) providers.push("Diğer AI");
-      grid.replaceChildren(
-        ...providers.map((p, i) => {
+      grid.replaceChildren(...(unavailable ? [box("small", overviewState === "loading"
+        ? "Oda ve oturum özeti doğrulanıyor…"
+        : overviewState === "idle" ? "Önce bir ana oda seçin."
+        : overviewState === "partial" ? "Özet sınırına ulaşıldı; sayımlar doğrulanmadı."
+        : "Oda özeti doğrulanamadı; sayaçlar gösterilmiyor.")] : []),
+        ...(unavailable ? [] : providers.map((p, i) => {
           const matches = all.filter((s) => s.provider === p);
           const live = matches.filter(active).length;
           return box(
@@ -3400,7 +3409,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             box(live ? "online" : "small", count(live) + " aktif · model bilgisi yok"),
             ...(home?[providerManagerAction("Oturumları gör",p==="Diğer AI"?"__other__":p)]:[]),
           );
-        }),
+        })),
       );
       recent.replaceChildren();
       list.replaceChildren();
@@ -3429,10 +3438,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         );
         const badge = box(
           r.sessions?.some(active) ? "online badge" : "small badge",
-          r.sessions?.some(active)
+          !r.sessions ? "Durum bilinmiyor" : r.sessions.some(active)
             ? "Aktif"
-            : { created: "Kayıtlı", stopped: "Durduruldu", failed: "Hata" }[r.sessions?.[0]?.status] ||
-                sessionState(r.sessions?.[0]?.status) ||
+            : r.sessionsTruncated ? "Kısmi durum"
+            : { created: "Kayıtlı", stopped: "Durduruldu", failed: "Hata" }[r.sessions[0]?.status] ||
+                sessionState(r.sessions[0]?.status) ||
                 "Oturum yok",
         );
         const content = line(
@@ -3463,7 +3473,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         restoreRoomFocus(replacement);
       }
       const metrics = [
-        ["rooms", "Alt oda", items.length],
+        ["rooms", "Alt oda", unavailable ? "—" : items.length],
         ["bot", "Çalışan AI", count(running.length)],
         ["screen", "Oturum", count(all.length)],
         ["bolt", "Sağlayıcı", count(new Set(all.map((s) => s.provider)).size)],
@@ -3474,26 +3484,27 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       const meter = make("progress", "");
       meter.max = all.length || 1;
       meter.value = running.length;
+      meter.hidden = unavailable || partial || !all.length;
       meter.setAttribute("aria-label", "Aktif oturum oranı");
       system.replaceChildren(
         line(
-          box("ring", running.length + " / " + all.length),
+          box("ring", unavailable || partial ? "— / —" : running.length + " / " + all.length),
           box("stack", ...metrics.map(([, k, v]) => line(k, String(v)))),
         ),
         meter,
-        box("small", partial ? "Görünen oturumlar · eksik veri" : "Aktif / toplam oturum"),
+        box("small", unavailable ? "Oturum sayıları doğrulanmadı" : partial ? "Görünen oturumlar · alt sınır, eksik veri. Genel oran bilinmiyor." : "Aktif / toplam oturum"),
       );
       stats.replaceChildren(
         line("Ana oda", ws?.name || "—"),
         line("Rol", roleLabel(workspaceRole())),
-        line("Alt odalar", String(items.length)),
+        line("Alt odalar", unavailable ? "—" : String(items.length)),
         line("Aktif AI", count(running.length)),
         line("Seçili oda", room?.name || "—"),
         room ? make("code", "room-id", room.roomId) : "",
         ...(detail ? [] : [box("small", "CPU · RAM · Disk ölçümü yok")]),
       );
     }
-    populate(new Map());
+    populate(new Map(),ws?"loading":"idle");
     const tasks = box("stack", $("handoff-status").textContent);
     const refreshTasks = btn(
       "Görevleri yenile",
@@ -3799,19 +3810,95 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }
     }
     if (!ws || busy) return;
+    const overviewRequest=new AbortController();
+    overviewController=overviewRequest;
+    const overviewSignal=AbortSignal.any([overviewRequest.signal,AbortSignal.timeout(15000)]);
     (async () => {
       const data = new Map();
+      const expectedWorkspaceId = ws.workspaceId;
+      const expectedActor = actor;
+      const expectedWorkspaceRole = ws.selfRole;
+      const safeId=value=>typeof value==="string" && value.length>0 && value.length<=128 && value===value.trim() &&
+        !/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(value) && (!token||!value.toLowerCase().includes(token.toLowerCase()));
+      const safeName=value=>typeof value==="string" && value.length>0 && value.length<=120 &&
+        value===value.trim() && !/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(value) &&
+        (!token||!value.toLowerCase().includes(token.toLowerCase()));
+      const expectedRooms = new Map(rooms.map((r) => [r.roomId,{role:r.selfRole,name:r.name,templateId:r.templateId}]));
+      if(rooms.some(r=>r.workspaceId!==expectedWorkspaceId||!safeId(r.roomId)||!safeName(r.name)||
+        !["owner","editor","viewer"].includes(r.selfRole)))throw Error("Invalid local room scope");
+      if (expectedRooms.size !== rooms.length) throw new Error("Duplicate local room scope");
+      const sessionsSeen = new Set();
       let offset = 0;
-      while (offset !== null && stamp === revision) {
-        const page = await api("GET", workspacePath() + "/room-overview?offset=" + offset);
+      let pages = 0, sessionRows = 0, declaredSessions = 0, partial = false;
+      while (stamp === revision) {
+        if (pages >= OVERVIEW_MAX_PAGES || data.size >= OVERVIEW_MAX_ROOMS) { partial = true; break; }
+        if (actor !== expectedActor || ws.workspaceId !== expectedWorkspaceId || ws.selfRole !== expectedWorkspaceRole ||
+            $("workspace").value !== expectedWorkspaceId || dirtyIdentity()) return;
+        const requestOffset = offset;
+        const page = await api("GET", "/api/workspaces/" + path(expectedWorkspaceId) + "/room-overview?offset=" + requestOffset,undefined,{signal:overviewSignal,expectedStatus:200});
         if (stamp !== revision) return;
-        for (const r of page.rooms) data.set(r.roomId, r);
+        if (!page || typeof page !== "object" || Array.isArray(page) ||
+            Object.keys(page).sort().join(",") !== "nextOffset,rooms,source,workspaceId" ||
+            page.workspaceId !== expectedWorkspaceId || page.source !== "local-platform-registry" ||
+            !Array.isArray(page.rooms) || page.rooms.length > OVERVIEW_PAGE_SIZE ||
+            !(page.nextOffset === null || Number.isSafeInteger(page.nextOffset)))
+          throw new Error("Malformed or out-of-scope overview page");
+        if ((requestOffset === 0 && page.rooms.length === 0 && page.nextOffset !== null) ||
+            (page.nextOffset !== null && (page.rooms.length !== OVERVIEW_PAGE_SIZE || page.nextOffset !== requestOffset + page.rooms.length || page.nextOffset <= requestOffset)))
+          throw new Error("Invalid overview pagination progress");
+        const pageRooms = new Set(),pageSessionIds=new Set();
+        let pageDeclaredSessions = 0;
+        for (const r of page.rooms) {
+          if (!r || typeof r !== "object" || Array.isArray(r) ||
+              Object.keys(r).sort().join(",") !== "name,roomId,selfRole,sessionCount,sessions,sessionsTruncated,templateId,templateInCatalog" ||
+              !safeId(r.roomId) || !safeName(r.name) ||
+              !["owner", "editor", "viewer"].includes(r.selfRole) || expectedRooms.get(r.roomId)?.role !== r.selfRole ||
+              expectedRooms.get(r.roomId)?.name!==r.name || expectedRooms.get(r.roomId)?.templateId!==r.templateId ||
+              pageRooms.has(r.roomId) || data.has(r.roomId) ||
+              !(r.templateId === null || safeId(r.templateId)) ||
+              (r.templateId===null ? r.templateInCatalog!==null : typeof r.templateInCatalog!=="boolean") ||
+              !Number.isSafeInteger(r.sessionCount) || r.sessionCount < 0 || r.sessionCount > OVERVIEW_MAX_DECLARED_SESSIONS ||
+              typeof r.sessionsTruncated !== "boolean" || !Array.isArray(r.sessions) || r.sessions.length > 10 ||
+              (r.sessionsTruncated ? r.sessions.length !== 10 || r.sessionCount <= r.sessions.length : r.sessionCount !== r.sessions.length))
+            throw new Error("Malformed, duplicate, or foreign overview room");
+          const localRoom = rooms.find((candidate) => candidate.roomId === r.roomId);
+          if (!localRoom || localRoom.selfRole !== r.selfRole) throw new Error("Room role changed during overview read");
+          pageDeclaredSessions += r.sessionCount;
+          if (declaredSessions + pageDeclaredSessions > OVERVIEW_MAX_DECLARED_SESSIONS) { partial = true; break; }
+          for (const s of r.sessions) {
+            if (!s || typeof s !== "object" || Array.isArray(s) ||
+                Object.keys(s).sort().join(",") !== "provider,sessionId,status" ||
+                !safeId(s.sessionId) || typeof s.provider!=="string" || !/^[a-z][a-z0-9_-]{0,63}$/.test(s.provider) ||
+                (token&&s.provider.toLowerCase().includes(token.toLowerCase())) ||
+                !["created", "connecting", "ready", "busy", "failed", "stopped"].includes(s.status) ||
+                pageSessionIds.has(s.sessionId) || sessionsSeen.has(s.sessionId))
+              throw new Error("Malformed or duplicate overview session");
+            pageSessionIds.add(s.sessionId);
+          }
+          if (sessionRows + pageSessionIds.size > OVERVIEW_MAX_SESSIONS) { partial = true; break; }
+          pageRooms.add(r.roomId);
+        }
+        if (partial) break;
+        for (const r of page.rooms) {
+          data.set(r.roomId, r);
+          for (const s of r.sessions) sessionsSeen.add(s.sessionId);
+          sessionRows += r.sessions.length;
+        }
+        declaredSessions += pageDeclaredSessions;
+        pages++;
+        if (page.nextOffset === null) {
+          if (expectedRooms.size <= OVERVIEW_MAX_ROOMS && data.size !== expectedRooms.size)
+            throw new Error("Overview omitted rooms from the local scope");
+          break;
+        }
+        if (page.nextOffset <= requestOffset || page.nextOffset !== requestOffset + page.rooms.length)
+          throw new Error("Overview offset did not advance monotonically");
         offset = page.nextOffset;
       }
-      if (stamp === revision) populate(data);
+      if (stamp === revision && !overviewSignal.aborted) populate(data, partial ? "partial" : "ready");
     })().catch(() => {
-      if (stamp === revision) totals.textContent = "Özet eksik";
-    });
+      if (stamp === revision && !overviewRequest.signal.aborted) populate(new Map(), "failed");
+    }).finally(()=>{if(overviewController===overviewRequest)overviewController=null;});
     if (detail && room) {
       api("GET", roomPath() + "/profile").then(profile => {
         if (stamp !== revision || room.roomId !== profile.roomId) return;

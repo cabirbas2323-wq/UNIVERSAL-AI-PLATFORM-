@@ -289,3 +289,16 @@ Sadece disposable loopback fixture; iki kimlik akışı, hatalı seçenekler,
 *check* modunun veri oluşturmaması ve yerel HTTP/kapama kontrolü. Gerçek
 hesap, internet veya kullanıcı verisi kullanılmaz; Windows OS davranışı
 yalnız Windows'ta ayrıca doğrulandığında tamamlanmış sayılabilir.
+
+### Ana ekran ve oda özetleri
+
+Özet, seçili yerel çalışma alanındaki izinli oda ve oturum kayıtlarını
+sınırlı sayfalarda okur. Yanlış alan/rol, yinelenen oda veya oturum kimliği,
+bozuk sayfa ilerlemesi veya cevap kaybında doğrulanmayan sayaç ve durum
+rozetleri gösterilmez (— / —). Eksik oturum örneğinde görünen sayılar
+`≥` ile alt sınır olarak gösterilir; genel oran bilinmez ve ilerleme
+çubuğu gizlenir. İzinli oda listesi boş ve başarılı okuma tamamlanmışsa
+gerçek sıfır gösterilebilir. Özet bir hesap/kurulum doğrulaması değildir.
+Sayfalama için sunucu atomik snapshot tokenı sağlamadığından eşzamanlı
+içerik değişimlerinde tam atomik anlık ölçüm garantisi yoktur; Yenile ile
+güncel kapsamı tekrar kontrol edin.
