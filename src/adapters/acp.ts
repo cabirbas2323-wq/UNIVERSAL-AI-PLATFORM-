@@ -184,7 +184,7 @@ function promptFailureMessage(error: unknown): string {
   return "ACP prompt failed: provider execution or response could not be verified.";
 }
 
-type StartupDiagnosticKind = "protocol" | "timeout" | "early_exit";
+type StartupDiagnosticKind = "protocol" | "timeout" | "early_exit" | "initialize_rejected";
 class AcpStartupDiagnosticError extends Error {
   constructor(readonly kind: StartupDiagnosticKind, message: string) { super(message); }
 }
@@ -206,6 +206,7 @@ function startupFailureMessage(providerId: string, error: unknown): string {
   if (error instanceof AcpStartupDiagnosticError) {
     if (error.kind === "protocol") return `${provider} ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin; bağlantı hazır olarak işaretlenmedi.`;
     if (error.kind === "timeout") return `${provider} ACP başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin; bağlantı hazır olarak işaretlenmedi.`;
+    if (error.kind === "initialize_rejected") return `${provider} ACP ilk bağlantı isteğini reddetti. CLI/ACP köprüsünün kurulumunu ve yerel sağlayıcı durumunu kontrol edin; ret nedeni doğrulanmadı.`;
     if (error.kind === "early_exit") return `${provider} ACP işlemi bağlantı kurulmadan kapandı. CLI/ACP köprüsünü ve yerel hesap durumunu kendi terminalinizde kontrol edin; kapanma nedeni doğrulanmadı.`;
   }
   return `${provider} ACP başlatması doğrulanmadı. CLI/ACP kurulumunu, sürüm uyumunu, yerel oturum açma durumunu ve izinleri kontrol edin. Bağlantı hazır olarak işaretlenmedi.`;
@@ -222,6 +223,7 @@ export function publicExistingAcpStartupDiagnostic(error: unknown): string | und
       new AcpStartupDiagnosticError("protocol", ""),
       new AcpStartupDiagnosticError("timeout", ""),
       new AcpStartupDiagnosticError("early_exit", ""),
+      new AcpStartupDiagnosticError("initialize_rejected", ""),
     ]) {
       const fixed = startupFailureMessage(providerId, classified);
       if (error.message === fixed) return fixed;
@@ -696,10 +698,14 @@ class AcpStdioClient {
       // Close the permission window before handling any subsequent lines in
       // this stdout chunk. The async prompt continuation has not run yet.
       if (pending.method === "session/prompt") this.handlers.onPromptSettled();
-      if (message.kind === "error") pending.reject(new Error(message.authenticationRejected
-        ? "ACP provider authorization was rejected."
-        : `ACP protocol error ${message.code}.`));
-      else pending.resolve(message.result);
+      if (message.kind === "error") {
+        if (message.authenticationRejected) pending.reject(new Error("ACP provider authorization was rejected."));
+        else if (pending.method === "initialize") {
+          // A valid error envelope did arrive, but its opaque message/code
+          // cannot establish a login, installation, or compatibility cause.
+          pending.reject(new AcpStartupDiagnosticError("initialize_rejected", "ACP initialize request rejected."));
+        } else pending.reject(new Error(`ACP protocol error ${message.code}.`));
+      } else pending.resolve(message.result);
       return;
     }
     if (message.kind === "notification" && message.method === "session/update" && isRecord(message.params)) {
