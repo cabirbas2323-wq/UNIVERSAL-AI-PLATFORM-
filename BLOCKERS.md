@@ -79,3 +79,7 @@ Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı ka
   fixture oturumları bu nedenle açılamadı. Native Linux AT-SPI gözlemi
   burada doğrulanmadı. Gerçek bir kullanıcı masaüstü veya başka pencere
   taranmadı; bu kısıt atlatılmadı.
+
+- Geliştirme dalında yalnız GitHub-hosted Ubuntu Node 24 için izole
+  GTK/AT-SPI fixture denetimi eklendi. Native sonuç henüz bekleniyor; yerel
+  soket kısıtı değiştirilmedi ve main üzerinde otomatik çalışmaz.

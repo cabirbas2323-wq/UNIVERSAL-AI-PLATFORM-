@@ -131,6 +131,45 @@ jobs:
             Remove-Item -LiteralPath $venv -Recurse -Force -ErrorAction SilentlyContinue
           }
 
+      # Optional own-window observation in a disposable hosted Linux runner.
+      # No current user desktop, public display, provider, deployment or action.
+      - name: Optional native Linux own-window AT-SPI diagnostic
+        if: runner.os == 'Linux' && matrix.node-version == 24 && github.ref == 'refs/heads/dot/dec30-1800'
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
+            echo '{"status":"blocked","reason":"hosted_runner_opt_in_required","nativeVerified":false}'
+            exit 0
+          fi
+          scratch="$(mktemp -d "${RUNNER_TEMP}/uap-atspi-XXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          if ! sudo apt-get update -qq >/dev/null 2>&1 || ! sudo apt-get install -y --no-install-recommends xvfb xauth dbus at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 python3-venv >/dev/null 2>&1; then
+            echo '{"status":"blocked","reason":"official_distro_dependencies_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          if ! /usr/bin/python3 -m venv --system-site-packages "$scratch/venv"; then
+            echo '{"status":"blocked","reason":"isolated_python_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          py="$scratch/venv/bin/python"
+          if ! "$py" -m pip download --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --no-deps --dest "$scratch" touchpoint-py==0.3.0 >"$scratch/pip-download.log" 2>&1; then
+            echo '{"status":"blocked","reason":"pinned_wheel_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          (cd "$scratch" && printf '%s  %s\n' f31f49a02f1d6c81e71145cf2712567983cb0de91c9fc0fb1252d6c4d48f0199 touchpoint_py-0.3.0-py3-none-any.whl | sha256sum -c -)
+          if ! "$py" -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: "$scratch/touchpoint_py-0.3.0-py3-none-any.whl" >"$scratch/pip-install.log" 2>&1; then
+            echo '{"status":"blocked","reason":"pinned_provider_dependencies_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          if UAP_TOUCHPOINT_TEST_PYTHON="$py" UAP_TOUCHPOINT_LINUX_CI_FIXTURE=1 node scripts/touchpoint-linux-ci-fixture.mjs; then
+            :
+          else
+            status=$?
+            if [[ "$status" != 2 ]]; then exit "$status"; fi
+          fi
+
       - name: Verify public SDK entry points
         run: node scripts/sdk-entrypoints-smoke.mjs
 
