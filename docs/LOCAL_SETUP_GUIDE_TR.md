@@ -8,6 +8,8 @@ Kaynak ve önizleme paketinde üç temel seçenek sunulur:
 2. **Mevcut ayrı profil:** dizin yolunu yazın. Başlatıcı önce `--check` yapar, ardından mevcut profili açar. Sihirbaz mevcut profil ayarlarını sıfırlamaz; normal runtime açılırsa kullanıcının kalıcı SQLite verileri olağan uygulama davranışıyla işlem görebilir.
 3. **Yeni ayrı boş profil:** yeni mutlak yerel dizin yolu ve açık `evet` gerekir. İlk olarak `--check-new-profile` salt okunur paket/ayar ön kontrolü yapılır: Node, bağımlılık, derleme, arayüz dosyaları ve ayrı profil ile uyumlu çalışma ayarları kontrol edilir; profil ve token oluşturulmaz. Ardından mevcut `local-owner-profile.mjs --init` aracı atomik, yalnız yeni dizin oluşturur. Token yalnız etkileşimli terminalde bir kez gösterilir; güvenilir parola kasasına kaydedin. Sihirbaz sonrasında açmayı ayrıca sorar; `hayır` derseniz yalnız hazırlık yapılır.
 
+1, 2 veya 3 ile başlatmadan önce varsayılan sistem tarayıcısının açılmasını ayrıca seçebilirsiniz. `evet` verilirse mevcut başlatıcının `--open-browser` seçeneği kullanılır; `hayır` seçeneği yalnız terminalde çalıştırır. Bu seçim otomatik değildir.
+
 Yalnız `PREVIEW-MANIFEST.json` içeren, kaynak `src/` ve `node_modules/`
 bulunmayan temiz önizleme paketinde ek **4. Kilitli bağımlılıkları kur**
 seçeneği görünür. İlk kurulumdan sonra `node_modules/` bulunacağı için bu
@@ -35,14 +37,17 @@ environment ayarları alt sürece aktarılmaz. Güvenilir Bun ve paket
 kaynakları gerekir; bu bir OS sandbox'ı değildir. Geçici önbellek
 temizlenir. Kurulumdan sonra manifest tekrar doğrulanır ve yalnız
 `--check-new-profile` salt okunur hazırlık kontrolü çalışır.
-**Profil, token, sunucu veya tarayıcı açılmaz.** Başarılıysa sihirbazı
-yeniden açıp 1, 2 veya 3 seçin. Kurulum iptal/başarısız olursa otomatik
+**Profil, token, sunucu veya tarayıcı açılmaz.** Başarılıysa aynı sihirbaz
+ana menüyü yeniden gösterir; 4. seçenek kaybolur ve bağımlılık kurulumu
+tekrarlanmaz. Oradan 1, 2 veya 3'ü seçip başlatmayı, ayrıca tarayıcı
+açılmasını tercih edebilirsiniz. Menüde q veya Ctrl+C iptal ederse
+başlatma yapılmaz. Kurulum iptal/başarısız olursa otomatik
 tekrar/temizlik yapılmaz; kısmi `node_modules` kalabilir. Eski klasörü
 koruyup güvenilir ZIP'i yeni temiz klasöre çıkarın.
 
 Herhangi bir ön kontrolde hata olursa runtime açılmaz. Yeni profil ilk ön kontrolü başarısız olursa profil/token oluşturulmaz; terminalde belirtilen eksik bağımlılık/derleme veya ayar hatasını giderip tekrar deneyin. Sonraki, gerçek profil ön kontrolü başarısız olursa hazır profili ve tokenı koruyun; hatayı giderdikten sonra 2. seçeneği kullanın. Ön kontrol ağ/port erişilebilirliğini veya bütün dosyaların kriptografik bütünlüğünü kanıtlamaz. Yeni profil init hata verirse var olan dizin üzerine yazılmaz. Seçim sırasında Ctrl+C veya q iptal eder; runtime başlatıldıysa Ctrl+C normal sunucu kapanışını ister. Başarısız veya iptal edilen hazırlık yeni başlatma aşamasına geçmez; Windows sarmalayıcı başarısızlıkta mesajın okunması için bekler. Başarısız ön kontrol/hazırlık sıfırdan farklı çıkış kodu döndürür. Sihirbaz 1/2/3 ve doğrulama çocuk süreçlerini sabit `process.execPath` ve argüman dizisiyle, 4. seçenekte Bun kurulumunu da doğrulanan mevcut mutlak Bun yolu ve sabit argümanlarla, her durumda `shell: false` kullanarak başlatır. Token argüman, URL veya sihirbaz loguna eklenmez; init aracı kendi tokenını yalnız terminale yazar.
 
-Sarmalayıcı ve 1/2/3 hazırlık seçenekleri paket kurmaz. Yalnız temiz önizlemedeki 4. seçenekte, ayrı açık onaydan sonra yukarıdaki kilitli Bun kurulumu ağ/disk kullanabilir. Sihirbaz tarayıcı açmaz veya Cloudflare/AI hesabı oluşturmaz. Mevcut `Start-UAP-Preview` geçici demo davranışı aynı kalır.
+Sarmalayıcı ve 1/2/3 seçenekleri paket kurmaz. Yalnız temiz önizlemedeki 4. seçenekte, ayrı açık onaydan sonra yukarıdaki kilitli Bun kurulumu ağ/disk kullanabilir. Tarayıcı yalnızca 1/2/3 akışında açık `evet` seçilirse açılır. Cloudflare/AI hesabı oluşturulmaz. Mevcut `Start-UAP-Preview` geçici demo davranışı aynı kalır.
 
 > Windows davranışı fiziksel Windows makinesinde sınanmadı. Güvenlik kontrolleri mevcut Windows uyumlu profil/launcher araçlarına devredilir; burada Linux PTY/CLI ve portable staging kontrolü çalıştırılmıştır.
 

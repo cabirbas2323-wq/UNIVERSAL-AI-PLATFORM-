@@ -209,6 +209,12 @@ export async function runSetupGuide({ input, output, isTTY, choose, execute = ru
     try { return await execute(script, args, "inherit"); }
     catch { output.write(`${label} başlatılamadı; devam edilmedi.\n`); return false; }
   };
+  const browserArgs = async () => {
+    const answer=await choose("Yerel arayüzü varsayılan tarayıcıda aç? (evet/hayır, iptal için q): ");
+    if(answer==="q"||answer==="hayır")return answer==="q"?null:[];
+    if(answer==="evet")return ["--open-browser"];
+    output.write("Seçim geçersiz; başlatma yapılmadı.\n");return null;
+  };
   output.write("UAP yerel kurulum · mevcut veriler silinmez veya sıfırlanmaz.\n");
   output.write("Ön koşul: Node.js 22.13+ (resmi kurulum: https://nodejs.org/en/download). Kilitli önizleme bağımlılıkları yalnız ilk kurulumda, mevcut Bun ile ve açık onay sonrası hazırlanır.\n");
   output.write("1) Geçici demo (RAM, tek çalıştırmalık terminal tokenı)\n");
@@ -237,19 +243,21 @@ export async function runSetupGuide({ input, output, isTTY, choose, execute = ru
     catch{return "dependency_install_failed";}
     if(!await step("Kurulum sonrası önizleme manifesti doğrulaması",verifier,verificationArgs))return "dependency_postcheck_failed";
     if(!await step("Hazırlık salt okunur paket ve ayar ön kontrolü",launcher,["--check-new-profile"]))return "dependency_postcheck_failed";
-    output.write("Bağımlılık hazırlığı tamamlandı. Profil/token/sunucu açılmadı. Sihirbazı yeniden açıp 1, 2 veya 3 seçin.\n");
-    return "dependencies_prepared";
+    output.write("Bağımlılık hazırlığı tamamlandı. Profil/token/sunucu açılmadı; bu menüden başlatma seçebilirsiniz.\n");
+    return await runSetupGuide({input,output,isTTY,choose,execute,preview,dependenciesPresent:true,prepareInstall,installPreview});
   }
   if (option === "1") {
-    if (!await step("Geçici demo ön kontrolü", launcher, ["--check", "--temporary-owner"])) return "preflight_failed";
-    return await step("Geçici demo", launcher, ["--temporary-owner"]) ? "launched_demo" : "launch_failed";
+    const browser=await browserArgs();if(browser===null)return "cancelled";
+    if (!await step("Geçici demo ön kontrolü", launcher, ["--check", "--temporary-owner", ...browser])) return "preflight_failed";
+    return await step("Geçici demo", launcher, ["--temporary-owner", ...browser]) ? "launched_demo" : "launch_failed";
   }
   if (option === "2") {
     const profile = await choose("Mevcut profilin mutlak yerel dizini: ");
     if (profile === "q") return "cancelled";
     if (!validProfileInput(profile)) throw new Error("Açık mutlak yerel profil yolu gerekli.");
-    if (!await step("Mevcut profil ön kontrolü", launcher, ["--check", "--profile", profile])) return "preflight_failed";
-    return await step("Mevcut profil", launcher, ["--profile", profile]) ? "launched_profile" : "launch_failed";
+    const browser=await browserArgs();if(browser===null)return "cancelled";
+    if (!await step("Mevcut profil ön kontrolü", launcher, ["--check", "--profile", profile, ...browser])) return "preflight_failed";
+    return await step("Mevcut profil", launcher, ["--profile", profile, ...browser]) ? "launched_profile" : "launch_failed";
   }
   if (option === "3") {
     const profile = await choose("Yeni profil için boş, mutlak yerel dizin: ");
@@ -263,11 +271,12 @@ export async function runSetupGuide({ input, output, isTTY, choose, execute = ru
     if (!await step("Yeni boş profil hazırlığı", initializer, ["--init", profile])) return "init_failed";
     output.write("Profil hazırlandı. Token yalnız terminalde bir kez gösterildi; parola kasanıza kaydettiyseniz açmak için evet yazın.\n");
     if (await choose("Şimdi bu profili aç? (evet/hayır): ") !== "evet") return "prepared_only";
-    if (!await step("Yeni profil ön kontrolü", launcher, ["--check", "--profile", profile])) {
+    const browser=await browserArgs();if(browser===null)return "prepared_only";
+    if (!await step("Yeni profil ön kontrolü", launcher, ["--check", "--profile", profile, ...browser])) {
       output.write("Profil hazırlandı ancak açılmadı. Tokenınızı koruyun; hatayı düzelttikten sonra Mevcut ayrı profil (2) seçeneğiyle açın, yeni profil oluşturmayı tekrarlamayın.\n");
       return "preflight_failed";
     }
-    return await step("Yeni profil", launcher, ["--profile", profile]) ? "launched_profile" : "launch_failed";
+    return await step("Yeni profil", launcher, ["--profile", profile, ...browser]) ? "launched_profile" : "launch_failed";
   }
   throw new Error("Seçim geçersiz; hiçbir işlem başlatılmadı.");
 }

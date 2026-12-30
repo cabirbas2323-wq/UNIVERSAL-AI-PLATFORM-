@@ -21,6 +21,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 node=Path(shutil.which(os.environ.get("NODE_BIN","node")) or os.environ.get("NODE_BIN","node")).resolve(strict=True)
 menu="Seçim (1/2/3/4".encode()
+main_menu="Seçim (1/2/3, iptal için q):".encode()
 confirmation="Bu bağımlılık kurulumunu onaylıyor musunuz?".encode()
 ready="Bağımlılık hazırlığı tamamlandı".encode()
 readiness="Hazırlık salt okunur paket ve ayar ön kontrolü".encode()
@@ -34,10 +35,10 @@ class Session:
     def __init__(self,work,preview,path,extra=None):
         master,slave=pty.openpty()
         self.master=master
-        env={"PATH":str(path),"HOME":str(work),"TMPDIR":str(work),"HOST":"127.0.0.1","PORT":"0",
+        env={"PATH":str(path)+os.pathsep+str(node.parent)+os.pathsep+"/usr/bin:/bin","HOME":str(work),"TMPDIR":str(work),"HOST":"127.0.0.1","PORT":"0",
              **{key:marker for key in secret_keys},"BUN_INSTALL_CACHE_DIR":marker}
         if extra: env.update(extra)
-        self.proc=subprocess.Popen([str(node),str(preview/"scripts/local-setup-guide.mjs")],cwd=work,
+        self.proc=subprocess.Popen(["/bin/sh",str(preview/"Start-UAP-Setup.sh")],cwd=work,
             env=env,stdin=slave,stdout=slave,stderr=slave,close_fds=True,start_new_session=True)
         os.close(slave)
         self.buf=bytearray()
@@ -47,13 +48,13 @@ class Session:
             try:self.buf.extend(os.read(self.master,4096))
             except OSError:pass
         assert len(self.buf)<=128*1024,"unexpected fixture output size"
-    def wait(self,needle,timeout=15):
+    def wait(self,needle,timeout=15,count=1):
         until=time.monotonic()+timeout
-        while needle not in self.buf:
-            assert time.monotonic()<until,"expected isolated PTY stage missing"
+        while self.buf.count(needle)<count:
+            assert time.monotonic()<until,"expected isolated PTY stage missing: "+repr(self.buf[-300:])
             self.pump()
             if self.proc.poll() is not None:
-                self.pump();assert needle in self.buf,"PTY closed before expected stage"
+                self.pump();assert needle in self.buf,"PTY closed before expected stage: "+repr(self.buf[-500:])
     def answer(self,needle,value):
         self.wait(needle);os.write(self.master,value.encode()+b"\n")
     def finish(self,code):
@@ -215,9 +216,10 @@ with tempfile.TemporaryDirectory(prefix="uap-preview-bun-pty-") as scratch:
 
     success=clone("successful synthetic preparation");command,record=fake_bun(work,"success")
     with Session(work,success,command) as x:
-        x.answer(menu,"4");x.answer(confirmation,"evet");x.finish(0);x.no_runtime()
+        x.answer(menu,"4");x.answer(confirmation,"evet");x.wait(main_menu);x.answer(main_menu,"q");x.finish(0);x.no_runtime()
         assert firstverify in x.buf and postverify in x.buf and readiness in x.buf and ready in x.buf
-        assert "yeniden açıp 1, 2 veya 3".encode() in x.buf
+        assert "bu menüden başlatma seçebilirsiniz".encode() in x.buf
+        assert x.buf.count(menu)==1 and x.buf.count(main_menu)==1,"same PTY must return to the main menu without the install option"
     assert_record(success,record)
     assert (success/"node_modules/express/index.cjs").is_file()
     print("PASS actual verifier + real read-only launcher readiness with synthetic resolution entry; no real dependencies/network/profile/token/server")

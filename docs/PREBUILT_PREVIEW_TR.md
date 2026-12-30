@@ -35,7 +35,9 @@ manifest doğrulanır ve kilitli bağımlılıklar kurulur. Ağ/disk kullanımı
 ve geçici ayrı önbellek vardır; Bun'un izinli paket kurulum betikleri
 çalışabilir. Bun otomatik indirilmez; npm fallback, profil/token/sunucu
 ve tarayıcı açma yoktur. Sonunda salt okunur hazırlık kontrolü yapılır;
-başarılıysa sihirbazı yeniden açıp 1/2/3 seçin. Var olan node_modules,
+başarılıysa aynı sihirbaz ana menüye döner ve 4. seçenek kaldırılır.
+Oradan 1/2/3 ile başlatabilir, açılış öncesi tarayıcıyı ayrıca seçebilirsiniz.
+Menüden q ile çıkış runtime başlatmaz. Var olan node_modules,
 ek config veya temiz olmayan klasörde bu seçenek çalışmaz; hata halinde
 otomatik kurulum tekrarlanmaz. [Ayrıntılar](LOCAL_SETUP_GUIDE_TR.md).
 
@@ -53,9 +55,9 @@ Linux/macOS'ta terminalden `sh Start-UAP-Preview.sh` çalıştırılabilir.
 Geçici token yalnız kendi etkileşimli terminalinizde gösterilir; chat'e
 veya log'a göndermeyin. Tarayıcıda terminalin gösterdiği yerel loopback
 adresini açın, Yerel Bearer modunda tokenı girin. Ctrl+C ile kapatın.
-İsterseniz etkileşimli terminalde `node scripts/launch-local.mjs --temporary-owner --open-browser`
-komutuyla gerçek 127.0.0.1 adresini normal sistem tarayıcısına açmayı
-isteyebilirsiniz. Bu varsayılan değildir; token URL'ye eklenmez, pencere açılışı
+İsterseniz etkileşimli kurulum sihirbazında başlatma öncesi tarayıcı açılışını
+seçin veya `node scripts/launch-local.mjs --temporary-owner --open-browser`
+komutunu kullanın. Bu varsayılan değildir; token URL'ye eklenmez, pencere açılışı
 garanti edilmez ve Ctrl+C tarayıcıyı kapatmaz. Grafik oturumu/işleyici yoksa
 terminal adresini elle açın. Ayrıntılar QUICKSTART_LOCAL_TR.md.
 Gerçek AI hesapları, native masaüstü/oyun adaptörleri ve internet P2P
