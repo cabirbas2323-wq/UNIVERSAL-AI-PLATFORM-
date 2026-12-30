@@ -135,6 +135,34 @@ def run_helper(module, request):
     return value
 
 
+def verify_default_transport(Atspi, child, nonce, projection):
+    """Run the existing Node default runner only while the owned GTK lives."""
+    fixture_registry(Atspi, child.pid, nonce)
+    node = Path(os.environ.get("UAP_TP_FIXTURE_NODE", ""))
+    if not node.is_absolute() or not node.is_file():
+        return "default_transport_launcher_missing"
+    env = os.environ.copy()
+    env["UAP_TP_FIXTURE_PYTHON"] = sys.executable
+    env.pop("AT_SPI_BUS_ADDRESS", None)
+    request = json.dumps({"pid": child.pid, "projection": projection}, allow_nan=False)
+    require(len(request) <= 1_500_000, "native_projection_size")
+    try:
+        result = subprocess.run([str(node), str(ROOT / "touchpoint-linux-ci-transport.mjs")],
+                                cwd=ROOT, env=env, input=request, text=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                timeout=16, check=False)
+        reason = {0: "default_transport_verified", 2: "default_transport_private_gate_blocked"}.get(
+            result.returncode, "default_transport_observation_failed")
+    except subprocess.TimeoutExpired:
+        reason = "default_transport_timeout"
+    except OSError:
+        reason = "default_transport_launcher_missing"
+    # The native proof is independently retained for transport-only failures,
+    # but identity/scope failure invalidates the entire fixture.
+    fixture_registry(Atspi, child.pid, nonce)
+    return reason
+
+
 def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
@@ -241,7 +269,9 @@ def observe(nonce):
         require({"button", "text_field", "check_box"}.issubset(roles), "native_fixture_controls_missing")
         require(nonce not in json.dumps([targets, projection]) and "UAP-LINUX-FIXTURE-" not in json.dumps([targets, projection]),
                 "native_private_fields_leaked")
-        return {"status": "passed", "reason": "native_fixture_observed", "nativeVerified": True, "projection": projection}
+        transport_reason = verify_default_transport(Atspi, child, nonce, projection)
+        return {"status": "passed", "reason": "native_fixture_observed", "nativeVerified": True,
+                "projection": projection, "defaultTransportReason": transport_reason}
     finally:
         tp.windows = original_windows
         if child.poll() is None:

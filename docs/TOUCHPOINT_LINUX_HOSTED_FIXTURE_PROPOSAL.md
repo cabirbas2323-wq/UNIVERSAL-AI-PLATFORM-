@@ -104,9 +104,17 @@ audit. The fixture does not rely on user tokens or secrets.
    through the existing TypeScript TouchpointDesktopAdapter transformation
    with an injected fixture-only runner. The window-local offsets must be
    numerically consistent; no screenshots, actions or private labels.
-   This tests the native data and adapter projection, not the production
-   Node subprocess/desktop-discovery transport, all desktop apps or the
-   user's machine. Upstream may internally read values/labels/action
+   The original injected transformation remains a separate native-data
+   proof. While the same owned GTK window is alive, a second fixed child
+   now also instantiates the existing default Node subprocess runner
+   using the exact pinned venv Python and the normal sidecar path.
+   No discovery request, alternate helper, action, retry or label request
+   is made. The selected ID is supplied only by the guarded native
+   fixture; the sole registry PID/window is checked before and after.
+   Actual returned window geometry must match the direct native
+   observation and three static synthetic controls must have matching
+   role/bounds in both observations. This is still a hosted own-window
+   demonstration, not general desktop access or the user's machine. Upstream may internally read values/labels/action
    metadata of **our own synthetic window**; its projected boundary is
    checked, not a zero-internal-read claim.
 6. The owner fixture is terminated and wrapper-owned private sessions
@@ -115,7 +123,17 @@ audit. The fixture does not rely on user tokens or secrets.
    observation, or incomplete controls never counts as success.
 
 Only status=passed, reason=native_fixture_and_adapter_verified,
-nativeVerified=true, exit 0 would count as native Linux fixture evidence.
+nativeVerified=true, exit 0 counts as native Linux fixture evidence.
+An independent defaultTransportVerified=true and
+defaultTransportReason=default_transport_verified additionally proves
+the real default Node/Python transport in this same private fixture.
+A transport-only failure does not erase a valid guarded native
+projection: it is separately marked false with one of
+default_transport_launcher_missing, default_transport_private_gate_blocked,
+default_transport_observation_failed or default_transport_timeout.
+Scope disagreement invalidates the whole fixture. The child has a
+16-second outer bound, and the existing runner has its own 10-second
+bound. No child stdout/stderr is surfaced; no local fallback.
 A blocked result is exit 2 with nativeVerified=false; assertion failure is
 exit 1. Fixed reasons include hosted_runner_opt_in_required,
 private_display_or_bus_dependency_missing, native_atspi_dependencies_missing,

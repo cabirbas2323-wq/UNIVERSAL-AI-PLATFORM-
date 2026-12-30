@@ -6,8 +6,8 @@ import {tmpdir} from "node:os";
 import {isAbsolute,join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {randomBytes} from "node:crypto";
-function report(status,reason){
-  console.log(JSON.stringify({status,reason,nativeVerified:status==="passed"}));
+function report(status,reason,transport){
+  console.log(JSON.stringify({status,reason,nativeVerified:status==="passed",...(transport?{defaultTransportVerified:transport==="default_transport_verified",defaultTransportReason:transport}:{})}));
   process.exitCode=status==="passed"?0:status==="blocked"?2:1;
 }
 function require(value){if(!value)throw Error("fixture contract");}
@@ -38,7 +38,7 @@ async function run(){
   try{({TouchpointDesktopAdapter}=await import("../dist/adapters/touchpoint-desktop.js"));}
   catch{report("blocked","adapter_build_required");return;}
   const scratch=await realpath(await mkdtemp(join(tmpdir(),"uap-tp-linux-ci-")));
-  let child,verified=false;
+  let child,verified=false,transportReason;
   try{
     const folders=["home","tmp","runtime","config","data","cache"];
     for(const folder of folders)await mkdir(join(scratch,folder),{mode:0o700});
@@ -52,7 +52,7 @@ async function run(){
       GDK_SCALE:"1",GDK_DPI_SCALE:"1",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1",
       TOUCHPOINT_CDP_DISCOVER:"false",TOUCHPOINT_FALLBACK_INPUT:"false",
       GITHUB_ACTIONS:"true",RUNNER_ENVIRONMENT:"github-hosted",RUNNER_OS:"Linux",UAP_TOUCHPOINT_LINUX_CI_FIXTURE:"1",
-      UAP_TP_FIXTURE_NONCE:nonce,UAP_TP_FIXTURE_DIR:scratch};
+      UAP_TP_FIXTURE_NONCE:nonce,UAP_TP_FIXTURE_DIR:scratch,UAP_TP_FIXTURE_NODE:process.execPath};
     const script=fileURLToPath(new URL("./touchpoint-linux-ci-fixture.py",import.meta.url));
     child=spawn(dbus,["--",xvfb,"--auto-servernum","--server-num=980",
       "--server-args=-screen 0 800x600x24 -nolisten tcp -noreset",py,script,"--observe"],
@@ -86,7 +86,9 @@ async function run(){
         (result.status==="blocked"?blockedReasons:failedReasons).has(result.reason)&&code===(result.status==="blocked"?2:1));
       report(result.status,result.reason);return;
     }
-    require(code===0&&result.reason==="native_fixture_observed"&&result.nativeVerified===true&&exact(result,["status","reason","nativeVerified","projection"]));
+    require(code===0&&result.reason==="native_fixture_observed"&&result.nativeVerified===true&&exact(result,["status","reason","nativeVerified","projection","defaultTransportReason"]));
+    require(["default_transport_verified","default_transport_launcher_missing","default_transport_private_gate_blocked","default_transport_observation_failed","default_transport_timeout"].includes(result.defaultTransportReason));
+    transportReason=result.defaultTransportReason;
     const payload=result.projection;
     require(exact(payload,["ok","windows","elements","truncated"])&&payload.ok===true&&typeof payload.truncated==="boolean"&&
       Array.isArray(payload.windows)&&payload.windows.length===1&&Array.isArray(payload.elements)&&payload.elements.length>0&&payload.elements.length<=120);
@@ -94,7 +96,7 @@ async function run(){
     require(exact(w,["id","position","size","is_active","is_visible"])&&/^atspi:[1-9]\d*:[^:]+$/.test(w.id)&&
       pair(w.position)&&pair(w.size)&&w.size.every(n=>n>0)&&typeof w.is_active==="boolean"&&w.is_visible===true);
     // Actual native sidecar payload, then existing pure Node transformation.
-    // This fixture does not exercise default Node subprocess spawning.
+    // Separate inner child now independently exercises default Node spawning.
     let calls=0;
     const adapter=new TouchpointDesktopAdapter({runner:async request=>{
       calls++;require(exact(request,["operation","environmentId","includeLabels"])&&request.operation==="observe"&&request.environmentId===w.id&&request.includeLabels===false);
@@ -127,6 +129,6 @@ async function run(){
     await rm(scratch,{recursive:true,force:true});
   }
   // Do not print successful native verification before scratch cleanup.
-  if(verified)report("passed","native_fixture_and_adapter_verified");
+  if(verified)report("passed","native_fixture_and_adapter_verified",transportReason);
 }
 try{await run();}catch{report("failed","native_fixture_contract_failed");}
