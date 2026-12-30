@@ -122,6 +122,15 @@ bilgisi bu sayfa ve bağlı yerel kimlik açıkken bellektedir, tarayıcı
 yeniden açıldığında veya kimlik değiştirildiğinde korunmaz. Böyle bir
 durumda yeniden kayıt eklemeden önce mevcut oda listesini kontrol edin.
 Bu akış AI süreci başlatmaz veya başka cihazla paylaşım yapmaz.
+Ana Ekran'da **AI Oturumları / Bağlı Yapay Zekâlar → Yönet** veya
+sağlayıcı kartındaki **Oturumları gör** ile ayarlara gitmeden seçili
+çalışma alanının alt odalarını inceleyebilirsiniz. Alt oda seçip
+**Oturumları getir** düğmesine basın. Sağlayıcı ve durum filtreleri
+okunan yerel kayıtlar üzerinde çalışır; diğer oda üyelerinin oturum
+etiketleri bu listede gösterilmez. **Odayı aç** yalnız odayı açar,
+**Oturumu aç** kendi seçtiğiniz kaydı yeniden doğrulayıp oda yönetimine
+götürür. Kullanıcı ayrıca başlatmadıkça sağlayıcı çalışmaz. Buradaki
+durumlar yerel oturum kayıtlarıdır, hesap veya kurulum doğrulaması değildir.
 
 ## 3. Kalıcı yerel sahip profili (yeni ve ayrı)
 

@@ -2011,6 +2011,140 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     $(id).dispatchEvent(new Event("change"));
     go(next);
   };
+  // The Home provider manager is read-only until the user explicitly opens
+  // a room or their own selected configuration. Never starts a provider.
+  function providerSessionsDialog(initialProvider = "") {
+    if (busy || pending || dirtyIdentity() || !$("workspace").value || document.querySelector("dialog[open]")) return;
+    const owner=actor, startGeneration=generation, workspaceId=$("workspace").value;
+    const opener=document.activeElement, openerKey=opener?.dataset?.providerManager;
+    const initialRooms=rooms.filter(room=>room.workspaceId===workspaceId);
+    const idOk=value=>typeof value==="string" && value.length>0 && value.length<=128 &&
+      value===value.trim() && !/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(value) &&
+      (!token || !value.toLowerCase().includes(token.toLowerCase()));
+    const safeText=(value,max)=>typeof value==="string" && value===value.trim() && value.length>0 && value.length<=max &&
+      !/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(value) &&
+      (!token || !value.toLowerCase().includes(token.toLowerCase()));
+    const statuses=new Set(["created","connecting","ready","busy","failed","stopped"]);
+    const selector=make("select","");selector.id="provider-manager-room";
+    selector.add(new Option("Alt oda seçin",""));
+    for(const item of initialRooms)if(idOk(item.roomId)&&safeText(item.name,120))selector.add(new Option(item.name,item.roomId));
+    const provider=make("select","");provider.id="provider-manager-filter";
+    for(const [id,name] of [["","Tüm sağlayıcılar"],["codex","Codex"],["claude","Claude"],["gemini","Gemini"],["__other__","Diğer AI"]])
+      provider.add(new Option(name,id));
+    if(/^[a-z][a-z0-9_-]{0,63}$/.test(initialProvider)&&!["codex","claude","gemini"].includes(initialProvider))
+      provider.add(new Option(providerName(initialProvider),initialProvider));
+    if([...provider.options].some(item=>item.value===initialProvider))provider.value=initialProvider;
+    const statusFilter=make("select","");statusFilter.id="provider-manager-status";
+    statusFilter.add(new Option("Tüm durumlar",""));
+    for(const item of statuses)statusFilter.add(new Option(sessionState(item),item));
+    const feedback=box("notice","Önce alt oda seçip Oturumları getir'e basın.");feedback.setAttribute("role","status");
+    const resultList=make("ul","provider-session-list");
+    const count=box("small","");
+    let closed=false,epoch=0,controller=null,loading=false,rows=[],loadedId="",page=0;
+    const modal=make("dialog","admin provider-session-dialog",title("AI oturumlarını yönet"));
+    modal.setAttribute("aria-label","AI oturumlarını yönet");
+    const current=()=>modal.open && !closed && startGeneration===generation && actor===owner &&
+      !dirtyIdentity() && !busy && !pending && $("workspace").value===workspaceId;
+    const clear=()=>{++epoch;controller?.abort();controller=null;loading=false;rows=[];loadedId="";page=0;resultList.replaceChildren();count.textContent="";};
+    const close=btn("Kapat",()=>modal.close(),"dismiss");
+    const load=btn("Oturumları getir",()=>read(),"primary");
+    const roomOpen=btn("Odayı aç",()=>openSelected(null),"");
+    const prev=btn("Önceki",()=>{if(page>0){page--;renderRows();}}),
+      next=btn("Sonraki",()=>{page++;renderRows();});
+    const validSummaries=(data,roomId)=>Array.isArray(data?.sessions) && data.sessions.length<=1000 &&
+      data.sessions.every(row=>row && idOk(row.sessionId) && row.roomId===roomId &&
+        /^[a-z][a-z0-9_-]{0,63}$/.test(row.provider) && statuses.has(row.status) &&
+        typeof row.ownedBySelf==="boolean" &&
+        Object.keys(row).sort().join(",")===(row.ownedBySelf?"label,ownedBySelf,provider,roomId,sessionId,status":"ownedBySelf,provider,roomId,sessionId,status") &&
+        (row.ownedBySelf ? safeText(row.label,120) : !Object.hasOwn(row,"label"))) &&
+      new Set(data.sessions.map(row=>row.sessionId)).size===data.sessions.length;
+    const validRoom=(data,id)=>Array.isArray(data?.rooms) && data.rooms.filter(row=>row?.roomId===id).length===1 &&
+      data.rooms.some(row=>row.roomId===id && row.workspaceId===workspaceId && ["owner","editor","viewer"].includes(row.selfRole));
+    function renderRows(){
+      if(!current()){clear();load.disabled=roomOpen.disabled=true;feedback.textContent="Kimlik veya alan değişti. Sonuçlar temizlendi.";return;}
+      const filtered=rows.filter(row=>(!provider.value || (provider.value==="__other__"?!["codex","claude","gemini"].includes(row.provider):row.provider===provider.value)) &&
+        (!statusFilter.value || statusFilter.value===row.status));
+      page=Math.max(0,Math.min(page,Math.ceil(filtered.length/25)-1));
+      resultList.replaceChildren(...filtered.slice(page*25,page*25+25).map(row=>{
+        const caption=row.ownedBySelf?row.label:"Diğer üyenin oturumu";
+        const content=box("stack",make("strong","",caption),line(providerTag(row.provider),sessionState(row.status),row.ownedBySelf?"Size ait":"Üye kaydı"));
+        const item=make("li","provider-session-row",content);
+        if(row.ownedBySelf)item.append(btn("Oturumu aç",loading?null:()=>openSelected(row),"provider-open-session"));
+        return item;
+      }));
+      if(loadedId && !filtered.length)resultList.append(make("li","small","Bu filtrede oturum yok."));
+      count.textContent=loadedId?filtered.length+" / "+rows.length+" yerel oturum · "+(filtered.length?Math.floor(page*25)+1:0)+"–"+Math.min((page+1)*25,filtered.length):"";
+      load.disabled=loading||!selector.value;
+      roomOpen.disabled=loading||!loadedId||loadedId!==selector.value;
+      prev.disabled=loading||page===0;next.disabled=loading||(page+1)*25>=filtered.length;
+    }
+    async function lookup(id,signal){
+      const scope=await api("GET","/api/workspaces/"+path(workspaceId)+"/rooms",undefined,{signal,expectedStatus:200});
+      if(!validRoom(scope,id))throw Error("scope");
+      const listed=await api("GET","/api/rooms/"+path(id)+"/session-summaries",undefined,{signal,expectedStatus:200});
+      if(!validSummaries(listed,id))throw Error("scope");
+      return listed.sessions;
+    }
+    async function read(){
+      if(!current()||loading||!selector.value)return;
+      clear();const id=selector.value,stamp=epoch;
+      controller=new AbortController();const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      loading=true;feedback.textContent="Seçilen odanın yerel kayıtları okunuyor…";renderRows();
+      try{
+        const data=await lookup(id,signal);
+        if(!current()||stamp!==epoch||selector.value!==id)return;
+        rows=data;loadedId=id;feedback.textContent="Yerel oturum kayıtları; sağlayıcı hesabı veya kurulum doğrulaması değildir.";
+      }catch{if(current()&&stamp===epoch)feedback.textContent="Oturum kayıtları doğrulanamadı. Odayı yeniden seçip kontrol edin.";}
+      finally{if(stamp===epoch&&current()){loading=false;controller=null;renderRows();}}
+    }
+    async function openSelected(row){
+      if(!current()||loading||!loadedId||selector.value!==loadedId)return;
+      const id=loadedId,stamp=++epoch;
+      controller=new AbortController();const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      loading=true;feedback.textContent="Güncel kapsam ve kayıt kontrol ediliyor…";renderRows();
+      try{
+        const latest=await lookup(id,signal);
+        if(!current()||stamp!==epoch||selector.value!==id)return;
+        const match=row&&latest.find(item=>item.sessionId===row.sessionId&&item.ownedBySelf&&
+          item.provider===row.provider&&item.label===row.label);
+        if(row&&!match)throw Error("stale");
+        // Existing room view opens only after exact selected room and session
+        // recheck. Full legacy room list is fetched solely for that navigation.
+        if(!rooms.some(item=>item.roomId===id&&item.workspaceId===workspaceId))throw Error("stale");
+        const full=await api("GET","/api/rooms/"+path(id)+"/sessions",undefined,{signal,expectedStatus:200});
+        if(!current()||stamp!==epoch||selector.value!==id)return;
+        if(!Array.isArray(full?.sessions)||full.sessions.length>1000||!full.sessions.every(item=>item&&item.roomId===id&&idOk(item.sessionId)&&
+           safeText(item.label,120)&&idOk(item.ownerUserId)&&/^[a-z][a-z0-9_-]{0,63}$/.test(item.provider)&&statuses.has(item.status)&&typeof item.messagingEnabled==="boolean")||
+           new Set(full.sessions.map(item=>item.sessionId)).size!==full.sessions.length)throw Error("stale");
+        if(row&&!full.sessions.some(item=>item.sessionId===row.sessionId&&item.ownerUserId===owner&&
+           item.provider===row.provider&&item.label===row.label))throw Error("stale");
+        modal.close();
+        $("room").value=id;clearScopePanels();clearPrivate();sessions=full.sessions;
+        fill("session",sessions,"sessionId",item=>item.label+" · "+item.provider+" · "+item.status,"Oturum yok");
+        // No automatic session selection when opening only a room.
+        $("session").value=row?.sessionId||"";syncRecipients();controls();go("detail");
+      }catch{if(current()&&stamp===epoch){rows=[];loadedId="";feedback.textContent="Oda veya oturum artık doğrulanamadı. Yeniden listeleyin.";}}
+      finally{if(current()&&stamp===epoch){loading=false;controller=null;renderRows();}}
+    }
+    selector.addEventListener("change",()=>{clear();feedback.textContent="Oda seçildi. Oturumları getirin.";renderRows();});
+    for(const filter of [provider,statusFilter])filter.addEventListener("change",()=>{page=0;renderRows();});
+    const monitor=new MutationObserver(()=>{if(!current()&&!closed)renderRows();});
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    modal.append(line(box("small","Çalışma alanı: "+(workspaces.find(item=>item.workspaceId===workspaceId)?.name||"—")),close),
+      make("p","small","Kendi bilgisayarınızdaki oturum kayıtlarını seçin. Hiçbir sağlayıcı başlatılmaz; diğer üyelerin oturum etiketleri gösterilmez."),
+      box("stack",make("label","","Alt oda",selector),line(load,roomOpen),make("label","","Sağlayıcı",provider),
+        make("label","","Durum",statusFilter)),feedback,count,resultList,line(prev,next));
+    modal.addEventListener("close",()=>{closed=true;monitor.disconnect();clear();modal.remove();
+      if(view==="home"&&currentGenerationMatches())restoreRoomFocus(opener?.isConnected?opener:
+        [...$("screen").querySelectorAll("[data-provider-manager]")].find(button=>button.dataset.providerManager===openerKey));},{once:true});
+    const currentGenerationMatches=()=>startGeneration===generation&&actor===owner&&!dirtyIdentity()&&$("workspace").value===workspaceId;
+    document.body.append(modal);modal.showModal();selector.focus();renderRows();
+  }
+  const providerManagerAction=(label,key="")=>{
+    const button=btn(label,!busy&&!pending&&!dirtyIdentity()&&$("workspace").value?()=>providerSessionsDialog(key):null);
+    button.dataset.providerManager=key||"all";return button;
+  };
+
   // Normal room creation stays in the room view instead of sending the user
   // through the technical settings panel. Each dialog captures its scope;
   // creation and a subsequent read-back are explicitly distinguished.
@@ -3264,6 +3398,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               ),
             ),
             box(live ? "online" : "small", count(live) + " aktif · model bilgisi yok"),
+            ...(home?[providerManagerAction("Oturumları gör",p==="Diğer AI"?"__other__":p)]:[]),
           );
         }),
       );
@@ -3389,8 +3524,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               "panel",
               line(
                 title(marked("bot", "Bağlı Yapay Zekâlar · " + (ws?.name || "Alan seçilmedi"))),
-                action("Yönet", "session"),
+                providerManagerAction("Yönet"),
               ),
+              box("small","Yerel oturum kayıtları · sağlayıcı hesabı veya kurulum doğrulaması değildir."),
               grid,
             ),
             box(

@@ -739,3 +739,9 @@ body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
 .local-file-preview-dialog .local-file-choose {flex:none;white-space:nowrap;margin:0}
 .local-file-preview-dialog .local-file-actions .primary {color:#fff;background:#5932ca;border-color:#5932ca}
 .local-file-preview-dialog .local-file-actions .primary:hover:enabled {color:#fff;background:#4722b8;border-color:#4722b8}
+
+.provider-session-dialog {width:min(620px,94vw);overflow:auto}
+.provider-session-list {list-style:none;padding:0;margin:0;display:grid;gap:.55em}
+.provider-session-row {display:flex;align-items:center;justify-content:space-between;gap:.55em;padding:.65em;border:1px solid var(--stroke);border-radius:.6em;background:var(--surface);min-width:0}
+.provider-session-row .stack {min-width:0;overflow-wrap:anywhere}
+@media(max-width:480px){.provider-session-row{align-items:stretch;flex-direction:column}.provider-session-dialog .line{flex-wrap:wrap}}
