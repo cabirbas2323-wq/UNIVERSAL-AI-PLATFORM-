@@ -113,7 +113,15 @@ alanına hazır oda eklemek için düzenleme yetkisi gerekir. İlk oluşturma ya
 doğrulanamadığında şablon otomatik başlatılmaz; **Yenile** ile mevcut durumu
 kontrol edin. AI bağlamak isterseniz
 alt odanın üç noktalı menüsünden **AI Ekle**'yi seçin: yapılandırma kaydı
-ve kendi kurulu sağlayıcınızı başlatma ayrı işlemlerdir.
+ve kendi kurulu sağlayıcınızı başlatma ayrı işlemlerdir. Kayıt oluşturma
+cevabı doğrulanamıyorsa **AI Ekle → Kaydı kontrol et** ile aynı kayıt
+kimliğini salt okunur sorgulayın. Önceki POST yeniden gönderilmez. Kayıt
+bulunmazsa gecikmiş işlemin olmadığı kanıtlanamaz; **Bu denemeyi bırak**
+yalnızca açık onayla ayrı bir yeni kayıt oluşturmaya izin verir. Kontrol
+bilgisi bu sayfa ve bağlı yerel kimlik açıkken bellektedir, tarayıcı
+yeniden açıldığında veya kimlik değiştirildiğinde korunmaz. Böyle bir
+durumda yeniden kayıt eklemeden önce mevcut oda listesini kontrol edin.
+Bu akış AI süreci başlatmaz veya başka cihazla paylaşım yapmaz.
 
 ## 3. Kalıcı yerel sahip profili (yeni ve ayrı)
 

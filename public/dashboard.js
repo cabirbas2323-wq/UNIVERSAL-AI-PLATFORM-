@@ -49,6 +49,8 @@ async function api(method, url, body, options = {}) {
     const data = response.status === 204 ? null : await response.json();
     if (started !== generation) throw STALE;
     if (!response.ok) throw new Error(response.status + ": " + (data?.error || response.statusText));
+    if (options.expectedStatus !== undefined && response.status !== options.expectedStatus)
+      throw new Error("Beklenen yerel yanıt doğrulanamadı.");
     return data;
   } catch (error) {
     if (started !== generation) throw STALE;
@@ -2410,6 +2412,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     return known.get(error.message) || "";
   }
   const uncertainStarts = new Map();
+  // At most one unresolved create per selected room in this page/identity.
+  // This is not a durable retry ledger; never replay a POST on readback.
+  const uncertainAgentCreates = new Map();
   const mayRegisterAgent = () => !busy && !pending && !dirtyIdentity() &&
     Boolean($("room").value) && mayWrite(roomRole());
   function mayStartConfiguredAgent() {
@@ -2451,44 +2456,128 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     form.append(make("label", "", "AI sağlayıcısı", provider), providerHint, make("label", "", "Oturum etiketi", label),
       hint, feedback, line(close, save));
     let writing = false, submitted = false;
-    const current = () => modal.open && scope === scopeStamp() && owner === actor && mayRegisterAgent();
-    const validate = () => { save.disabled = submitted || !current() || !setupProviders.has(provider.value) ||
-      !label.value.trim() || label.value.trim().length > 120; };
+    const scopeCurrent = () => modal.open && scope === scopeStamp() && owner === actor &&
+      !dirtyIdentity() && mayWrite(roomRole()) && $("room").value === roomId;
+    const current = () => scopeCurrent() && mayRegisterAgent();
+    const safeLabel = value => typeof value === "string" && value.trim() && value.trim().length <= 120 &&
+      !/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value) &&
+      (!token || !value.toLowerCase().includes(token.toLowerCase()));
+    const matches = (record, attempt) => record && record.sessionId === attempt.sessionId &&
+      record.roomId === roomId && record.ownerUserId === owner && record.provider === attempt.provider &&
+      record.label === attempt.label;
+    const isCreated = record => record.status === "created" && record.messagingEnabled === false;
+    const validList = value => Array.isArray(value) && value.every(record => record &&
+      typeof record.sessionId === "string" && record.sessionId.length > 0 && record.sessionId.length <= 128 &&
+      record.roomId === roomId && typeof record.ownerUserId === "string" &&
+      typeof record.label === "string" && typeof record.provider === "string" && typeof record.status === "string" &&
+      typeof record.messagingEnabled === "boolean") &&
+      new Set(value.map(record => record.sessionId)).size === value.length;
+    function applyReadback(records, attempt) {
+      if (!scopeCurrent()) throw STALE;
+      clearPrivate();
+      sessions = records;
+      fill("session", sessions, "sessionId", s => s.label + " · " + s.provider + " · " + s.status, "Oturum yok");
+      $("session").value = attempt.sessionId;
+      if ($("session").value !== attempt.sessionId) throw new Error("Kayıt doğrulanamadı.");
+      syncRecipients();
+    }
+    const check = btn("Kaydı kontrol et", () => recover(), "primary");
+    const abandon = btn("Bu denemeyi bırak", () => {
+      if (!current() || writing || !missingObserved) return;
+      if (!window.confirm("Seçilen kayıt son okumada bulunmadı; gecikmiş kayıt ihtimali dışlanmadı. Bu denemeyi bırakıp ayrı bir kayıt oluşturmayı açıkça seçiyorsunuz. Devam edilsin mi?")) return;
+      uncertainAgentCreates.delete(scope);
+      submitted = false; missingObserved = false; label.value = "";
+      feedback.textContent = "Eski deneme yeniden gönderilmedi. Yeni kayıt ayrı kimlik alacaktır.";
+      renderAttempt();
+    }, "dismiss");
+    let missingObserved = false;
+    form.append(line(check, abandon));
+    function renderAttempt() {
+      const previous = uncertainAgentCreates.get(scope);
+      provider.disabled = label.disabled = Boolean(previous) || writing;
+      save.hidden = Boolean(previous);
+      check.hidden = abandon.hidden = !previous;
+      check.disabled = writing || !current();
+      abandon.disabled = writing || !missingObserved || !current();
+      if (previous) {
+        provider.value = previous.provider; label.value = previous.label; updateProviderHint();
+        close.textContent = "Kapat";
+      }
+      validate();
+    }
+    const validate = () => { save.disabled = submitted || Boolean(uncertainAgentCreates.get(scope)) ||
+      !current() || !setupProviders.has(provider.value) || !safeLabel(label.value); };
     label.addEventListener("input", validate); provider.addEventListener("change", validate);
     modal.addEventListener("cancel", event => { if (writing) event.preventDefault(); });
     modal.addEventListener("close", () => modal.remove());
+    async function recover() {
+      const attempt = uncertainAgentCreates.get(scope);
+      if (!attempt || writing || !current()) return;
+      writing = true; missingObserved = false; close.disabled = true; renderAttempt();
+      feedback.textContent = "Önceki kaydın kimliği yeniden okunuyor…";
+      let found = false, created = false;
+      await run(async () => {
+        try {
+          const data = await api("GET", "/api/rooms/" + path(roomId) + "/sessions", undefined, {...roomDialogDeadline(), expectedStatus:200});
+          if (!scopeCurrent() || !validList(data?.sessions)) throw new Error("Kayıt doğrulanamadı.");
+          const observed = data.sessions.find(record => record.sessionId === attempt.sessionId);
+          if (!observed) { missingObserved = true; throw new Error("Kayıt doğrulanamadı."); }
+          if (!matches(observed, attempt)) throw new Error("Kayıt doğrulanamadı.");
+          applyReadback(data.sessions, attempt);
+          found = true; created = isCreated(observed);
+          uncertainAgentCreates.delete(scope);
+        } catch { throw new Error("Önceki kayıt doğrulanamadı; yeniden gönderilmedi."); }
+      }, "Önceki kayıt bulundu; yeni kayıt oluşturulmadı.");
+      writing = false; if (!modal.open) return;
+      close.disabled = false;
+      if (found && scopeCurrent()) { modal.close(); go("detail"); if (!created) status("Önceki kayıt bulundu; durumu değişmiş. Güncel oturumu inceleyin."); return; }
+      feedback.textContent = missingObserved
+        ? "Kayıt son okumada bulunmadı. Gecikmiş işlem olasılığı dışlanamaz. Tekrar gönderilmedi."
+        : "Önceki kayıt doğrulanamadı. Tekrar gönderilmedi.";
+      renderAttempt(); check.focus();
+    }
+    if (uncertainAgentCreates.has(scope)) {
+      submitted = true;
+      feedback.textContent = "Bu odada önceki kayıt sonucu belirsiz. Yeni kayıt eklemeden önce kayıt kimliğini kontrol edin.";
+    }
     form.addEventListener("submit", async event => {
-      event.preventDefault(); if (submitted || writing || !current()) return;
+      event.preventDefault(); if (submitted || writing || !current() || uncertainAgentCreates.has(scope)) return;
       const name = label.value.trim(), selectedProvider = provider.value;
-      if (!name || name.length > 120 || !setupProviders.has(selectedProvider)) { validate(); return; }
+      if (!safeLabel(label.value) || !setupProviders.has(selectedProvider)) { validate(); return; }
+      if (uncertainAgentCreates.size >= 32) { feedback.textContent = "Belirsiz kayıt sınırına ulaşıldı. Önce önceki kayıtları kontrol edin."; return; }
+      const attempt = Object.freeze({sessionId:"session_"+crypto.randomUUID().replaceAll("-",""), provider:selectedProvider, label:name});
       writing = true; submitted = true; save.disabled = true; close.disabled = true;
       label.disabled = true; provider.disabled = true;
       feedback.textContent = "AI yapılandırması kaydediliyor…";
       let verified = false;
       await run(async () => {
-        const options = roomDialogDeadline();
-        const { session } = await api("POST", "/api/rooms/" + path(roomId) + "/sessions", {
-          provider: selectedProvider, label: name,
-        }, options);
-        const match = record => record && typeof record.sessionId === "string" && record.sessionId &&
-          record.roomId === roomId && record.ownerUserId === owner && record.provider === selectedProvider &&
-          record.label === name && record.status === "created" && record.messagingEnabled === false;
-        if (!match(session) || scope !== scopeStamp()) throw new Error("AI yapılandırması doğrulanamadı.");
-        clearPrivate(); await loadSessions(session.sessionId, options);
-        verified = scope === scopeStamp() && $("session").value === session.sessionId &&
-          sessions.some(record => record.sessionId === session.sessionId && match(record));
-        if (!verified) throw new Error("Kayıt güncel oda listesinde doğrulanamadı.");
+        try {
+          const options = roomDialogDeadline();
+          // Install the fence before dispatch; the same attempt is never posted twice.
+          uncertainAgentCreates.set(scope, attempt);
+          const data = await api("POST", "/api/rooms/" + path(roomId) + "/sessions", {
+            provider: selectedProvider, label: name, sessionId: attempt.sessionId,
+          }, {...options,expectedStatus:201});
+          const session = data?.session;
+          if (!scopeCurrent() || !matches(session, attempt) || !isCreated(session)) throw new Error("Kayıt doğrulanamadı.");
+          const readback = await api("GET", "/api/rooms/" + path(roomId) + "/sessions", undefined, {...options,expectedStatus:200});
+          if (!scopeCurrent() || !validList(readback?.sessions)) throw new Error("Kayıt doğrulanamadı.");
+          const observed = readback.sessions.find(record => record.sessionId === attempt.sessionId);
+          if (!matches(observed, attempt) || !isCreated(observed)) throw new Error("Kayıt doğrulanamadı.");
+          applyReadback(readback.sessions, attempt);
+          verified = true; uncertainAgentCreates.delete(scope);
+        } catch { throw new Error("AI yapılandırması doğrulanamadı; tekrar gönderilmedi."); }
       }, "AI yapılandırması eklendi; süreç başlatılmadı.");
       writing = false;
       if (!modal.open) return;
-      if (verified && !dirtyIdentity()) { modal.close(); go("detail"); }
+      if (verified && scopeCurrent()) { modal.close(); go("detail"); }
       else {
-        feedback.textContent = "Kayıt sonucu doğrulanamadı. Tekrar eklemeden önce kapatıp Yenile'ye basın.";
+        feedback.textContent = "Kayıt sonucu doğrulanamadı. Bu kimliği kontrol edin; yeniden gönderilmedi.";
         if (generation === initialGeneration) status(feedback.textContent);
-        close.textContent = "Kapat"; close.disabled = false; close.focus();
+        close.textContent = "Kapat"; close.disabled = false; renderAttempt(); check.focus();
       }
     });
-    document.body.append(modal); modal.showModal(); provider.focus(); validate();
+    document.body.append(modal); modal.showModal(); renderAttempt(); (uncertainAgentCreates.has(scope) ? check : provider).focus();
   }
   async function startConfiguredAgent() {
     if (!mayStartConfiguredAgent()) return;
@@ -2984,7 +3073,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       : null;
     const identityChanged = identity !== generation;
     if (identityChanged) {
-      notes.clear(); uncertainStarts.clear(); bulkStopUncertain.clear();
+      notes.clear(); uncertainStarts.clear(); uncertainAgentCreates.clear(); bulkStopUncertain.clear();
       roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
       identity = generation;
     }
