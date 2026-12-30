@@ -1,11 +1,13 @@
 /** Real loopback dashboard / room edit, with a committed write whose response stalls.
  * No real user data, external AI, or network access. */
 import assert from "node:assert/strict";
-import { isAbsolute } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 const mp=process.env.PLAYWRIGHT_MODULE, executablePath=process.env.CHROMIUM_EXECUTABLE_PATH;
 if(!mp||!executablePath||!isAbsolute(mp)||!isAbsolute(executablePath)||process.env.UAP_RTC_LOOPBACK!=="1")
   throw Error("Trusted browser paths and isolated loopback fixture required.");
+const output=process.env.UAP_ADMIN_DIALOG_OUTPUT;
+if(output&&!isAbsolute(output)) throw Error("Optional output directory must be absolute.");
 const {chromium}=await import(pathToFileURL(mp).href);
 process.env.NODE_ENV="test";process.env.UAP_STORAGE="memory";delete process.env.UAP_LOCAL_AUTH_JSON;
 const {app,store,policy,acpManager,mcpManager}=await import("../dist/server.js");
@@ -60,6 +62,12 @@ try {
   await admin.locator("#admin-name").waitFor();
   assert.equal(await admin.locator("#admin-name").inputValue(),"Fixture room");
   assert.equal(await admin.locator("#admin-description").inputValue(),"");
+  if(output) await page.screenshot({path:join(output,"room-settings-desktop.png")});
+  await page.setViewportSize({width:320,height:700});
+  const bounds=await admin.evaluate(el=>({client:el.clientWidth,scroll:el.scrollWidth,width:el.getBoundingClientRect().width}));
+  assert.ok(bounds.width<=320&&bounds.scroll<=bounds.client+1,"room settings fits narrow viewport");
+  if(output) await page.screenshot({path:join(output,"room-settings-narrow.png")});
+  await page.setViewportSize({width:1280,height:900});
   assert.equal(await admin.getByRole("button",{name:"Değişiklikleri kaydet"}).isDisabled(),true);
   await admin.locator("#admin-name").fill(" ");
   assert.equal(await admin.getByRole("button",{name:"Değişiklikleri kaydet"}).isDisabled(),true);
