@@ -77,6 +77,62 @@ Başlatma tanıları bilinen protokol uyumsuzluğu, zaman aşımı, erken kapanm
 ilk bağlantı reddi ve yetkilendirme reddini yalnız doğrulanabilen kanıt
 olduğunda ayırır. İlk bağlantı reddi, her zaman giriş hatası değildir.
 
+### İsteğe bağlı offline ACP initialize tanısı (yalnız Linux)
+
+PATH metadata doctor'ından farklı olarak bu açık komut yalnız zaten
+kurulu, **güvendiğiniz** tek ACP komutuna protokol v1 `initialize` isteği
+gönderir. Oturum açmaz, `session/new` / `session/load` / prompt,
+MCP/FS izni veya model çağrısı göndermez. Yeni paket indirme/kurulum yok.
+
+```sh
+npm run build
+node scripts/acp-initialize-probe.mjs --trusted-local-executable --offline-namespace \
+  --provider codex --executable /trusted/codex-acp \
+  --codex-path /trusted/codex --timeout-ms 5000
+```
+
+İki absolute path'i kendi güvenilir mevcut komutlarınıza göre değiştirin.
+Codex bridge'in altındaki Codex executable da açıkça belirtilir.
+`claude` veya `gemini` için yalnız bridge executable verilebilir
+(`--codex-path` kullanılmaz); bu iki gerçek sağlayıcı bu fixture'da
+doğrulanmamıştır. Sabit launcher argümanları runtime profilinden alınır;
+kullanıcı komut string'i/shell veya key girmez.
+
+Linux util-linux `unshare` ile user (mevcut UID eşlemesi), network ve PID
+namespace zorunludur; ön kontrol başarısızsa sağlayıcı çalıştırılmaz,
+unsafe fallback yoktur. Boş atılabilir HOME, config/cache/temp ve çalışma
+dizini; inherited credential, proxy, orijinal HOME ve PATH aktarılmaz.
+**Namespace dosya sistemi sandbox'ı değildir:** yalnız güvendiğiniz
+yerel exe, link hedefi ve bağımlılıklarla kullanın. Başka hesap
+dosyalarını elle bağlamayın. Windows/macOS için bu offline probe
+desteklenmez; PATH doctor ve normal kurulum rehberi ayrı kalır.
+
+Sabit JSON durumları: `protocol_v1`, `initialize_rejected`,
+`protocol_invalid`, `timeout`, `launch_failed`,
+`isolation_unavailable`, `cleanup_unconfirmed`. Raw provider hata,
+path, token, agent metadata veya stderr çıktı verilmez. Protocol v1
+yalnız el sıkışmasıdır; hesap doğrulandı, oturum oluşturuldu veya
+model hazır anlamına gelmez. Başarı yalnız child cleanup sonrası
+raporlanır; zaman aşımı ve normal SIGINT/SIGTERM ile namespace
+sonlandırılır. İşletim sisteminin sert/ani süreç ölümünde cleanup
+garantisi yoktur, doğrulanamayan durum başarı sayılmaz.
+
+30 Aralık Linux fixture: resmi Codex ACP 2.18.0, mevcut yerel Codex
+CLI ile ayrı ağ/PID namespace ve boş profile gerçek initialize v1
+başarıyla döndü; **session/prompt gönderilmedi, hesap doğrulanmadı**.
+Ayrı sentetik fixture aynı namespace'te host loopback erişiminin
+olmadığını, default route bulunmadığını, boş HOME/credential
+dışlamasını, timeout/SIGTERM'de detached descendant'ın durmasını
+ve unsolicited provider RPC reddini doğruladı. Windows veya dış
+kullanıcı hesabı testi değildir.
+
+Sentetik offline fixture, Linux namespace destekleyen atılabilir
+test ortamında açık opt-in ile çalıştırılabilir:
+
+```sh
+UAP_ACP_INIT_PROBE_FIXTURE=1 node scripts/acp-initialize-probe-smoke.mjs
+```
+
 ## 3. Check which providers are installed
 
 From the repository root in a second terminal (Windows, Linux or macOS),

@@ -4,6 +4,9 @@ UAP bir model veya planlayıcı çalıştırmaz. Bu **açıkça etkinleştirilen
 salt okunur stdio köprüsü**, MCP kullanan kendi AI istemcinizin tek bir
 yerel odanın durum özetini alabilmesi için başlangıç noktasıdır.
 Herhangi bir mevcut MCP eklentisini çalıştırmaz ve genel HTTP erişimi vermez.
+Köprü kendiliğinden bir AI sağlayıcısına veya oda eklentisi olarak kaydolmaz.
+İsteğe bağlı sabit workspace doğrulaması ve hazır oda şablon kataloğu da
+aşağıdaki açık yapılandırmayla kullanılabilir.
 
 ## Hazırlık ve çalıştırma
 
@@ -29,16 +32,19 @@ Herhangi bir mevcut MCP eklentisini çalıştırmaz ve genel HTTP erişimi verme
 | UAP_MCP_HOST_PORT | Güvendiğiniz yerel UAP sunucusunun gerçek sayısal portu |
 | UAP_MCP_HOST_ACTOR_ID | Açıkça seçtiğiniz yerel Bearer aktörünün kimliği |
 | UAP_MCP_HOST_ROOM_ID | Açıkça seçtiğiniz tek odanın tam, benzersiz kimliği |
+| UAP_MCP_HOST_WORKSPACE_ID | İsteğe bağlı: seçtiğiniz odanın tam workspace kimliği; tüm araçlara ek scope kontrolü |
+| UAP_MCP_HOST_TEMPLATES | İsteğe bağlı: yalnızca `1`; `UAP_MCP_HOST_WORKSPACE_ID` ile birlikte hazır şablon aracı açılır |
 | UAP_MCP_HOST_BEARER | Yetkili yerel istemciye ait kanonik 43 karakterlik token (gizli) |
 | UAP_MCP_HOST_TIMEOUT_MS | İsteğe bağlı: tüm okuma için 250–10000 ms; varsayılan 5000 |
 | UAP_MCP_HOST_ADAPTER_ID | İsteğe bağlı: yalnızca `chromium-cdp-browser` veya `touchpoint-native-desktop` |
+| UAP_MCP_HOST_REPOSITORIES | İsteğe bağlı: yalnızca `1`; ayrıca [depo bağlantısı metadata rehberi](MCP_HOST_REPOSITORIES_TR.md) |
 
 Ham token, özet, aktör/oda kimliği veya başka gizli yapılandırmayı AI
 mesajına, URL'ye, komut satırına, Git'e ya da paylaşılan eklenti
 dosyasına koymayın. Güvenli environment aktarımı yapamayan istemciyi
 kullanmayın. Yanlış bir yerel servis seçilirse o servis Bearer token'ı
 alır; portun gerçekten sizin UAP sunucunuza ait olduğunu önce doğrulayın.
-Köprüye verilen statik Bearer, server tarafında sadece bu iki MCP aracıyla
+Köprüye verilen statik Bearer, server tarafında sadece bu MCP okuma araçlarıyla
 sınırlı bir yetenek token'ı değildir; normal yerel API aktörünün bütün
 mevcut yetkilerine sahiptir. Bağlanan istemci/işletim sistemi sürecine
 güvenmek gerekir. Token'ı AI modeline değil yalnızca güvenilir yerel
@@ -53,6 +59,19 @@ kimlik yapılandırmasını değiştirip yeniden başlatın.
   session toplamı/sahip sayısı, sınırlı durum ve sağlayıcı sayıları,
   bağlı MCP sunucu sayısı. Bu değerler bağlı AI'nın gerçek hesap
   erişimini, işinin bittiğini veya o anki sağlık durumunu kanıtlamaz.
+- `uap_room_template_catalog({})`: Yalnız açık `UAP_MCP_HOST_WORKSPACE_ID`
+  ve `UAP_MCP_HOST_TEMPLATES=1` birlikte verildiğinde sunulur. Yerel UAP
+  API'sindeki statik katalog bu dağıtımın derlenmiş yerleşik kataloğuyla
+  tam eşleşmelidir; aynı sürümü kullanın. Sonuç yalnız yerleşik şablonun
+  sabit adı, ID'si, sürümü, alt oda ve gerekli kaynak **sayısı** ile toplam
+  kayıt ve seçili üyelik rol özetini verir. Kullanıcı odalarının adları,
+  özel talimatlar, şablon açıklamaları, kaynak içeriği, araç izinleri,
+  hesaplar veya gerçek ajanlar verilmez. Yeni oda/AI/araç izni
+  oluşturmaz, kaynak bağlamaz; bu bir katalog okumasıdır. En çok 16
+  yerleşik şablon, 8 alt oda/şablon ve 16 kaynak tanımı/şablon kabul
+  edilir; daha büyük veya farklı katalogda sonuç verilmez. Model
+  şablonu seçip planlayabilir, işlemleri ayrıca kullanıcının yetkili
+  yerel arayüzü/SDK'sı ile açıkça yürütmesi gerekir.
 - `uap_environment_adapter_status({})`: Yalnızca açıkça seçilen
   yerleşik adaptörün kayıtlı olup olmadığı ve sınırlı tanımlayıcı
   metadata. Mevcut `GET /api/adapters` platform sahibi izin kontrolünü
@@ -60,17 +79,32 @@ kimlik yapılandırmasını değiştirip yeniden başlatın.
   yetki riski doğurur, sırf bu isteğe bağlı araç için yükseltmeyin.
   Kayıt bilgisi hedefin erişilebilirliğini, gerçek gözlem yapıldığını
   veya canlı bağlantıyı kanıtlamaz (`availability:not_probed`).
-- Her iki araç yalnızca boş bir argüman nesnesi kabul eder; oda, oturum,
-  başka endpoint/URL, dosya, komut, araç veya model parametresi almaz.
-  Room/actor bilgisi host yapılandırmasıdır, modelin değiştirebileceği
-  bir araç argümanı değildir. Workspace ya da oda listesi okunmaz.
+- `uap_room_repository_links({})`: Ayrı açık opt-in ile mevcut oda paylaşımlı
+  canonical GitHub URL metadata. [Mevcut kapsam ve sınırlar](MCP_HOST_REPOSITORIES_TR.md).
+  Workspace sabitlenmişse ekstra depo doğrulamasından sonra da workspace/oda
+  rolü ve kimlik yeniden kontrol edilir; bu araç depoya erişmez.
+- Tüm araçlar yalnızca boş bir argüman nesnesi kabul eder; oda, workspace,
+  şablon seçici, oturum, başka endpoint/URL, dosya, komut veya model
+  parametresi almaz. Room/actor/workspace seçimi host yapılandırmasıdır,
+  modelin değiştirebileceği argüman değildir. Eski room-only yapılandırmada
+  workspace/oda listesi okunmaz. Workspace açıkça sabitlenirse mevcut
+  yetkili `GET /api/workspaces` ve yalnız seçilmiş workspace'in
+  `GET /api/workspaces/:workspaceId/rooms` bounded SDK listeleri ile
+  tam eşleşme ve roller başta/sonda doğrulanır; diğer liste kayıtları
+  ve kullanıcı adları/oda adları bridge çıktısına veya loga aktarılmaz.
+  Farklı workspace'e ait oda, eksik üyelik, aktör remap'i, değişen
+  workspace veya oda rolü sonucu engeller. Eski araçlar aynı kalır;
+  workspace bağlı araç sonuçlarına yalnız seçilen `workspaceRole`
+  eklenir. `TEMPLATES=1` tek başına ya da boş/geçersiz workspace ile
+  başlatılamaz.
 - Sonuçlar yalnızca sabit alan ve izin verilen değerlerden oluşur.
-  Oda, workspace, oturum, sunucu ve kullanıcı kimlikleri, kişisel
-  etiketler, ham komut ve şema, mesajlar, dosyalar ve eylemler aktarılmaz.
+  **Yerleşik şablon ID/adları ve açık depo metadata opt-in'i dışında** oda, workspace, oturum, sunucu ve
+  kullanıcı kimlikleri, kişisel etiketler, ham komut ve şema, mesajlar, dosyalar ve eylemler aktarılmaz.
 - Köprü sabit 127.0.0.1 origin için doğrudan HTTP GET yapar; proxy,
   DNS, yönlendirme veya uzak URL yoktur. Her araç isteği kimlik ve
-  seçilen oda yetkisini başta ve sonda yeniden kontrol eder; role
-  değişmişse veya doğrulanamamışsa veri döndürmez. Bu API okumaları
+  seçilen oda yetkisini başta ve sonda yeniden kontrol eder; workspace
+  bağlandıysa o rol ve tam oda↔workspace ilişkisini de tekrar doğrular.
+  Yetki değişmişse veya doğrulanamamışsa veri döndürmez. Bu API okumaları
   ayrı HTTP istekleri/snapshot'lardır; işlem içi atomik yetki
   kilidi veya sonradan iptal edilen, daha önce modelin aldığı veriyi
   uzaktan silme garantisi değildir.
@@ -103,9 +137,9 @@ yararlanır; harici paket/kod içe alınmadı:
 Odaklı test:
 
 ```sh
-node --import tsx --test --test-concurrency=1 src/tests/uap-mcp-host.test.ts
+node --import tsx --test --test-concurrency=1 src/tests/uap-mcp-host.test.ts src/tests/uap-mcp-host-workspace.test.ts
 # Bash, temiz derlemenin gerçek stdio komutuyla aynı test:
-UAP_MCP_HOST_TEST_COMPILED=1 node --import tsx --test --test-concurrency=1 src/tests/uap-mcp-host.test.ts
+UAP_MCP_HOST_TEST_COMPILED=1 node --import tsx --test --test-concurrency=1 src/tests/uap-mcp-host.test.ts src/tests/uap-mcp-host-workspace.test.ts
 ```
 
 PowerShell derlenmiş komut testi için geçici
@@ -114,3 +148,10 @@ komutunu çalıştırın. Testler sentetik token, gerçek yerel UAP HTTP ve
 ayrı stdio çocuk süreci, kontrollü sahte bir MCP sunucu kaydı ve
 kötü/bozuk loopback API fixture kullanır. Gerçek MCP aracını çalıştırma,
 AI hesabı, dış ağ, Cloudflare veya üretim dağıtımı sınanmaz.
+
+Workspace doğrulaması ve şablon testi ayrıca projedeki mevcut stdio
+MCP istemcisinin sentetik, ayrı bir bridge sürecine açıkça bağlanmasını
+sınar. Gerçek viewer rolü ve iki workspace, yanlış oda/workspace,
+rol farklılaşması, oda üyeliği iptali, sentetik son kimlik remap'i,
+katalog değişikliği ve gizli bilgi echo denemeleri işlenir. Bu test
+otomatik eklenti kaydı veya gerçek model sağlayıcısı başlatmaz.

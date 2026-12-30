@@ -77,6 +77,7 @@ değeri yazdırılır. Arşiv oluşturmak, imzalamak ve dağıtmak ayrı işlemd
 
 ## Bu önizlemenin kullanım rehberleri
 
+- [Oda kaynak bağlantıları](ROOM_REFERENCES_TR.md), [bağlı AI için isteğe bağlı MCP bridge](MCP_HOST_BRIDGE_TR.md) ve Linux-only [çevrimdışı ACP initialize tanısı](ACP_SETUP.md).
 - [Manuel oda görevleri](ROOM_TASKS_TR.md), [oda görev SDK'sı](ROOM_TASK_SDK_TR.md) ve [kişisel yerel oda notu](ROOM_NOTES_TR.md) ve [not SDK kılavuzu](ROOM_NOTES_SDK_TR.md).
 - [Başlatılmamış kişisel AI kaydının etiketini düzenleme](SESSION_LABEL_TR.md).
 - [Yapısal ortam bağlamı](STRUCTURAL_CONTEXT_API_TR.md), [eylem doğrulama](STRUCTURAL_ACTION_VERIFICATION_TR.md) ve [masaüstü Touchpoint kurulumu](DESKTOP_TOUCHPOINT_SETUP.md) ve [yerel oyun durumu SDK'sı](GAME_STATE_SDK_TR.md).
@@ -113,7 +114,7 @@ UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=/trusted/playwright/index.mjs CHROMIUM_EXEC
 Test kaynak dosyalar içermeyen geçici prebuilt paket üretir, manifest
 hash'ini kontrol eder, yalnız aynı test işletim sistemine kurulmuş
 bağımlılıkları atılabilir kopyaya alır. Gerçek tarayıcıda sentetik Bearer
-kimliğiyle giriş yapar, alan/oda/manuel görev/özel not oluşturur ve
+kimliğiyle giriş yapar, alan/oda/manuel görev/özel not ve açık oda referans bağlantısı oluşturur ve
 bağımsız yerel API okumasıyla doğrular. Gerçek hesap, model çalıştırma,
 canlı Worker, bağımlılık dağıtımı veya harici ağ yoktur. Bu script son
 kullanıcı kurulumu için gerekli değildir.

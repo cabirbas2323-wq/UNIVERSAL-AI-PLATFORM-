@@ -26,6 +26,7 @@ import {
 } from "../platform/models.js";
 import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
 import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
+import { parseStrictJson } from "../mcp-host/strict-json.js";
 import { isAcpStopReason } from "./acp-stop-reason.js";
 
 export interface ProviderCommand {
@@ -373,13 +374,15 @@ class AcpStdioClient {
   private stopAttempt: Promise<void> | null = null;
   private terminationPromise: Promise<void> | null = null;
   private stdoutBuffer = "";
+  private probeProtocolInvalid = false;
+  private probeOutputBytes = 0;
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
-    private readonly handlers: AcpStdioClientHandlers
+    private readonly handlers: AcpStdioClientHandlers,
+    private readonly initializeOnly = false,
   ) {
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
+    const receive = (chunk: string) => {
       if (this.stopping || this.closed) return;
       this.stdoutBuffer += chunk;
       let newlineIndex = this.stdoutBuffer.indexOf("\n");
@@ -390,11 +393,32 @@ class AcpStdioClient {
         if (this.stopping) { this.stdoutBuffer = ""; return; }
         newlineIndex = this.stdoutBuffer.indexOf("\n");
       }
-      if (Buffer.byteLength(this.stdoutBuffer, "utf8") > 1_000_000) {
-        this.failPending(new AcpStartupDiagnosticError("protocol", "ACP agent exceeded the 1MB newline-free output limit."));
+      if (Buffer.byteLength(this.stdoutBuffer, "utf8") > (this.initializeOnly ? 64 * 1024 : 1_000_000)) {
+        if(this.initializeOnly)this.probeProtocolInvalid = true;
+        this.failPending(new AcpStartupDiagnosticError("protocol", this.initializeOnly ? "ACP initialize-only output exceeded its limit." : "ACP agent exceeded the 1MB newline-free output limit."));
         this.terminationPromise ??= this.stop().catch(() => undefined);
       }
-    });
+    };
+    if (this.initializeOnly) {
+      // The optional standalone probe is stricter than the runtime adapter:
+      // fatal UTF-8, bounded total response, no replacement-character decode.
+      const utf8 = new TextDecoder("utf-8", {fatal:true});
+      child.stdout.on("data", (chunk:Buffer)=>{
+        if(this.stopping||this.closed)return;
+        try{
+          this.probeOutputBytes+=chunk.length;
+          if(this.probeOutputBytes>256*1024)throw new Error();
+          receive(utf8.decode(chunk,{stream:true}));
+        }catch{
+          this.probeProtocolInvalid=true;
+          this.failPending(new AcpStartupDiagnosticError("protocol","ACP initialize-only output invalid."));
+          this.terminationPromise??=this.stop().catch(()=>undefined);
+        }
+      });
+    } else {
+      child.stdout.setEncoding("utf8");
+      child.stdout.on("data", receive);
+    }
     // Drain stderr without retaining it; provider output can contain secrets.
     child.stderr.on("data", () => undefined);
     child.stdin.on("error", (error) => this.failPending(error));
@@ -416,10 +440,7 @@ class AcpStdioClient {
     });
   }
 
-  async initializeSession(cwd: string, timeoutMs: number, resumeId?: string, beforeSessionOperation?: () => void): Promise<{
-    sessionId: string;
-    canLoadSession: boolean;
-  }> {
+  async initializeHandshake(timeoutMs:number):Promise<{canLoadSession:boolean}> {
     const initialized = await this.request(
       "initialize",
       {
@@ -438,11 +459,19 @@ class AcpStdioClient {
       throw new AcpStartupDiagnosticError("protocol", "ACP agent did not negotiate protocol version 1.");
     }
 
+    const capabilities = initialized.agentCapabilities;
+    return {canLoadSession:isRecord(capabilities) && capabilities.loadSession === true};
+  }
+
+  get initializeProbeInvalid():boolean {return this.probeProtocolInvalid;}
+
+  async initializeSession(cwd: string, timeoutMs: number, resumeId?: string, beforeSessionOperation?: () => void): Promise<{
+    sessionId: string; canLoadSession: boolean;
+  }> {
+    const {canLoadSession}=await this.initializeHandshake(timeoutMs);
     // The handshake may await a provider for seconds. Revalidate before
     // sending the new/load operation, not just before spawning and returning.
     beforeSessionOperation?.();
-    const capabilities = initialized.agentCapabilities;
-    const canLoadSession = isRecord(capabilities) && capabilities.loadSession === true;
     if (resumeId !== undefined) {
       if (!canLoadSession) throw new AcpStartupDiagnosticError("protocol", "ACP agent did not negotiate session loading.");
       const loaded = await this.request("session/load", { cwd, mcpServers: [], sessionId: resumeId }, timeoutMs);
@@ -686,12 +715,21 @@ class AcpStdioClient {
   private handleLine(line: string): void {
     if (!line.trim() || this.stopping) return;
     const terminate = () => {
+      if(this.initializeOnly)this.probeProtocolInvalid=true;
       this.failPending(new AcpStartupDiagnosticError("protocol", "ACP agent emitted an invalid or oversized JSON-RPC message."));
       this.terminationPromise ??= this.stop().catch(() => undefined);
     };
-    if (Buffer.byteLength(line, "utf8") > 1_000_000) { terminate(); return; }
+    if (Buffer.byteLength(line, "utf8") > (this.initializeOnly?64*1024:1_000_000)) { terminate(); return; }
     let message;
-    try { message = decodeRpcEnvelope(line); } catch { terminate(); return; }
+    try {
+      if(this.initializeOnly)parseStrictJson(line); // reject duplicate decoded keys
+      message = decodeRpcEnvelope(line);
+    } catch { terminate(); return; }
+    // This probe has no sessions/capabilities and never serves provider-side
+    // requests, permissions or notifications. Any unsolicited RPC is invalid.
+    if(this.initializeOnly&&((message.kind!=="result"&&message.kind!=="error")||!this.pending.has(message.id))){
+      terminate();return;
+    }
     if (message.kind === "result" || message.kind === "error") {
       const pending = this.pending.get(message.id);
       if (!pending) return;
@@ -742,6 +780,35 @@ class AcpStdioClient {
   }
 
 }
+
+export type AcpInitializeProbeStatus="protocol_v1"|"initialize_rejected"|"protocol_invalid"|"timeout"|"launch_failed"|"cleanup_unconfirmed";
+
+/** Internal trusted local CLI boundary: caller already spawned the process in
+ * its offline PID/network namespace with an empty credential-free profile.
+ * This helper never starts/loads a provider session or grants any capability. */
+export async function probeAcpInitializeChild(child:ChildProcessWithoutNullStreams,timeoutMs:number):Promise<AcpInitializeProbeStatus>{
+  const client=new AcpStdioClient(child,{
+    onUpdate(){},onPermissionRequest:async()=>({outcome:{outcome:"cancelled"}}),
+    onPromptSettled(){},onExit(){},onClose(){},
+  },true);
+  let result:AcpInitializeProbeStatus="launch_failed";
+  try{
+    if(!Number.isSafeInteger(timeoutMs)||timeoutMs<100||timeoutMs>15_000)throw new Error();
+    await client.initializeHandshake(timeoutMs);
+    result=client.initializeProbeInvalid?"protocol_invalid":"protocol_v1";
+  }catch(error){
+    if(error instanceof AcpStartupDiagnosticError){
+      result=error.kind==="protocol"?"protocol_invalid":error.kind==="timeout"?"timeout":
+        error.kind==="initialize_rejected"?"initialize_rejected":"launch_failed";
+    }else if(error instanceof Error&&error.message==="ACP provider authorization was rejected."){
+      result="initialize_rejected";
+    }
+    if(client.initializeProbeInvalid)result="protocol_invalid";
+  }
+  try{await client.stop();}catch{return "cleanup_unconfirmed";}
+  return client.initializeProbeInvalid?"protocol_invalid":result;
+}
+
 
 const ACP_HARD_SESSION_LIMIT = 50;
 function sessionLimit(value: number | string | undefined, fallback: number, name: string): number {

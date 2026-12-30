@@ -35,7 +35,7 @@ try{
  assert.equal((await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+token}})).status,200);
  browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:exe});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
- const errors=[];await context.route("**/*",async route=>{const q=route.request(),u=new URL(q.url());if(u.origin!==origin){errors.push("external request");return route.abort();}if(u.pathname.endsWith("/note")&&(q.method()==="GET"||q.method()==="PATCH"))assert.equal((await q.allHeaders())["x-uap-expected-actor"],actor);return route.continue();});
+ const errors=[];await context.route("**/*",async route=>{const q=route.request(),u=new URL(q.url());if(u.origin!==origin){errors.push("external request");return route.abort();}if((u.pathname.endsWith("/note")&&(q.method()==="GET"||q.method()==="PATCH"))||u.pathname.includes("/references"))assert.equal((await q.allHeaders())["x-uap-expected-actor"],actor);return route.continue();});
  const page=await context.newPage();page.setDefaultTimeout(20000);page.on("pageerror",()=>errors.push("page error"));await page.goto(origin+"/#settings");
  await page.locator("#auth-mode").selectOption("bearer");await page.locator("#token").fill(token);await page.locator("#connect").click();
  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
@@ -50,12 +50,29 @@ try{
  await tasks.locator("#room-task-create-title").fill("İlk yerel sentetik görev");await tasks.getByRole("button",{name:"Görev oluştur",exact:true}).click();await tasks.locator("#room-task-feedback").getByText(/güncel odada doğrulandı/).waitFor();await tasks.getByRole("button",{name:"Kapat",exact:true}).click();
  await page.getByRole("button",{name:"Özel oda notunu aç",exact:true}).click();const note=page.locator("dialog.private-room-note-dialog");
  await note.locator("#private-room-note-status").getByText(/Güncel özel not doğrulandı/).waitFor();await note.locator("#private-room-note-text").fill("Yalnız yerel sentetik not");await note.getByRole("button",{name:"Özel notu kaydet",exact:true}).click();await note.locator("#private-room-note-status").getByText(/kaydedildi ve güncel kayıt doğrulandı/).waitFor();await note.getByRole("button",{name:"Kapat",exact:true}).click();
+ // Use the exact three-dot management menu specified by the user.
+ await page.locator('summary[aria-label="Oda işlemleri"]').click();
+ await page.locator('details.menu[open] .popup').getByRole("button",{name:"Kaynak bağlantıları",exact:true}).click();
+ const references=page.locator("dialog.room-reference-admin");
+ await references.getByRole("status").getByText("0 bağlantı kaydı doğrulandı.",{exact:true}).waitFor();
+ await references.getByLabel("Kaynak başlığı").fill("<b>Salt metin</b>");
+ await references.getByLabel("HTTPS kaynak adresi").fill("https://DOCS.example.com/Guide");
+ await references.getByRole("button",{name:"Bağlantıyı incele"}).click();
+ await references.getByRole("button",{name:"Odayla paylaşmayı onayla"}).click();
+ await references.getByRole("status").getByText(/eklendi ve yeniden okumayla doğrulandı/).waitFor();
+ assert.equal(await references.getByText("<b>Salt metin</b>",{exact:true}).count(),1);
+ assert.equal(await references.locator(".repository-link-row b,.repository-link-row a").count(),0);
+ if(output)await page.screenshot({path:join(output,"prebuilt-reference-actual-ui.png")});
+ await references.getByRole("button",{name:"Kapat",exact:true}).click();
  // Inspect actual HTTP state, not labels alone. No provider starts.
- const api=async(path)=>{const r=await fetch(origin+path,{headers:{Authorization:"Bearer "+token}});assert.equal(r.status,200);return r.json();};
+ const api=async(path)=>{const r=await fetch(origin+path,{headers:{Authorization:"Bearer "+token,...(path.includes("/references")?{"x-uap-expected-actor":actor}:{})}});assert.equal(r.status,200);return r.json();};
  const workspace=(await api("/api/workspaces")).workspaces.find(w=>w.name==="Prebuilt sentetik alan");assert.ok(workspace);
  const room=(await api("/api/workspaces/"+workspace.workspaceId+"/rooms")).rooms.find(r=>r.name==="Prebuilt sentetik oda");assert.ok(room);
  assert.equal((await api("/api/rooms/"+room.roomId+"/tasks")).tasks[0].title,"İlk yerel sentetik görev");
  assert.equal((await api("/api/rooms/"+room.roomId+"/note")).text,"Yalnız yerel sentetik not");
+ const actualRef=(await api("/api/rooms/"+room.roomId+"/references")).links;
+ assert.equal(actualRef.length,1);assert.equal(actualRef[0].title,"<b>Salt metin</b>");
+ assert.equal(actualRef[0].url,"https://docs.example.com/Guide");assert.equal(actualRef[0].verified,false);
  assert.deepEqual((await api("/api/rooms/"+room.roomId+"/sessions")).sessions,[]);
  assert.doesNotMatch(await page.locator("body").innerText(),new RegExp(token));assert.deepEqual(errors,[]);
  if(output)await page.screenshot({path:join(output,"prebuilt-room-actual-ui.png")});
@@ -64,7 +81,7 @@ try{
  if(process.platform!=="win32")assert.deepEqual(result,[0,null]);assert.ok(!stdout.includes(token)&&!stderr.includes(token)&&!stdout.includes(fingerprint)&&!stderr.includes(fingerprint));
  assert.equal(existsSync(join(privateDir,"db.sqlite")),false);
  await assert.rejects(fetch(origin+"/api/identity",{signal:AbortSignal.timeout(1000)}));
- console.log("PASS staged manifest verified; actual prebuilt Bearer UI login, workspace/room creation, manual task and private note; independent HTTP readback, no provider launch, no external traffic, memory-only and shutdown");
+ console.log("PASS staged manifest verified; actual prebuilt Bearer UI login, workspace/room creation, manual task, private note and three-dot reference catalog; independent HTTP readback, no provider launch, no external traffic, memory-only and shutdown");
 }finally{
  if(browser)await browser.close();
  if(child&&child.exitCode===null&&child.signalCode===null){child.kill("SIGKILL");await ended;}

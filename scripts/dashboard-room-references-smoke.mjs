@@ -106,6 +106,7 @@ try{
  await dlg.getByRole("button",{name:"Kapat"}).click();await dlg.waitFor({state:"detached"});
  await page.locator("#settings").click();await page.locator("#theme-choice").selectOption("light");
  await page.setViewportSize({width:390,height:844});await page.locator("#rooms-page").click();await page.locator("#screen").getByRole("button",{name:"Kaynak bağlantısı",exact:true}).click();await dlg.waitFor();
+ await waitNotice("1 bağlantı kaydı doğrulandı");assert.ok(await dlg.getByRole("button",{name:"Adresi kopyala",exact:true}).isEnabled());
  const shape=await dlg.evaluate(n=>({w:n.getBoundingClientRect().width,scroll:n.scrollWidth,client:n.clientWidth}));
  assert.ok(shape.w<=390&&shape.scroll<=shape.client+1);
  assert.ok(await dlg.getByLabel("Kaynak başlığı").isVisible());

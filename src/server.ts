@@ -128,6 +128,28 @@ app.get("/api/rooms/:roomId/references",(req:Request,_res:Response,next:NextFunc
 });
 app.post("/api/rooms/:roomId/references",parseReferenceBody);
 app.delete("/api/rooms/:roomId/references/:linkId",parseReferenceBody);
+// ACP permission choices require explicit intent; malformed bodies must
+// never be converted into a cancellation or last-wins duplicate selection.
+const acpPermissionBodyParser=express.raw({type:"application/json",limit:"2kb",inflate:false});
+app.post("/api/acp/sessions/:sessionId/permissions/:permissionId",(req:Request,res:Response,next:NextFunction)=>{
+  acpPermissionBodyParser(req,res,(error?:unknown)=>{
+    if(error){
+      const large=typeof error==="object"&&error!==null&&"type" in error&&error.type==="entity.too.large";
+      return next(new PlatformError("Invalid or oversized ACP permission decision.",large?413:400));
+    }
+    try{
+      if(!Buffer.isBuffer(req.body))throw new Error();
+      const value=parseStrictJson(new TextDecoder("utf-8",{fatal:true}).decode(req.body));
+      if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==1||
+          !Object.hasOwn(value,"optionId"))throw new Error();
+      const {optionId}=value as Record<string,unknown>;
+      if(optionId!==null&&(typeof optionId!=="string"||!optionId.trim()||optionId.length>128||
+          /[\u0000-\u001f\u007f]/.test(optionId)))throw new Error();
+      req.body={optionId};
+    }catch{return next(new ValidationError("Invalid ACP permission decision."));}
+    next();
+  });
+});
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
@@ -1720,8 +1742,7 @@ app.post(
   "/api/acp/sessions/:sessionId/permissions/:permissionId",
   (req: Request, res: Response) => {
     const actor = actorFrom(req);
-    const optionId =
-      typeof req.body?.optionId === "string" ? req.body.optionId : null;
+    const {optionId} = req.body as {optionId:string|null};
     const result = acpManager.resolvePermissionRequest(
       param(req, "sessionId"),
       actor,

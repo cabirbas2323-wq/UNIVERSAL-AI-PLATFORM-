@@ -265,3 +265,7 @@ Bu yerel prototip kanıtları başka kullanıcıların bilgisayarına/hesabına 
 ### Oda kaynak bağlantıları ve manuel görev özeti
 
 [Oda kaynak bağlantıları](docs/ROOM_REFERENCES_TR.md) yalnız açık onayla yerel odaya eklenen başlık + HTTPS adresidir; ağ erişimi, bağlantıyı açma, dosya aktarımı veya gizli bilgi saklama özelliği değildir. V8 SQLite şemasına güvenli yerel geçiş ve oda/çalışma alanı yetkileri uygulanır. Ana ekranın manuel görev oranı tam doğrulanmış görünür oda kapsamındaki kullanıcı kontrol listesini sayar; AI veya genel proje ilerlemesi olarak sunulmaz.
+
+### Bağlı AI için MCP ve yerel sağlayıcı protokol tanısı
+
+[Mevcut salt okunur MCP host](docs/MCP_HOST_BRIDGE_TR.md) isteğe bağlı sabit çalışma alanı/oda/aktör kapsamı ve yerleşik hazır oda katalog özeti sunar. AI kendisi planlar; araç otomatik etkinleşmez, görev/sağlayıcı başlatılmaz. [Çevrimdışı ACP initialize denemesi](docs/ACP_SETUP.md) yalnız Linux, kullanıcının açıkça güvendiği kurulu komut ve ayrı boş profil ile ağ/PID namespace içinde çalışır. Gerçek hesap, login, model isteği veya filesystem sandbox garantisi değildir.
