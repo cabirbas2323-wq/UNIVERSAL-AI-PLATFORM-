@@ -861,12 +861,19 @@ function resetIdentity() {
   $("workspace-name").value = ""; $("room-name").value = ""; $("session-label").value = "";
   syncRecipients(); controls();
 }
-on("connect", () => {
+on("connect", async () => {
   if (busy || pending) return;
+  // The native button becomes disabled while connecting (and remains so for
+  // a connected Bearer identity). Keep keyboard focus on a stable heading
+  // until the result, without stealing focus from a user who navigates away.
+  const focusHeading = $("identity-title");
+  const restoreFocus = !$("console-panel").hidden && document.activeElement === $("connect");
+  if (restoreFocus) focusHeading.focus({preventScroll:true});
   const chosenMode = mode();
   let input = chosenMode === "bearer" ? $("token").value : $("actor").value.trim();
   resetIdentity();
-  return run(async () => {
+  const connectionGeneration = generation;
+  await run(async () => {
     const started = generation;
     try {
       if (chosenMode === "bearer") {
@@ -892,9 +899,17 @@ on("connect", () => {
       throw error;
     }
   }, "Çalışma alanları yüklendi.");
+  if (restoreFocus && connectionGeneration === generation && !$("console-panel").hidden &&
+      document.activeElement === focusHeading && !$("disconnect").disabled) {
+    $("disconnect").focus();
+  }
 });
 function disconnectIdentity(message) { resetIdentity(); status(message); }
-on("disconnect", () => disconnectIdentity("Bağlantı kesildi. Kimlik ve önceki sonuçlar temizlendi."));
+on("disconnect", () => {
+  const restoreFocus = !$("console-panel").hidden && document.activeElement === $("disconnect");
+  disconnectIdentity("Bağlantı kesildi. Kimlik ve önceki sonuçlar temizlendi.");
+  if (restoreFocus && !$("console-panel").hidden) $("connect").focus();
+});
 $("auth-mode").addEventListener("change", () => disconnectIdentity("Kimlik modu değişti. Alanları yeniden yükleyin."));
 $("actor").addEventListener("input", () => {
   if (mode() === "dev" && $("actor").value.trim() !== actor) {
@@ -4073,7 +4088,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     document.body.classList.toggle("shell", true);
     document.body.classList.toggle("light", theme === "auto" ? view === "rooms" : theme === "light");
     $("console-panel").hidden = !settings;
-    document.querySelector(".skip-link").setAttribute("href", settings ? "#main-content" : "#screen");
+    // Appearance precedes the technical settings panel. Include it in the keyboard
+    // skip target rather than making the theme selector unreachable by that shortcut.
+    document.querySelector(".skip-link").setAttribute("href", "#screen");
     const shellLive = $("shell-live-status"), liveMode = settings ? "off" : "polite";
     if (shellLive.getAttribute("aria-live") !== liveMode) shellLive.setAttribute("aria-live", liveMode);
     if (settings) { if (shellLive.textContent) shellLive.textContent = ""; }
@@ -4803,10 +4820,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         });
   }
   document.querySelector(".skip-link").addEventListener("click", (event) => {
-    if (view !== "settings") {
-      event.preventDefault();
-      $("screen").focus();
-    }
+    event.preventDefault();
+    $("screen").focus();
   });
   on("home", () => go("home"));
   on("rooms-page", () => go("rooms"));

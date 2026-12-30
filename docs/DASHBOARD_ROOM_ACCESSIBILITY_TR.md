@@ -8,8 +8,8 @@ sunucu, yetki, MCP/AI/görev yürütme veya mesajlaşma protokolü değişmez.
 ## Gerçek yerel tarayıcıda bulunan ve düzeltilenler
 
 - Ana içeriğe geç bağlantısı görünür ana bölümü hedefler. Ayarlarda
-  gerçek teknik ana içerik, diğer ekranlarda o anki dashboard ana
-  içeriği kullanılır.
+  ilk görünüm bölümü odaklanır; Tab ile tema seçimi ve ayar araması
+  atlanmaz. Diğer ekranlarda o anki dashboard ana içeriği kullanılır.
 - Oda özeti gecikmeli döndüğünde kartlar yenilense bile klavye ile seçilmiş
   odanın veya yönetim düğmesinin oda kimliği/işlemi korunur. Başka bir
   kontrol veya modal odaktaysa odak çalınmaz.
@@ -140,3 +140,5 @@ Gerçek yerel Chromium: `scripts/dashboard-room-status-filter-smoke.mjs`
 dizin ile gerçek sentetik fixture ekran görüntüsü isteğe bağlıdır.
 Karışık kayıt durumları, kısmi ve başarısız overview, rol/kimlik/kapsam,
 320px, forced-colors, sıfır yazma ve dış bağlantı doğrulanır.
+
+Ayarlar ekranının gerçek Chromium klavye testi 1280×900 ve 375×812 boyutlarında tema, arama, sıfır sonuç, Escape, odaklı bölüm geçişleri ve yerel bağlantı sonrası odağı doğrular. Bağlantı sonucu geldiğinde kullanıcı başka bir kontrole geçmişse odağı çalmaz. Bu, tüm ekran okuyucuların testi değildir.

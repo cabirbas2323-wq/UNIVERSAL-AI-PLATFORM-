@@ -29,7 +29,9 @@ try {
   await page.waitForFunction(()=>document.body.dataset.view==="settings");
   await page.locator(".skip-link").focus();
   await page.keyboard.press("Enter");
-  assert.equal(await page.evaluate(()=>document.activeElement.id),"main-content","settings skip links must focus the settings content");
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"screen","settings skip link focuses the appearance region first");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(()=>document.activeElement.id),"theme-choice","theme choice remains reachable as the first setting");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320,"narrow screen must not overflow");
   const unlabelled=await page.evaluate(()=>[...document.querySelectorAll("input,textarea,select")].filter(el=>!el.labels?.length).map(el=>el.id));
   assert.deepEqual(unlabelled,[]);
