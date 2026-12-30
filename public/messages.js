@@ -4,6 +4,7 @@ import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 import { createBrowserDeviceProofVault } from "/peer-sdk/device-proof-vault.js";
 import { requestApprovedDeviceGrant, DeviceGrantClientError } from "/peer-sdk/device-grant-client.js";
+import { installInternalNavigationGuard } from "/internal-navigation-guard.js";
 
 const $ = (id) => document.getElementById(id);
 const TRUSTED_ORIGIN_KEY = "uap.messaging.trusted-origin.v1";
@@ -443,6 +444,10 @@ if (groupView) {
 
 function startPairs() {
 const rooms = new Set();
+installInternalNavigationGuard({
+  shouldWarn: () => rooms.size > 0 || !!$("message").value || !!$("token").value || !!$("guest-code").value || $("setup").open || deviceGrantAttempt !== null,
+  message: "Bu sekmede oda, davet veya taslak durumu var. Devam ederseniz geçici bilgiler temizlenir ve açık P2P odaları kapanır. Bu sayfada kalmak için İptal'i seçin.",
+});
 let selected,
   readyOnly = false,
   owner = true;

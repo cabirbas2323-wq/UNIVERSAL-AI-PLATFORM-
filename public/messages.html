@@ -12,10 +12,10 @@
 <a class="skip-link" href="#chat">Sohbete geç</a>
 <nav id="rail" aria-label="Ana menü">
   <div class="brand"><i></i>UNIVERSAL<br>AI PLATFORM</div>
-  <a href="/" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="home">Ana Ekran</a>
-  <a href="/#rooms" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="rooms">Odalar</a>
+  <a href="/" data-icon="home">Ana Ekran</a>
+  <a href="/#rooms" data-icon="rooms">Odalar</a>
   <a href="#chat" aria-current="page" data-icon="chat">Mesajlaşma</a>
-  <a href="/#settings" target="_blank" rel="noopener noreferrer" title="Yeni sekmede aç" data-icon="settings">Ayarlar</a>
+  <a href="/#settings" data-icon="settings">Ayarlar</a>
   <div id="signals"><div data-icon="screen">Yerel uygulama</div><div id="signal">P2P bekliyor</div><div id="count">Aktif oda · 0</div><div data-icon="lock">Yalnızca metin</div></div>
 </nav>
 <div id="stage">
@@ -31,9 +31,9 @@
       <div class="row"><label class="search" data-icon="search"><input type="search" id="search" autocomplete="off" placeholder="Oda veya katılımcı ara…" aria-label="Oda veya katılımcı ara"></label><button id="filter" aria-label="Yalnızca bağlı odaları göster" aria-pressed="false" title="Yalnızca bağlı odaları göster" data-icon="filter"></button></div>
       <details open><summary id="active">Aktif Odalar (0)</summary><div id="rooms"></div></details>
       <details open><summary id="people">Katılımcılar (0)</summary><div id="members"></div></details>
-      <a id="group-link" href="/messages-group" target="_blank" rel="noopener noreferrer" data-icon="users">Çok kişili oda aç (yeni sekme)</a>
-      <a href="/messages-trio" target="_blank" rel="noopener noreferrer">Üç kişilik ortak sohbet · Deneysel</a>
-      <small>Her oda bir sahip ve bir misafir içindir. Bu sekmede en çok 8 oda açabilirsiniz. <a href="/peer-group" target="_blank" rel="noopener noreferrer">Klasik grup yönetimi</a></small>
+      <a id="group-link" href="/messages-group" target="_blank" rel="noopener noreferrer" data-icon="users">Çok kişili oda · ayrı sekme</a>
+      <a href="/messages-trio" target="_blank" rel="noopener noreferrer">Üç kişilik ortak sohbet · ayrı deneysel oturum, yeni sekme</a>
+      <small>Her oda bir sahip ve bir misafir içindir. Bu sekmede en çok 8 oda açabilirsiniz. <a href="/peer-group" target="_blank" rel="noopener noreferrer">Klasik grup yönetimi · ayrı sekme</a></small>
     </aside>
     <article id="chat" tabindex="-1" aria-label="Oda mesajları">
       <div class="spread chat-head"><div class="identity"><span data-icon="chat" class="orb"></span><div><h2 id="room-title">Bir oda seçin</h2><div id="subtitle" class="soft">Oda oluşturun veya özel bir davetle katılın.</div></div></div>
@@ -56,7 +56,7 @@
           <button id="send" class="primary" data-icon="send" aria-label="Gönder" disabled></button>
         </div>
         <div id="file-pair-entry">
-          <a id="file-pair-link" href="/file-pair" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-icon="file" aria-label="Ayrı dosya aktarımı (yeni sekme)" aria-describedby="file-pair-hint"><span>Ayrı dosya aktarımı</span><svg class="icon external-indicator" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+          <a id="file-pair-link" href="/file-pair" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" data-icon="file" aria-label="Ayrı dosya aktarımı (yeni sekme)" aria-describedby="file-pair-hint"><span>Ayrı dosya aktarımı · yeni sekme</span><svg class="icon external-indicator" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
           <small id="file-pair-hint">Deneysel 1:1 · Yeni sekmede ayrı bir eş kurulur; bu metin veya grup odası değişmez.</small>
         </div>
         <small id="limits" data-icon="lock">Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda.</small>
@@ -78,7 +78,7 @@
       <div class="approved-device-grant">
         <button type="button" id="device-grant-request" aria-describedby="device-grant-help device-grant-status">Onaylı cihazdan kısa kod al</button>
         <small id="device-grant-help">Önce “Sinyal adresi ayarla” ile adresi güvenilir olarak kaydedin. Yalnız o adreste, daha önce operatör tarafından onaylanan aynı tarayıcı ve etkin deneysel cihaz özelliğiyle çalışır. Kod alındığında oda otomatik açılmaz.</small>
-        <a href="/device-setup" target="_blank" rel="noopener noreferrer">Deneysel cihaz onayını aç (yeni sekme)</a>
+        <a href="/device-setup" target="_blank" rel="noopener noreferrer">Deneysel cihaz onayını ayrı sekmede aç</a>
         <p id="device-grant-status" role="status" aria-live="polite"></p>
       </div>
     </div>

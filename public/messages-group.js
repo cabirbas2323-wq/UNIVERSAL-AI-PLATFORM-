@@ -12,7 +12,7 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, re
   const selected = new Set(),
     list = node("div", ""),
     targets = node("div", ""),
-    back = node("a", "group-back", "Misafir katılma ekranı (yeni sekme)");
+    back = node("a", "group-back", "Mesajlaşmayı ayrı sekmede aç");
   let view,
     title = "",
     showing = "",

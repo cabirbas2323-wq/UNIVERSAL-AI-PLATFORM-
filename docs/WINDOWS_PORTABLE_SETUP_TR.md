@@ -65,6 +65,8 @@ production dependencies kurar ve loopback launcher preflight çalıştırır.
 listeler; workflow ayrıca ZIP SHA-256'sını job loguna yazar. `cmd.exe` fixture
 `Start-UAP-Portable.cmd`'nin bundled Node, uygulama CWD'si ve Unicode/boşluklu
 yolu doğru kullandığını sınar.
+Navigation-fix dalındaki workflow ayrıca Playwright Chromium'u kurup yerel
+loopback browser fixture'ını çalıştırır; fixture dış hostlara istekleri engeller.
 
 CI çıktısı `UAP-Windows-x64-Portable.zip`. Kullanıcı akışı:
 
@@ -86,7 +88,10 @@ Node Release Team imzasıyla doğrulanmıştır.
   doğrulandı.
 - Frozen lock'tan Express-only üretim kurulumu, 65 paket ve lisans dosyaları
   Linux sandbox'ında kontrol edildi.
-- Windows PowerShell assembler ve workflow eklendi. Bu aşamada Windows job
-  henüz çalışmadı; iş yeşil olmadan portable UAP ZIP'i kullanıma hazır diye
-  sunulmayacak. Fiziksel Windows, Defender/SmartScreen, profil ve ilk açılış
-  doğrulanmadı.
+- Windows PowerShell assembler, native `cmd.exe` wrapper fixture'ı ve portable
+  build workflow'u önceki taşınabilir commit üzerinde Windows hosted runner'da
+  geçti. Navigation-fix dalı Playwright Chromium browser testini ekleyip yeni
+  ZIP'i yeniden üretecek.
+- Fiziksel kullanıcı Windows cihazında Defender/SmartScreen, P2P, profile
+  lifecycle veya gerçek internette ilk açılış doğrulanmadı; UAP arşivi de
+  imzalı değil.

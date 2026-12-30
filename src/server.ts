@@ -302,6 +302,7 @@ const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string;
   "/messages": { file: uiFile("messages.html"), mime: "text/html", page: true },
   "/messages.css": { file: uiFile("messages.css"), mime: "text/css" },
   "/messages.js": { file: uiFile("messages.js"), mime: "text/javascript" },
+  "/internal-navigation-guard.js": { file: uiFile("internal-navigation-guard.js"), mime: "text/javascript" },
   "/peer-room": { file: uiFile("peer-room.html"), mime: "text/html", page: true },
   "/peer-room.css": { file: uiFile("peer-room.css"), mime: "text/css" },
   "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },

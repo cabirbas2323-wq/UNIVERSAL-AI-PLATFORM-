@@ -3933,6 +3933,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   for (const link of document.querySelectorAll("#console-panel .peer-link")) {
     link.target = "_blank";
     link.rel = "noopener noreferrer";
+    link.setAttribute("aria-label", link.textContent.trim());
     link.append(symbol("arrow"));
   }
   const search = $("pref-search");

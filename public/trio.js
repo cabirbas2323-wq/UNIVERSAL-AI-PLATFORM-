@@ -12,6 +12,7 @@ import { HttpSignalingProvider, httpSignalingGuidance } from "/peer-sdk/http-sig
 import { peerRtcConfig, capturePeerIcePolicy, capturePeerRtcConfig, relayDeadlineExpired } from "/peer-sdk/peer-ice-config.js";
 import { readSelectedPeerIcePath } from "/peer-sdk/peer-sdk.js";
 import { validDistinctCreateGrants } from "/peer-sdk/http-signaling-protocol.js";
+import { installInternalNavigationGuard } from "/internal-navigation-guard.js";
 const $ = (id) => document.getElementById(id);
 const slots = ["slot1", "slot2"];
 const name = (id) =>
@@ -45,6 +46,10 @@ let origin,
   sending = false;
 let chain = Promise.resolve(),
   queued = 0;
+installInternalNavigationGuard({
+  shouldWarn: () => started || active || links.size > 0 || ["token1", "token2", "join-code", "message", "turn-secret"].some((id) => $(id).value),
+  message: "Bu deneysel oturumda davet, mesaj veya geçici bağlantı bilgisi var. Devam ederseniz oturum kapanır ve geçici alanlar silinir. Bu sayfada kalmak için İptal'i seçin.",
+});
 function live() {
   if (relayDeadlineExpired(relayExpiresAt)) close("Geçici TURN süresi doldu; oda kapandı.");
   check(!lifetime.signal.aborted && Date.now() < expires);

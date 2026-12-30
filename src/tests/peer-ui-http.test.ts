@@ -212,6 +212,11 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.equal(page.headers.get("content-security-policy"), (await fetch(base+"/peer-room")).headers.get("content-security-policy"));
     assert.match(page.headers.get("permissions-policy") || "", /camera=\(\), microphone=\(\)/);
     const html = await page.text();
+    assert.match(html,/href="\/" data-icon="home"/);
+    assert.match(html,/href="\/#rooms" data-icon="rooms"/);
+    assert.match(html,/href="\/#settings" data-icon="settings"/);
+    assert.doesNotMatch(html,/<a href="(?:\/|\/#rooms|\/#settings)" target="_blank"/);
+    assert.match(html,/ayrı sekme/);
     assert.match(html,/type="module" src="\/messages.js"/);
     assert.match(html,/id="send"[^>]*disabled/);
     assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
@@ -219,6 +224,7 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.doesNotMatch(html,/onclick=|<iframe|<script>/i);
     const script=await fetch(base+"/messages.js");
     checkHeaders(script,/javascript/);
+    checkHeaders(await fetch(base+"/internal-navigation-guard.js"),/javascript/);
     checkHeaders(await fetch(base+"/messages.css"),/text\/css/);
     const code=await script.text();
     assert.match(code,/from "\/peer-sdk\/peer-room-controller.js"/);
@@ -265,7 +271,7 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const controllerCode=await (await fetch(base+"/peer-sdk/peer-room-controller.js")).text();
     assert.match(controllerCode,/httpSignalingGuidance\(error\)/);
     assert.match(await (await fetch(base+"/messages.css")).text(),/white-space:\s*nowrap/);
-    for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
+    for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js","/internal-navigation-guard.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
       assert.equal(await rawStatus(port,path+"?invite=blocked",{}),404);
     }
@@ -279,6 +285,10 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     assert.equal(page.headers.get("content-security-policy"),(await fetch(base+"/peer-room")).headers.get("content-security-policy"));
     assert.match(page.headers.get("permissions-policy")||"",/camera=\(\), microphone=\(\)/);
     const html=await page.text();
+    assert.match(html,/href="\/">Ana Ekran/);
+    assert.match(html,/href="\/#rooms">Odalar/);
+    assert.match(html,/href="\/messages">Mesajlaşma/);
+    assert.doesNotMatch(html,/<a href="(?:\/|\/#rooms|\/messages)" target="_blank"/);
     assert.match(html,/id="send"[^>]*disabled/);
     assert.match(html,/id="accept"[^>]*hidden/);
     assert.match(html,/id="token1"/);
