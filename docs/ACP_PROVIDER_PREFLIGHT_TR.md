@@ -3,11 +3,10 @@
 Kullanıcı bir ACP sağlayıcısını başlatmadan önce host, o sağlayıcı için
 yerel bir komut adayının görülüp görülmediğini bildirebilir.
 `createAcpProviderPreflight`, bu amaçla **açık, isteğe bağlı** bir yerel SDK
-yeteneğidir. Codex, Claude, Gemini haricinde sağlayıcı kabul etmez.
+yeteneğidir. Sabit Codex, Claude, Gemini ve isteğe bağlı Antigravity (agy) profilleri haricinde sağlayıcı kabul etmez.
 SDK'nin kendi filesystem tarayıcısı yoktur; hiçbir komut veya süreç
 çalıştırmaz, PATH/iş dizini/environment/hesap/credential okumaz, eklenti
-kurmaz, uzak bağlantı başlatmaz. Mevcut ACP launcher ve sağlayıcı listesi
-davranışı değişmez.
+kurmaz, uzak bağlantı başlatmaz. Mevcut ACP launcher davranışı ve diğer sağlayıcı profilleri değişmez.
 
 Bu aşama yüklemenin başarılı olduğunu veya sağlayıcının kullanılabildiğini
 doğrulayan gerçek bir kurulum testi değildir. Güvenilen host'un geri

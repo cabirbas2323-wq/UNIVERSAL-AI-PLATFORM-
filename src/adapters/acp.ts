@@ -1,3 +1,4 @@
+import { projectAcpModelSelector } from "./acp-model-selector.js";
 import { mkdirInside } from "../platform/safe-dir.js";
 import { defaultRoomDirectoryName } from "../platform/default-room-folder.js";
 /**
@@ -43,7 +44,14 @@ const PROVIDER_COMMANDS: Record<string, ProviderCommand> = {
     executable: "gemini",
     args: ["--acp"],
     installHint:
-      "Install Google Gemini CLI, authenticate it, and ensure 'gemini' is available on PATH.",
+      "Install Google Gemini CLI for a supported enterprise or API-key account; individual free/Google AI Pro/Ultra accounts no longer receive Gemini CLI service. Ensure 'gemini' is available on PATH.",
+  },
+  antigravity: {
+    providerId: "antigravity",
+    executable: "agy",
+    args: ["acp"],
+    installHint:
+      "Optional: install Antigravity CLI yourself from Google, verify account and usage terms permit this integration, and ensure 'agy' is on PATH. UAP does not verify live account or plan eligibility.",
   },
   codex: {
     providerId: "codex",
@@ -68,7 +76,7 @@ export function getProviderCommand(providerId: string): ProviderCommand {
   const normalized = providerId.trim().toLowerCase();
   const profile = Object.hasOwn(PROVIDER_COMMANDS, normalized) ? PROVIDER_COMMANDS[normalized] : undefined;
   if (!profile) {
-    throw new ValidationError("Desteklenmeyen ACP sağlayıcısı. Codex, Claude veya Gemini seçin.");
+    throw new ValidationError("Desteklenmeyen ACP sağlayıcısı. Codex, Claude, Gemini veya Antigravity seçin.");
   }
   return { ...profile, args: [...profile.args] };
 }
@@ -83,6 +91,8 @@ export function listProviderCommands(): ProviderCommand[] {
 
 interface JsonRpcPendingRequest {
   method: string;
+  /** Exact upstream ID for the existing load request, not a provider notification. */
+  loadSessionId?: string;
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer: NodeJS.Timeout;
@@ -133,6 +143,8 @@ interface ManagedSession {
   readonly processId: number | null;
   acpSessionId: string;
   canLoadSession: boolean;
+  modelSelector: string|null;
+  modelAuthority: string|null;
   busy: boolean;
   promptAccepting: boolean;
   promptAuthority: string | null;
@@ -156,6 +168,7 @@ export interface ACPPlatformSessionManagerOptions {
 
 interface AcpStdioClientHandlers {
   onUpdate(acpSessionId: string, update: Record<string, unknown>): void;
+  onModelSelector?(acpSessionId:string,selector:string|null):void;
   onPermissionRequest(params: Record<string, unknown>): Promise<{ outcome: PermissionOutcome }>;
   onPromptSettled(): void;
   onExit(): void;
@@ -193,7 +206,7 @@ class AcpStartupDiagnosticError extends Error {
 }
 
 function startupFailureMessage(providerId: string, error: unknown): string {
-  const provider = ({ codex: "Codex", claude: "Claude", gemini: "Gemini" } as const)[providerId as "codex" | "claude" | "gemini"] ?? "ACP";
+  const provider = ({ codex: "Codex", claude: "Claude", gemini: "Gemini", antigravity: "Antigravity" } as const)[providerId as "codex" | "claude" | "gemini" | "antigravity"] ?? "ACP";
   const code = error && typeof error === "object" && "code" in error &&
     typeof (error as { code?: unknown }).code === "string"
     ? (error as { code: string }).code : "";
@@ -219,7 +232,7 @@ function startupFailureMessage(providerId: string, error: unknown): string {
  * categories only. Never forward arbitrary spawn, upstream or storage errors. */
 export function publicExistingAcpStartupDiagnostic(error: unknown): string | undefined {
   if (!(error instanceof PlatformError) || error.statusCode !== 503) return undefined;
-  for (const providerId of ["codex", "claude", "gemini"]) {
+  for (const providerId of supportedProviderIds()) {
     for (const classified of [
       { code: "UAP_MISSING_PROVIDER_COMMAND" }, { code: "EACCES" },
       new Error("ACP provider authorization was rejected."),
@@ -377,6 +390,11 @@ class AcpStdioClient {
   private stdoutBuffer = "";
   private probeProtocolInvalid = false;
   private probeOutputBytes = 0;
+  // Capture setup result in wire order, before subsequent lines in the same
+  // stdio chunk; only the bounded projection is retained until READY.
+  private setupModelSessionId: string|null = null;
+  private setupModelSelector: string|null = null;
+  private setupModelTaken = false;
 
   constructor(
     private readonly child: ChildProcessWithoutNullStreams,
@@ -433,6 +451,7 @@ class AcpStdioClient {
     this.exitPromise = new Promise((resolveExit) => {
       child.once("exit", () => {
         this.closed = true;
+        this.setupModelSessionId=null;this.setupModelSelector=null;
         this.stdoutBuffer = "";
         this.failPending(new AcpStartupDiagnosticError("early_exit", "ACP process exited."));
         this.handlers.onExit();
@@ -489,6 +508,12 @@ class AcpStdioClient {
       throw new AcpStartupDiagnosticError("protocol", "ACP agent returned an invalid session/new response.");
     }
     return { sessionId: created.sessionId, canLoadSession };
+  }
+
+  takeSetupModelSelector(sessionId:string):string|null {
+    const result=this.setupModelSessionId===sessionId?this.setupModelSelector:null;
+    this.setupModelTaken=true;this.setupModelSessionId=null;this.setupModelSelector=null;
+    return result;
   }
 
   async prompt(
@@ -644,6 +669,7 @@ class AcpStdioClient {
       }, timeoutMs);
       this.pending.set(id, {
         method,
+        ...(method==="session/load"&&typeof params.sessionId==="string"?{loadSessionId:params.sessionId}:{}),
         resolve: resolveResult,
         reject: rejectResult,
         timer,
@@ -745,12 +771,38 @@ class AcpStdioClient {
           // cannot establish a login, installation, or compatibility cause.
           pending.reject(new AcpStartupDiagnosticError("initialize_rejected", "ACP initialize request rejected."));
         } else pending.reject(new Error(`ACP protocol error ${message.code}.`));
-      } else pending.resolve(message.result);
+      } else {
+        if(!this.initializeOnly&&!this.setupModelTaken&&(pending.method==="session/new"||pending.method==="session/load")){
+          const result=message.result;
+          const upstream=pending.method==="session/load"?pending.loadSessionId:isRecord(result)?result.sessionId:undefined;
+          this.setupModelSessionId=null;this.setupModelSelector=null;
+          if(isRecord(result)&&typeof upstream==="string"&&upstream.length>0&&upstream.length<=512&&
+             (pending.method!=="session/load"||!Object.hasOwn(result,"sessionId")||result.sessionId===upstream)){
+            this.setupModelSessionId=upstream;
+            try{parseStrictJson(line);this.setupModelSelector=projectAcpModelSelector(result.configOptions);}catch{/* ambiguous result stays unknown */}
+          }
+        }
+        pending.resolve(message.result);
+      }
       return;
     }
     if (message.kind === "notification" && message.method === "session/update" && isRecord(message.params)) {
       const update = message.params.update;
-      if (typeof message.params.sessionId === "string" && isRecord(update)) this.handlers.onUpdate(message.params.sessionId, update);
+      if(typeof message.params.sessionId==="string"&&isRecord(update)){
+        const upstream=message.params.sessionId;
+        if(update.sessionUpdate==="config_option_update"||Object.hasOwn(update,"configOptions")||
+          update.sessionUpdate==="current_model_update"||Object.hasOwn(update,"models")||Object.hasOwn(update,"currentModelId")){
+          let selector:string|null=null;
+          if(update.sessionUpdate==="config_option_update")try{parseStrictJson(line);selector=projectAcpModelSelector(update.configOptions);}catch{}
+          if(!this.setupModelTaken){
+            // Ignore pre-result setup/replay updates with unknown session
+            // identity; a setup result is the initial authoritative snapshot.
+            if(this.setupModelSessionId===upstream)this.setupModelSelector=selector;
+          }else this.handlers.onModelSelector?.(upstream,selector);
+          return; // Never retain provider config options in event history.
+        }
+        this.handlers.onUpdate(upstream,update);
+      }
       return;
     }
     if (message.kind === "request") {
@@ -861,6 +913,7 @@ export class ACPPlatformSessionManager {
     store.observeRoomMemberRemoval(({affectedSessionIds})=>{
       for(const id of affectedSessionIds) {
         this.resumable.delete(id);
+        const managed=this.managed.get(id);if(managed){managed.modelSelector=null;managed.modelAuthority=null;}
         this.cancelPermissionsForSession(id);
         const session=this.store.getSessionInternal(id);
         // Publish the stopping barrier synchronously with membership loss,
@@ -902,7 +955,7 @@ export class ACPPlatformSessionManager {
 
   private profileForProvider(provider: string): ProviderCommand {
     if (typeof provider !== "string" || !provider.trim()) {
-      throw new ValidationError("ACP sağlayıcısı seçilmedi. Codex, Claude veya Gemini seçin.");
+      throw new ValidationError("ACP sağlayıcısı seçilmedi. Codex, Claude, Gemini veya Antigravity seçin.");
     }
     const providerId = provider.trim().toLowerCase();
     const overrides = this.options.providerCommands;
@@ -1018,6 +1071,7 @@ export class ACPPlatformSessionManager {
         processId: child.pid ?? null,
         acpSessionId: "",
         canLoadSession: false,
+        modelSelector:null,modelAuthority:null,
         busy: false,
         promptAccepting: false,
         promptAuthority: null,
@@ -1030,6 +1084,7 @@ export class ACPPlatformSessionManager {
       };
       client = new AcpStdioClient(child, {
         onUpdate: (acpSessionId, update) => this.recordUpdate(session.sessionId, acpSessionId, update),
+        onModelSelector:(acpSessionId,selector)=>this.recordModelSelector(session.sessionId,acpSessionId,selector),
         onPermissionRequest: (request) =>
           this.handlePermissionRequest(session.sessionId, request),
         onPromptSettled: () => {
@@ -1059,6 +1114,13 @@ export class ACPPlatformSessionManager {
         actorUserId,
         SessionStatus.READY
       );
+      try{
+        const initialModel=client.takeSetupModelSelector(managed.acpSessionId);
+        const modelRoom=this.store.getRoom(roomId,actorUserId);
+        this.store.requireWorkspaceRole(modelRoom.workspaceId,actorUserId,new Set([WorkspaceRole.OWNER]));
+        managed.modelSelector=initialModel;
+        managed.modelAuthority=this.store.captureActionAuthorityRevision(roomId,actorUserId,session.sessionId);
+      }catch{managed.modelSelector=null;managed.modelAuthority=null;}
 
       return {
         session: ready,
@@ -1349,6 +1411,7 @@ export class ACPPlatformSessionManager {
     if (managed) {
       managed.promptAccepting = false;
       managed.promptAuthority = null;
+      managed.modelSelector=null;managed.modelAuthority=null;
     }
     this.cancelPermissionsForSession(sessionId);
     let messagingWriteFailed = false;
@@ -1575,7 +1638,8 @@ export class ACPPlatformSessionManager {
   }
 
   private handleProcessExit(sessionId: string, ownerUserId: string): void {
-    if (!this.managed.has(sessionId)) return;
+    const managed=this.managed.get(sessionId);if(!managed)return;
+    managed.modelSelector=null;managed.modelAuthority=null;
     // Keep the client and capacity reservation until the actual close event,
     // even if the process has exited but a descendant still holds its stdio.
     if (this.stopping.has(sessionId)) return;
@@ -1594,6 +1658,37 @@ export class ACPPlatformSessionManager {
         this.stopping.add(sessionId);
       }
     }
+  }
+
+  private currentModelScope(sessionId:string,managed:ManagedSession):boolean{
+    try{
+      const session=this.requireCurrentOperator(sessionId);
+      const room=this.store.getRoom(session.roomId,session.ownerUserId);
+      this.store.requireWorkspaceRole(room.workspaceId,session.ownerUserId,new Set([WorkspaceRole.OWNER]));
+      const valid=!!managed.modelAuthority&&this.managed.get(sessionId)===managed&&!this.shuttingDown&&!this.stopping.has(sessionId)&&
+        session.ownerUserId===managed.ownerUserId&&(session.status===SessionStatus.READY||session.status===SessionStatus.BUSY)&&
+        this.store.captureActionAuthorityRevision(session.roomId,session.ownerUserId,sessionId)===managed.modelAuthority;
+      if(valid)return true;
+    }catch{}
+    managed.modelSelector=null;managed.modelAuthority=null;
+    return false;
+  }
+  private recordModelSelector(sessionId:string,upstreamId:string,selector:string|null):void{
+    const managed=this.managed.get(sessionId);
+    if(!managed||managed.acpSessionId!==upstreamId||!this.currentModelScope(sessionId,managed))return;
+    // A stale prompt authorization may not publish a new selector. Unknown
+    // is safer than keeping an old value after an ambiguous update.
+    if(managed.busy&&(!managed.promptAccepting||!this.hasPromptAuthority(sessionId,managed))){managed.modelSelector=null;return;}
+    managed.modelSelector=selector;
+  }
+  /** Owner-private current provider selector, never a model inference proof. */
+  modelSelector(sessionId:string,actorUserId:string):string|null{
+    const session=this.store.getAgentSession(sessionId,actorUserId);
+    this.requireCurrentOperator(sessionId);
+    const room=this.store.getRoom(session.roomId,actorUserId);
+    this.store.requireWorkspaceRole(room.workspaceId,actorUserId,new Set([WorkspaceRole.OWNER]));
+    const managed=this.managed.get(sessionId);
+    return managed&&this.currentModelScope(sessionId,managed)?managed.modelSelector:null;
   }
 
   private recordUpdate(sessionId: string, acpSessionId: string, update: Record<string, unknown>): void {

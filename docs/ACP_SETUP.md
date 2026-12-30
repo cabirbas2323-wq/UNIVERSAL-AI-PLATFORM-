@@ -50,9 +50,25 @@ değildir, yalnız güvenilir yerel yürütülebilir kullanılmalıdır.
 Google'ın [18 Haziran 2026 geçiş duyurusuna](https://github.com/google-gemini/gemini-cli/discussions/28017)
 göre ücretsiz bireysel, Google AI Pro/Ultra hesapları için eski Gemini
 CLI hizmeti sona erdi; kurumsal Code Assist ve API anahtarı yolu ayrı
-kaldı. Antigravity CLI yeni ayrı entegrasyon yerine geçmez ve UAP
-tarafında henüz doğrulanmış değildir. Kullanıcı kendi uygun hesabını
-ve desteklenen CLI yolunu resmi sağlayıcıdan doğrulamalıdır.
+kaldı. Kullanıcı kendi uygun hesabını ve desteklenen CLI yolunu resmi
+sağlayıcıdan doğrulamalıdır.
+
+### Antigravity CLI (isteğe bağlı)
+
+Ayrı `antigravity` profili Google'ın [ACP belgelerinde](https://antigravity.google/docs/ide/extensions/acp/)
+belirttiği yerel stdio ACP v1 komutu `agy acp` ile tasarlanmıştır. Gemini
+profilinin yerine geçmez; otomatik kurulum/göç, kimlik doğrulama, yeni izin veya
+başka komut seçimi yapmaz. Yerel kullanıcı Antigravity'yi kendisi güvenilen
+resmi dağıtımdan kurmalı; hesabının ve sağlayıcı kullanım koşullarının bu
+üçüncü taraf entegrasyonuna izin verdiğini sağlayıcıdan doğrulamalıdır.
+Belge ACP uyumunu açıklar ama UAP'nin bireysel tüketici planlarıyla
+kullanımının onaylandığını kanıtlamaz.
+
+Profil yalnız sahte `agy` stdio süreci ile sınanmıştır; gerçek Antigravity
+CLI kurulmadı/başlatılmadı, giriş veya model isteği gönderilmedi.
+Mevcut isteğe bağlı initialize-only probe komutu Antigravity'yi desteklemez.
+Metadata doctor aday `agy` komutunu raporlayabilir; bu başlatma veya hesap
+uygunluğu kanıtı değildir.
 
 ### Codex ACP bridge
 
@@ -339,7 +355,7 @@ A room session created as configuration (including the new destination ID return
 - Event history retains at most 200 updates per live session; updates exceeding 16 KiB are replaced by a small `truncated: true` marker. A bounded text response is retained separately. This is not a complete provider audit log.
 - On Windows, explicit stop attempts `taskkill /T` against a live root before closing stdin, avoiding an EOF-before-tree-enumeration race. The separate native Windows `scripts/acp-mcp-windows-tree-smoke.mjs` exercises a synthetic live parent and background helper with PID-existence and heartbeat checks. This is best-effort local cleanup, not a job-object sandbox or a guarantee for detached/already-orphaned processes.
 - The native Windows npm-shim smoke (`node scripts/acp-windows-shim-smoke.mjs`, after build, Windows only) is separate from the portable loopback test. It uses isolated PATH and synthetic .cmd, no provider override or credentials. It reports bounded command-resolution, shim invocation, Node invocation, ACP prompt/stop and cleanup flags only. The earlier Windows SDK PATH fixture failed; a Windows run of this standalone check is required before claiming built-in npm shim launch works.
-- CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini account smoke tests must be performed on the machine where those CLIs are installed.
+- CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini and optional Antigravity account smoke tests, only when separately authorized by the user and permitted by provider terms, must be performed on the machine where those CLIs are installed.
 
 Generic PATCH /api/sessions/:sessionId/status cannot change the state of an ACP session managed by this running runtime, except requesting stopped (which delegates to real process shutdown). Both the session owner and room owner may stop a session; private prompts, events and permission approvals remain restricted to the session owner. A stopped request waits for local process closure. A manual session record is not a live provider process.
 

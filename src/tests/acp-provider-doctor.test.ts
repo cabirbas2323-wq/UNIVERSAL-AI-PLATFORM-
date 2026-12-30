@@ -24,7 +24,7 @@ function executable(path:string,body="not a real provider; never execute") {writ
 function clean(root:string){rmSync(root,{recursive:true,force:true,maxRetries:5,retryDelay:50});}
 
 test("doctor fixed candidate names match allowlisted ACP launcher profiles and never claim readiness",()=>{
-  assert.deepEqual(PROVIDERS.map(({providerId,basename})=>[providerId,basename]),["codex","claude","gemini"].map(id=>[id,getProviderCommand(id).executable]));
+  assert.deepEqual(PROVIDERS.map(({providerId,basename})=>[providerId,basename]),["codex","claude","gemini","antigravity"].map(id=>[id,getProviderCommand(id).executable]));
   const result=scanProviderCandidates({platform:"posix",pathValue:"/synthetic",inspect:()=>"missing"});
   assert.deepEqual([result.verified,result.launchChecked,result.authenticationChecked,result.acpReadinessChecked],[false,false,false,false]);
   assert.equal(result.results.every(x=>x.status==="not_found"),true);
@@ -57,10 +57,10 @@ test("duplicate text directories are deduplicated; distinct providers or invalid
 test("relative, empty, oversized, drive-relative, network/device and conflicting PATH entries never become probe targets",()=>{
   const observed:string[]=[];const inspect=(candidate:string)=>{observed.push(candidate);return "missing";};
   const posix=scanProviderCandidates({platform:"posix",pathValue:":relative://server/share:/untrusted/../other:/trusted local",inspect});
-  assert.deepEqual(observed.splice(0),["/trusted local/codex-acp","/trusted local/claude-agent-acp","/trusted local/gemini"]);
+  assert.deepEqual(observed.splice(0),["/trusted local/codex-acp","/trusted local/claude-agent-acp","/trusted local/gemini","/trusted local/agy"]);
   assert.ok(posix.results.every(x=>x.status==="indeterminate"));
   const windows=scanProviderCandidates({platform:"windows",pathValue:';C:relative;\\\\server\\share;\\\\?\\C:\\secret;C:\\NUL\\x;"C:\\Trusted path";C:\\Directory:ads;C:\\Unsafe\\..\\Other',pathExt:".CMD",inspect});
-  assert.deepEqual(observed.splice(0),["C:\\Trusted path\\codex-acp.cmd","C:\\Trusted path\\claude-agent-acp.cmd","C:\\Trusted path\\gemini.cmd"]);
+  assert.deepEqual(observed.splice(0),["C:\\Trusted path\\codex-acp.cmd","C:\\Trusted path\\claude-agent-acp.cmd","C:\\Trusted path\\gemini.cmd","C:\\Trusted path\\agy.cmd"]);
   assert.ok(windows.results.every(x=>x.status==="indeterminate"));
   const conflicting=scanProviderCandidates({platform:"windows",pathValue:"C:\\one",alternatePathValue:"C:\\two",pathExt:".CMD",inspect});
   assert.ok(conflicting.results.every(x=>x.status==="indeterminate"));assert.deepEqual(observed,[]);
@@ -69,10 +69,10 @@ test("relative, empty, oversized, drive-relative, network/device and conflicting
 
 test("Windows PATHEXT simulation uses only conventional safe extensions in order, supports spaces and .cmd shims",()=>{
   const candidates:string[]=[];
-  const result=scanProviderCandidates({platform:"windows",alternatePathValue:'"C:\\Program Files\\Synthetic";C:\\Program Files\\Synthetic',pathExt:".CMD;.EXE;.PS1;.cmd;.BAT",inspect:candidate=>{candidates.push(candidate);return candidate.endsWith("codex-acp.cmd")||candidate.endsWith("gemini.exe")?"candidate":"missing";}});
+  const result=scanProviderCandidates({platform:"windows",alternatePathValue:'"C:\\Program Files\\Synthetic";C:\\Program Files\\Synthetic',pathExt:".CMD;.EXE;.PS1;.cmd;.BAT",inspect:candidate=>{candidates.push(candidate);return candidate.endsWith("codex-acp.cmd")||candidate.endsWith("gemini.exe")||candidate.endsWith("agy.exe")?"candidate":"missing";}});
   assert.equal(find(result,"codex").status,"candidate_present");assert.equal(find(result,"gemini").status,"candidate_present");assert.equal(find(result,"claude").status,"not_found");
   assert.deepEqual(candidates.slice(0,3),["C:\\Program Files\\Synthetic\\codex-acp.cmd","C:\\Program Files\\Synthetic\\codex-acp.exe","C:\\Program Files\\Synthetic\\codex-acp.bat"]);
-  assert.equal(candidates.length,9);assert.ok(candidates.every(x=>!x.endsWith(".ps1")));
+  assert.equal(find(result,"antigravity").status,"candidate_present");assert.equal(candidates.length,12);assert.ok(candidates.every(x=>!x.endsWith(".ps1")));
   const unusable=scanProviderCandidates({platform:"windows",pathValue:"C:\\fixture",pathExt:".JS;.PS1",inspect:()=>{throw Error("must not inspect");}});
   assert.ok(unusable.results.every(x=>x.status==="indeterminate"));
 });
@@ -80,7 +80,7 @@ test("Windows PATHEXT simulation uses only conventional safe extensions in order
 test("metadata exceptions and unrecognized statuses are sanitized and bounded",()=>{
   let probes=0;const secret="private metadata failure";
   const report=scanProviderCandidates({platform:"posix",pathValue:Array.from({length:150},(_,i)=>`/fixture${i}`).join(":"),inspect:()=>{probes++;throw new Error(secret);}});
-  assert.equal(probes,128*3);assert.ok(report.results.every(x=>x.status==="indeterminate"));assert.doesNotMatch(JSON.stringify(report),/private metadata failure|fixture/);
+  assert.equal(probes,128*4);assert.ok(report.results.every(x=>x.status==="indeterminate"));assert.doesNotMatch(JSON.stringify(report),/private metadata failure|fixture/);
   assert.ok(scanProviderCandidates({platform:"posix",pathValue:"/fixture",inspect:()=>"arbitrary"}).results.every(x=>x.status==="indeterminate"));
 });
 

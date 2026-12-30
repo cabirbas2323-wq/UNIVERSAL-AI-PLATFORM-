@@ -32,7 +32,7 @@ test("host-owned preflight never probes implicitly; fixed provider basenames and
   assert.deepEqual(Object.keys(preflight),["check"]);
   assert.ok(Object.isFrozen(preflight));
   const ids = supportedProviderIds() as AcpPreflightProviderId[];
-  assert.deepEqual(ids,["claude","codex","gemini"]);
+  assert.deepEqual(ids,["antigravity","claude","codex","gemini"]);
   for (const providerId of ids) {
     const profile = getProviderCommand(providerId);
     const before: number = seen.length;
@@ -45,11 +45,25 @@ test("host-owned preflight never probes implicitly; fixed provider basenames and
     });
     assert.ok(Object.isFrozen(result));
   }
-  assert.equal(authorization.length,6);
+  assert.equal(authorization.length,8);
   // Mutating the initial configuration cannot change the captured host.
   (host as any).inspectCandidate = () => { throw Error("must not be called"); };
   const result = preflight.check({providerId:"codex"});
   assert.equal(result.candidateStatus,"not_found");
+});
+
+test("Antigravity is a separate fixed optional command, not a Gemini alias or argument input",()=>{
+  const agy=getProviderCommand("antigravity");
+  assert.equal(agy.executable,"agy");
+  assert.deepEqual(agy.args,["acp"]);
+  assert.match(agy.installHint,/usage terms permit this integration/);
+  assert.deepEqual(getProviderCommand("gemini").args,["--acp"]);
+  for(const id of ["agy", "agy acp", "antigravity --dangerous", "./agy", "antigravity;echo"]) {
+    assert.throws(()=>getProviderCommand(id),status(400));
+  }
+  // The caller receives a detached copy of args rather than mutable registry state.
+  (agy.args as string[]).push("unsupported");
+  assert.deepEqual(getProviderCommand("antigravity").args,["acp"]);
 });
 
 test("explicit host metadata fixture uses real bounded lstat/access without executing or reading candidate contents", () => {
@@ -145,6 +159,9 @@ test("bounded conventional candidate order and uncertainty are explicit, errors 
   }));
   assert.equal(present.check({providerId:"codex"}).candidateStatus,"candidate_present");
   assert.deepEqual(seen,["codex-acp.com","codex-acp.exe"]);
+  seen.length=0;
+  assert.equal(present.check({providerId:"antigravity"}).candidateStatus,"candidate_present");
+  assert.deepEqual(seen,["agy.com","agy.exe"]);
   const absent=createAcpProviderPreflight(configuration({platform:"windows"}));
   assert.equal(absent.check({providerId:"claude"}).candidateStatus,"not_found");
   let touched=0;

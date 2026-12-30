@@ -63,3 +63,20 @@ doğrulamaz. Kullanıcının bağlı Cloudflare hizmetiyle değişiklik yapılma
 
 Bu liste bir ürün vizyonu veya yetki sözleşmesi değil, mevcut geliştirme
 önizlemesinin açık sınırlarını koruyan tekrarlanabilir QA başlangıcıdır.
+
+## 30 Aralık öğleden sonra, odaklı yeniden denetim
+
+Ayrı geliştirme sürümünde gerçek yerel Chromium ile eski gezinme testi
+yeniden çalıştırıldı. Ana ekrandan klavye atlama bağlantısı görünür
+dashboard içeriğini, Ayarlar ekranında ise o ekranın içeriğini hedefler.
+320 piksel genişlikte taşma olmadı; doğal form etiketleri, örnek çalışma
+alanı ve oda oluşturma, izin değişikliği sonrası kapalı kontrollere geçiş
+ve çıkış başarılı. Gerçek kullanıcı hesabı veya sağlayıcı kurulumu yoktu.
+
+Ayrıca oda ekranı erişilebilirliği 36 odaklı ölçümde geçti; ilk ana ve alt
+oda oluşturma, manuel görev düzenleme, ana ekranda görev oranı, oda kaynak
+bağlantıları ve sağlayıcı doktoru doğrulandı. Sağlayıcı kurulumu ve model
+seçici denetimleri yalnız açıkça başlatılan sentetik ACP süreçleriyle
+yapıldı; sağlayıcının bildirdiği seçenek gerçek çıkarım modeli kanıtı
+değildir. Kapalı/koşullu özellikler ayrı kalır; bütün olası tıklamalar,
+gerçek hesaplar veya fiziksel cihazlar test edilmiş sayılmaz.

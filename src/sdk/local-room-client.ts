@@ -1,3 +1,4 @@
+import { safeAcpModelSelectorId } from "../adapters/acp-model-selector.js";
 import { createHash, randomUUID } from "node:crypto";
 import { types as utilTypes } from "node:util";
 import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipScope, type LocalMembershipQuery,
@@ -12,7 +13,7 @@ import type { RoomRecommendationInput, RoomRecommendations } from "../platform/r
 export type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
 export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
-  LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
+  LocalAcpProvider, LocalAcpModelSelector, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalSessionConfigurationInput, LocalSessionConfigurationReceipt, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
   LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt, VerifiedSessionMove,
@@ -20,7 +21,7 @@ import type {
   LocalRoomProfile, LocalRoomProfileUpdate, LocalRoomProfileUpdateReceipt,
 } from "./local-room-types.js";
 export type {
-  LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
+  LocalAcpProvider, LocalAcpModelSelector, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
   LocalAcpEvent, LocalAcpPermission, LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalActionState, LocalAuditCategory,
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
@@ -1089,6 +1090,25 @@ export class LocalRoomClient {
       { text: input.text.trim(), clientRequestId: input.clientRequestId }, "POST", input.timeoutMs);
     const { session, response, stopReason, promptRunId, cancelRequested } = value;
     return { session: acpSummary(session), response, stopReason, promptRunId, cancelRequested };
+  }
+
+  /** One explicit, owner-private local read. No provider request is made. */
+  async getAcpModelSelector(sessionId:string,roomId:string,expectedActorId:string):Promise<LocalAcpModelSelector>{
+    if(![sessionId,roomId,expectedActorId].every(v=>typeof v==="string"&&LOCAL_MEMBER_ID.test(v)&&!this.#transport.containsCredential(v)))
+      throw new LocalRoomClientError("input");
+    const assertIdentity=async()=>{
+      const identity=await this.#transport.call("/api/identity",
+        (value):value is {actorId:string;mode:"local-bearer"}=>only(value,"actorId","mode")&&value.actorId===expectedActorId&&value.mode==="local-bearer",
+        undefined,"GET",undefined,200,parseStrictJson);
+      if(!this.#transport.matchesIdentity(identity.actorId,identity.mode))throw new LocalRoomClientError("input");
+    };
+    await assertIdentity();
+    const model=await this.#transport.call("/api/acp/sessions/"+localId(sessionId)+"/model",
+      (value):value is LocalAcpModelSelector=>only(value,"source","sessionId","roomId","modelId")&&
+        value.source==="provider-reported-session-selector"&&value.sessionId===sessionId&&value.roomId===roomId&&
+        (value.modelId===null||safeAcpModelSelectorId(value.modelId))&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
+    await assertIdentity();return model;
   }
 
   async activeAcpPrompt(sessionId: string, expectedClientRequestId?: string): Promise<LocalAcpActivePrompt | null> {

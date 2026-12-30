@@ -16,7 +16,7 @@ try {
   mkdirSync(bin);mkdirSync(join(tmp,"home"));
   writeFileSync(join(bin,"package.json"),'{"type":"module"}');
   copyFileSync(join(root,"src/tests/fixtures/fake-acp-agent.mjs"),join(bin,"fixture.mjs"));
-  for(const name of ["gemini","codex-acp","claude-agent-acp"]){const target=join(bin,name);writeFileSync(target,'#!/usr/bin/env node\n'+(name==="claude-agent-acp"?'process.argv.push("--auth-fail");\n':name==="gemini"?'process.argv.push("--startup-protocol-mismatch");\n':'')+'await import("./fixture.mjs");\n');chmodSync(target,0o700)}
+  for(const name of ["gemini","codex-acp","claude-agent-acp","agy"]){const target=join(bin,name);writeFileSync(target,'#!/usr/bin/env node\n'+(name==="agy"?'if(process.argv.slice(2).join(" ")!=="acp")process.exit(7);\n':name==="claude-agent-acp"?'process.argv.push("--auth-fail");\n':name==="gemini"?'process.argv.push("--startup-protocol-mismatch");\n':'')+'await import("./fixture.mjs");\n');chmodSync(target,0o700)}
   server=spawn(process.execPath,[join(root,"dist/server.js")],{cwd:root,env:{
     PATH:[bin,dirname(process.execPath)].join(delimiter),HOME:join(tmp,"home"),TMPDIR:tmp,NODE_ENV:"development",UAP_ENABLE_INSECURE_DEV_AUTH:"true",
     UAP_STORAGE:"memory",UAP_WORKSPACE_ROOT:join(tmp,"workspaces"),HOST:"127.0.0.1",PORT:"0"
@@ -56,13 +56,13 @@ try {
   const label=dialog.locator("#agent-setup-label"),save=dialog.getByRole("button",{name:"Yapılandırmayı ekle",includeHidden:true});
   assert.equal(await save.isDisabled(),true);await label.fill("   ");assert.equal(await save.isDisabled(),true);
   await page.keyboard.press("Escape");await dialog.waitFor({state:"detached"});assert.equal(hits("POST",registerPath),0);
-  await open();await dialog.locator("#agent-setup-provider").selectOption("codex");await label.fill("Fixture Codex");
+  await open();await dialog.locator("#agent-setup-provider").selectOption("antigravity");assert.match(await dialog.locator("#agent-provider-setup-hint").textContent(),/agy acp.*kullanım koşullarının/);await label.fill("Fixture Antigravity");
   if(output)await page.screenshot({path:join(output,"agent-config-dialog.png")});
   await save.click();await dialog.waitFor({state:"detached"});
   assert.equal(hits("POST",registerPath),1);assert.equal(hits("POST","/api/acp/sessions"),0);
   const configured=(await api("GET",registerPath)).sessions;assert.equal(configured.length,1);
   assert.match(createBodies[0].sessionId,/^session_[a-f0-9]{32}$/);assert.equal(configured[0].sessionId,createBodies[0].sessionId);
-  assert.equal(configured[0].status,"created");assert.equal(configured[0].provider,"codex");assert.equal(configured[0].messagingEnabled,false);
+  assert.equal(configured[0].status,"created");assert.equal(configured[0].provider,"antigravity");assert.equal(configured[0].messagingEnabled,false);
   const id=configured[0].sessionId,startPath="/api/acp/sessions/"+id+"/start";
   assert.equal(hits("POST",startPath),0);assert.equal(await page.locator("#session").inputValue(),id);
   console.log("PASS direct room configuration, cancel no write; exact single configuration and no provider start");
@@ -136,7 +136,7 @@ try {
   await page.getByRole("button",{name:"Agent setup room yönetimi"}).click();
   await open();
   await dialog.locator("#agent-setup-provider").selectOption("gemini");
-  assert.match(await dialog.locator("#agent-provider-setup-hint").textContent(), /gemini --acp/);
+  assert.match(await dialog.locator("#agent-provider-setup-hint").textContent(), /gemini --acp.*bireysel ücretsiz/);
   await dialog.locator("#agent-setup-provider").selectOption("claude");
   assert.match(await dialog.locator("#agent-provider-setup-hint").textContent(), /claude-agent-acp/);
   assert.match(await dialog.locator("#agent-provider-setup-hint").textContent(), /gizli anahtarınızı buraya girmeyin/);

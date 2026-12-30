@@ -22,3 +22,4 @@ export * from "./adapter-discovery.js";
 export * from "./context-explanation.js";
 export * from "../adapters/host-scene-3d.js";
 export * from "../adapters/godot-viewport-2d.js";
+export * from "./structural-relationship.js";

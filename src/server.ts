@@ -437,6 +437,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
       "GET /api/acp/sessions/:sessionId/active-prompt",
+      "GET /api/acp/sessions/:sessionId/model",
       "POST /api/acp/sessions/:sessionId/cancel-prompt",
       "GET /api/acp/sessions/:sessionId/events",
       "GET /api/acp/sessions/:sessionId/permissions",
@@ -1749,6 +1750,34 @@ app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Respon
   const { text, clientRequestId } = req.body ?? {};
   const outcome = await acpManager.prompt(param(req, "sessionId"), actor, text, clientRequestId);
   res.json(outcome);
+});
+
+// Private, read-only provider model-selector observation. It is not a
+// provider invocation, account check, or proof of the backend model.
+app.get("/api/acp/sessions/:sessionId/model",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0||req.headers["transfer-encoding"]!==undefined||
+    (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0")||
+    (req.body!==undefined&&(!req.body||typeof req.body!=="object"||Array.isArray(req.body)||Object.keys(req.body).length!==0)))
+    throw new ValidationError("Model selector accepts no query or body.");
+  if(!localIdentity)throw new AccessDeniedError("Model selector requires a secure local Bearer identity.");
+  const actor=platformOwnerFrom(req),expected:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")expected.push(req.rawHeaders[i+1]);
+  if(expected.length!==1||!LOCAL_MEMBER_ID.test(expected[0])||expected[0]!==actor)
+    throw new AccessDeniedError("Model selector identity precondition failed.");
+  const bearer=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!bearer)throw new AccessDeniedError("Model selector identity unavailable.");
+  const credentialFree=(value:string)=>!value.toLowerCase().includes(bearer.toLowerCase())&&!value.toLowerCase().includes(localBearerFingerprint(bearer));
+  const sessionId=param(req,"sessionId");
+  if(!LOCAL_MEMBER_ID.test(sessionId)||!credentialFree(sessionId))throw new ValidationError("Invalid model selector scope.");
+  const session=store.getAgentSession(sessionId,actor);
+  const room=store.getRoom(session.roomId,actor);
+  store.requireWorkspaceRole(room.workspaceId,actor,new Set([WorkspaceRole.OWNER]));
+  store.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER,RoomRole.EDITOR]));
+  if(!credentialFree(room.roomId))throw new ValidationError("Invalid model selector scope.");
+  const model=acpManager.modelSelector(sessionId,actor);
+  res.set("Cache-Control","no-store").json({source:"provider-reported-session-selector",sessionId,roomId:room.roomId,
+    modelId:model!==null&&credentialFree(model)?model:null});
 });
 
 app.get("/api/acp/sessions/:sessionId/active-prompt", (req: Request, res: Response) => {

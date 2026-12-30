@@ -8,6 +8,14 @@ export interface LocalAcpProvider {
   providerId: string;
 }
 
+/** Provider-reported selector observation, not actual inference model. */
+export interface LocalAcpModelSelector {
+  source:"provider-reported-session-selector";
+  sessionId:string;
+  roomId:string;
+  modelId:string|null;
+}
+
 export interface LocalAcpSession {
   sessionId: string;
   roomId: string;

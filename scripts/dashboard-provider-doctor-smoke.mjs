@@ -15,6 +15,7 @@ try{
  // These fixture files are metadata candidates only; no executable runs.
  const windows=process.platform==="win32";
  const fake=join(temp,windows?"codex-acp.cmd":"codex-acp");writeFileSync(fake,"PRIVATE-FIXTURE-NOT-EXECUTED");if(!windows)chmodSync(fake,0o700);
+ const agy=join(temp,windows?"agy.cmd":"agy");writeFileSync(agy,"PRIVATE-AGY-FIXTURE-NOT-EXECUTED");if(!windows)chmodSync(agy,0o700);
  const wrong=join(temp,windows?"gemini.cmd":"gemini");writeFileSync(wrong,"PRIVATE-NONEXECUTABLE-FIXTURE");if(!windows)chmodSync(wrong,0o600);
  const cli=fileURLToPath(new URL("./acp-provider-doctor.mjs",import.meta.url));
  const run=spawnSync(process.execPath,[cli,"--trusted-local-path","--json"],{encoding:"utf8",env:{PATH:temp,...(windows?{PATHEXT:".CMD",SystemRoot:process.env.SystemRoot}:{}),HOME:temp},timeout:10000});
@@ -33,8 +34,9 @@ try{
  await detail.locator("summary").click();await page.locator("#provider-doctor-select").click();
  assert.equal(await page.locator("#provider-doctor-command").evaluate(el=>el.selectionStart===0&&el.selectionEnd===el.value.length),true);
  const before=requests.length;await field.fill(run.stdout);await inspect.click();await feedback.getByText(/Rapor biçimi doğrulandı/).waitFor();
- assert.equal(await field.inputValue(),"");assert.equal(await results.locator("li").count(),3);
+ assert.equal(await field.inputValue(),"");assert.equal(await results.locator("li").count(),4);
  assert.match(await results.innerText(),/Codex · Komut adayı bulundu/);
+ assert.match(await results.innerText(),/Antigravity · Komut adayı bulundu/);
  assert.match(await results.innerText(),/Claude · İncelenen PATH'te aday yok/);
  assert.doesNotMatch(await results.innerText(),/PRIVATE|uap-provider-doctor-report/);assert.equal(requests.length,before);
  assert.equal(await page.evaluate(()=>Object.values(localStorage).some(v=>String(v).includes("explicit-local-path-metadata"))),false);

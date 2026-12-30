@@ -802,7 +802,7 @@ function clearProviderDoctorReport(){
 function setupProviderDoctorReport(){
   const input=$("provider-doctor-report"),list=$("provider-doctor-results"),feedback=$("provider-doctor-status");
   if(!input||!list||!feedback)return;
-  const profiles=[["codex","codex-acp","Codex"],["claude","claude-agent-acp","Claude"],["gemini","gemini","Gemini"]];
+  const profiles=[["codex","codex-acp","Codex"],["claude","claude-agent-acp","Claude"],["gemini","gemini","Gemini"],["antigravity","agy","Antigravity"]];
   const messages={
     candidate_present:"Komut adayı bulundu; başlatma ve giriş doğrulanmadı.",
     ambiguous:"Birden fazla/çelişkili aday; doğru komutu terminalde kontrol edin.",
@@ -1177,7 +1177,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   function marked(name, label) {
     return make("span", "marked", symbol(name), label);
   }
-  const providerName = (p) => ({ codex: "Codex", claude: "Claude", gemini: "Gemini" })[p] || p;
+  const providerName = (p) => ({ codex: "Codex", claude: "Claude", gemini: "Gemini", antigravity: "Antigravity" })[p] || p;
   const providerTag = (p) =>
     marked(["codex", "gemini", "claude"].includes(p) ? p : "other", providerName(p));
   const auditLabels = new Map([
@@ -2372,9 +2372,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     selector.add(new Option("Alt oda seçin",""));
     for(const item of initialRooms)if(idOk(item.roomId)&&safeText(item.name,120))selector.add(new Option(item.name,item.roomId));
     const provider=make("select","");provider.id="provider-manager-filter";
-    for(const [id,name] of [["","Tüm sağlayıcılar"],["codex","Codex"],["claude","Claude"],["gemini","Gemini"],["__other__","Diğer AI"]])
+    for(const [id,name] of [["","Tüm sağlayıcılar"],["codex","Codex"],["claude","Claude"],["gemini","Gemini"],["antigravity","Antigravity"],["__other__","Diğer AI"]])
       provider.add(new Option(name,id));
-    if(/^[a-z][a-z0-9_-]{0,63}$/.test(initialProvider)&&!["codex","claude","gemini"].includes(initialProvider))
+    if(/^[a-z][a-z0-9_-]{0,63}$/.test(initialProvider)&&!["codex","claude","gemini","antigravity"].includes(initialProvider))
       provider.add(new Option(providerName(initialProvider),initialProvider));
     if([...provider.options].some(item=>item.value===initialProvider))provider.value=initialProvider;
     const statusFilter=make("select","");statusFilter.id="provider-manager-status";
@@ -2408,7 +2408,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       data.rooms.some(row=>row.roomId===id && row.workspaceId===workspaceId && ["owner","editor","viewer"].includes(row.selfRole));
     function renderRows(){
       if(!current()){clear();load.disabled=roomOpen.disabled=capacity.disabled=true;feedback.textContent="Kimlik veya alan değişti. Sonuçlar temizlendi.";return;}
-      const filtered=rows.filter(row=>(!provider.value || (provider.value==="__other__"?!["codex","claude","gemini"].includes(row.provider):row.provider===provider.value)) &&
+      const filtered=rows.filter(row=>(!provider.value || (provider.value==="__other__"?!["codex","claude","gemini","antigravity"].includes(row.provider):row.provider===provider.value)) &&
         (!statusFilter.value || statusFilter.value===row.status));
       page=Math.max(0,Math.min(page,Math.ceil(filtered.length/25)-1));
       resultList.replaceChildren(...filtered.slice(page*25,page*25+25).map(row=>{
@@ -3053,11 +3053,12 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }
     });
   }
-  const setupProviders = new Set(["codex", "claude", "gemini"]);
+  const setupProviders = new Set(["codex", "claude", "gemini", "antigravity"]);
   const providerSetupHints = new Map([
     ["codex", "Gerekli yerel komut: codex-acp. Resmî ACP köprüsünü kurup kendi Codex hesabınızı yapılandırın."],
     ["claude", "Gerekli yerel komut: claude-agent-acp. Resmî ACP köprüsünü kurup kendi Claude hesabınızı yapılandırın."],
-    ["gemini", "Gerekli yerel komut: gemini --acp. Gemini CLI'ı kurup kendi hesabınızla giriş yapın."],
+    ["gemini", "Gerekli yerel komut: gemini --acp. Gemini CLI bireysel ücretsiz, Pro ve Ultra hesaplarına artık hizmet vermiyor; desteklenen kurumsal veya API anahtarlı hesabı kendi CLI'ınızda yapılandırın."],
+    ["antigravity", "İsteğe bağlı yerel komut: agy acp. Google Antigravity CLI'ı kendiniz kurun; hesabınızın ve kullanım koşullarının bu entegrasyona izin verdiğini sağlayıcıdan doğrulayın. UAP gerçek hesabı veya plan uygunluğunu doğrulamadı."],
   ]);
   // Only fixed, sanitized startup categories from our local server may survive
   // the unknown-outcome fence. Never display arbitrary provider text here.
@@ -3277,6 +3278,54 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       controls();
     }
   }
+  // Explicit private model-selector observation. No provider command or
+  // shared workspace/member label; a fresh read is always user-initiated.
+  const mayReadAgentModel=()=>{
+    const record=selected();
+    return !busy&&!pending&&!dirtyIdentity()&&mode()==="bearer"&&workspaceRole()==="owner"&&mayWrite(roomRole())&&
+      record?.ownerUserId===actor&&record.roomId===$("room").value&&["ready","busy"].includes(record.status);
+  };
+  function agentModelDialog(){
+    if(!mayReadAgentModel()||document.querySelector("dialog[open]"))return;
+    const owner=actor,stamp=scopeStamp(),id=selected().sessionId,roomId=selected().roomId,opener=document.activeElement;
+    let closed=false,reading=false,controller=null;
+    const output=box("notice","Model seçeneği henüz okunmadı.");output.id="agent-model-status";output.setAttribute("role","status");
+    const read=btn("Model seçeneğini oku",()=>void observe());read.id="agent-model-read";
+    const close=btn("Kapat",()=>modal.close(),"dismiss");
+    const modal=make("dialog","admin agent-model-dialog",title("Sağlayıcının bildirdiği model seçeneği"),
+      make("p","small","Yalnız kendi yerel AI oturumunuzun ACP sağlayıcısının son bildirdiği seçenek. Gerçek çıkarım modelinin, hesabın veya model kotasının doğrulaması değildir. Bu işlem sağlayıcıya istek göndermez."),
+      output,line(read,close));
+    modal.setAttribute("aria-label","Sağlayıcının bildirdiği model seçeneği");
+    const current=()=>modal.open&&!closed&&scopeStamp()===stamp&&owner===actor&&mayReadAgentModel()&&
+      selected()?.sessionId===id&&selected()?.roomId===roomId;
+    const safeId=value=>typeof value==="string"&&value.length<=96&&/^[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)*$/.test(value)&&
+      !/^(?:sk[-_]|pk[-_]|api[-_]?key|bearer|token[-_]|secret[-_]|password[-_]|uapg1_|uapd1_|AIza|gh[pousr]_|github_pat_|xox[baprs]-|eyJ|AKIA|ASIA|ya29)/i.test(value)&&
+      !/^[A-Za-z0-9_-]{43}$/.test(value)&&!/[A-Za-z0-9]{24,}/.test(value)&&(!token||!value.toLowerCase().includes(token.toLowerCase()));
+    const retire=()=>{controller?.abort();output.textContent="Kapsam değişti; özel gözlem temizlendi.";read.disabled=true;if(modal.open)modal.close();};
+    async function observe(){
+      if(reading||!current())return;
+      reading=true;read.disabled=true;output.textContent="Yerel bildirim okunuyor…";controller=new AbortController();
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      try{
+        const data=await api("GET","/api/acp/sessions/"+path(id)+"/model",undefined,{signal,expectedStatus:200,expectedActorId:owner});
+        if(!current())return;
+        if(!data||Object.keys(data).sort().join(",")!=="modelId,roomId,sessionId,source"||
+          data.source!=="provider-reported-session-selector"||data.roomId!==roomId||data.sessionId!==id||
+          (data.modelId!==null&&!safeId(data.modelId)))throw Error("invalid");
+        output.textContent=data.modelId===null?"Sağlayıcının bildirdiği model seçeneği bilinmiyor.":"Son bildirilen model seçeneği: "+data.modelId+" (anlık yerel okuma).";
+      }catch{if(current())output.textContent="Model seçeneği doğrulanamadı; değer gösterilmedi.";}
+      finally{reading=false;controller=null;if(current())read.disabled=false;}
+    }
+    const monitor=new MutationObserver(()=>{if(!current())retire();});
+    const selectors=[$("workspace"),$("room"),$("session"),$("auth-mode")];
+    const scopeChanged=()=>{if(!current())retire();};
+    for(const node of [ $("identity-detail"),$("screen") ])monitor.observe(node,{childList:true,subtree:true});
+    selectors.forEach(node=>node.addEventListener("change",scopeChanged));
+    modal.addEventListener("close",()=>{closed=true;controller?.abort();output.textContent="";monitor.disconnect();
+      selectors.forEach(node=>node.removeEventListener("change",scopeChanged));modal.remove();restoreRoomFocus(opener);},{once:true});
+    document.body.append(modal);modal.showModal();read.focus();
+  }
+
   // Rename only a selected, own, never-started local AI configuration.
   // No provider lifecycle action, grant or message is performed here.
   const uncertainAgentLabels = new Map();
@@ -3431,7 +3480,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const selectedRows=()=>choices.filter(choice=>choice.checkbox.checked);
     function labelOf(row,index) {
       const name=row.ownedBySelf?row.label:"Diğer üyeye ait AI "+(index+1);
-      const provider=["codex","claude","gemini"].includes(row.provider)?providerName(row.provider):"Diğer AI";
+      const provider=["codex","claude","gemini","antigravity"].includes(row.provider)?providerName(row.provider):"Diğer AI";
       return name+" · "+provider+" · "+sessionState(row.status)+(row.status==="stopped"?" · varsa yeniden sürdürme iznini kaldır":"");
     }
     function validate() {
@@ -3788,7 +3837,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     ["identity-title","Yerel bağlantı","users","hesap kullanıcı profil kimlik bearer token anahtar giriş"],
     ["peer-title","Cihazlar ve paylaşım","chat","ağ p2p dosya konuk mesajlaşma oda kodu"],
     ["workspace-title","Alan ve oda","rooms","çalışma şablon katalog öneri yetki"],
-    ["sessions-title","AI oturumları","bot","ajan bağlantı sağlayıcı gemini codex claude görev mesaj acp"],
+    ["sessions-title","AI oturumları","bot","ajan bağlantı sağlayıcı gemini codex claude antigravity görev mesaj acp"],
     ["prompt-title","İstemler ve izinler","shield","izin onay iptal prompt yanıt güvenlik"],
     ["inspection-title","Durum ve denetim","pulse","api kayıt yetki mcp sunucu adaptör sağlık"],
     ["context-title","Ortam ve gizlilik","screen","yapısal gözlem bağlam veri erişim"],
@@ -4596,6 +4645,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 btn(selected()?.messagingEnabled ? "Ajan iletişimini kapat" : "Ajan iletişimini aç", !locked && !$("consent").disabled ? () => $("consent").click() : null),
                 startConfiguredButton(),
                 renameAgentButton(),
+                btn("Model seçeneğini oku", !locked&&mayReadAgentModel()?agentModelDialog:null),
                 action("AI yönetimi", "provider"),
               ),
             ),
