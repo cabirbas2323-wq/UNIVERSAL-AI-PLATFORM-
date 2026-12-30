@@ -40,7 +40,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $RuntimeSource 'LICENSE') -Destination (Join-Path $Runtime 'NODE-LICENSE.txt')
   Copy-Item -LiteralPath $Preview -Destination $App -Recurse
   Copy-Item -LiteralPath (Join-Path $Repo 'package-lock.json') -Destination (Join-Path $App 'package-lock.json')
-  Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Start-UAP-Portable.cmd') -Destination (Join-Path $Out 'Start-UAP-Portable.cmd')
+  Copy-Item -LiteralPath (Join-Path $Repo 'packaging/windows-portable/Start-UAP-Portable.cmd') -Destination (Join-Path $Out 'Start-UAP-Portable.cmd')
   @'
 Universal AI Platform · Windows x64 taşınabilir yerel sürüm
 
