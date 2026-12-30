@@ -2545,6 +2545,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       [`503: ${name} ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.`, `${name}: Yerel CLI/ACP komutu bulunamadı. Kurulumunu ve PATH ayarını kontrol edin.`],
       [`503: ${name} ACP komutu için yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`, `${name}: Yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`],
       [`503: ${name} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`, `${name}: Sağlayıcı yerel oturum açma veya erişim yetkisini doğrulamadı. Kendi CLI'ınızda giriş ve yetkiyi kontrol edin.`],
+      [`503: ${name} ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin; bağlantı hazır olarak işaretlenmedi.`, `${name}: ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin.`],
+      [`503: ${name} ACP başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin; bağlantı hazır olarak işaretlenmedi.`, `${name}: Başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin.`],
+      [`503: ${name} ACP işlemi bağlantı kurulmadan kapandı. CLI/ACP köprüsünü ve yerel hesap durumunu kendi terminalinizde kontrol edin; kapanma nedeni doğrulanmadı.`, `${name}: Sağlayıcı bağlantı kurulmadan kapandı. Kendi terminalinizde köprü ve hesap durumunu kontrol edin; neden doğrulanmadı.`],
     ]);
     return known.get(error.message) || "";
   }
