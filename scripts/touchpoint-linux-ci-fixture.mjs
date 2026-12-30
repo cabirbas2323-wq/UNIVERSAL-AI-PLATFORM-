@@ -69,8 +69,17 @@ async function run(){
     let code;
     try{code=await done;}finally{clearTimeout(timer);}
     if(timedOut||overflow){report("blocked",timedOut?"private_fixture_timeout":"private_fixture_response_limit");return;}
+    // D-Bus/AT-SPI activation and native libraries may write unrelated lines
+    // to wrapper stdout. Never print them or interpret them as result JSON.
+    const prefix="UAP_TP_RESULT_"+nonce+":";
+    const frames=out.split(/\r?\n/).filter(line=>line.startsWith(prefix));
+    if(frames.length===0){
+      report("blocked",code===0?"private_fixture_result_missing":"private_wrapper_no_fixture_result");return;
+    }
+    if(frames.length!==1){report("failed","private_fixture_result_ambiguous");return;}
     let result;
-    try{result=JSON.parse(out);}catch{report("blocked","private_xvfb_or_dbus_unavailable");return;}
+    try{result=JSON.parse(frames[0].slice(prefix.length));}
+    catch{report("failed","private_fixture_result_invalid");return;}
     require(record(result)&&/^[a-z_]{1,64}$/.test(result.reason)&&["passed","blocked","failed"].includes(result.status));
     if(result.status!=="passed"){
       require(exact(result,["status","reason","nativeVerified"])&&result.nativeVerified===false&&

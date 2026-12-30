@@ -253,6 +253,17 @@ def observe(nonce):
                 child.wait(timeout=3)
 
 
+def emit(result):
+    # Native library/activation logs may share wrapper stdout. Only the fixed
+    # launcher challenge frames the protocol result; never print the logs.
+    nonce = os.environ.get("UAP_TP_FIXTURE_NONCE", "")
+    payload = json.dumps(result, separators=(",", ":"), allow_nan=False)
+    if re.fullmatch(r"[a-f0-9]{32}", nonce):
+        print(f"\nUAP_TP_RESULT_{nonce}:{payload}", flush=True)
+    else:
+        print(payload, flush=True)
+
+
 def main():
     try:
         nonce = private_gate()
@@ -262,16 +273,16 @@ def main():
         if sys.argv[1:] != ["--observe"]:
             raise Blocked("explicit_fixture_mode_required")
         result = observe(nonce)
-        print(json.dumps(result, separators=(",", ":"), allow_nan=False))
+        emit(result)
         return 0
     except Blocked as exc:
-        print(json.dumps({"status": "blocked", "reason": str(exc), "nativeVerified": False}))
+        emit({"status": "blocked", "reason": str(exc), "nativeVerified": False})
         return 2
     except Failed as exc:
-        print(json.dumps({"status": "failed", "reason": str(exc), "nativeVerified": False}))
+        emit({"status": "failed", "reason": str(exc), "nativeVerified": False})
         return 1
     except Exception:
-        print(json.dumps({"status": "failed", "reason": "native_fixture_contract_failed", "nativeVerified": False}))
+        emit({"status": "failed", "reason": "native_fixture_contract_failed", "nativeVerified": False})
         return 1
 
 

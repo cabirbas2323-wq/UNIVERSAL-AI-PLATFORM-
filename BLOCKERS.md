@@ -81,5 +81,7 @@ Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı ka
   taranmadı; bu kısıt atlatılmadı.
 
 - Geliştirme dalında yalnız GitHub-hosted Ubuntu Node 24 için izole
-  GTK/AT-SPI fixture denetimi eklendi. Native sonuç henüz bekleniyor; yerel
+  GTK/AT-SPI fixture denetimi eklendi. İlk hosted CI tanısı bağımlılıkları ve wheel özetini doğruladı, fakat
+  özel Xvfb/D-Bus çıktısını doğrulayamadı (nativeVerified=false). Yerel
   soket kısıtı değiştirilmedi ve main üzerinde otomatik çalışmaz.
+  Sınırlı çıktı çerçevesi düzeltmesiyle bir son izole doğrulama yeniden deneniyor.

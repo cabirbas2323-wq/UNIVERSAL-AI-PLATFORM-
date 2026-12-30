@@ -120,9 +120,14 @@ A blocked result is exit 2 with nativeVerified=false; assertion failure is
 exit 1. Fixed reasons include hosted_runner_opt_in_required,
 private_display_or_bus_dependency_missing, native_atspi_dependencies_missing,
 private_atspi_registry_unavailable, gtk_fixture_not_registered,
-private_xvfb_or_dbus_unavailable, private_registry_not_empty,
+private_fixture_result_missing, private_wrapper_no_fixture_result,
+private_fixture_result_ambiguous, private_fixture_result_invalid, private_registry_not_empty,
 native_fixture_controls_missing and native_fixture_contract_failed.
-Raw upstream stderr, fixture IDs, challenge values and payload are never
+Only one nonce-framed result is accepted; unrelated bounded launcher stdout is ignored.
+Raw upstream stdout/stderr, fixture IDs, challenge values and payload are never
 printed in the final output. The local verification of this proposal was
 only Python/Node syntax checking and the non-hosted CLI gate returning
-blocked; **no native runtime execution of these scripts has occurred**.
+blocked. The first hosted branch diagnostic verified dependency preparation
+and the wheel digest, but the private launcher output did not establish native
+verification (nativeVerified=false). A nonce-framing correction is a bounded
+follow-up; **native observation is not yet verified**.
