@@ -796,6 +796,8 @@ export class ChromiumCdpBrowserAdapter implements ReadOnlyEnvironmentAdapter {
         metadata: {
           source: "chrome-devtools-protocol",
           viewportUnits: "css_pixels",
+          viewportSampleKind: viewport.kind,
+          viewportScale: viewport.scale ?? null,
           pageOrigin: documentBefore.origin,
           documentIdentity: documentBefore.identity,
           visualViewportIdentity,

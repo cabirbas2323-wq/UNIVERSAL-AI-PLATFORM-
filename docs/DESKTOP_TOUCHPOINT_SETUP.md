@@ -98,12 +98,26 @@ This does not install accessibility services, grant OS permissions, or verify
 a live session. Requiring a local socket is not a secure OS sandbox.
 
 The normal production sidecar checks the selected visible window's unique ID,
-PID when reported, position, size and visibility both before and after native
-element traversal. Detectable changes fail the entire observation rather
-than returning stale geometry or labels. A bounded second discovery (up to
-512 windows, the existing scan limit) does not create an atomic snapshot: an
-unseen move-and-return or reused identity can still occur. Focus/active flags
-can change without invalidating the geometry, and the later flag is returned.
+PID when reported, position, size, active state and visibility before/after
+native element traversal and during both projected window records. The
+actual intermediate record must agree even if the backend reports the
+original state again later. Detectable changes fail the entire observation
+rather than mixing a newer focus flag with older elements, stale geometry
+or labels. A bounded second discovery (up to 512 windows, the existing scan
+limit) does not create an atomic snapshot: an unseen move-and-return or
+reused identity can still occur. This is same-observation reconciliation,
+not a guarantee of window lifetime identity or cross-observation action
+verification.
+
+Window active/visible flags must be genuine, explicit Python booleans.
+Missing, null, numeric, string and arbitrary truthy values (including
+"false") are not evidence; the request fails closed. Discovery skips only
+explicitly hidden windows; it rejects a detected visible-to-hidden change
+while building an entry. The Node bridge independently requires actual
+own boolean fields, rejects duplicate JSON property names, and will not
+expose structure from an unexpected hidden-window observation. Errors carry
+bounded generic diagnostics, not raw application labels, exception strings
+or arbitrary exception class names.
 The reported native geometry is in the backend's coordinate units; the current
 frame uses its reported offset and a 1.0 scale, not independently calibrated
 physical DPI. Mixed-DPI and multi-monitor physical screen accuracy remain

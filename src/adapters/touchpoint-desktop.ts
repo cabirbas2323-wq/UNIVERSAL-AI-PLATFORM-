@@ -25,6 +25,7 @@ import {
   type ReadOnlyEnvironmentAdapter,
 } from "../environment/models.js";
 import { NotFoundError, PlatformError, ValidationError } from "../platform/models.js";
+import { parseStrictJson } from "../mcp-host/strict-json.js";
 
 const MAX_ELEMENTS = 120;
 const MAX_LABEL_LENGTH = 160;
@@ -84,6 +85,7 @@ function parseWindow(value: unknown): TouchpointWindow | null {
       value.size[0] <= 0 || value.size[1] <= 0 ||
       !Number.isFinite(value.position[0] + value.size[0]) ||
       !Number.isFinite(value.position[1] + value.size[1]) ||
+      !Object.hasOwn(value, "is_active") || !Object.hasOwn(value, "is_visible") ||
       typeof value.is_active !== "boolean" || typeof value.is_visible !== "boolean") {
     return null;
   }
@@ -206,7 +208,7 @@ function defaultRunner(pythonExecutable: string, helperPath: string): HelperRunn
         return;
       }
       try {
-        const parsed: unknown = JSON.parse(stdout);
+        const parsed = parseStrictJson(stdout);
         if (!isRecord(parsed) || parsed.ok !== true) {
           finish(new PlatformError("Touchpoint returned an invalid observation response.", 502));
           return;
@@ -282,8 +284,10 @@ export class TouchpointDesktopAdapter implements ReadOnlyEnvironmentAdapter {
     });
     const payload = this.parsePayload(raw);
     const window = payload.windows.find((item) => item.id === request.environmentId);
-    if (!window) {
-      throw new NotFoundError("The requested native desktop window was not found.");
+    // The production helper omits hidden windows. Reject a contradictory
+    // injected/old helper payload rather than publishing hidden structure.
+    if (!window || window.is_visible !== true) {
+      throw new NotFoundError("The requested native desktop window was not found or not visible.");
     }
 
     if (payload.windows.length !== 1) {

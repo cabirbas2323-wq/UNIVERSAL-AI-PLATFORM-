@@ -1,4 +1,5 @@
 import { verifyStructuralAction } from "../environment/action-verification.js";
+import { projectBrowserViewportSize } from "../environment/browser-viewport-verification.js";
 import { StructuralContextSession } from "../environment/context.js";
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -74,6 +75,8 @@ class FakeCdpSocket extends EventTarget {
   public loaders = ["loader-a", "loader-a"];
   public screenshotData: string | undefined;
   public viewportPageY=5;
+  public viewportSampleKind="cssVisualViewport";
+  public viewportScale:number|undefined=1;
   public layoutReads = 0;
   public nodes: unknown = axNodes;
   public border = [10, 20, 110, 20, 110, 60, 10, 60];
@@ -103,12 +106,12 @@ class FakeCdpSocket extends EventTarget {
     } else if (message.method === "Page.getLayoutMetrics") {
       this.layoutReads++;
       result = {
-        cssVisualViewport: {
+        [this.viewportSampleKind]: {
           clientWidth: 800,
           clientHeight: 600,
           pageX: 2,
           pageY: this.viewportPageY,
-          scale: 1,
+          scale: this.viewportScale,
         },
       };
     } else if (message.method === "Page.captureScreenshot") {
@@ -706,4 +709,20 @@ test("Chromium AX checked properties reject contradictory duplicates and arbitra
     assert.equal(sample.elements[0].attributes?.checked,expected);
     assert.doesNotMatch(JSON.stringify(sample),/private fixture value/);
   }
+});
+
+test("Chromium emits explicit viewport sample kind/scale and never promotes fallback layout viewport",async()=>{
+  const request={environmentId:"tab-one",requestedBy:"owner",geometryTargetIds:[]};
+  const visual=makeAdapter();visual.socket.viewportScale=1.5;
+  const reported=await visual.adapter.observe(request),size=projectBrowserViewportSize(reported);
+  assert.equal(reported.metadata.viewportSampleKind,"cssVisualViewport");assert.equal(reported.metadata.viewportScale,1.5);
+  assert.equal(size?.visualScale,1.5);assert.equal(size?.width,800);assert.equal(size?.height,600);
+  assert.equal(visual.socket.calls.filter(c=>c.method==="DOM.getBoxModel").length,0);
+  const fallback=makeAdapter();fallback.socket.viewportSampleKind="cssLayoutViewport";
+  const layout=await fallback.adapter.observe(request);
+  assert.equal(layout.metadata.viewportSampleKind,"cssLayoutViewport");assert.equal(layout.metadata.viewportScale,null);
+  assert.equal(projectBrowserViewportSize(layout),null);
+  const unknown=makeAdapter();unknown.socket.viewportScale=undefined;
+  const noScale=await unknown.adapter.observe(request);
+  assert.equal(noScale.metadata.viewportScale,null);assert.equal(projectBrowserViewportSize(noScale),null);
 });

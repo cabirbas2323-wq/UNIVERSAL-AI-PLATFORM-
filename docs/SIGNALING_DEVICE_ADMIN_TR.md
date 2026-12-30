@@ -128,8 +128,8 @@ iş bitince `unset SIGNALING_OPERATOR_TOKEN SIGNALING_DEVICE_PUBLIC_IDENTITY_JSO
   exact 201/200 response, 2 KiB JSON cap ve duplicate-key reddi vardır.
 - Check komutları hiçbir HTTP isteği yapmaz. CLI'da kullanıcıymış gibi
   kayıt, başka origin'e otomatik geçiş, scanning, yeniden deneme ve
-  master/URL/JSON/error stack loglama yoktur. Başarı output'u yalnızca
-  onay ID'si veya iptal durumudur.
+  master/URL/JSON/error stack loglama yoktur. Normal kayıt/iptal çıktısı yalnızca
+  onay ID'si veya iptal durumudur; davet komutu yalnız özel terminalde kod döndürür.
 - Worker, cihazları en çok 24 saat onaylar ve kendi eşzamanlı cihaz ve
   grant kotalarını uygular. İptal edilen cihazın kaydı, pending challenge,
   kullanılmamış grant'leri kaldırılır; başka cihazlar ve önceden açılan
@@ -166,3 +166,30 @@ Miniflare/Workerd SQLite DO'ya dispatch eder; gerçek internet, deploy,
 Cloudflare hesabı veya ödeme yapmaz. Node 24 çalışma zamanı doğrulaması
 ayrı; desteklenen uygulama Node22 unit/CLI testi gerçek Workerd sürümünün
 Node22.13 uyumunu kanıtlamaz.
+
+## Staging tek kullanımlık kayıt daveti
+
+Mevcut ve açıkça etkinleştirilmiş staging pilot için `--check-issue-invite`
+yerel doğrulama, `--issue-invite` operatör tarafından doğrulanmış public
+kimliğe 10 dakikalık tek kullanımlık kayıt daveti üretir. Önceki enroll
+bölümündeki `SIGNALING_ORIGIN`, `SIGNALING_OPERATOR_TOKEN` ve
+`SIGNALING_DEVICE_PUBLIC_IDENTITY_JSON` kullanılır. `SIGNALING_DEVICE_ID`
+ve `SIGNALING_ENROLLMENT_INVITE` boş/ayarsız olmalıdır.
+
+```sh
+node scripts/signaling-device-admin.mjs --check-issue-invite --confirm-origin https://your-worker-origin.example
+node scripts/signaling-device-admin.mjs --issue-invite --confirm-origin https://your-worker-origin.example
+```
+
+Check hiçbir istek atmaz. Issue yalnız etkileşimli terminalde çalışır; çıktı
+kısa ömürlü gizli davet kodudur. Paylaşılan terminal, kayıtlı oturum, shell
+logu, ekran görüntüsü veya GitHub'a koymayın. Onaylanan cihaz sahibine özel
+kanaldan iletin. Yakalanan yanıt kaybında yeniden göndermeyin.
+
+İptal için doğrulanmış origin ve operatör env'leriyle public JSON/device ID
+env'lerini kaldırın; `SIGNALING_ENROLLMENT_INVITE` değişkenini güvenli
+etkileşimli şekilde okuyun. `--check-revoke-invite`, ardından gerekliyse
+`--revoke-invite --confirm-origin https://your-worker-origin.example`.
+Her iki komutta da `--confirm-origin` parametresi gerekir. İptal
+yalnız kullanılmamış daveti durdurur, kayıtlı cihazı değil. Sonra ilgili env
+değişkenlerini kaldırın. Gerçek canlı Worker ayarları değiştirilmez.

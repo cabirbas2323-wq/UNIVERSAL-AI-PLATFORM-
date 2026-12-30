@@ -179,3 +179,56 @@ test("actual standalone CLI check and invalid commands emit only sanitized JSON 
   const usage=await run(["--enroll","--confirm-origin",origin,"SECRET_ARG"],env);
   assert.equal(usage.code,2);assert.equal(usage.stdout,"");assert.match(usage.stderr,/^Usage:/);
 });
+
+test("operator invitation checks are offline and issuance is fingerprint-only, exact, bounded and never retried",async()=>{
+  const invitation="uapi1_"+randomBytes(32).toString("base64url");
+  const expiresAt=Date.now()+590_000;
+  const inviteEnv={SIGNALING_ORIGIN:origin,SIGNALING_OPERATOR_TOKEN:master,SIGNALING_ENROLLMENT_INVITE:invitation};
+  let calls=0;
+  const fetcher=(url:string,options:RequestInit)=>{
+    calls++;
+    assert.equal(new Headers(options.headers).get("authorization"),"Bearer "+master);
+    assert.equal(options.redirect,"error");
+    if(url===origin+"/v1/signaling/issue-device-invite"){
+      assert.deepEqual(JSON.parse(String(options.body)),{fingerprint:identity.fingerprint});
+      return json({invitation,expiresAt},201);
+    }
+    assert.equal(url,origin+"/v1/signaling/revoke-device-invite");
+    assert.deepEqual(JSON.parse(String(options.body)),{invitation});
+    return json({ok:true},200);
+  };
+  const run=(mode:string,configuration=env as Record<string,string|undefined>,custom=fetcher)=>administerDevice({mode,env:configuration,confirmOrigin:origin,fetcher:custom});
+  assert.deepEqual(await run("check-issue-invite"),{configured:true,networkChecked:false});
+  assert.deepEqual(await run("check-revoke-invite",inviteEnv),{configured:true,networkChecked:false});
+  assert.equal(calls,0);
+  assert.deepEqual(await run("issue-invite"),{invitation,expiresAt});
+  assert.deepEqual(await run("revoke-invite",inviteEnv),{revoked:true});
+  assert.equal(calls,2);
+  for(const bad of [invitation+"\n",invitation+"=",invitation.slice(0,-1)+"B",master,"",undefined])
+    await assert.rejects(run("check-revoke-invite",{...inviteEnv,SIGNALING_ENROLLMENT_INVITE:bad}),safeError(CONFIG));
+  await assert.rejects(run("check-issue-invite",{...env,SIGNALING_ENROLLMENT_INVITE:invitation}),safeError(CONFIG));
+  await assert.rejects(run("check-revoke-invite",{...inviteEnv,SIGNALING_DEVICE_ID:id}),safeError(CONFIG));
+  assert.equal(calls,2);
+  for(const data of [{invitation,expiresAt,extra:master},{invitation,expiresAt:Date.now()-1},{invitation,expiresAt:Date.now()+700_000},{invitation:invitation+"\n",expiresAt}]){
+    let attempt=0;
+    await assert.rejects(run("issue-invite",env,()=>{attempt++;return json(data,201);}),error=>{
+      assert.ok(safeError(UNKNOWN)(error));assert.ok(!(error as Error).message.includes(invitation));return true;
+    });
+    assert.equal(attempt,1);
+  }
+});
+
+test("standalone issue invitation refuses noninteractive output before any network work",async()=>{
+  const script=fileURLToPath(new URL("../../scripts/signaling-device-admin.mjs",import.meta.url));
+  const child=spawn(process.execPath,[script,"--issue-invite","--confirm-origin",origin],{
+    env:{PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,...env},stdio:["ignore","pipe","pipe"],shell:false
+  });
+  let stdout="",stderr="";
+  child.stdout.on("data",value=>stdout+=String(value));child.stderr.on("data",value=>stderr+=String(value));
+  const timer=setTimeout(()=>child.kill("SIGKILL"),7000);
+  try{
+    const [code,signal]=await once(child,"close");assert.equal(signal,null);assert.equal(code,2);
+    assert.equal(stdout,"");assert.match(stderr,/private interactive terminal.*No network request was sent/);
+    assert.ok(!stderr.includes(master));assert.ok(!stderr.includes(identity.fingerprint));
+  }finally{clearTimeout(timer);}
+});

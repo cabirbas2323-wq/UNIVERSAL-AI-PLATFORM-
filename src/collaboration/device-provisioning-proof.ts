@@ -139,3 +139,34 @@ export async function verifyDeviceChallengeRequest(identity:DevicePublicIdentity
       await crypto.subtle.verify({name:"ECDSA",hash:"SHA-256"},enrolled.key,sig,bytes);
   } catch {return false;}
 }
+
+
+/** Separate enrollment proof: token hash, exact HTTPS Worker origin and the
+ * operator-approved candidate fingerprint. It cannot authorize room creation,
+ * grant issuance or another invitation. The Worker still checks its ledger. */
+async function enrollmentInviteBytes(target: string, invitation: string, fingerprint: string): Promise<Uint8Array<ArrayBuffer>> {
+  if (!origin(target) || typeof invitation !== "string" || !/^uapi1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invitation) ||
+      typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint)) return fail();
+  const tokenHash = hex(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(invitation))));
+  return encoder.encode(JSON.stringify(["uap-device-enrollment-invite-v1", "enroll-device", target, fingerprint, tokenHash]));
+}
+export async function signDeviceEnrollmentInvite(key: CryptoKey, target: string, invitation: string, fingerprint: string): Promise<string> {
+  if (key.type !== "private" || key.extractable || key.algorithm.name !== "ECDSA" ||
+      (key.algorithm as EcKeyAlgorithm).namedCurve !== "P-256" || !key.usages.includes("sign")) return fail();
+  const bytes = await enrollmentInviteBytes(target, invitation, fingerprint);
+  const signature = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, bytes));
+  if (signature.length !== 64) return fail();
+  return encode(signature);
+}
+/** Return only the canonical verified public identity, or null. Never retain the bearer. */
+export async function verifyDeviceEnrollmentInvite(spki: unknown, fingerprint: string, target: string,
+  invitation: string, signature: unknown): Promise<DevicePublicIdentity | null> {
+  try {
+    const bytes = await enrollmentInviteBytes(target, invitation, fingerprint), sig = decode(signature, 64, 64);
+    try {
+      const candidate = await publicKey(spki);
+      return candidate.identity.fingerprint === fingerprint &&
+        await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, candidate.key, sig, bytes) ? candidate.identity : null;
+    } finally { sig.fill(0); }
+  } catch { return null; }
+}

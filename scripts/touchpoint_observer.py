@@ -28,6 +28,15 @@ def _value(item):
     return getattr(item, "value", str(item))
 
 
+def _window_state(window, attribute):
+    # Native flags must be explicitly typed booleans. Truthiness would
+    # turn "false", integers or arbitrary helper objects into evidence.
+    value = getattr(window, attribute)
+    if type(value) is not bool:
+        raise ValueError("unknown window state")
+    return value
+
+
 def _window_payload(window, include_labels):
     x, y = window.position
     width, height = window.size
@@ -35,8 +44,8 @@ def _window_payload(window, include_labels):
         "id": str(window.id),
         "position": [float(x), float(y)],
         "size": [float(width), float(height)],
-        "is_active": bool(window.is_active),
-        "is_visible": bool(window.is_visible),
+        "is_active": _window_state(window, "is_active"),
+        "is_visible": _window_state(window, "is_visible"),
     }
     if include_labels:
         result["title"] = str(window.title)[:MAX_LABEL_LENGTH]
@@ -126,7 +135,16 @@ def _window_scope(window):
     if window is None:
         return None
     return (str(window.id), getattr(window, "pid", None),
-            tuple(window.position), tuple(window.size), bool(window.is_visible))
+            tuple(window.position), tuple(window.size),
+            _window_state(window, "is_active"), _window_state(window, "is_visible"))
+
+
+def _payload_scope(payload, window):
+    # Check the actual projected state, not only later reads of the source
+    # object: an observed change-and-return is still contradictory evidence.
+    return (payload["id"], getattr(window, "pid", None),
+            tuple(payload["position"]), tuple(payload["size"]),
+            payload["is_active"], payload["is_visible"])
 
 
 def main():
@@ -149,29 +167,41 @@ def main():
     configure_read_only(tp)
 
     if operation == "targets":
-        windows = islice(tp.windows(), MAX_WINDOW_SCAN)
-        visible = (w for w in windows if w.is_visible and 0 < len(str(w.id)) <= 256)
-        payload = [_window_payload(w, False) for w in islice(visible, MAX_WINDOWS)]
+        payload = []
+        for w in islice(tp.windows(), MAX_WINDOW_SCAN):
+            if not 0 < len(str(w.id)) <= 256 or not _window_state(w, "is_visible"):
+                continue
+            record = _window_payload(w, False)
+            if record["is_visible"] is not True:
+                raise ValueError("window visibility changed during discovery")
+            payload.append(record)
+            if len(payload) >= MAX_WINDOWS:
+                break
         print(json.dumps({"ok": True, "windows": payload}, separators=(",", ":"), allow_nan=False))
         return
 
     selected = _select_window(tp, environment_id)
-    if selected is None or not selected.is_visible:
+    if selected is None:
         print(json.dumps({"ok": True, "windows": []}, separators=(",", ":")))
         return
-
     before = _window_scope(selected)
+    if before[-1] is not True:
+        print(json.dumps({"ok": True, "windows": []}, separators=(",", ":")))
+        return
+    if before[0] != environment_id:
+        raise ValueError("window scope changed before observation")
+
     payload = observe_selected(tp, selected, include_labels)
+    if before != _payload_scope(payload["windows"][0], selected):
+        raise ValueError("window scope changed during traversal")
     after_window = _select_window(tp, environment_id)
-    # The traversal and its coordinate frame are not an atomic OS snapshot.
-    # Reject any detectable geometry/identity/visibility change rather than
-    # associate stale element bounds or labels with a different window.
+    # Traversal, projection and rediscovery are not an atomic OS snapshot.
+    # Reject detected identity, geometry, active or visibility disagreement;
+    # never mix the newest focus flag with older accessibility elements.
     if before != _window_scope(selected) or before != _window_scope(after_window):
         raise ValueError("window scope changed during observation")
     after_payload = _window_payload(after_window, include_labels)
-    if before != (after_payload["id"], getattr(after_window, "pid", None),
-                  tuple(after_payload["position"]), tuple(after_payload["size"]),
-                  after_payload["is_visible"]):
+    if before != _payload_scope(after_payload, after_window) or before != _window_scope(after_window):
         raise ValueError("window scope changed during projection")
     payload["windows"] = [after_payload]
     print(json.dumps(payload, separators=(",", ":"), allow_nan=False))
@@ -181,11 +211,13 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        # Do not send exception strings or tracebacks to the platform API:
-        # they can include user data from the desktop application.
+        # Do not send arbitrary exception strings, custom class names or
+        # tracebacks: desktop libraries can carry private user data in them.
+        error_type = type(exc)
+        known_types = {ValueError, TypeError, AttributeError, RuntimeError, ImportError, ModuleNotFoundError, OSError}
         print(json.dumps({
             "ok": False,
             "error": "touchpoint_runtime_error",
-            "errorType": type(exc).__name__,
+            "errorType": error_type.__name__ if error_type in known_types else "Exception",
         }))
         raise SystemExit(1)

@@ -35,6 +35,13 @@
 <label class="check"><input id="approval-confirm" type="checkbox"> Operatörün bu origin ve açık anahtarı ayrı kanaldan onayladığını teyit ettim.</label>
 <button type="button" id="bind-approved">Yerel olarak eşleştir</button>
 <p>Yerel eşleştirme sunucudan onay alındığının kanıtı değildir. Sonraki imzalı istek, operatörün onayını sunucu tarafında denetler.</p>
+<h3>Alternatif: tek kullanımlık cihaz daveti (deneysel staging)</h3>
+<p>Operatör açık anahtar parmak izinizi onayladıktan sonra, yalnız bu anahtara bağlı 10 dakikalık daveti güvenli kanaldan iletebilir. Genel operatör anahtarını kullanmayın.</p>
+<label for="enrollment-invite">Onaylı cihaz daveti</label>
+<input id="enrollment-invite" type="password" maxlength="49" autocomplete="off" spellcheck="false">
+<label class="check"><input id="enrollment-confirm" type="checkbox"> Bu origin ve kendi açık anahtar parmak izime bağlı daveti güvenilir operatörden aldım.</label>
+<button type="button" id="redeem-invite">Davet ile cihazımı eşleştir</button>
+<p>İşlem özel anahtarı dışarı çıkarmadan tek imzalı kayıt isteği gönderir. Oda açmaz. Sonuç kaybolursa otomatik tekrar yapılmaz.</p>
 </section>
 <section aria-labelledby="grant-title" id="grant-device" hidden>
 <h2 id="grant-title">4. Tek kullanımlık oda kodu</h2>

@@ -81,3 +81,55 @@ const check = verifyStructuralAction(before, after, {
   garantisi değildir. Etiket, form metni, screenshot veya ham içerik
   sonuçta bulunmaz. Başarılı/başarısız gözlem sonucu sadece digest
   biçiminde kanıt referansı taşır.
+
+## Hedef düzeyinde Chromium visual viewport boyutu
+
+Bir boş sayfada dahi AI kullanıcısının açıkça seçtiği tarayıcı hedefinin
+`projectBrowserViewportSize(observation)` ile güncel visual viewport
+boyutları okunabilir. İki taze yapı örneği ile exact boyut postcondition'ı
+`verifyBrowserViewportSize` kontrol eder; hedef bir öğe olmak zorunda
+değildir. Her ikisi de yerel environment SDK'dan dışa aktarılır.
+
+```ts
+const beforeSize = projectBrowserViewportSize(before);
+const result = verifyBrowserViewportSize(before, after, {
+  width: 900,
+  height: 700,
+}, hostOwnedActionWindow);
+```
+
+- Gözlem Chromium CDP'den gelmeli, `cssVisualViewport` türü ve açık
+  ölçek raporu bulunmalı, tek `viewport:<environmentId>` çerçevesi
+  sağ/aşağı eksenli CSS piksel, top-left ve ekran ofsetsiz olmalı.
+  Layout viewport fallback ya da bilinmeyen scale başarı olarak sunulmaz.
+- İki örneğin hedef, adaptör, canonical HTTP(S) origin ve belge kimliği
+  aynı; visual viewport scale aynı; taze structural kanıt aynı hedefe
+  referans vermeli. Yeniden kullanılan veya geçersiz zaman pencereli
+  gözlemler, çapraz belge, farklı ölçek, farklı koordinat çerçevesi,
+  çelişkili/eksik geometri veya kanıt reddedilir.
+- Son boyut tam beklenen değer ve ilk boyut farklıysa `succeeded`;
+  ilk ve son zaten aynı beklenen boyuttaysa `already_satisfied`, son
+  boyut açıkça farklı ise `postcondition_not_met`.
+- Sonuç CSS visual viewport boyutunu doğrular; fiziksel pencerenin
+  yeniden boyutlandırıldığını, DPI veya browser zoom düzeyinin aynı
+  kaldığını veya eylemin değişikliğe neden olduğunu kanıtlamaz.
+  CDP visual viewport scale, cihaz piksel oranı değil.
+- Saf readback yardımcılarıdır. Gözlem başlatmaz, izin vermez, işlem
+  çalıştırmaz, dosya/ekran görüntüsü/metin okumaz ve ActionPolicy kaydını
+  kendiliğinden tamamlamaz. Host gerekiyorsa ayrı, önceden izin verilmiş
+  işlem için kendi doğrulama penceresini oluşturur; önce/sonra gözlemleri
+  ayrı toplar. Geometri kutularının toplanması gerekmez
+  (`geometryTargetIds: []`).
+- Gerçek Chromium fixture'ı yalnız ayrı sentetik boş loopback sayfasını
+  kullanır. Emulated visual viewport 800×600→900×700; yanlış beklenen
+  değer başarısız, aynı boyut zaten sağlanmış, aynı-origin reload ise
+  belge sınırını aştığından doğrulanamaz; fiziksel Windows pencere testi değil.
+
+```sh
+npm run build
+UAP_VIEWPORT_SIZE_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/verified-viewport-browser-smoke.mjs
+```
+
+Yalnız açık atılabilir test bilgisayarı opt-in'iyle
+`UAP_ISOLATED_CHROMIUM=1` sandbox dışı fixture çalıştırılabilir.
