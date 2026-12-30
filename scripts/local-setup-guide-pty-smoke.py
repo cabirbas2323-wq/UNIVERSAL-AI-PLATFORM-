@@ -23,6 +23,7 @@ new_prompt = "Yeni profil için boş".encode()
 existing_prompt = "Mevcut profilin mutlak".encode()
 confirm = "onaylıyor musunuz?".encode()
 open_prompt = "Şimdi bu profili aç?".encode()
+browser_prompt = "Yerel arayüzü varsayılan tarayıcıda aç?".encode()
 listener = b"Universal AI Platform listening on http://127.0.0.1:"
 
 class Session:
@@ -173,6 +174,7 @@ with tempfile.TemporaryDirectory(prefix="uap-setup-guide-") as scratch:
     with Session(work) as x:
         before = sorted(p.name for p in work.iterdir())
         x.answer(menu, "1")
+        x.answer(browser_prompt, "hayır")
         port = local_port(x)
         tokens = re.findall(rb"(?:^|\r?\n)([A-Za-z0-9_-]{43})\r?\n", x.buf)
         assert len(tokens) == 1, "expected one ephemeral child token"
@@ -203,6 +205,7 @@ with tempfile.TemporaryDirectory(prefix="uap-setup-guide-") as scratch:
 
     with Session(work) as x:
         x.answer(menu, "2"); x.answer(existing_prompt, str(target))
+        x.answer(browser_prompt, "hayır")
         port = local_port(x)
         request = urllib.request.Request(f"http://127.0.0.1:{port}/api/identity",
             headers={"Authorization": "Bearer " + token.decode()})
@@ -225,6 +228,7 @@ with tempfile.TemporaryDirectory(prefix="uap-setup-guide-") as scratch:
         tokens = re.findall(rb"(?:^|\r?\n)([A-Za-z0-9_-]{43})\r?\n", x.buf)
         assert len(tokens) == 1
         x.answer(open_prompt, "evet")
+        x.answer(browser_prompt, "hayır")
         port=local_port(x)
         request=urllib.request.Request(f"http://127.0.0.1:{port}/api/identity",
             headers={"Authorization":"Bearer "+tokens[0].decode()})
