@@ -15,7 +15,7 @@ const fakeAgentPath = fileURLToPath(
   new URL("./fixtures/fake-acp-agent.mjs", import.meta.url)
 );
 
-function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number } = {}, canLoad = false, extraArgs: string[] = [], executable = process.execPath) {
+function createManager(limits: { maxSessions?: number; maxSessionsPerRoom?: number; startupTimeoutMs?: number } = {}, canLoad = false, extraArgs: string[] = [], executable = process.execPath) {
   const directory = mkdtempSync(join(tmpdir(), "uap-acp-"));
   const store = new InMemoryPlatformStore();
   const workspace = store.createWorkspace("ACP test workspace", "alice");
@@ -460,6 +460,28 @@ test("ACP capacity reserves concurrent starts and enforces room and global limit
     await manager.stopAll();
     rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
+});
+
+test("ACP capacity snapshot counts actual reservations, including in-progress startups, and cannot inspect foreign rooms",async()=>{
+  const {directory,store,room,manager}=createManager({maxSessions:2,maxSessionsPerRoom:1},false,["--slow-initialize"]);
+  const input={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"Capacity fixture"};
+  try{
+    const before=manager.localCapacityForRoom(room.roomId,"alice");
+    assert.deepEqual(before,{source:"local-acp-reservations",roomId:room.roomId,maxTotal:2,maxPerRoom:1,occupiedTotal:0,occupiedRoom:0,availableForRoom:1,shuttingDown:false});
+    assert.throws(()=>manager.localCapacityForRoom(room.roomId,"other"),AccessDeniedError);
+    const first=manager.startSession(input);
+    await waitUntil(()=>manager.localCapacityForRoom(room.roomId,"alice").occupiedRoom===1);
+    assert.equal(manager.localCapacityForRoom(room.roomId,"alice").availableForRoom,0);
+    await assert.rejects(manager.startSession(input),{statusCode:429});
+    const started=await first;
+    const other=store.createRoom(room.workspaceId,"alice","Other capacity fixture");
+    assert.equal(manager.localCapacityForRoom(other.roomId,"alice").occupiedRoom,0);
+    assert.equal(manager.localCapacityForRoom(other.roomId,"alice").occupiedTotal,1);
+    await manager.stopSession(started.session.sessionId,"alice");
+    assert.equal(manager.localCapacityForRoom(room.roomId,"alice").occupiedTotal,0);
+    await manager.stopAll();
+    assert.equal(manager.localCapacityForRoom(room.roomId,"alice").availableForRoom,0);
+  }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
 });
 
 test("ACP capacity releases failed startup and exited provider slots, and bounds configuration", async () => {
@@ -1153,11 +1175,39 @@ test("ACP graceful stop with a failed consent write never mints a resume grant e
 });
 
 
+test("ACP startup safely distinguishes handshake failure without claiming authentication failure", async () => {
+  for (const [flag, expected] of [
+    ["--startup-protocol-mismatch", /ACP protokolü doğrulanmadı/],
+    ["--startup-initialize-rejected", /ACP ilk bağlantı isteğini reddetti/],
+    ["--startup-malformed", /ACP protokolü doğrulanmadı/],
+    ["--startup-no-response", /başlatma yanıtı zamanında alınamadı/],
+    ["--startup-early-exit", /ACP işlemi bağlantı kurulmadan kapandı/],
+  ] as const) {
+    const {directory,store,room,manager}=createManager({startupTimeoutMs:flag==="--startup-no-response"?1000:5000},false,[flag]);
+    try {
+      const config=store.createAgentSession(room.roomId,"alice","gemini","Handshake fixture");
+      await assert.rejects(manager.startExistingSession(config.sessionId,"alice"),error=>{
+        assert.equal((error as PlatformError).statusCode,503);
+        assert.match((error as Error).message,expected);
+        assert.equal(publicExistingAcpStartupDiagnostic(error),(error as Error).message);
+        assert.doesNotMatch(String(error),/synthetic-private-secret|private\/workspace|code=42|erişim yetkisini doğrulamadı/);
+        return true;
+      });
+      assert.equal(store.getAgentSession(config.sessionId,"alice").status,SessionStatus.FAILED);
+      assert.deepEqual(manager.managedSessionIds("alice"),[]);
+    } finally { await manager.stopAll(); rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100}); }
+  }
+});
+
 test("existing ACP startup public diagnostic admits exact safe categories only", () => {
   const auth = "Codex sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.";
   const missing = "Gemini ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.";
   const permissions = "Claude ACP komutu için yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.";
-  for(const fixed of [auth,missing,permissions]) {
+  const protocol = "Gemini ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin; bağlantı hazır olarak işaretlenmedi.";
+  const timeout = "Codex ACP başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin; bağlantı hazır olarak işaretlenmedi.";
+  const exit = "Claude ACP işlemi bağlantı kurulmadan kapandı. CLI/ACP köprüsünü ve yerel hesap durumunu kendi terminalinizde kontrol edin; kapanma nedeni doğrulanmadı.";
+  const rejected = "Codex ACP ilk bağlantı isteğini reddetti. CLI/ACP köprüsünün kurulumunu ve yerel sağlayıcı durumunu kontrol edin; ret nedeni doğrulanmadı.";
+  for(const fixed of [auth,missing,permissions,protocol,timeout,exit,rejected]) {
     assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed,503)),fixed);
     assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed+" secret/path",503)),undefined);
     assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed,403)),undefined);

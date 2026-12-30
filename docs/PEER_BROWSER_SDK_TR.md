@@ -93,9 +93,7 @@ aittir. Ortam, uygulama veya AI hesabı otomatik keşfedilmez.
 TURN modlarında host, 1–4 adet geçerli `turns:…?transport=tcp` adresini,
 kullanıcı adını, credential'ı ve epoch-milisaniye son kullanma zamanını
 açıkça verir. SDK biçimi ve en çok bir saatlik kalan geçerliliği bağlantı
-kurulmadan önce denetler. TLS sertifikasını tarayıcı doğrular. Son
-kullanma veya TURN allocation süresi host'un verdiği TURN hizmeti
-tarafından uygulanmalıdır. Uzak STUN ya da TURN sağlayıcısı varsayılan
+kurulmadan önce denetler. TLS sertifikasını tarayıcı doğrular. SDK, yapılandırılan en erken yerel bitiş anında yeni işlem ve geç gelen mesajları reddeder; seçili ICE yolu doğrudan olsa bile taşıma kapanır. Grup bütün bağlantıları kapatır. Eski low-level `rtcConfig` TURN içeriyorsa gerçek `relayExpiresAt` alanı da zorunludur (`capturePeerRtcConfig` ikisini birlikte verir). Doğrulanmış sağlayıcı süreleri ve TURN allocation politikası hâlâ host'un verdiği hizmet tarafından uygulanmalıdır. Askıda kalan tarayıcıda timer gecikebilir; hiçbir zaman otomatik yenileme veya geri dönüş yapılmaz. Uzak STUN ya da TURN sağlayıcısı varsayılan
 olarak yoktur. Aday havuzu her modda kapalıdır.
 
 ```ts

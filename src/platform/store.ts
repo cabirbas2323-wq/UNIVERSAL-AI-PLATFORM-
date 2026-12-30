@@ -25,6 +25,26 @@ import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipPage,
 import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, parseRoomRepositoryInput, roomRepositoryLinkId,
   validateRoomRepositoryRecords, type RoomRepositoryLink, type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
+import { ROOM_REFERENCE_LIMIT, GLOBAL_REFERENCE_LIMIT } from "./room-reference-shape.js";
+import { parseRoomReferenceInput, roomReferenceId, validateRoomReferenceRecords, type RoomReferenceLink,
+  type RoomReferenceAddResult, type RoomReferenceRemoveResult } from "./room-reference-contract.js";
+
+import { GLOBAL_ROOM_TASK_LIMIT, ROOM_TASK_LIMIT, parseRoomTaskCreate, parseRoomTaskUpdate, roomTaskId,
+  roomTaskRoomId, validateRoomTaskRecords, type RoomTask, type RoomTaskList } from "./room-task-contract.js";
+
+import { parseSessionLabelUpdate, projectSessionLabel, sessionLabelScope, nextSessionLabelTime, type SessionLabel } from "./session-label-contract.js";
+
+interface SessionLabelEdit { readonly previous: AgentSession; readonly session: AgentSession; readonly changed: boolean }
+
+import { GLOBAL_ROOM_NOTE_LIMIT, ROOM_NOTE_PER_ACTOR_LIMIT, ROOM_NOTE_PER_ROOM_LIMIT,
+  parseRoomNoteUpdate, roomNoteRoomId, roomNoteActorId, roomNoteKey, projectRoomNote, validateRoomNoteRecords,
+  type RoomNote, type RoomNoteRecord } from "./room-note-contract.js";
+
+interface RoomNoteEdit { readonly roomId: string; readonly actorId: string; readonly previous?: RoomNoteRecord;
+  readonly record?: RoomNoteRecord; readonly changed: boolean }
+
+interface RoomTaskEdit { readonly previous: RoomTask; readonly task: RoomTask; readonly changed: boolean }
+
 export interface RoomCreationInput {
   workspaceId: string;
   actorUserId: string;
@@ -91,6 +111,10 @@ export interface RoomProfile {
 export interface PlatformStoreSnapshot {
   roomProfiles?: RoomProfile[];
   roomRepositories?: RoomRepositoryLink[];
+  roomReferences?: RoomReferenceLink[];
+  roomTasks?: RoomTask[];
+  /** Private local persistence/rollback only; never project across actors. */
+  roomNotes?: RoomNoteRecord[];
   workspaces: Workspace[];
   workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
   rooms: Room[];
@@ -158,6 +182,9 @@ export class InMemoryPlatformStore {
   private readonly rooms = new Map<string, Room>();
   private readonly roomProfiles = new Map<string, RoomProfile>();
   private readonly roomRepositories = new Map<string, RoomRepositoryLink>();
+  private readonly roomReferences = new Map<string, RoomReferenceLink>();
+  private readonly roomTasks = new Map<string, RoomTask>();
+  private readonly roomNotes = new Map<string, RoomNoteRecord>();
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
@@ -210,6 +237,9 @@ export class InMemoryPlatformStore {
       ),
       roomProfiles: Array.from(this.roomProfiles.values(), item => ({ ...item })),
       roomRepositories: Array.from(this.roomRepositories.values(), item => ({ ...item })),
+      roomReferences: Array.from(this.roomReferences.values(), item => ({ ...item })),
+      roomTasks: Array.from(this.roomTasks.values(), item => ({ ...item })),
+      roomNotes: Array.from(this.roomNotes.values(), item => ({ ...item })),
       rooms: Array.from(this.rooms.values()).map((item) => ({ ...item })),
       roomMembers: Array.from(this.roomMembers.entries()).flatMap(
         ([roomId, members]) =>
@@ -226,7 +256,11 @@ export class InMemoryPlatformStore {
   }
 
   restoreSnapshot(snapshot: PlatformStoreSnapshot): void {
-    const repositories = validateRoomRepositoryRecords(snapshot.roomRepositories === undefined ? [] : snapshot.roomRepositories, new Set(snapshot.rooms.map(room=>room.roomId)));
+    const roomIds=new Set(snapshot.rooms.map(room=>room.roomId));
+    const repositories = validateRoomRepositoryRecords(snapshot.roomRepositories === undefined ? [] : snapshot.roomRepositories, roomIds);
+    const references = validateRoomReferenceRecords(snapshot.roomReferences === undefined ? [] : snapshot.roomReferences, roomIds);
+    const tasks = validateRoomTaskRecords(snapshot.roomTasks === undefined ? [] : snapshot.roomTasks, roomIds);
+    const notes = validateRoomNoteRecords(snapshot.roomNotes === undefined ? [] : snapshot.roomNotes, roomIds);
     this.authorityGeneration = randomUUID();
     this.roomRoleEpochs.clear();
     this.sessionActivityEpochs.clear();
@@ -236,6 +270,9 @@ export class InMemoryPlatformStore {
     this.rooms.clear();
     this.roomProfiles.clear();
     this.roomRepositories.clear();
+    this.roomReferences.clear();
+    this.roomTasks.clear();
+    this.roomNotes.clear();
     this.roomMembers.clear();
     this.sessions.clear();
     this.messages.splice(0, this.messages.length);
@@ -256,6 +293,9 @@ export class InMemoryPlatformStore {
       this.roomProfiles.set(profile.roomId, { ...profile });
     }
     for (const link of repositories) this.roomRepositories.set(link.linkId, link);
+    for (const link of references) this.roomReferences.set(link.linkId, link);
+    for (const task of tasks) this.roomTasks.set(task.taskId, task);
+    for (const note of notes) this.roomNotes.set(roomNoteKey(note.roomId,note.actorId),note);
     for (const item of snapshot.roomMembers) {
       const members = this.roomMembers.get(item.roomId) ?? new Map();
       members.set(item.userId, item.role);
@@ -680,6 +720,175 @@ export class InMemoryPlatformStore {
     return this.applyRoomRepositoryRemove(this.prepareRoomRepositoryRemove(roomId,actorUserId,linkId));
   }
 
+  /** Public-intended metadata is deliberately room-shared, never fetched. */
+  private requireReferenceScope(roomId:string,actorUserId:string,write:boolean):Room {
+    const actor=requiredText("actor_user_id",actorUserId,128);
+    let room:Room;
+    try{room=this.getRoom(roomId,actor);}catch(error){if(error instanceof NotFoundError)throw new NotFoundError("Room not found.");throw error;}
+    this.requireWorkspaceRole(room.workspaceId,actor,write
+      ?new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]):new Set(Object.values(WorkspaceRole)));
+    if(write){
+      this.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER]));
+      if(room.ownerUserId!==actor)throw new AccessDeniedError("Room owner is required to modify references.");
+    }
+    return room;
+  }
+  listRoomReferences(roomId:string,actorUserId:string):RoomReferenceLink[]{
+    const room=this.requireReferenceScope(roomId,actorUserId,false);
+    return [...this.roomReferences.values()].filter(link=>link.roomId===room.roomId)
+      .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.linkId.localeCompare(b.linkId)).map(link=>({...link}));
+  }
+  protected prepareRoomReferenceAdd(roomId:string,actorUserId:string,input:unknown):RoomReferenceAddResult{
+    const room=this.requireReferenceScope(roomId,actorUserId,true),{title,url}=parseRoomReferenceInput(input);
+    const links=[...this.roomReferences.values()].filter(link=>link.roomId===room.roomId);
+    const existing=links.find(link=>link.url===url);
+    if(existing){
+      if(existing.title!==title)throw new ConflictError("This reference URL already has a different title.");
+      return {link:{...existing},created:false};
+    }
+    if(links.length>=ROOM_REFERENCE_LIMIT||this.roomReferences.size>=GLOBAL_REFERENCE_LIMIT)
+      throw new PlatformError("Room reference capacity is full.",429);
+    const linkId=randomUUID();
+    if(this.roomReferences.has(linkId))throw new ConflictError("Could not allocate room reference id.");
+    return {link:{linkId,roomId:room.roomId,title,url,createdAt:nowIso(),verified:false},created:true};
+  }
+  protected applyRoomReferenceAdd(result:RoomReferenceAddResult):RoomReferenceAddResult{
+    if(result.created)this.roomReferences.set(result.link.linkId,{...result.link});
+    return {link:{...result.link},created:result.created};
+  }
+  addRoomReference(roomId:string,actorUserId:string,input:unknown):RoomReferenceAddResult{
+    return this.applyRoomReferenceAdd(this.prepareRoomReferenceAdd(roomId,actorUserId,input));
+  }
+  protected prepareRoomReferenceRemove(roomId:string,actorUserId:string,rawLinkId:unknown):RoomReferenceRemoveResult{
+    const room=this.requireReferenceScope(roomId,actorUserId,true),linkId=roomReferenceId(rawLinkId);
+    return {linkId,removed:this.roomReferences.get(linkId)?.roomId===room.roomId};
+  }
+  protected applyRoomReferenceRemove(result:RoomReferenceRemoveResult):RoomReferenceRemoveResult{
+    if(result.removed)this.roomReferences.delete(result.linkId);
+    return {...result};
+  }
+  removeRoomReference(roomId:string,actorUserId:string,linkId:unknown):RoomReferenceRemoveResult{
+    return this.applyRoomReferenceRemove(this.prepareRoomReferenceRemove(roomId,actorUserId,linkId));
+  }
+
+  /** Room checklist is explicit human-entered metadata. It never authorizes
+   * a provider, prepares a handoff, or transfers data to another device. */
+  private requireTaskScope(roomId: string, actorUserId: string, write: boolean): Room {
+    const id=roomTaskRoomId(roomId), actor=requiredText("actor_user_id",actorUserId,128);
+    let room:Room;
+    try { room=this.getRoom(id,actor); }
+    catch(error) {
+      if(error instanceof NotFoundError)throw new NotFoundError("Room not found.");
+      throw error;
+    }
+    this.requireWorkspaceRole(room.workspaceId,actor,write
+      ? new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]) : new Set(Object.values(WorkspaceRole)));
+    if(write)this.requireRoomRole(room.roomId,actor,ROOM_OPERATORS);
+    return room;
+  }
+
+  listRoomTasks(roomId: string, actorUserId: string): RoomTaskList {
+    const room=this.requireTaskScope(roomId,actorUserId,false);
+    const tasks=[...this.roomTasks.values()].filter(task=>task.roomId===room.roomId)
+      .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.taskId.localeCompare(b.taskId)).map(task=>({...task}));
+    return {roomId:room.roomId,tasks};
+  }
+
+  /** Scoped checklist counts only; do not clone, sort or project task titles
+   * when calculating an overview. */
+  roomTaskCounts(roomId:string,actorUserId:string):{taskCount:number;completedTaskCount:number} {
+    const room=this.requireTaskScope(roomId,actorUserId,false);
+    let taskCount=0,completedTaskCount=0;
+    for(const task of this.roomTasks.values())if(task.roomId===room.roomId){
+      taskCount++;if(task.completed)completedTaskCount++;
+    }
+    return {taskCount,completedTaskCount};
+  }
+
+  protected prepareRoomTaskCreate(roomId:string,actorUserId:string,input:unknown):RoomTask {
+    const room=this.requireTaskScope(roomId,actorUserId,true),{title}=parseRoomTaskCreate(input);
+    const count=[...this.roomTasks.values()].filter(task=>task.roomId===room.roomId).length;
+    if(count>=ROOM_TASK_LIMIT||this.roomTasks.size>=GLOBAL_ROOM_TASK_LIMIT)
+      throw new PlatformError("Room task capacity is full.",429);
+    const taskId=randomUUID();
+    if(this.roomTasks.has(taskId))throw new ConflictError("Could not allocate room task id.");
+    const now=nowIso();
+    return {taskId,roomId:room.roomId,title,completed:false,revision:1,createdAt:now,updatedAt:now};
+  }
+
+  protected applyRoomTask(task:RoomTask):RoomTask {
+    this.roomTasks.set(task.taskId,{...task});
+    return {...task};
+  }
+
+  createRoomTask(roomId:string,actorUserId:string,input:unknown):RoomTask {
+    return this.applyRoomTask(this.prepareRoomTaskCreate(roomId,actorUserId,input));
+  }
+
+  protected prepareRoomTaskUpdate(roomId:string,actorUserId:string,taskId:unknown,input:unknown):RoomTaskEdit {
+    const room=this.requireTaskScope(roomId,actorUserId,true),id=roomTaskId(taskId);
+    const current=this.roomTasks.get(id);
+    // Other-room IDs deliberately behave exactly like absent IDs.
+    if(!current||current.roomId!==room.roomId)throw new NotFoundError("Room task not found.");
+    const edit=parseRoomTaskUpdate(input);
+    if(edit.expectedRevision!==current.revision)throw new ConflictError("Room task changed; refresh and retry.");
+    const title=edit.title??current.title,completed=edit.completed??current.completed;
+    const previous={...current},changed=title!==current.title||completed!==current.completed;
+    if(!changed)return {previous,task:{...previous},changed};
+    if(current.revision===Number.MAX_SAFE_INTEGER)throw new ConflictError("Room task revision limit reached.");
+    const now=nowIso();
+    return {previous,task:{...previous,title,completed,revision:current.revision+1,
+      updatedAt:now<current.updatedAt?current.updatedAt:now},changed};
+  }
+
+  updateRoomTask(roomId:string,actorUserId:string,taskId:unknown,input:unknown):RoomTask {
+    const result=this.prepareRoomTaskUpdate(roomId,actorUserId,taskId,input);
+    return result.changed?this.applyRoomTask(result.task):result.task;
+  }
+
+  /** Private note scope: membership is rechecked on every read/write. Other
+   * members (even the room owner) can only access their own independent note. */
+  private requireRoomNoteScope(roomId:unknown,actorUserId:string,write:boolean):{roomId:string;actorId:string} {
+    const id=roomNoteRoomId(roomId), actor=roomNoteActorId(requiredText("actor_user_id",actorUserId,128));
+    let room:Room;
+    try{room=this.getRoom(id,actor);}catch(error){if(error instanceof NotFoundError)throw new NotFoundError("Room not found.");throw error;}
+    this.requireWorkspaceRole(room.workspaceId,actor,write?new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]):new Set(Object.values(WorkspaceRole)));
+    if(write)this.requireRoomRole(id,actor,ROOM_OPERATORS);
+    return {roomId:id,actorId:actor};
+  }
+  getRoomNote(roomId:unknown,actorUserId:string):RoomNote {
+    const scope=this.requireRoomNoteScope(roomId,actorUserId,false);
+    return projectRoomNote(scope.roomId,this.roomNotes.get(roomNoteKey(scope.roomId,scope.actorId)));
+  }
+  protected prepareRoomNoteUpdate(roomId:unknown,actorUserId:string,input:unknown):RoomNoteEdit {
+    const scope=this.requireRoomNoteScope(roomId,actorUserId,true),edit=parseRoomNoteUpdate(input);
+    const current=this.roomNotes.get(roomNoteKey(scope.roomId,scope.actorId));
+    const previous=current?{...current}:undefined;
+    if(edit.expectedRevision!==(previous?.revision??0))throw new ConflictError("Room note changed; refresh before saving.");
+    if(edit.text===(previous?.text??""))return {...scope,previous,record:previous,changed:false};
+    if(previous?.revision===Number.MAX_SAFE_INTEGER)throw new ConflictError("Room note revision limit reached.");
+    if(!previous){
+      let roomCount=0,actorCount=0;
+      for(const record of this.roomNotes.values()){
+        if(record.roomId===scope.roomId)roomCount++;
+        if(record.actorId===scope.actorId)actorCount++;
+      }
+      if(this.roomNotes.size>=GLOBAL_ROOM_NOTE_LIMIT||roomCount>=ROOM_NOTE_PER_ROOM_LIMIT||actorCount>=ROOM_NOTE_PER_ACTOR_LIMIT)
+        throw new PlatformError("Private room note capacity is full.",429);
+    }
+    const now=nowIso();
+    const record:RoomNoteRecord={...scope,text:edit.text,revision:(previous?.revision??0)+1,
+      updatedAt:previous&&previous.updatedAt>now?previous.updatedAt:now};
+    return {...scope,previous,record,changed:true};
+  }
+  protected applyRoomNoteUpdate(result:RoomNoteEdit):RoomNote {
+    if(result.changed&&result.record)this.roomNotes.set(roomNoteKey(result.roomId,result.actorId),{...result.record});
+    return projectRoomNote(result.roomId,result.record);
+  }
+  updateRoomNote(roomId:unknown,actorUserId:string,input:unknown):RoomNote {
+    return this.applyRoomNoteUpdate(this.prepareRoomNoteUpdate(roomId,actorUserId,input));
+  }
+
   getRoom(roomId: string, requestedBy: string): Room {
     const cleanRoom = requiredText("room_id", roomId, 128);
     const cleanUser = requiredText("requested_by", requestedBy, 128);
@@ -802,6 +1011,42 @@ export class InMemoryPlatformStore {
     this.sessions.set(move.sourceSession.sessionId, move.sourceSession);
     this.sessions.set(move.session.sessionId, move.session);
     return move;
+  }
+
+  private requireSessionLabelScope(roomId: unknown, actorUserId: string, sessionId: unknown): AgentSession {
+    const room = sessionLabelScope(roomId), id = sessionLabelScope(sessionId);
+    const actor = requiredText("actor_user_id", actorUserId, 128);
+    this.requireRoomRole(room, actor, ROOM_OPERATORS);
+    this.requireWorkspaceRole(this.rooms.get(room)!.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+    const current = this.sessions.get(id);
+    // An ID in another room or another owner's private record is indistinguishable from absence.
+    if (!current || current.roomId !== room || current.ownerUserId !== actor)
+      throw new NotFoundError("Session label record not found.");
+    if (current.status !== SessionStatus.CREATED || current.messagingEnabled)
+      throw new ConflictError("Only an owned unstarted session label can be edited.");
+    return current;
+  }
+
+  getSessionLabel(roomId: unknown, actorUserId: string, sessionId: unknown): SessionLabel {
+    return projectSessionLabel(this.requireSessionLabelScope(roomId, actorUserId, sessionId));
+  }
+
+  protected prepareSessionLabelUpdate(roomId: unknown, actorUserId: string, sessionId: unknown, input: unknown): SessionLabelEdit {
+    const previous = { ...this.requireSessionLabelScope(roomId, actorUserId, sessionId) };
+    const current = projectSessionLabel(previous), edit = parseSessionLabelUpdate(input);
+    if (edit.expectedLabel !== current.label || edit.expectedUpdatedAt !== current.updatedAt)
+      throw new ConflictError("Session label changed; refresh before editing.");
+    if (edit.label === previous.label) return {previous, session: {...previous}, changed:false};
+    return {previous, session: {...previous, label:edit.label, updatedAt:nextSessionLabelTime(previous.updatedAt)}, changed:true};
+  }
+
+  protected applySessionLabelUpdate(result: SessionLabelEdit): SessionLabel {
+    if (result.changed) this.sessions.set(result.session.sessionId, result.session);
+    return projectSessionLabel(result.session);
+  }
+
+  updateSessionLabel(roomId: unknown, actorUserId: string, sessionId: unknown, input: unknown): SessionLabel {
+    return this.applySessionLabelUpdate(this.prepareSessionLabelUpdate(roomId, actorUserId, sessionId, input));
   }
 
   getAgentSession(sessionId: string, requestedBy: string): AgentSession {

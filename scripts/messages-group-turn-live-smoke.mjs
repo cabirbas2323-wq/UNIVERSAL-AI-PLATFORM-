@@ -30,7 +30,7 @@ try{
   const p=await context.newPage();p.on("pageerror",e=>errors.push(e.message));p.setDefaultTimeout(20000);await p.goto(local+"/");
   const popup=context.waitForEvent("page");await p.locator("#messages-link").click();const chat=await popup;chat.on("pageerror",e=>errors.push(e.message));chat.setDefaultTimeout(20000);await chat.waitForURL(local+"/messages");return chat;
  }
- async function fillRelay(p){await p.selectOption("#ice-mode","relay-only");assert.equal(await p.isVisible("#stun-url"),false);await p.fill("#turn-url",turn.relay.url);await p.fill("#turn-user",turn.relay.username);await p.fill("#turn-secret",turn.relay.credential);}
+ async function fillRelay(p){await p.selectOption("#ice-mode","relay-only");assert.equal(await p.isVisible("#stun-url"),false);await p.fill("#turn-url",turn.relay.url);await p.fill("#turn-user",turn.relay.username);await p.fill("#turn-secret",turn.relay.credential);await p.fill("#turn-expiry",new Date(turn.relay.expiresAt).toISOString());}
 
  const owner=await page();
  const popup=owner.context().waitForEvent("page");
@@ -49,7 +49,11 @@ try{
   await group.click("#create");
   if(i===0){await group.fill("#label","Yerel grup rölesi");await group.fill("#origin",fixture.origin);await fillRelay(group)}
   else {assert.equal(await group.inputValue("#ice-mode"),"relay-only");assert.equal(await group.isDisabled("#ice-mode"),true)}
-  await group.fill("#token",await fixture.issueGrant());await group.click("#start");
+  await group.fill("#token",await fixture.issueGrant());
+  if(i===0){const before=posts.length,grant=await group.inputValue("#token");
+  await group.fill("#turn-expiry",new Date(Date.now()-60000).toISOString());await group.click("#start");await group.waitForTimeout(100);
+  assert.equal(posts.length,before);assert.equal(await group.inputValue("#token"),grant);assert.equal(await group.locator("#setup").evaluate(n=>n.open),true);await fillRelay(group);}
+  await group.click("#start");
   await group.locator("#code").waitFor({state:"visible"});const code=await group.inputValue("#code");
   for(const value of turn.privateValues)assert.ok(!code.includes(value));
   await group.keyboard.press("Escape");
@@ -58,7 +62,7 @@ try{
   await guest.waitForFunction(()=>document.querySelector("#connection").textContent==="P2P bağlı",null,{timeout:25000});
   await selectedRelay(group,i+1);await selectedRelay(guest,1);
   await group.waitForFunction(count=>[...document.querySelectorAll("small")].filter(e=>e.textContent==="Şifreli hazır · TURN rölesi (TLS)").length===count,i+1,{timeout:12000});
-  for(const p of [group,guest])for(const id of ["#turn-url","#turn-user","#turn-secret"])assert.equal(await p.inputValue(id),"");
+  for(const p of [group,guest])for(const id of ["#turn-url","#turn-user","#turn-secret","#turn-expiry"])assert.equal(await p.inputValue(id),"");
  }
  const count=posts.length;
  await group.check("#select-misafir-1");await group.fill("#message","private selected TLS guest");await group.click("#send");

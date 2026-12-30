@@ -1,6 +1,9 @@
 import { CONTEXT_EVENT_KINDS, hasUnreliableEventContinuity } from "./context-events.js";
 import { AxisDirection, CoordinateOrigin, CoordinateSpace, CoordinateUnit } from "./coordinates.js";
 import type { ObservationReference, StructuralContextUpdate } from "./context.js";
+import { ELEMENT_CATALOG_ROLES, MAX_ELEMENT_CATALOG_LIMIT, MAX_ELEMENT_CATALOG_OBSERVED_COUNT, validCatalogElementId, validElementCatalogLimit } from "./context-element-catalog.js";
+import { targetStateDimension, targetStateOffset, targetStateScale, targetStateId, targetStateTimestamp } from "./context-target-state.js";
+import { MAX_CONTROL_STATE_IDS, CONTROL_STATE_ROLES, validControlStateSelection } from "./context-control-states.js";
 
 type JsonRecord = Record<string, unknown>;
 type Check = (value: unknown) => boolean;
@@ -86,19 +89,55 @@ const eventSummary: Check = value => shape(value, {
   })),
 }, { gap: oneOf("lookback_exceeded") });
 
+const elementCatalog: Check = value => shape(value, {
+  adapterId: contextId, environmentId: contextId, observation: reference,
+  observedCount: n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= MAX_ELEMENT_CATALOG_OBSERVED_COUNT,
+  coverage: oneOf("bounded_or_unknown", "adapter_reports_not_truncated"), outputTruncated: bool,
+  entries: list(MAX_ELEMENT_CATALOG_LIMIT, entry => shape(entry, {
+    elementId: validCatalogElementId, role: oneOf(...ELEMENT_CATALOG_ROLES),
+    visible: val => val === null || bool(val), enabled: val => val === null || bool(val),
+  })),
+});
+
+const targetStateFields = {
+  environmentId: targetStateId, observation: (value:unknown) => shape(value,{observationId:targetStateId,capturedAt:targetStateTimestamp}), frameId: targetStateId,
+  width: targetStateDimension, height: targetStateDimension,
+};
+const targetState: Check = value => value === null ||
+  shape(value, { ...targetStateFields, kind:oneOf("browser_visual_viewport"), adapterId:oneOf("chromium-cdp-browser"),
+    unit:oneOf("css_pixel"),visualScale:targetStateScale }) ||
+  shape(value, { ...targetStateFields, kind:oneOf("desktop_window"), adapterId:oneOf("touchpoint-native-desktop"),
+    unit:oneOf("backend_window_unit"),screenOffsetX:targetStateOffset,screenOffsetY:targetStateOffset,
+    windowActive:bool,windowVisible:oneOf(true) });
+
+const controlEntry: Check = value => shape(value, {
+  elementId:validCatalogElementId,presence:oneOf("observed","not_observed"),
+  role:oneOf(null,...CONTROL_STATE_ROLES),checked:oneOf(null,true,false,"mixed"),
+}) && (value.presence === "observed" || (value.role === null && value.checked === null)) &&
+  (value.role !== null || value.checked === null) &&
+  (value.checked !== "mixed" || value.role === "checkbox");
+const controlStates:Check = value=>shape(value,{
+  adapterId:validCatalogElementId,environmentId:validCatalogElementId,
+  observation:item=>shape(item,{observationId:validCatalogElementId,capturedAt:timestamp}),
+  entries:list(MAX_CONTROL_STATE_IDS,controlEntry),
+});
+
 interface RequestScope {
   readonly adapterId: string;
   readonly environmentId: string;
   readonly diagnoseElementIds?: readonly string[];
   readonly geometryElementIds?: readonly string[];
   readonly deltaElementIds?: readonly string[];
+  readonly elementCatalogLimit?: number;
+  readonly includeTargetState?: boolean;
+  readonly controlStateElementIds?: readonly string[];
 }
 
 export function contextResponse(value: unknown, scope: RequestScope): StructuralContextUpdate | undefined {
   if (!shape(value, { context: item => shape(item, {
     schemaVersion: oneOf(1), observation: reference, delta, diagnoses: list(64, diagnosis),
     sampleSequence: n => typeof n === "number" && Number.isSafeInteger(n) && n > 0, eventSummary,
-  }, { geometry: list(64, geometry) }) })) return undefined;
+  }, { geometry: list(64, geometry), elementCatalog, targetState, controlStates }) })) return undefined;
   const result = value.context as StructuralContextUpdate;
   const sameRef = (sample: ObservationReference) => sample.observationId === result.observation.observationId &&
     sample.capturedAt === result.observation.capturedAt;
@@ -110,6 +149,73 @@ export function contextResponse(value: unknown, scope: RequestScope): Structural
   if (!unique(events.counts.map(item => item.kind)) ||
       events.counts.reduce((sum, item) => sum + item.count, 0) > 256 ||
       (result.delta === null) !== (result.sampleSequence === 1)) return undefined;
+  const catalog = result.elementCatalog;
+  const requestedLimit = scope.elementCatalogLimit;
+  if (requestedLimit === undefined) {
+    if (catalog !== undefined) return undefined;
+  } else {
+    if (!validElementCatalogLimit(requestedLimit) || !catalog ||
+        catalog.adapterId !== scope.adapterId || catalog.environmentId !== scope.environmentId ||
+        !sameRef(catalog.observation) ||
+        catalog.entries.length !== Math.min(catalog.observedCount, requestedLimit) ||
+        catalog.outputTruncated !== (catalog.observedCount > requestedLimit) ||
+        !catalog.entries.every((item, index) => index === 0 || catalog.entries[index-1].elementId < item.elementId)) {
+      return undefined;
+    }
+    // A non-truncated catalog enumerates the entire *sample*, not the whole
+    // environment. Reject internally contradictory evidence before returning
+    // it. Presence in even a truncated projection is positive evidence.
+    const catalogIds = new Set(catalog.entries.map(item => item.elementId));
+    const conflicts = (elementId: string, observed: boolean) =>
+      observed ? !catalog.outputTruncated && !catalogIds.has(elementId) : catalogIds.has(elementId);
+    if (result.controlStates?.entries.some(item=>conflicts(item.elementId,item.presence==="observed") ||
+          (item.role!==null && catalog.entries.some(row=>row.elementId===item.elementId && row.role!==item.role))) ||
+        result.geometry?.some(item => conflicts(item.elementId, item.presence === "observed")) ||
+        result.diagnoses.some(item => conflicts(item.elementId, !item.findings.some(f => f.code === "not_observed"))) ||
+        result.delta?.changes.some(item => item.subject === "element" &&
+          conflicts(item.id, item.kind !== "no_longer_observed"))) return undefined;
+  }
+  const controls=result.controlStates;
+  if (scope.controlStateElementIds===undefined) {
+    if (controls!==undefined) return undefined;
+  } else {
+    const ids=scope.controlStateElementIds;
+    if (!validControlStateSelection(ids) || !controls || controls.adapterId!==scope.adapterId ||
+        controls.environmentId!==scope.environmentId || !sameRef(controls.observation) ||
+        controls.entries.length!==ids.length || controls.entries.some((item,index)=>item.elementId!==ids[index])) return undefined;
+    for (const item of controls.entries) {
+      const observed=item.presence==="observed";
+      if (item.role!==null && (scope.adapterId!=="chromium-cdp-browser" || !/^cdp:[a-f0-9]{64}$/.test(item.elementId))) return undefined;
+      if (result.geometry?.some(g=>g.elementId===item.elementId&&(g.presence==="observed")!==observed) ||
+          result.diagnoses.some(d=>d.elementId===item.elementId&&(!d.findings.some(f=>f.code==="not_observed"))!==observed) ||
+          result.delta?.changes.some(change=>change.subject==="element"&&change.id===item.elementId&&
+            (change.kind!=="no_longer_observed")!==observed)) return undefined;
+    }
+  }
+  const target = result.targetState;
+  if (scope.includeTargetState === true) {
+    if (target === undefined) return undefined;
+    if (target !== null) {
+      if (target.adapterId !== scope.adapterId || target.environmentId !== scope.environmentId ||
+          !sameRef(target.observation) ||
+          target.frameId !== (target.kind === "browser_visual_viewport" ? "viewport:" : "window:") + scope.environmentId) return undefined;
+      // Known browser/desktop projections describe their one structural frame.
+      // Selected element geometry from the same sample must not contradict it.
+      for (const item of result.geometry ?? []) {
+        if (item.world3D !== null) return undefined;
+        const f = item.local2D?.frame;
+        if (f && (f.frameId !== target.frameId || f.width !== target.width || f.height !== target.height ||
+            f.space !== (target.kind === "browser_visual_viewport" ? CoordinateSpace.VIEWPORT : CoordinateSpace.WINDOW) ||
+            f.unit !== CoordinateUnit.PIXEL || f.origin !== CoordinateOrigin.TOP_LEFT ||
+            f.xAxis !== AxisDirection.POSITIVE_RIGHT || f.yAxis !== AxisDirection.POSITIVE_DOWN || f.scaleFactor !== 1 ||
+            f.screenOffsetX !== (target.kind === "desktop_window" ? target.screenOffsetX : null) ||
+            f.screenOffsetY !== (target.kind === "desktop_window" ? target.screenOffsetY : null))) return undefined;
+      }
+      if (result.diagnoses.some(d => d.findings.some(f => f.code === "window_reported_hidden" ||
+          (f.code === "window_reported_inactive" && (target.kind !== "desktop_window" || target.windowActive)))) ||
+          result.delta?.changes.some(item => item.subject === "frame" && item.id === target.frameId && item.kind === "no_longer_observed")) return undefined;
+    }
+  } else if (target !== undefined) return undefined;
   const currentDelta = result.delta;
   if (currentDelta) {
     const elapsed = Date.parse(currentDelta.current.capturedAt) - Date.parse(currentDelta.previous.capturedAt);

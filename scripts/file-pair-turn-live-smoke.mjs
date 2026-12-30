@@ -25,7 +25,7 @@ for(let i=0;i<payload.length;i++)payload[i]=(i*173+(i>>>3))&255;
 const marker=Buffer.from("UAP-LOCAL-TURN-SYNTHETIC-FILE-FIXTURE");marker.copy(payload,0);marker.copy(payload,payload.length-marker.length);
 const sha256=createHash("sha256").update(payload).digest("hex");
 const requests=[],errors=[],outside=[],contexts=[],expiryValues=new Set();
-let worker,turn,browser;
+let worker,turn,browser,fixturePhase="boot";
 const ids=["turn-url","turn-user","turn-secret","turn-expiry"];
 const readyText="Yeni doğrulanmış dosya eşi hazır";
 const expiryText=ms=>new Date(ms).toISOString();
@@ -110,8 +110,13 @@ async function fieldsCleared(side){
   const text=await side.page.locator("body").textContent();
   for(const privateValue of turn.privateValues)safeAssert(!text.includes(privateValue),"no TURN credentials rendered");
 }
-async function closed(side){
-  await side.page.waitForFunction(()=>document.querySelector("#status")?.textContent.includes("Dosya eşi kapandı"));
+async function closed(side,expiryDeadline=null){
+  // The 30s actual expiry scenario may become ready in <5s. The ordinary
+  // 25s page timeout must not expire before the declared wall-clock deadline.
+  // Await at most the remaining time + 5s; keep every cleanup assertion.
+  const remaining=()=>expiryDeadline===null?undefined:{timeout:Math.max(1,expiryDeadline+5000-Date.now())};
+  await side.page.waitForFunction(()=>document.querySelector("#status")?.textContent.includes("Dosya eşi kapandı"),undefined,remaining());
+  if(expiryDeadline!==null)safeAssert(Date.now()>=expiryDeadline-100,"closed no earlier than declared expiry");
   await fieldsCleared(side);
   assert.equal(await side.page.locator("#ice-mode").inputValue(),"host-only");
   assert.equal(await side.page.locator("#ice-path").textContent(),"Ölçülen ağ yolu: doğrulanmadı.");
@@ -121,7 +126,8 @@ async function closed(side){
   assert.equal(await side.page.locator("#owner-invite").inputValue(),"");
   assert.equal(await side.page.locator("#guest-invite").inputValue(),"");
   assert.equal(await side.page.locator("#close").isDisabled(),true);
-  await side.page.waitForFunction(()=>window.__localFileTurnTrace.peers.every(pc=>pc.connectionState==="closed"));
+  await side.page.waitForFunction(()=>window.__localFileTurnTrace.peers.every(pc=>pc.connectionState==="closed"),undefined,remaining());
+  if(expiryDeadline!==null)safeAssert(Date.now()<=expiryDeadline+5000,"native close and cleanup within five seconds of declared expiry");
 }
 async function validate(){
   const side=await makePage("owner"),p=side.page;
@@ -227,8 +233,8 @@ try{
     env:{PATH:process.env.PATH,HOME:turn.home},args:["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection",
       "--disable-background-networking","--disable-component-update","--disable-sync",
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"]});
-  await validate();
-  const accepted=await pair("relay-only");
+  fixturePhase="invalid inputs before admission";await validate();
+  fixturePhase="relay-only pair and download";const accepted=await pair("relay-only");
   // Screenshot only after credential fields cleared.
   await accepted.guest.page.screenshot({path:join(proofDir,"01-relay-authenticated-offer.png"),fullPage:true});
   const before=await accepted.owner.trace();
@@ -250,7 +256,7 @@ try{
   await closeBoth(accepted);await disposePair(accepted);
   console.log(JSON.stringify({relayOnly:accepted.paths,bytes:downloaded.length,digestExact:true,oneExplicitDownload:true,clearedOnClose:true}));
 
-  const rejected=await pair("direct-preferred");
+  fixturePhase="direct-preferred pair and reject";const rejected=await pair("direct-preferred");
   const beforeReject=await rejected.owner.trace();
   await rejected.guest.page.getByRole("button",{name:"Reddet"}).click();
   await rejected.owner.page.waitForFunction(()=>document.querySelector("#transfer-status")?.textContent.includes("Alıcı dosya teklifini reddetti"));
@@ -262,10 +268,13 @@ try{
 
   // Actual wall-clock expiry while an offer awaits receiver consent. No
   // synthetic clock, no auto-reconnect or reinterpretation of a stale offer.
+  fixturePhase="short-expiry admission and pending offer";
   const shortExpiry=Date.now()+30000;
   const expiring=await pair("relay-only",shortExpiry);
   const expiryBefore=await expiring.owner.trace();
-  for(const side of [expiring.owner,expiring.guest])await closed(side);
+  safeAssert(Date.now()<shortExpiry,"offer exists before local expiry");
+  fixturePhase="actual deadline and native close";
+  await Promise.all([closed(expiring.owner,shortExpiry),closed(expiring.guest,shortExpiry)]);
   const reasons=await Promise.all([expiring.owner.page.locator("#pair-status").textContent(),expiring.guest.page.locator("#pair-status").textContent()]);
   safeAssert(reasons.some(reason=>reason.includes("geçici TURN süresi doldu")),"local declared deadline caused close");
   assert.equal((await expiring.owner.trace()).frames,expiryBefore.frames);
@@ -275,6 +284,7 @@ try{
 
   // Explicit cancellation while waiting for guest must also retire the
   // native ICE connection and clear temporary fields.
+  fixturePhase="manual cancel while waiting for guest";
   const cancel=await makePage("owner");
   await fillOwner(cancel,await worker.issueGrant());await fillTurn(cancel,"relay-only");
   await cancel.page.getByRole("button",{name:"Yeni dosya eşi aç"}).click();
@@ -291,7 +301,7 @@ try{
   // Fixed assertions contain no secret values; omit raw stacks/URLs.
   let diagnostic=String(error?.message??"unknown fixture failure");
   for(const value of [...(turn?.privateValues??[]),worker?.operator,...(worker?.issuedGrants??[])].filter(Boolean))diagnostic=diagnostic.split(value).join("[redacted]");
-  console.error("Dedicated file TURN fixture failed: "+diagnostic.slice(0,1000));
+  console.error("Dedicated file TURN fixture failed at "+fixturePhase+": "+diagnostic.slice(0,1000));
   process.exitCode=1;
 }finally{
   await Promise.allSettled(contexts.map(c=>c.close()));

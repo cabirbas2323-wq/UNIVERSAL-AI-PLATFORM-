@@ -31,16 +31,20 @@ try{
   const p=await context.newPage();p.on("pageerror",e=>errors.push(e.message));p.setDefaultTimeout(20000);await p.goto(local+"/");
   const popup=context.waitForEvent("page");await p.locator("#messages-link").click();const chat=await popup;chat.on("pageerror",e=>errors.push(e.message));chat.setDefaultTimeout(20000);await chat.waitForURL(local+"/messages");return chat;
  }
- async function fillRelay(p){await p.selectOption("#ice-mode","relay-only");assert.equal(await p.isVisible("#stun-url"),false);await p.fill("#turn-url",turn.relay.url);await p.fill("#turn-user",turn.relay.username);await p.fill("#turn-secret",turn.relay.credential);}
+ async function fillRelay(p){await p.selectOption("#ice-mode","relay-only");assert.equal(await p.isVisible("#stun-url"),false);await p.fill("#turn-url",turn.relay.url);await p.fill("#turn-user",turn.relay.username);await p.fill("#turn-secret",turn.relay.credential);await p.fill("#turn-expiry",new Date(turn.relay.expiresAt).toISOString());}
  async function setup(label){
   const [owner,guest]=await Promise.all([page(),page()]);
-  await owner.click("#create");assert.equal(await owner.inputValue("#ice-mode"),"host-only");await owner.fill("#label",label);await owner.fill("#origin",fixture.origin);await owner.fill("#token",await fixture.issueGrant());await fillRelay(owner);await owner.click("#start");await owner.locator("#code").waitFor({state:"visible"});const code=await owner.inputValue("#code");
+  await owner.click("#create");assert.equal(await owner.inputValue("#ice-mode"),"host-only");await owner.fill("#label",label);await owner.fill("#origin",fixture.origin);await owner.fill("#token",await fixture.issueGrant());await fillRelay(owner);const before=posts.length, grant=await owner.inputValue("#token");
+  for(const invalid of (label.endsWith("A") ? [new Date(Date.now()-60000).toISOString(),new Date(Date.now()+3660000).toISOString(),"not-utc"] : [])){
+   await owner.fill("#turn-expiry",invalid);await owner.click("#start");await owner.waitForTimeout(75);
+   assert.equal(posts.length,before);assert.equal(await owner.inputValue("#token"),grant);assert.equal(await owner.locator("#setup").evaluate(n=>n.open),true);
+  }await fillRelay(owner);await owner.click("#start");await owner.locator("#code").waitFor({state:"visible"});const code=await owner.inputValue("#code");
   for(const value of turn.privateValues)assert.ok(!code.includes(value),"invite must not contain operator-configured TURN credentials");
   await guest.click("#join");await guest.fill("#origin",fixture.origin);await guest.fill("#guest-code",code);await fillRelay(guest);await guest.click("#start");
   for(const p of [owner,guest]){
    await p.waitForFunction(()=>document.querySelector("#connection").textContent==="P2P bağlı",null,{timeout:25000});
    await p.waitForFunction(async()=>{const peers=globalThis.__fixtureConnections;if(peers.length!==1)return false;const pc=peers[0];const stats=await pc.getStats();const transport=[...stats.values()].find(s=>s.type==="transport"&&s.selectedCandidatePairId);const pair=stats.get(transport?.selectedCandidatePairId),lc=stats.get(pair?.localCandidateId),rc=stats.get(pair?.remoteCandidateId);return pc.getConfiguration().iceTransportPolicy==="relay"&&pair?.state==="succeeded"&&lc?.candidateType==="relay"&&rc?.candidateType==="relay"&&lc?.relayProtocol==="tls"},null,{timeout:10000});
-   assert.equal(await p.inputValue("#turn-user"),"");assert.equal(await p.inputValue("#turn-secret"),"");assert.equal(await p.inputValue("#turn-url"),"");
+   assert.equal(await p.inputValue("#turn-user"),"");assert.equal(await p.inputValue("#turn-secret"),"");assert.equal(await p.inputValue("#turn-url"),"");assert.equal(await p.inputValue("#turn-expiry"),"");
    assert.ok(!(await p.textContent("body")).includes(turn.relay.credential));
    await p.waitForFunction(()=>document.querySelector("#status").textContent.includes("TURN rölesi doğrulandı"),null,{timeout:12000});
   }

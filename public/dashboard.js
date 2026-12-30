@@ -42,7 +42,8 @@ async function api(method, url, body, options = {}) {
   const auth = token ? { Authorization: "Bearer " + token } : actor ? { "x-actor-user-id": actor } : {};
   try {
     const response = await fetch(url, {
-      method, headers: { "content-type": "application/json", ...auth },
+      method, headers: { "content-type": "application/json", ...auth,
+        ...(options.expectedActorId === undefined ? {} : {"x-uap-expected-actor": options.expectedActorId}) },
       redirect: "error", credentials: "omit", cache: "no-store",
       ...(options.signal ? { signal: options.signal } : {}),
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -790,7 +791,66 @@ async function run(action, message = "İşlem tamamlandı.") {
   finally { if (started === generation) { busy = false; controls(); } }
 }
 function on(id, handler) { $(id).addEventListener("click", handler); }
+// A local user explicitly pastes the doctor CLI's canonical metadata-only
+// JSON. This UI never reads PATH/files, invokes a process, sends a request,
+// persists the input, or treats candidate presence as authentication.
+function clearProviderDoctorReport(){
+  const input=$("provider-doctor-report"),list=$("provider-doctor-results"),feedback=$("provider-doctor-status");
+  if(!input||!list||!feedback)return;
+  input.value="";list.replaceChildren();feedback.textContent="Henüz rapor alınmadı.";
+}
+function setupProviderDoctorReport(){
+  const input=$("provider-doctor-report"),list=$("provider-doctor-results"),feedback=$("provider-doctor-status");
+  if(!input||!list||!feedback)return;
+  const profiles=[["codex","codex-acp","Codex"],["claude","claude-agent-acp","Claude"],["gemini","gemini","Gemini"],["antigravity","agy","Antigravity"]];
+  const messages={
+    candidate_present:"Komut adayı bulundu; başlatma ve giriş doğrulanmadı.",
+    ambiguous:"Birden fazla/çelişkili aday; doğru komutu terminalde kontrol edin.",
+    indeterminate:"Kontrol sınırlı; komutun yokluğu doğrulanmadı.",
+    invalid_candidate:"Uygun olmayan aday; kurulum/dosya çalıştırma iznini kontrol edin.",
+    not_found:"İncelenen PATH'te aday yok; kendi sağlayıcınızın kurulumunu kontrol edin."
+  };
+  const exact=(v,keys)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join(",")===keys;
+  function readReport(raw){
+    if(typeof raw!=="string"||raw.length>4096)throw Error("report");
+    const trimmed=raw.trim(),data=JSON.parse(trimmed);
+    // The actual CLI prints JSON.stringify once. Enforcing that exact form
+    // rejects duplicate decoded keys and arbitrary encoded/pretty inputs.
+    if(JSON.stringify(data)!==trimmed||
+      !exact(data,"acpReadinessChecked,authenticationChecked,launchChecked,results,source,verified")||
+      data.source!=="explicit-local-path-metadata"||data.verified!==false||data.launchChecked!==false||
+      data.authenticationChecked!==false||data.acpReadinessChecked!==false||
+      !Array.isArray(data.results)||data.results.length!==profiles.length)throw Error("report");
+    return data.results.map((row,i)=>{
+      const [id,basename,name]=profiles[i];
+      if(!exact(row,"basename,candidates,invalidCandidateSeen,providerId,searchLimited,status")||
+        row.providerId!==id||row.basename!==basename||!["none","one","multiple"].includes(row.candidates)||
+        typeof row.invalidCandidateSeen!=="boolean"||typeof row.searchLimited!=="boolean")throw Error("report");
+      const expected=row.candidates==="multiple"||(row.candidates==="one"&&row.invalidCandidateSeen)?"ambiguous":
+        row.searchLimited?"indeterminate":row.candidates==="one"?"candidate_present":row.invalidCandidateSeen?"invalid_candidate":"not_found";
+      if(row.status!==expected)throw Error("report");
+      return name+" · "+messages[expected];
+    });
+  }
+  $("provider-doctor-select")?.addEventListener("click",()=>{
+    const command=$("provider-doctor-command");command.focus();command.select();
+  });
+  $("provider-doctor-clear")?.addEventListener("click",clearProviderDoctorReport);
+  input.addEventListener("input",()=>{list.replaceChildren();feedback.textContent="Rapor henüz incelenmedi.";});
+  $("provider-doctor-check")?.addEventListener("click",()=>{
+    const raw=input.value;input.value="";list.replaceChildren();
+    try{
+      const rows=readReport(raw);
+      for(const text of rows){const li=document.createElement("li");li.textContent=text;list.append(li);}
+      feedback.textContent="Rapor biçimi doğrulandı. Bu kullanıcının yerelde ürettiğini belirttiği aday metadata'sıdır; hesap, sürüm veya çalışabilirlik doğrulanmadı.";
+    }catch{feedback.textContent="Rapor biçimi doğrulanamadı; giriş temizlendi. Yalnız komutun tek satırlık JSON çıktısını kullanın.";}
+  });
+  $("provider-doctor-ui")?.addEventListener("toggle",event=>{if(!event.currentTarget.open)clearProviderDoctorReport();});
+}
+setupProviderDoctorReport();
+
 function resetIdentity() {
+  clearProviderDoctorReport();
   ++generation;
   actor = ""; token = ""; $("token").value = "";
   busy = false; pending = false;
@@ -801,12 +861,19 @@ function resetIdentity() {
   $("workspace-name").value = ""; $("room-name").value = ""; $("session-label").value = "";
   syncRecipients(); controls();
 }
-on("connect", () => {
+on("connect", async () => {
   if (busy || pending) return;
+  // The native button becomes disabled while connecting (and remains so for
+  // a connected Bearer identity). Keep keyboard focus on a stable heading
+  // until the result, without stealing focus from a user who navigates away.
+  const focusHeading = $("identity-title");
+  const restoreFocus = !$("console-panel").hidden && document.activeElement === $("connect");
+  if (restoreFocus) focusHeading.focus({preventScroll:true});
   const chosenMode = mode();
   let input = chosenMode === "bearer" ? $("token").value : $("actor").value.trim();
   resetIdentity();
-  return run(async () => {
+  const connectionGeneration = generation;
+  await run(async () => {
     const started = generation;
     try {
       if (chosenMode === "bearer") {
@@ -832,9 +899,17 @@ on("connect", () => {
       throw error;
     }
   }, "Çalışma alanları yüklendi.");
+  if (restoreFocus && connectionGeneration === generation && !$("console-panel").hidden &&
+      document.activeElement === focusHeading && !$("disconnect").disabled) {
+    $("disconnect").focus();
+  }
 });
 function disconnectIdentity(message) { resetIdentity(); status(message); }
-on("disconnect", () => disconnectIdentity("Bağlantı kesildi. Kimlik ve önceki sonuçlar temizlendi."));
+on("disconnect", () => {
+  const restoreFocus = !$("console-panel").hidden && document.activeElement === $("disconnect");
+  disconnectIdentity("Bağlantı kesildi. Kimlik ve önceki sonuçlar temizlendi.");
+  if (restoreFocus && !$("console-panel").hidden) $("connect").focus();
+});
 $("auth-mode").addEventListener("change", () => disconnectIdentity("Kimlik modu değişti. Alanları yeniden yükleyin."));
 $("actor").addEventListener("input", () => {
   if (mode() === "dev" && $("actor").value.trim() !== actor) {
@@ -1117,7 +1192,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   function marked(name, label) {
     return make("span", "marked", symbol(name), label);
   }
-  const providerName = (p) => ({ codex: "Codex", claude: "Claude", gemini: "Gemini" })[p] || p;
+  const providerName = (p) => ({ codex: "Codex", claude: "Claude", gemini: "Gemini", antigravity: "Antigravity" })[p] || p;
   const providerTag = (p) =>
     marked(["codex", "gemini", "claude"].includes(p) ? p : "other", providerName(p));
   const auditLabels = new Map([
@@ -1162,6 +1237,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       b.title = "Bu kapsamda kullanılamıyor";
     }
     return b;
+  };
+  // Explain deliberately unavailable room operations in visible text and
+  // associate the explanation with the actual disabled control. No fake
+  // action, permission grant, DOM-only deletion or destructive fallback.
+  const blockedRoomControl = (label, reason, id, cls = "") => {
+    const control=btn(label,null,cls);
+    control.title=reason;
+    const note=box("small blocked-action-reason",reason);
+    note.id=id;
+    control.setAttribute("aria-describedby",id);
+    return box("blocked-room-control",control,note);
   };
   // Preserve keyboard orientation when native dialogs close after the shell
   // has replaced an opener. Never move focus out of another open dialog or
@@ -1720,6 +1806,74 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       return {id,origin};
     });
   }
+  const contextCatalogRoles = new Set(["button","link","textbox","searchbox","checkbox","radio","combobox","list","listbox","listitem","option","menu","menuitem","menuitemcheckbox","menuitemradio","tab","panel","slider","spinbutton","switch","treeitem","table","status","player","npc","obstacle","object","zone","other"]);
+  const contextCatalogLabels = {button:"Düğme",link:"Bağlantı",textbox:"Metin alanı",searchbox:"Arama alanı",checkbox:"Onay kutusu",radio:"Tekli seçim",combobox:"Seçim listesi",list:"Liste",listbox:"Liste kutusu",listitem:"Liste öğesi",option:"Seçenek",menu:"Menü",menuitem:"Menü öğesi",menuitemcheckbox:"Menü onayı",menuitemradio:"Menü seçimi",tab:"Sekme",panel:"Panel",slider:"Kaydırıcı",spinbutton:"Sayı girişi",switch:"Anahtar",treeitem:"Ağaç öğesi",table:"Tablo",status:"Durum",player:"Oyuncu",npc:"Karakter",obstacle:"Engel",object:"Nesne",zone:"Bölge",other:"Diğer"};
+  function safeContextCatalog(context,adapterId,environmentId,limit) {
+    const catalog=context?.elementCatalog,ref=context?.observation;
+    const exact=(obj,keys)=>obj&&typeof obj==="object"&&!Array.isArray(obj)&&Object.keys(obj).sort().join(",")===keys;
+    const idSafe=id=>boundedContextId(id)&&!/[\p{Cc}\p{Cf}\p{Cs}]/u.test(id)&&(!token||!id.toLowerCase().includes(token.toLowerCase()));
+    if(!exact(catalog,"adapterId,coverage,entries,environmentId,observation,observedCount,outputTruncated")||
+      catalog.adapterId!==adapterId||catalog.environmentId!==environmentId||
+      !exact(ref,"capturedAt,observationId")||!exact(catalog.observation,"capturedAt,observationId")||
+      !idSafe(ref.observationId)||typeof ref.capturedAt!=="string"||!Number.isFinite(Date.parse(ref.capturedAt))||
+      catalog.observation.observationId!==ref.observationId||catalog.observation.capturedAt!==ref.capturedAt||
+      !Number.isSafeInteger(catalog.observedCount)||catalog.observedCount<0||catalog.observedCount>5000||
+      !["bounded_or_unknown","adapter_reports_not_truncated"].includes(catalog.coverage)||
+      catalog.outputTruncated!==(catalog.observedCount>limit)||!Array.isArray(catalog.entries)||
+      catalog.entries.length!==Math.min(catalog.observedCount,limit))throw Error("invalid_catalog");
+    if(!catalog.entries.every((entry,index)=>exact(entry,"elementId,enabled,role,visible")&&idSafe(entry.elementId)&&
+      contextCatalogRoles.has(entry.role)&&[true,false,null].includes(entry.visible)&&[true,false,null].includes(entry.enabled)&&
+      (!index||catalog.entries[index-1].elementId<entry.elementId)))throw Error("invalid_catalog");
+    return catalog;
+  }
+  function safeDirectTargetState(context,adapter,environmentId){
+    if(!context||!Object.hasOwn(context,"targetState")||!Array.isArray(context.diagnoses)||context.diagnoses.length!==0||
+      (context.geometry!==undefined&&(!Array.isArray(context.geometry)||context.geometry.length!==0))||
+      (context.delta!==null&&(!Array.isArray(context.delta?.changes)||context.delta.changes.length!==0)))throw Error("invalid_target_state");
+    const state=context.targetState;
+    if(state===null)return "Hedef boyutu veya pencere durumu bu örnekte doğrulanamadı.";
+    const exact=(value,keys)=>value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).sort().join(",")===[...keys].sort().join(",");
+    const browser=adapter==="chromium-cdp-browser",base=["environmentId","observation","frameId","width","height","kind","adapterId","unit"];
+    if(!exact(state,browser?[...base,"visualScale"]:[...base,"screenOffsetX","screenOffsetY","windowActive","windowVisible"])||
+      state.adapterId!==adapter||state.environmentId!==environmentId||state.frameId!==(browser?"viewport:":"window:")+environmentId||
+      !exact(state.observation,["observationId","capturedAt"])||!boundedContextId(state.observation.observationId)||
+      state.observation.observationId!==context.observation?.observationId||state.observation.capturedAt!==context.observation?.capturedAt||
+      typeof state.observation.capturedAt!=="string"||!Number.isFinite(Date.parse(state.observation.capturedAt))||
+      new Date(state.observation.capturedAt).toISOString()!==state.observation.capturedAt||
+      ![state.width,state.height].every(v=>typeof v==="number"&&Number.isFinite(v)&&v>0&&v<=100000))throw Error("invalid_target_state");
+    const size=state.width+" × "+state.height;
+    if(browser){
+      if(state.kind!=="browser_visual_viewport"||state.unit!=="css_pixel"||
+        typeof state.visualScale!=="number"||!Number.isFinite(state.visualScale)||state.visualScale<=0||state.visualScale>100)throw Error("invalid_target_state");
+      return "Görsel tarayıcı alanı: "+size+" CSS piksel · ölçek "+state.visualScale+". Fiziksel ekran boyutu değildir.";
+    }
+    if(adapter!=="touchpoint-native-desktop"||state.kind!=="desktop_window"||state.unit!=="backend_window_unit"||
+      ![state.screenOffsetX,state.screenOffsetY].every(v=>typeof v==="number"&&Number.isFinite(v)&&Math.abs(v)<=1e9)||
+      typeof state.windowActive!=="boolean"||state.windowVisible!==true)throw Error("invalid_target_state");
+    return "Yerel pencere: "+size+" (adaptör birimi) · ekran ofseti ("+state.screenOffsetX+", "+state.screenOffsetY+") · "+(state.windowActive?"etkin":"etkin değil")+" · görünür. Fiziksel DPI doğrulanmadı.";
+  }
+  function safeDirectControlStates(context,adapter,environmentId,ids){
+    const data=context?.controlStates,ref=context?.observation;
+    const exact=(v,keys)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join(",")===keys;
+    if(!exact(data,"adapterId,entries,environmentId,observation")||data.adapterId!==adapter||data.environmentId!==environmentId||
+      !exact(data.observation,"capturedAt,observationId")||!exact(ref,"capturedAt,observationId")||
+      data.observation.observationId!==ref.observationId||data.observation.capturedAt!==ref.capturedAt||
+      !boundedContextId(ref.observationId)||typeof ref.capturedAt!=="string"||!Number.isFinite(Date.parse(ref.capturedAt))||
+      new Date(ref.capturedAt).toISOString()!==ref.capturedAt||
+      !Array.isArray(data.entries)||data.entries.length!==ids.length)throw Error("invalid_control_states");
+    const names={checkbox:"Onay kutusu",radio:"Tekli seçim",switch:"Anahtar"};
+    return data.entries.map((row,index)=>{
+      if(!exact(row,"checked,elementId,presence,role")||row.elementId!==ids[index]||
+        !["observed","not_observed"].includes(row.presence)||
+        ![null,"checkbox","radio","switch"].includes(row.role)||
+        ![null,true,false,"mixed"].includes(row.checked)||
+        (row.presence==="not_observed"&&(row.role!==null||row.checked!==null))||
+        (row.role===null&&row.checked!==null)||(row.checked==="mixed"&&row.role!=="checkbox")||
+        (row.role!==null&&(adapter!=="chromium-cdp-browser"||!/^cdp:[a-f0-9]{64}$/.test(row.elementId))))throw Error("invalid_control_states");
+      const state=row.presence==="not_observed"?"gözlenmedi":row.checked===null?"durum bilinmiyor":row.checked==="mixed"?"kısmi işaretli":row.checked?"işaretli/açık":"işaretsiz/kapalı";
+      return "Öğe "+(index+1)+" · "+(names[row.role]||"desteklenmeyen/bilinmeyen kontrol")+" · "+state;
+    }).join("\n");
+  }
   function directContextDialog() {
     const openedScope = contextScope();
     if (!openedScope || document.querySelector("dialog[open]")) return;
@@ -1737,19 +1891,49 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     elements.rows = 2; elements.maxLength = 32832; elements.autocomplete = "off"; elements.spellcheck = false;
     const subset = make("input",""); subset.type = "checkbox";
     subset.id = "direct-context-subset";
+    const targetOnly=make("input","");targetOnly.type="checkbox";targetOnly.id="direct-context-target-only";
+    const controlStates=make("input","");controlStates.type="checkbox";controlStates.id="direct-context-control-states";
     const status = make("p","direct-context-status","Önce ortam türünü seçip yerel hedefleri listeleyin.");
     status.setAttribute("role","status"); status.setAttribute("aria-live","polite");
     const result = make("pre","direct-context-result","Henüz gözlem alınmadı.");
     result.setAttribute("aria-label","Yerel yapısal gözlem sonucu");result.tabIndex=0;
-    let targets = [], controller, running = false, closed = false, invalidated = false;
+    let targets = [], catalogEntries=[], controller, running = false, closed = false, invalidated = false;
+    const catalogSelect=make("select","");catalogSelect.id="direct-context-catalog";
+    const catalogHint=make("p","small","Öğe kataloğu yalnız açık bir örnek isteğiyle oluşturulur.");
+    const catalogAdd=btn("Tanıya ekle",()=>{
+      const id=catalogSelect.value,entry=catalogEntries.find(item=>item.elementId===id);
+      if(!entry||running||!current())return;
+      const ids=elements.value.split(/\r?\n/).filter(Boolean);
+      if(ids.includes(id)){status.textContent="Bu öğe zaten seçili.";return;}
+      if(ids.length>=64){status.textContent="En fazla 64 öğe seçilebilir.";return;}
+      elements.value=[...ids,id].join("\n");advanced.open=true;subset.checked=true;
+      result.textContent="Öğe seçildi; henüz yeni gözlem alınmadı.";
+      status.textContent="Tanı için seçildi. Tek gözlem al düğmesine ayrıca basın.";
+    });
+    const clearCatalog=()=>{
+      catalogEntries=[];catalogSelect.replaceChildren(new Option("Önce yapısal öğeleri keşfedin",""));
+      catalogHint.textContent="Öğe kataloğu yalnız açık bir örnek isteğiyle oluşturulur.";
+    };
+    function setCatalog(catalog) {
+      catalogEntries=catalog.entries;
+      catalogSelect.replaceChildren(new Option("Bir öğe seçin",""));
+      for(const [i,item] of catalogEntries.entries()){
+        const visible=item.visible===null?"görünürlük bilinmiyor":item.visible?"görünür bildirildi":"gizli bildirildi";
+        const enabled=item.enabled===null?"etkinlik bilinmiyor":item.enabled?"etkin bildirildi":"devre dışı bildirildi";
+        catalogSelect.add(new Option((i+1)+". "+contextCatalogLabels[item.role]+" · "+visible+" · "+enabled,item.elementId));
+      }
+      catalogHint.textContent=catalog.entries.length+" / "+catalog.observedCount+" gözlenen öğe; "+
+        (catalog.outputTruncated?"liste sınırlandı, ":"")+ (catalog.coverage==="bounded_or_unknown"?"örnek kapsamı sınırlı/bilinmiyor.":"adaptör kesilme bildirmedi; tüm ortam anlamına gelmez.");
+    }
     const current = () => !closed && !invalidated && contextScope() === openedScope;
     const field = (label,control) => { const l=make("label","",label,control); l.htmlFor=control.id;return l; };
     const clearTargets = () => {
-      targets = [];target.replaceChildren(new Option("Önce hedefleri listeleyin",""));target.value="";
-      elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";
+      targets = [];target.replaceChildren(new Option("Önce hedefleri listeleyin",""));target.value="";clearCatalog();
+      elements.value="";subset.checked=false;targetOnly.checked=false;controlStates.checked=false;result.textContent="Henüz gözlem alınmadı.";
     };
     const list = btn("Yerel hedefleri listele",listTargets);
     const observe = btn("Tek gözlem al",()=>operate(true),"primary");
+    const discover=btn("Yapısal öğeleri keşfet",()=>operate(true,true));
     const reset = btn("Karşılaştırma tabanını sıfırla",()=>operate(false));
     const close = btn("Kapat",()=>dialog.close());
     const update = () => {
@@ -1757,8 +1941,12 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       adapter.disabled = disabled;
       list.disabled = disabled || !contextTargetTypes.has(adapter.value);
       target.disabled = disabled || !targets.length;
-      elements.disabled = subset.disabled = disabled || !chosen;
+      targetOnly.disabled=disabled||!chosen;
+      elements.disabled = subset.disabled = controlStates.disabled = disabled || !chosen || targetOnly.checked;
       observe.disabled = reset.disabled = disabled || !chosen;
+      discover.disabled=disabled||!chosen||targetOnly.checked;
+      catalogSelect.disabled=disabled||!chosen||targetOnly.checked||!catalogEntries.length;
+      catalogAdd.disabled=catalogSelect.disabled||!catalogEntries.some(item=>item.elementId===catalogSelect.value);
     };
     const stale = () => {
       if (closed || invalidated) return;
@@ -1797,17 +1985,23 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }catch(error){if(check()){clearTargets();status.textContent=errorNotice(error);}}
       finally{running=false;controller=undefined;if(!closed)update();}
     }
-    async function operate(observing) {
+    async function operate(observing,cataloging=false) {
       if(!check()||running)return;
       const chosenAdapter=adapter.value, chosen=targets.find(item=>item.id===target.value);
       if(!chosen)return;
       const raw=elements.value, ids=raw.split(/\r?\n/).filter(Boolean);
-      if(observing&&(raw.length>32832||ids.length>64||ids.some(id=>!boundedContextId(id)||(token&&id.toLowerCase().includes(token.toLowerCase())))||new Set(ids).size!==ids.length||
-          (subset.checked&&!ids.length))) {
+      if(observing&&!cataloging&&!targetOnly.checked&&(raw.length>32832||ids.length>64||ids.some(id=>!boundedContextId(id)||(token&&id.toLowerCase().includes(token.toLowerCase())))||new Set(ids).size!==ids.length||
+          ((subset.checked||controlStates.checked)&&!ids.length))) {
         status.textContent="En fazla 64 benzersiz opak eleman kimliği girin; seçili fark için en az bir kimlik gerekir.";return;
       }
+      const targetStateRequested=observing&&!cataloging&&targetOnly.checked;
+      const controlsRequested=observing&&!cataloging&&!targetOnly.checked&&controlStates.checked;
       const body={adapterId:chosenAdapter,environmentId:chosen.id};
-      if(observing){body.diagnoseElementIds=ids;if(subset.checked)body.deltaElementIds=ids;}
+      if(targetStateRequested){body.includeTargetState=true;body.deltaElementIds=[];body.diagnoseElementIds=[];clearCatalog();}
+      else if(cataloging){
+        body.elementCatalogLimit=64;body.deltaElementIds=[];clearCatalog();elements.value="";subset.checked=false;
+      }else if(observing){body.diagnoseElementIds=ids;if(subset.checked)body.deltaElementIds=ids;if(controlsRequested)body.controlStateElementIds=ids;}
+      else clearCatalog();
       running=true;controller=new AbortController();result.textContent="Önceki sonuç temizlendi.";
       status.textContent="Seçili yerel hedef tekrar kontrol ediliyor…";update();
       let dispatched=false;
@@ -1820,15 +2014,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         if(!fresh.some(item=>item.id===chosen.id&&item.origin===chosen.origin)) {
           clearTargets();status.textContent="Seçili hedef veya sayfa kökeni değişti. Yeniden listeleyip açıkça seçin; gözlem gönderilmedi.";return;
         }
-        status.textContent=observing?"Tek yapısal gözlem alınıyor…":"Karşılaştırma tabanı sıfırlanıyor…";
+        status.textContent=cataloging?"Tek sınırlandırılmış öğe örneği isteniyor…":observing?"Tek yapısal gözlem alınıyor…":"Karşılaştırma tabanı sıfırlanıyor…";
         dispatched=true;
         const reply=await api("POST","/api/environment/context/"+(observing?"observe":"reset"),body,requestOptions(35000));
         if(!check())return;
         if(observing){
-          const summary=safeContextOutput(reply?.context,true);
+          if(cataloging)setCatalog(safeContextCatalog(reply?.context,chosenAdapter,chosen.id,64));
+          else if(reply?.context?.elementCatalog!==undefined)throw Error("unexpected_catalog");
+          if(!targetStateRequested&&reply?.context&&Object.hasOwn(reply.context,"targetState"))throw Error("unexpected_target_state");
+          if(!controlsRequested&&reply?.context&&Object.hasOwn(reply.context,"controlStates"))throw Error("unexpected_control_states");
+          const summary=safeContextOutput(reply?.context,true)+(targetStateRequested?"\n"+safeDirectTargetState(reply.context,chosenAdapter,chosen.id):"")+(controlsRequested?"\nİşaret durumu (yapısal örnek):\n"+safeDirectControlStates(reply.context,chosenAdapter,chosen.id,ids):"");
           if(token&&summary.toLowerCase().includes(token.toLowerCase()))throw new Error("invalid_context");
           result.textContent=summary;
-          status.textContent="Tek gözlem tamamlandı. Yalnız yapısal farklar ve tanılar; görüntü, etiket veya eylem yok.";
+          status.textContent=cataloging?"Öğe kataloğu doğrulandı. Bir öğeyi seçip tanı listesine ekleyebilirsiniz; eylem veya yeni gözlem gönderilmedi.":targetStateRequested?"Tek hedef durumu gözlemi tamamlandı; belirsiz sonuçlar ayrıca belirtilir.":"Tek gözlem tamamlandı. Yalnız yapısal farklar ve tanılar; görüntü, etiket veya eylem yok.";
         }else{
           if(reply?.reset!==true)throw new Error("invalid_context");
           result.textContent="Karşılaştırma tabanı sıfırlandı.";
@@ -1838,18 +2036,23 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       finally{running=false;controller=undefined;if(!closed)update();}
     }
     adapter.addEventListener("change",()=>{clearTargets();status.textContent="Seçili ortam türü için yerel hedefleri listeleyin.";update();});
-    target.addEventListener("change",()=>{elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";status.textContent=target.value?"Hedef seçildi. Tek gözlem açık onayla başlar.":"Bir yerel hedef seçin.";update();});
-    for(const control of [elements,subset])control.addEventListener("input",()=>{
+    catalogSelect.addEventListener("change",update);
+    target.addEventListener("change",()=>{clearCatalog();elements.value="";subset.checked=false;targetOnly.checked=false;controlStates.checked=false;result.textContent="Henüz gözlem alınmadı.";status.textContent=target.value?"Hedef seçildi. Tek gözlem açık onayla başlar.":"Bir yerel hedef seçin.";update();});
+    targetOnly.addEventListener("change",()=>{clearCatalog();result.textContent="Gözlem kapsamı değişti. Yeni gözlem alın.";status.textContent="Hedef durumu seçimi değişti; otomatik gözlem yapılmaz.";update();});
+    for(const control of [elements,subset,controlStates])control.addEventListener("input",()=>{
       result.textContent="Seçili tanı kapsamı değişti. Yeni gözlem alın.";
       status.textContent="Tanı kapsamı değişti; otomatik gözlem yapılmaz.";
     });
     const advanced=make("details","direct-context-advanced",make("summary","","İsteğe bağlı eleman tanısı"),
       field("Opak eleman kimlikleri (her satırda bir)",elements),
-      make("label","direct-context-check",subset," Yalnız seçili elemanların farklarını göster"));
+      make("label","direct-context-check",subset," Yalnız seçili elemanların farklarını göster"),
+      make("label","direct-context-check",controlStates," Seçili kontrollerin işaret durumunu da göster"));
     dialog.append(box("direct-context-header",make("h2","","Yerel ortam gözlemi"),close),
       make("p","small","Yalnız bu bilgisayardaki yetkili platform sahibi. Ekran görüntüsü, metin/etiket, AI'ya veya başka kullanıcıya otomatik gönderim yok."),
       field("Ortam türü",adapter),list,field("Listelenen yerel hedef",target),
       make("p","small","Tarayıcı kökeni anlık bilgidir. Başlık, URL yolu veya masaüstü uygulama adı gösterilmez. İlk gözlem karşılaştırma tabanıdır; sonraki gözlemler fark üretir."),
+      make("label","direct-context-check",targetOnly," Yalnız hedef boyutu ve pencere durumu"),
+      discover,catalogHint,field("Gözlenen yapısal öğe",catalogSelect),catalogAdd,
       advanced,box("direct-context-actions",observe,reset),status,result,
       make("p","small","Gözlemler otomatik izleme veya eylem yürütme değildir. Chromium ayrı, loopback debug profili; masaüstü etkin yerel Touchpoint gerektirir."));
     const monitor=new MutationObserver(()=>{if(!current())stale();});
@@ -2008,6 +2211,158 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))}) : null);
   };
 
+  const referenceAction = label => btn(label, repositoryScope() && globalThis.UapRoomReferences
+    ? () => globalThis.UapRoomReferences.open({api,scope:repositoryScope,
+        containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))}) : null);
+  const defaultRoomFolderScope=()=>{
+    const scope=repositoryScope();
+    return scope&&mode()==="bearer"&&scope.role==="owner"&&mayWrite(scope.workspaceRole)&&
+      workspaces.some(item=>item.workspaceId==="ws_default"&&item.selfRole==="owner")?scope:null;
+  };
+  // Private fixed-path metadata only. Never share with a room or invoke the OS.
+  function defaultRoomFolderDialog(){
+    const captured=defaultRoomFolderScope();
+    if(!captured||document.querySelector("dialog[open]"))return;
+    const opener=document.activeElement,dialog=make("dialog","admin room-local-folder");
+    dialog.setAttribute("aria-label","Yerel çalışma klasörü");
+    const feedback=make("p","notice","Klasör henüz kontrol edilmedi.");
+    feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
+    const relative=make("p","small"),field=make("input","");field.type="text";field.readOnly=true;field.autocomplete="off";field.spellcheck=false;
+    field.setAttribute("aria-label","Beklenen yerel klasör yolu");field.hidden=true;
+    let reading=false,retired=false,closed=false,controller=null,loaded=null;
+    const current=()=>{
+      const next=defaultRoomFolderScope();
+      return !retired&&!closed&&next&&next.stamp===captured.stamp&&next.actorId===captured.actorId&&
+        next.workspaceId===captured.workspaceId&&next.roomId===captured.roomId&&next.sessionId===captured.sessionId&&
+        next.role===captured.role&&next.workspaceRole===captured.workspaceRole;
+    };
+    const clear=()=>{loaded=null;field.value="";field.hidden=true;relative.textContent="";};
+    const update=()=>{checkBtn.disabled=!current()||reading;copyBtn.disabled=!current()||reading||!loaded?.absolutePath;};
+    function retire(){
+      if(retired||closed)return;
+      retired=true;controller?.abort();clear();
+      feedback.textContent="Oda, oturum, kimlik veya yetki değişti. Yerel yol temizlendi; yeniden açın.";
+      update();
+    }
+    const valid=()=>{if(current())return true;retire();return false;};
+    function decode(value){
+      const keys=["roomId","relativeDirectory","status","absolutePath"];
+      if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==keys.length||
+         !keys.every(key=>Object.hasOwn(value,key))||value.roomId!==captured.roomId||
+         typeof value.relativeDirectory!=="string"||!/^room-[a-f0-9]{24}(?![\s\S])/.test(value.relativeDirectory)||
+         !["directory_present","directory_missing","unverified"].includes(value.status))throw Error("invalid");
+      if(value.status==="unverified"){if(value.absolutePath!==null)throw Error("invalid");}
+      else{
+        const pathname=value.absolutePath;
+        const windows=typeof pathname==="string"&&/^[A-Za-z]:\\/.test(pathname);
+        const posix=typeof pathname==="string"&&/^\/[^/]/.test(pathname);
+        if((!windows&&!posix)||pathname.length>4096||/[\p{Cc}\p{Cf}\p{Cs}]/u.test(pathname)||
+          !pathname.endsWith((windows?"\\":"/")+value.relativeDirectory)||
+          (token&&pathname.toLowerCase().includes(token.toLowerCase())))throw Error("invalid");
+        const components=(windows?pathname.slice(3):pathname.slice(1)).split(windows?"\\":"/");
+        if(components.some(part=>!part||part==="."||part===".."||
+          (windows?/[<>:"/\\|?*]|[ .]$/.test(part):part.includes("\\")||part.includes(":"))))throw Error("invalid");
+      }
+      return value;
+    }
+    function show(value){
+      loaded=value;relative.textContent="Varsayılan klasör adı: "+value.relativeDirectory;
+      field.value=value.absolutePath??"";field.hidden=!value.absolutePath;
+      feedback.textContent=value.status==="directory_present"?"Beklenen klasör şu anda mevcut. Dosya içeriği kontrol edilmedi.":
+        value.status==="directory_missing"?"Beklenen klasör henüz mevcut değil. Bu kontrol klasör oluşturmadı.":
+        "Güvenli yerel yol doğrulanamadı. Özel yol gösterilmedi. Seçtiğiniz yerel profilin workspaces klasörünü kendi dosya yöneticinizden kontrol edin.";
+    }
+    async function read(copy=false){
+      if(!valid()||reading)return;
+      const prior=loaded;clear();reading=true;feedback.textContent="Yerel klasör bilgisi kontrol ediliyor…";update();
+      const c=new AbortController();controller=c;const timer=setTimeout(()=>c.abort(),8000);
+      try{
+        const value=decode(await api("GET","/api/rooms/"+path(captured.roomId)+"/local-work-folder",undefined,
+          {signal:c.signal,expectedStatus:200,expectedActorId:captured.actorId}));
+        if(!valid())return;
+        show(value);
+        if(copy&&value.absolutePath){
+          if(!prior||prior.absolutePath!==value.absolutePath||prior.status!==value.status){
+            feedback.textContent="Klasör bilgisi değişti. Yeni yolu inceleyin; otomatik kopyalanmadı.";
+          }else{
+            try{
+              if(!navigator.clipboard?.writeText)throw Error("clipboard unavailable");
+              await navigator.clipboard.writeText(value.absolutePath);
+              if(valid())feedback.textContent="Yerel yol panoya kopyalandı.";
+            }catch{
+              if(valid()){field.focus();field.select();feedback.textContent="Yol seçildi. Ctrl+C ile kopyalayabilirsiniz.";}
+            }
+          }
+        }
+      }catch{
+        if(valid()){clear();feedback.textContent="Güncel yerel klasör veya yetki doğrulanamadı. Özel yol gösterilmedi.";}
+      }finally{clearTimeout(timer);if(controller===c)controller=null;reading=false;if(valid())update();}
+    }
+    const checkBtn=btn("Klasörü kontrol et",()=>void read()),copyBtn=btn("Yolu kopyala",()=>void read(true));
+    const close=btn("Kapat",()=>dialog.close(),"dismiss");
+    dialog.append(title("Yerel çalışma klasörü"),make("p","small",
+      "Yalnız bu cihazdaki doğrulanmış yerel oda sahibi için. Bu, yeni varsayılan AI oturumunun beklenen yolu; mevcut/özel veya devam eden oturumun gerçek çalışma dizini ve oda izolasyonu kanıtı değildir."),
+      make("p","small","Repo / Fork yalnızca bağlantı kaydıdır; kod indirmez. Kontrol dosya okumaz veya klasör oluşturmaz."),
+      feedback,relative,field,box("line",checkBtn,copyBtn,close),make("p","small",
+        "Yol doğrulanırsa kendi dosya yöneticinizde açın. Klasör yoksa kendiniz oluşturup izinli repo dosyalarını elle yerleştirebilirsiniz. Başka üyelerin veya AI hesaplarının dosyaları paylaşılmaz."));
+    const monitor=new MutationObserver(()=>{if(!current())retire();});
+    for(const node of [$("identity-detail"),$("screen")])monitor.observe(node,{childList:true,subtree:true});
+    const selectors=[$("workspace"),$("room"),$("session"),$("auth-mode")];
+    const scopeChanged=()=>{if(!current())retire();};
+    selectors.forEach(node=>node.addEventListener("change",scopeChanged));
+    dialog.addEventListener("close",()=>{
+      closed=true;controller?.abort();clear();monitor.disconnect();
+      selectors.forEach(node=>node.removeEventListener("change",scopeChanged));
+      dialog.remove();restoreRoomFocus(opener);
+    },{once:true});
+    document.body.append(dialog);dialog.showModal();update();checkBtn.focus();
+  }
+  // One resource navigation entry instead of two competing toolbar tabs.
+  // Each underlying feature retains its own explicit action and permission checks.
+  function roomResourcesDialog(){
+    const captured=repositoryScope();
+    if(!captured||document.querySelector("dialog[open]"))return;
+    const current=()=>{
+      const now=repositoryScope();
+      return now&&now.stamp===captured.stamp&&now.roomId===captured.roomId&&now.workspaceId===captured.workspaceId&&
+        now.actorId===captured.actorId&&now.role===captured.role&&now.workspaceRole===captured.workspaceRole;
+    };
+    const opener=document.activeElement,dialog=make("dialog","admin room-resources-hub");
+    dialog.setAttribute("aria-label","Oda kaynakları");
+    let next=null;
+    const close=btn("Kapat",()=>dialog.close(),"dismiss");
+    const item=(icon,heading,description,available,openFeature)=>{
+      const choice=btn(marked(icon,heading),available?()=>{
+        if(!current())return;
+        next=openFeature;dialog.close();
+      }:null,"resource-hub-choice");
+      return box("resource-hub-row",choice,box("small",description));
+    };
+    dialog.append(title("Oda kaynakları"),box("small",captured.roomName+" · Kaynak işlemleri birbirinden ayrıdır; otomatik erişim izni verilmez."),
+      item("fork","Repo / Fork","Odaya ait GitHub bağlantı kayıtlarını görüntüleyin veya yetkiniz varsa yönetin.",
+        Boolean(globalThis.UapRoomRepositories),()=>globalThis.UapRoomRepositories.open({api,scope:repositoryScope,initialKind:"repo",
+          containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))})),
+      item("folder","Kaynak bağlantıları","Herkese açık olması amaçlanan adresleri odaya ekleyin veya kopyalayın; içerik indirilmez.",
+        Boolean(globalThis.UapRoomReferences),()=>globalThis.UapRoomReferences.open({api,scope:repositoryScope,
+          containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))})),
+      item("folder","Yerel çalışma klasörü","Yeni varsayılan AI oturumunun beklenen yerel klasörünü özel olarak kontrol edin (yalnız doğrulanmış yerel oda sahibi).",
+        Boolean(defaultRoomFolderScope()),()=>defaultRoomFolderDialog()),
+      item("code","Yerel dosya önizleme","Yalnız açıkça seçtiğiniz bu cihazdaki metin/kod dosyasını görüntüleyin; paylaşılmaz.",
+        Boolean(localPreviewScope()),()=>localFilePreviewDialog()),
+      close);
+    const monitor=new MutationObserver(()=>{
+      if(!current()){next=null;dialog.close();}
+    });
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    monitor.observe($("screen"),{childList:true,subtree:true});
+    dialog.addEventListener("close",()=>{
+      monitor.disconnect();dialog.remove();
+      restoreRoomFocus(opener);
+      if(next&&current())next();
+    },{once:true});
+    document.body.append(dialog);dialog.showModal();close.focus();
+  }
+  const resourcesHubAction=label=>btn(label,repositoryScope()?roomResourcesDialog:null);
   const choose = (id, value, next) => {
     if (pending || busy || dirtyIdentity()) return;
     $(id).value = value;
@@ -2032,9 +2387,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     selector.add(new Option("Alt oda seçin",""));
     for(const item of initialRooms)if(idOk(item.roomId)&&safeText(item.name,120))selector.add(new Option(item.name,item.roomId));
     const provider=make("select","");provider.id="provider-manager-filter";
-    for(const [id,name] of [["","Tüm sağlayıcılar"],["codex","Codex"],["claude","Claude"],["gemini","Gemini"],["__other__","Diğer AI"]])
+    for(const [id,name] of [["","Tüm sağlayıcılar"],["codex","Codex"],["claude","Claude"],["gemini","Gemini"],["antigravity","Antigravity"],["__other__","Diğer AI"]])
       provider.add(new Option(name,id));
-    if(/^[a-z][a-z0-9_-]{0,63}$/.test(initialProvider)&&!["codex","claude","gemini"].includes(initialProvider))
+    if(/^[a-z][a-z0-9_-]{0,63}$/.test(initialProvider)&&!["codex","claude","gemini","antigravity"].includes(initialProvider))
       provider.add(new Option(providerName(initialProvider),initialProvider));
     if([...provider.options].some(item=>item.value===initialProvider))provider.value=initialProvider;
     const statusFilter=make("select","");statusFilter.id="provider-manager-status";
@@ -2043,15 +2398,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const feedback=box("notice","Önce alt oda seçip Oturumları getir'e basın.");feedback.setAttribute("role","status");
     const resultList=make("ul","provider-session-list");
     const count=box("small","");
+    const capacityStatus=box("small","Kapasite henüz okunmadı.");capacityStatus.id="provider-manager-capacity-status";
+    capacityStatus.setAttribute("role","status");
     let closed=false,epoch=0,controller=null,loading=false,rows=[],loadedId="",page=0;
     const modal=make("dialog","admin provider-session-dialog",title("AI oturumlarını yönet"));
     modal.setAttribute("aria-label","AI oturumlarını yönet");
     const current=()=>modal.open && !closed && startGeneration===generation && actor===owner &&
       !dirtyIdentity() && !busy && !pending && $("workspace").value===workspaceId;
-    const clear=()=>{++epoch;controller?.abort();controller=null;loading=false;rows=[];loadedId="";page=0;resultList.replaceChildren();count.textContent="";};
+    const clear=()=>{++epoch;controller?.abort();controller=null;loading=false;rows=[];loadedId="";page=0;resultList.replaceChildren();count.textContent="";capacityStatus.textContent="Kapasite henüz okunmadı.";};
     const close=btn("Kapat",()=>modal.close(),"dismiss");
     const load=btn("Oturumları getir",()=>read(),"primary");
     const roomOpen=btn("Odayı aç",()=>openSelected(null),"");
+    const capacity=btn("Yerel kapasiteyi kontrol et",()=>void readCapacity());
     const prev=btn("Önceki",()=>{if(page>0){page--;renderRows();}}),
       next=btn("Sonraki",()=>{page++;renderRows();});
     const validSummaries=(data,roomId)=>Array.isArray(data?.sessions) && data.sessions.length<=1000 &&
@@ -2064,8 +2422,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const validRoom=(data,id)=>Array.isArray(data?.rooms) && data.rooms.filter(row=>row?.roomId===id).length===1 &&
       data.rooms.some(row=>row.roomId===id && row.workspaceId===workspaceId && ["owner","editor","viewer"].includes(row.selfRole));
     function renderRows(){
-      if(!current()){clear();load.disabled=roomOpen.disabled=true;feedback.textContent="Kimlik veya alan değişti. Sonuçlar temizlendi.";return;}
-      const filtered=rows.filter(row=>(!provider.value || (provider.value==="__other__"?!["codex","claude","gemini"].includes(row.provider):row.provider===provider.value)) &&
+      if(!current()){clear();load.disabled=roomOpen.disabled=capacity.disabled=true;feedback.textContent="Kimlik veya alan değişti. Sonuçlar temizlendi.";return;}
+      const filtered=rows.filter(row=>(!provider.value || (provider.value==="__other__"?!["codex","claude","gemini","antigravity"].includes(row.provider):row.provider===provider.value)) &&
         (!statusFilter.value || statusFilter.value===row.status));
       page=Math.max(0,Math.min(page,Math.ceil(filtered.length/25)-1));
       resultList.replaceChildren(...filtered.slice(page*25,page*25+25).map(row=>{
@@ -2077,7 +2435,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }));
       if(loadedId && !filtered.length)resultList.append(make("li","small","Bu filtrede oturum yok."));
       count.textContent=loadedId?filtered.length+" / "+rows.length+" yerel oturum · "+(filtered.length?Math.floor(page*25)+1:0)+"–"+Math.min((page+1)*25,filtered.length):"";
-      load.disabled=loading||!selector.value;
+      load.disabled=capacity.disabled=loading||!selector.value;
       roomOpen.disabled=loading||!loadedId||loadedId!==selector.value;
       prev.disabled=loading||page===0;next.disabled=loading||(page+1)*25>=filtered.length;
     }
@@ -2099,6 +2457,28 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         rows=data;loadedId=id;feedback.textContent="Yerel oturum kayıtları; sağlayıcı hesabı veya kurulum doğrulaması değildir.";
       }catch{if(current()&&stamp===epoch)feedback.textContent="Oturum kayıtları doğrulanamadı. Odayı yeniden seçip kontrol edin.";}
       finally{if(stamp===epoch&&current()){loading=false;controller=null;renderRows();}}
+    }
+    async function readCapacity(){
+      if(!current()||loading||!selector.value)return;
+      const id=selector.value,stamp=++epoch;
+      controller=new AbortController();const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      loading=true;capacityStatus.textContent="Yerel rezervasyonlar okunuyor…";renderRows();
+      try{
+        const data=await api("GET","/api/rooms/"+path(id)+"/acp-capacity",undefined,{signal,expectedStatus:200});
+        if(!current()||stamp!==epoch||selector.value!==id)return;
+        const keys="availableForRoom,maxPerRoom,maxTotal,occupiedRoom,occupiedTotal,roomId,shuttingDown,source";
+        if(!data||Object.keys(data).sort().join(",")!==keys||data.roomId!==id||data.source!=="local-acp-reservations"||
+          ![data.maxTotal,data.maxPerRoom,data.occupiedTotal,data.occupiedRoom,data.availableForRoom].every(v=>Number.isSafeInteger(v)&&v>=0&&v<=50)||
+          data.maxTotal<1||data.maxPerRoom<1||data.maxPerRoom>data.maxTotal||data.occupiedTotal>data.maxTotal||
+          data.occupiedRoom>data.maxPerRoom||data.occupiedRoom>data.occupiedTotal||typeof data.shuttingDown!=="boolean"||
+          data.availableForRoom!==(data.shuttingDown?0:Math.min(data.maxTotal-data.occupiedTotal,data.maxPerRoom-data.occupiedRoom)))throw Error("capacity");
+        capacityStatus.textContent="Yerel işlem yuvası: "+data.occupiedTotal+" / "+data.maxTotal+
+          " · Seçili oda: "+data.occupiedRoom+" / "+data.maxPerRoom+" · Kullanılabilir: "+data.availableForRoom+
+          (data.shuttingDown?" · Sistem kapanıyor.":". Başlatılan, başlatılmakta veya kapanmakta olan rezervasyonlar; gerçek AI hesabı veya model kotası değildir.");
+      }catch(error){
+        if(current()&&stamp===epoch)capacityStatus.textContent=/^(401|403):/.test(error?.message||"")
+          ?"Toplam yerel kapasiteyi yalnız platform sahibi görebilir.":"Yerel kapasite doğrulanamadı; değer gösterilmedi.";
+      }finally{if(current()&&stamp===epoch){loading=false;controller=null;renderRows();}}
     }
     async function openSelected(row){
       if(!current()||loading||!loadedId||selector.value!==loadedId)return;
@@ -2135,7 +2515,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     monitor.observe($("identity-detail"),{childList:true,subtree:true});
     modal.append(line(box("small","Çalışma alanı: "+(workspaces.find(item=>item.workspaceId===workspaceId)?.name||"—")),close),
       make("p","small","Kendi bilgisayarınızdaki oturum kayıtlarını seçin. Hiçbir sağlayıcı başlatılmaz; diğer üyelerin oturum etiketleri gösterilmez."),
-      box("stack",make("label","","Alt oda",selector),line(load,roomOpen),make("label","","Sağlayıcı",provider),
+      box("stack",make("label","","Alt oda",selector),line(load,roomOpen),capacity,capacityStatus,make("label","","Sağlayıcı",provider),
         make("label","","Durum",statusFilter)),feedback,count,resultList,line(prev,next));
     modal.addEventListener("close",()=>{closed=true;monitor.disconnect();clear();modal.remove();
       if(view==="home"&&currentGenerationMatches())restoreRoomFocus(opener?.isConnected?opener:
@@ -2145,7 +2525,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   }
   const providerManagerAction=(label,key="")=>{
     const button=btn(label,!busy&&!pending&&!dirtyIdentity()&&$("workspace").value?()=>providerSessionsDialog(key):null);
-    button.dataset.providerManager=key||"all";return button;
+    button.dataset.providerManager=key||"all";
+    // Repeated card labels alone are indistinguishable in screen-reader
+    // button navigation. Preserve the visible text and name each filter.
+    if(key){
+      const name=(key==="__other__"?"Diğer AI":providerName(key))+" · "+label;
+      button.setAttribute("aria-label",name);
+      if(!button.disabled)button.title=name;
+    }
+    return button;
   };
 
   // Normal room creation stays in the room view instead of sending the user
@@ -2154,6 +2542,164 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   // Bound these short metadata/write/read-back operations only. ACP prompts
   // have a different lifecycle and are deliberately not given this deadline.
   const roomDialogDeadline = () => ({ signal: AbortSignal.timeout(15_000) });
+  // Human-edited room checklist. This is independent from AI handoff
+  // execution, consent and provider sessions. No operation invokes an AI.
+  const uncertainRoomTaskWrites=new Map();
+  function roomTasksDialog() {
+    const roomId=$("room").value, workspaceId=$("workspace").value, openedActor=actor,
+      openedGeneration=generation, openedRoomRole=roomRole(), openedWorkspaceRole=workspaceRole();
+    const canRead=()=>!dirtyIdentity()&&Boolean(roomId&&workspaceId)&&
+      ["owner","editor","viewer"].includes(roomRole())&&["owner","editor","viewer"].includes(workspaceRole());
+    if(busy||pending||!canRead()||document.querySelector("dialog[open]"))return;
+    const opener=document.activeElement, scope=[generation,openedActor,workspaceId,roomId].join("\u0000");
+    const current=()=>modal.open&&openedGeneration===generation&&openedActor===actor&&
+      $("workspace").value===workspaceId&&$("room").value===roomId&&
+      openedRoomRole===roomRole()&&openedWorkspaceRole===workspaceRole()&&canRead();
+    const canWrite=()=>current()&&mayWrite(roomRole())&&mayWrite(workspaceRole());
+    const pathBase="/api/rooms/"+path(roomId)+"/tasks";
+    const modal=make("dialog","admin room-tasks-dialog"), controller=new AbortController();
+    const heading=title("Oda görevleri");heading.id="room-task-dialog-title";
+    modal.setAttribute("aria-labelledby",heading.id);
+    const feedback=box("small","Oda görevleri yükleniyor…");feedback.id="room-task-feedback";
+    feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
+    const list=box("stack");list.setAttribute("aria-label","Manuel oda görevleri");
+    const summary=box("small","Görevler henüz doğrulanmadı.");
+    const search=make("input","");search.id="room-task-search";search.type="search";search.maxLength=200;search.autocomplete="off";
+    search.placeholder="Görev ara";
+    const filter=make("select","");filter.id="room-task-filter";
+    for(const [id,name] of [["all","Tümü"],["open","Açık"],["completed","Tamamlandı"]])filter.add(new Option(name,id));
+    const pageInfo=box("small",""),pagePrev=btn("Önceki görevler",()=>{if(pageIndex>0){pageIndex--;render();}}),
+      pageNext=btn("Sonraki görevler",()=>{pageIndex++;render();});
+    const taskFilters=box("room-task-filters",make("label","","Görev ara",search),make("label","","Durum",filter));
+    const pageNav=line(pagePrev,pageInfo,pageNext);pageNav.classList.add("room-task-page-nav");
+    let pageIndex=0;
+    search.addEventListener("input",()=>{pageIndex=0;render();});
+    filter.addEventListener("change",()=>{pageIndex=0;render();});
+    const close=btn("Kapat",()=>modal.close()), refresh=btn("Listeyi yenile",()=>void load());
+    const abandon=btn("Yeni işleme geç",()=>{
+      if(loading||!canWrite()||!rowsVerified||!uncertainRoomTaskWrites.has(scope))return;
+      if(!confirm("Önceki işlemin sonucunu listeden kontrol ettiğinizi onaylıyor musunuz? Eski istek yeniden gönderilmeyecek."))return;
+      uncertainRoomTaskWrites.delete(scope);feedback.textContent="Yeni bağımsız işlem yapabilirsiniz. Eski istek tekrarlanmadı.";render();
+    });
+    const field=make("input","");field.id="room-task-create-title";field.maxLength=200;field.required=true;
+    const create=make("button","primary","Görev oluştur");create.type="submit";
+    const form=make("form","stack",make("label","", "Yeni görev adı",field),box("small","1–200 karakter; kullanıcı veya AI hesabı bilgisi eklemeyin."),create);
+    form.addEventListener("submit",event=>{
+      event.preventDefault();
+      if(!writeAllowed()||!validTitle(field.value))return;
+      void write("POST",pathBase,{title:field.value},null);
+    });
+    const safeText=(value,cap)=>typeof value==="string"&&value.length>0&&value.length<=cap&&
+      value.trim()===value&&!/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(value)&&
+      (!token||!value.toLowerCase().includes(token.toLowerCase()));
+    const validTitle=value=>safeText(value,200);
+    const iso=value=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&
+      Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+    const validRow=row=>row&&typeof row==="object"&&!Array.isArray(row)&&
+      Object.keys(row).sort().join(",")==="completed,createdAt,revision,roomId,taskId,title,updatedAt"&&
+      row.roomId===roomId&&safeText(row.taskId,128)&&validTitle(row.title)&&typeof row.completed==="boolean"&&
+      Number.isSafeInteger(row.revision)&&row.revision>=1&&iso(row.createdAt)&&iso(row.updatedAt)&&row.updatedAt>=row.createdAt;
+    const readRows=reply=>reply&&typeof reply==="object"&&!Array.isArray(reply)&&
+      Object.keys(reply).sort().join(",")==="roomId,tasks"&&reply.roomId===roomId&&Array.isArray(reply.tasks)&&
+      reply.tasks.length<=100&&reply.tasks.every(validRow)&&new Set(reply.tasks.map(row=>row.taskId)).size===reply.tasks.length
+      ? reply.tasks : null;
+    const same=(a,b)=>!!a&&validRow(a)&&validRow(b)&&["taskId","roomId","title","completed","revision","createdAt","updatedAt"].every(k=>a[k]===b[k]);
+    const options=status=>({expectedStatus:status,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+    let rows=[],rowsVerified=false,loading=false;
+    const writeAllowed=()=>canWrite()&&!loading&&rowsVerified&&!uncertainRoomTaskWrites.has(scope)&&uncertainRoomTaskWrites.size<32;
+    function render() {
+      if(!current()){
+        rows=[];rowsVerified=false;list.replaceChildren();summary.textContent="Oda veya yetki değişti.";
+        form.hidden=true;refresh.disabled=true;abandon.hidden=true;taskFilters.hidden=pageNav.hidden=true;
+        feedback.textContent="Görev kapsamı artık doğrulanamıyor; pencereyi kapatın.";return;
+      }
+      refresh.disabled=loading;form.hidden=!canWrite();field.disabled=!writeAllowed()||rows.length>=100;
+      create.disabled=field.disabled||!validTitle(field.value);
+      abandon.hidden=!uncertainRoomTaskWrites.has(scope)||!rowsVerified||!canWrite();
+      abandon.disabled=loading;
+      taskFilters.hidden=!rowsVerified;pageNav.hidden=!rowsVerified;
+      search.disabled=filter.disabled=loading;
+      if(!rowsVerified){list.replaceChildren();summary.textContent="Görev listesi doğrulanmadı.";return;}
+      const query=search.value.trim().toLocaleLowerCase("tr");
+      const displayed=rows.filter(row=>(filter.value==="all"||(filter.value==="completed"&&row.completed)||(filter.value==="open"&&!row.completed))&&
+        (!query||row.title.toLocaleLowerCase("tr").includes(query)));
+      const pageSize=12;
+      pageIndex=Math.max(0,Math.min(pageIndex,Math.ceil(displayed.length/pageSize)-1));
+      const shown=displayed.slice(pageIndex*pageSize,(pageIndex+1)*pageSize);
+      summary.textContent=rows.filter(row=>row.completed).length+" / "+rows.length+" tamamlandı";
+      pageInfo.textContent=displayed.length ? (pageIndex*pageSize+1)+"–"+Math.min((pageIndex+1)*pageSize,displayed.length)+" / "+displayed.length+" görünen" : "0 görünen";
+      pagePrev.disabled=loading||pageIndex===0;pageNext.disabled=loading||(pageIndex+1)*pageSize>=displayed.length;
+      list.replaceChildren(...(shown.length?shown.map(row=>{
+        const name=make("input","");name.value=row.title;name.maxLength=200;
+        name.setAttribute("aria-label","Görev adını düzenle: "+row.title);
+        const save=btn("Adı kaydet",()=>void write("PATCH",pathBase+"/"+path(row.taskId),{expectedRevision:row.revision,title:name.value},row));
+        const toggle=btn(row.completed?"Yeniden aç":"Tamamla",()=>void write("PATCH",pathBase+"/"+path(row.taskId),{expectedRevision:row.revision,completed:!row.completed},row));
+        toggle.setAttribute("aria-label",(row.completed?"Yeniden aç: ":"Tamamla: ")+row.title);
+        const editable=writeAllowed();name.disabled=!editable;save.disabled=true;toggle.disabled=!editable;
+        name.addEventListener("input",()=>{save.disabled=!writeAllowed()||!validTitle(name.value)||name.value===row.title;});
+        const label=box("small room-task-state"+(row.completed?" completed":""),row.completed?"Tamamlandı":"Açık");
+        const edit=btn("Düzenle",()=>{
+          editFields.hidden=false;edit.hidden=true;name.focus();name.select();
+        });
+        edit.setAttribute("aria-label","Düzenle: "+row.title);edit.disabled=!editable;
+        const cancelEdit=btn("Vazgeç",()=>{
+          name.value=row.title;save.disabled=true;editFields.hidden=true;edit.hidden=false;edit.focus();
+        });
+        const editFields=box("stack room-task-edit",name,line(save,cancelEdit));editFields.hidden=true;
+        return box("room-task-row",box("room-task-header",box("room-task-info",make("strong","",row.title),label),
+          ...(canWrite()?[box("room-task-actions",edit,toggle)]:[])),...(canWrite()?[editFields]:[]));
+      }):[box("small",rows.length?"Seçili filtrede görev yok.":"Henüz oda görevi yok. AI başlatmadan manuel görev oluşturabilirsiniz.")]));
+    }
+    field.addEventListener("input",()=>{create.disabled=!writeAllowed()||rows.length>=100||!validTitle(field.value);});
+    async function readCurrent(){
+      const result=readRows(await api("GET",pathBase,undefined,options(200)));
+      if(!current()||!result)throw new Error("unverified");
+      rows=result;rowsVerified=true;return rows;
+    }
+    async function load(){
+      if(!current()||loading)return;
+      loading=true;rowsVerified=false;feedback.textContent="Oda görevleri okunuyor…";render();
+      try{await readCurrent();feedback.textContent=uncertainRoomTaskWrites.has(scope)
+        ?"Önceki yazma sonucu belirsiz. Listeyi inceleyip yalnız açık onayla yeni işleme geçin."
+        : uncertainRoomTaskWrites.size>=32 ? "Önceki belirsiz işlemleri önce doğrulayın; yeni yazma geçici olarak kapalı." : "Oda görevleri doğrulandı.";}
+      catch{rows=[];rowsVerified=false;if(current())feedback.textContent="Oda görevleri doğrulanamadı. Yenileyin veya pencereyi kapatın.";}
+      finally{loading=false;if(current())render();}
+    }
+    async function write(method,url,body,previous){
+      if(!writeAllowed()||uncertainRoomTaskWrites.size>=32)return;
+      if(method==="POST"&&(!validTitle(body.title)||rows.length>=100))return;
+      if(method==="PATCH"&&(!previous||!rows.some(row=>same(row,previous))))return;
+      const oldIds=new Set(rows.map(row=>row.taskId));
+      // A POST without a client-generated ID must never be replayed when
+      // its outcome is ambiguous. A later authoritative list is not proof
+      // which concurrent request created a similarly named task.
+      uncertainRoomTaskWrites.set(scope,true);
+      loading=true;feedback.textContent="İşlem ve güncel liste doğrulanıyor…";render();
+      try{
+        const reply=await api(method,url,body,options(method==="POST"?201:200));
+        if(!current()||!reply||Object.keys(reply).join(",")!=="task"||!validRow(reply.task))throw Error("unverified");
+        const task=reply.task;
+        if(method==="POST"?(oldIds.has(task.taskId)||task.revision!==1||task.title!==body.title||task.completed!==false):
+          task.taskId!==previous.taskId||task.revision!==previous.revision+1||task.createdAt!==previous.createdAt||
+            task.title!==(body.title??previous.title)||task.completed!==(body.completed??previous.completed))throw Error("unverified");
+        await readCurrent();
+        if(!rows.some(row=>same(row,task)))throw Error("unverified");
+        uncertainRoomTaskWrites.delete(scope);if(method==="POST")field.value="";
+        feedback.textContent="Görev değişikliği güncel odada doğrulandı.";
+      }catch{
+        rowsVerified=false;rows=[];
+        if(current())feedback.textContent="İşlem sonucu doğrulanamadı; tekrar gönderilmedi. Listeyi yenileyip kontrol edin.";
+      }finally{loading=false;if(current())render();}
+    }
+    const monitor=new MutationObserver(()=>{if(modal.open&&!current()){controller.abort();render();}});
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    modal.append(line(heading,close),box("small","Bu listeyi insanlar düzenler. AI başlatmaz, başka cihaz veya oda ile otomatik paylaşım yapmaz."),
+      line(refresh,abandon),feedback,summary,form,taskFilters,list,pageNav);
+    modal.addEventListener("close",()=>{controller.abort();monitor.disconnect();rows=[];modal.remove();restoreRoomFocus(opener);},{once:true});
+    document.body.append(modal);modal.showModal();render();refresh.focus();void load();
+  }
+  const roomTasksAction=label=>btn(label,!busy&&!pending&&!dirtyIdentity()&&Boolean($("room").value)&&
+    ["owner","editor","viewer"].includes(roomRole())?roomTasksDialog:null);
   function createRoomDialog(kind, firstTemplateId = null) {
     const isWorkspace = kind === "workspace";
     // A first-use template shortcut creates only an explicitly named empty
@@ -2530,11 +3076,12 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }
     });
   }
-  const setupProviders = new Set(["codex", "claude", "gemini"]);
+  const setupProviders = new Set(["codex", "claude", "gemini", "antigravity"]);
   const providerSetupHints = new Map([
     ["codex", "Gerekli yerel komut: codex-acp. Resmî ACP köprüsünü kurup kendi Codex hesabınızı yapılandırın."],
     ["claude", "Gerekli yerel komut: claude-agent-acp. Resmî ACP köprüsünü kurup kendi Claude hesabınızı yapılandırın."],
-    ["gemini", "Gerekli yerel komut: gemini --acp. Gemini CLI'ı kurup kendi hesabınızla giriş yapın."],
+    ["gemini", "Gerekli yerel komut: gemini --acp. Gemini CLI bireysel ücretsiz, Pro ve Ultra hesaplarına artık hizmet vermiyor; desteklenen kurumsal veya API anahtarlı hesabı kendi CLI'ınızda yapılandırın."],
+    ["antigravity", "İsteğe bağlı yerel komut: agy acp. Google Antigravity CLI'ı kendiniz kurun; hesabınızın ve kullanım koşullarının bu entegrasyona izin verdiğini sağlayıcıdan doğrulayın. UAP gerçek hesabı veya plan uygunluğunu doğrulamadı."],
   ]);
   // Only fixed, sanitized startup categories from our local server may survive
   // the unknown-outcome fence. Never display arbitrary provider text here.
@@ -2542,9 +3089,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     if (!setupProviders.has(provider) || !(error instanceof Error)) return "";
     const name = providerName(provider);
     const known = new Map([
+      ["429: The local ACP session limit has been reached.","Yerel ACP toplam işlem kapasitesi doldu. Önce mevcut oturumları kontrol edin."],
+      ["429: The room ACP session limit has been reached.","Bu odanın ACP işlem kapasitesi doldu. Önce mevcut oturumları kontrol edin."],
       [`503: ${name} ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.`, `${name}: Yerel CLI/ACP komutu bulunamadı. Kurulumunu ve PATH ayarını kontrol edin.`],
       [`503: ${name} ACP komutu için yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`, `${name}: Yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`],
       [`503: ${name} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`, `${name}: Sağlayıcı yerel oturum açma veya erişim yetkisini doğrulamadı. Kendi CLI'ınızda giriş ve yetkiyi kontrol edin.`],
+      [`503: ${name} ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin; bağlantı hazır olarak işaretlenmedi.`, `${name}: ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin.`],
+      [`503: ${name} ACP başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin; bağlantı hazır olarak işaretlenmedi.`, `${name}: Başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin.`],
+      [`503: ${name} ACP ilk bağlantı isteğini reddetti. CLI/ACP köprüsünün kurulumunu ve yerel sağlayıcı durumunu kontrol edin; ret nedeni doğrulanmadı.`, `${name}: Sağlayıcı ilk bağlantı isteğini reddetti. Köprü ve yerel sağlayıcı durumunu kontrol edin; ret nedeni doğrulanmadı.`],
+      [`503: ${name} ACP işlemi bağlantı kurulmadan kapandı. CLI/ACP köprüsünü ve yerel hesap durumunu kendi terminalinizde kontrol edin; kapanma nedeni doğrulanmadı.`, `${name}: Sağlayıcı bağlantı kurulmadan kapandı. Kendi terminalinizde köprü ve hesap durumunu kontrol edin; neden doğrulanmadı.`],
     ]);
     return known.get(error.message) || "";
   }
@@ -2748,6 +3301,207 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       controls();
     }
   }
+  // Explicit private model-selector observation. No provider command or
+  // shared workspace/member label; a fresh read is always user-initiated.
+  const mayReadAgentModel=()=>{
+    const record=selected();
+    return !busy&&!pending&&!dirtyIdentity()&&mode()==="bearer"&&workspaceRole()==="owner"&&mayWrite(roomRole())&&
+      record?.ownerUserId===actor&&record.roomId===$("room").value&&["ready","busy"].includes(record.status);
+  };
+  function agentModelDialog(){
+    if(!mayReadAgentModel()||document.querySelector("dialog[open]"))return;
+    const owner=actor,stamp=scopeStamp(),id=selected().sessionId,roomId=selected().roomId,opener=document.activeElement;
+    let closed=false,reading=false,controller=null;
+    const output=box("notice","Model seçeneği henüz okunmadı.");output.id="agent-model-status";output.setAttribute("role","status");
+    const read=btn("Model seçeneğini oku",()=>void observe());read.id="agent-model-read";
+    const close=btn("Kapat",()=>modal.close(),"dismiss");
+    const modal=make("dialog","admin agent-model-dialog",title("Sağlayıcının bildirdiği model seçeneği"),
+      make("p","small","Yalnız kendi yerel AI oturumunuzun ACP sağlayıcısının son bildirdiği seçenek. Gerçek çıkarım modelinin, hesabın veya model kotasının doğrulaması değildir. Bu işlem sağlayıcıya istek göndermez."),
+      output,line(read,close));
+    modal.setAttribute("aria-label","Sağlayıcının bildirdiği model seçeneği");
+    const current=()=>modal.open&&!closed&&scopeStamp()===stamp&&owner===actor&&mayReadAgentModel()&&
+      selected()?.sessionId===id&&selected()?.roomId===roomId;
+    const safeId=value=>typeof value==="string"&&value.length<=96&&/^[A-Za-z][A-Za-z0-9]*(?:[._-][A-Za-z0-9]+)*$/.test(value)&&
+      !/^(?:sk[-_]|pk[-_]|api[-_]?key|bearer|token[-_]|secret[-_]|password[-_]|uapg1_|uapd1_|AIza|gh[pousr]_|github_pat_|xox[baprs]-|eyJ|AKIA|ASIA|ya29)/i.test(value)&&
+      !/^[A-Za-z0-9_-]{43}$/.test(value)&&!/[A-Za-z0-9]{24,}/.test(value)&&(!token||!value.toLowerCase().includes(token.toLowerCase()));
+    const retire=()=>{controller?.abort();output.textContent="Kapsam değişti; özel gözlem temizlendi.";read.disabled=true;if(modal.open)modal.close();};
+    async function observe(){
+      if(reading||!current())return;
+      reading=true;read.disabled=true;output.textContent="Yerel bildirim okunuyor…";controller=new AbortController();
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      try{
+        const data=await api("GET","/api/acp/sessions/"+path(id)+"/model",undefined,{signal,expectedStatus:200,expectedActorId:owner});
+        if(!current())return;
+        if(!data||Object.keys(data).sort().join(",")!=="modelId,roomId,sessionId,source"||
+          data.source!=="provider-reported-session-selector"||data.roomId!==roomId||data.sessionId!==id||
+          (data.modelId!==null&&!safeId(data.modelId)))throw Error("invalid");
+        output.textContent=data.modelId===null?"Sağlayıcının bildirdiği model seçeneği bilinmiyor.":"Son bildirilen model seçeneği: "+data.modelId+" (anlık yerel okuma).";
+      }catch{if(current())output.textContent="Model seçeneği doğrulanamadı; değer gösterilmedi.";}
+      finally{reading=false;controller=null;if(current())read.disabled=false;}
+    }
+    const monitor=new MutationObserver(()=>{if(!current())retire();});
+    const selectors=[$("workspace"),$("room"),$("session"),$("auth-mode")];
+    const scopeChanged=()=>{if(!current())retire();};
+    for(const node of [ $("identity-detail"),$("screen") ])monitor.observe(node,{childList:true,subtree:true});
+    selectors.forEach(node=>node.addEventListener("change",scopeChanged));
+    modal.addEventListener("close",()=>{closed=true;controller?.abort();output.textContent="";monitor.disconnect();
+      selectors.forEach(node=>node.removeEventListener("change",scopeChanged));modal.remove();restoreRoomFocus(opener);},{once:true});
+    document.body.append(modal);modal.showModal();read.focus();
+  }
+
+  // Explicit read of a provider's session-scoped checklist, only while
+  // this panel owns the outstanding prompt. No changes to prompt controls,
+  // cancellation, background refresh, provider RPCs or shared summaries.
+  function agentPlanReadControl(){
+    const submission=pendingPrompt,record=selected(),owner=actor,stamp=scopeStamp(),revision=scopeRefreshRevision;
+    const role=roomRole(),workspaceAuthority=workspaceRole();
+    const allowed=()=>!busy&&pending&&submission&&pendingPrompt===submission&&submission.cancelState==="idle"&&
+      submission.generation===generation&&owner===actor&&scopeStamp()===stamp&&scopeRefreshRevision===revision&&
+      !dirtyIdentity()&&mode()==="bearer"&&workspaceRole()==="owner"&&workspaceRole()===workspaceAuthority&&
+      mayWrite(roomRole())&&roomRole()===role&&record?.ownerUserId===owner&&record.roomId===$("room").value&&
+      submission.sessionId===record.sessionId&&selected()?.sessionId===record.sessionId&&selected()?.roomId===record.roomId&&selected()?.ownerUserId===owner&&
+      ["ready","busy"].includes(selected()?.status);
+    if(!allowed())return null;
+    let controller=null,monitor=null,retired=false;
+    const output=box("small","");output.id="agent-plan-counts-status";output.setAttribute("role","status");
+    const read=btn("Oturum kontrol listesini oku",()=>void observe());read.id="agent-plan-counts-read";
+    const element=box("stack",read,box("small","Sağlayıcının son bildirdiği oturum listesi; bu istemle eşleşmesi doğrulanmadı. Proje ilerlemesi değildir."),output);
+    const current=()=>!retired&&element.isConnected&&allowed();
+    const guard=()=>{if(!current())retire();};
+    function retire(){
+      if(retired)return;retired=true;controller?.abort();monitor?.disconnect();
+      document.removeEventListener("change",guard);document.removeEventListener("input",guard);
+      output.textContent="";read.disabled=true;
+    }
+    async function observe(){
+      if(controller||!current())return;
+      if(!monitor){
+        monitor=new MutationObserver(guard);
+        for(const id of ["screen","identity-detail","prompt-status","cancel-status"])
+          monitor.observe($(id),{childList:true,subtree:true});
+        document.addEventListener("change",guard);document.addEventListener("input",guard);
+      }
+      controller=new AbortController();read.disabled=true;output.textContent="Yerel bildirim okunuyor…";
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      try{
+        const data=await api("GET","/api/acp/sessions/"+path(record.sessionId)+"/plan-counts",undefined,
+          {signal,expectedStatus:200,expectedActorId:owner});
+        if(!current())return retire();
+        if(!data||Object.keys(data).sort().join(",")!=="counts,roomId,sessionId,source"||
+           data.source!=="provider-reported-session-checklist"||data.sessionId!==record.sessionId||data.roomId!==record.roomId)
+          throw Error("invalid");
+        const c=data.counts;
+        if(c===null)output.textContent="Sağlayıcının oturum listesi bilinmiyor.";
+        else{
+          if(!c||Object.keys(c).sort().join(",")!=="completed,inProgress,pending,total"||
+             ![c.total,c.pending,c.inProgress,c.completed].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=256)||
+             c.total!==c.pending+c.inProgress+c.completed)throw Error("invalid");
+          output.textContent="Son anlık okuma: Toplam "+c.total+" · Tamamlanan "+c.completed+
+            " · Devam eden "+c.inProgress+" · Bekleyen "+c.pending+".";
+        }
+      }catch{
+        if(current())output.textContent="Oturum listesi doğrulanamadı; değer gösterilmedi.";
+      }finally{
+        controller=null;
+        if(current())read.disabled=false;else retire();
+      }
+    }
+    return element;
+  }
+
+  // Rename only a selected, own, never-started local AI configuration.
+  // No provider lifecycle action, grant or message is performed here.
+  const uncertainAgentLabels = new Map();
+  const mayRenameAgent = () => {
+    const record=selected();
+    return !busy&&!pending&&!dirtyIdentity()&&mayWrite(workspaceRole())&&mayWrite(roomRole())&&
+      record?.ownerUserId===actor&&record.roomId===$("room").value&&record.status==="created";
+  };
+  function agentLabelDialog(){
+    if(!mayRenameAgent()||document.querySelector("dialog[open]"))return;
+    const candidate=selected(),owner=actor,stamp=scopeStamp(),id=candidate.sessionId,roomId=candidate.roomId;
+    const scopeKey=stamp+"\u0000"+id;
+    const endpoint="/api/rooms/"+path(roomId)+"/sessions/"+path(id)+"/label";
+    const field=make("input","");field.id="agent-label-new";field.maxLength=120;field.required=true;
+    field.autocomplete="off";field.disabled=true;
+    const hint=box("small","Yalnız kendi başlatılmamış AI kaydınızın görünen adını değiştirir. Sağlayıcı hesabı, süreç, geçmiş, izin ve görevler değişmez.");
+    const feedback=box("notice","Önce güncel kayıt doğrulanacak.");feedback.setAttribute("role","status");feedback.id="agent-label-status";
+    field.setAttribute("aria-describedby",feedback.id);
+    const form=make("form","stack"),save=make("button","primary","Etiketi kaydet");save.type="submit";save.disabled=true;
+    const refresh=btn("Güncel etiketi oku",()=>void read());
+    refresh.id="agent-label-refresh";
+    const close=btn("Kapat",()=>modal.close(),"dismiss");
+    form.append(hint,make("label","","Yeni AI oturum etiketi",field),feedback,line(refresh,close,save));
+    const modal=make("dialog","admin agent-label-dialog",title("AI oturum etiketini düzenle"),form);
+    modal.setAttribute("aria-label","AI oturum etiketini düzenle");
+    const safeLabel=v=>typeof v==="string"&&v===v.trim()&&v.length>0&&v.length<=120&&
+      !/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(v)&&(!token||!v.toLowerCase().includes(token.toLowerCase()));
+    const validTime=v=>typeof v==="string"&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+    const exact=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join(",")==="label,roomId,sessionId,updatedAt"&&
+      v.roomId===roomId&&v.sessionId===id&&safeLabel(v.label)&&validTime(v.updatedAt);
+    let observed=null,writing=false;
+    const current=()=>modal.open&&scopeStamp()===stamp&&owner===actor&&!dirtyIdentity()&&
+      mayWrite(workspaceRole())&&mayWrite(roomRole())&&selected()?.sessionId===id;
+    const renderForm=()=>{
+      const allowed=current()&&!writing&&!uncertainAgentLabels.has(scopeKey)&&Boolean(observed);
+      field.disabled=!allowed;save.disabled=!allowed||!safeLabel(field.value)||field.value===observed?.label;
+      refresh.disabled=!current()||writing;close.disabled=writing;
+    };
+    const readExact=async()=>{
+      const data=await api("GET",endpoint,undefined,{...roomDialogDeadline(),expectedStatus:200});
+      if(!current()||!exact(data))throw Error("scope");
+      return data;
+    };
+    function apply(data){
+      if(!current())throw Error("scope");
+      const index=sessions.findIndex(r=>r.sessionId===id&&r.roomId===roomId&&r.ownerUserId===owner&&r.status==="created");
+      if(index<0)throw Error("scope");
+      sessions=sessions.map((row,i)=>i===index?{...row,label:data.label,updatedAt:data.updatedAt}:row);
+      fill("session",sessions,"sessionId",row=>row.label+" · "+row.provider+" · "+row.status,"Oturum yok");
+      $("session").value=id;syncRecipients();controls();
+    }
+    async function read(){
+      if(writing||!current())return;
+      writing=true;observed=null;renderForm();
+      try{
+        const data=await readExact(),uncertain=uncertainAgentLabels.get(scopeKey);
+        apply(data);observed=data;field.value=data.label;
+        if(uncertain&&data.updatedAt===uncertain.before.updatedAt&&data.label===uncertain.before.label){
+          feedback.textContent="Önceki işlemin sonucu hâlâ belirsiz; eski istek tekrar gönderilmez. Daha sonra güncel kaydı okuyun.";
+        }else{
+          uncertainAgentLabels.delete(scopeKey);
+          feedback.textContent=uncertain?"Güncel etiket okundu; önceki işlemin nedeni doğrulanmadı.":"Güncel kayıt doğrulandı.";
+        }
+      }catch{feedback.textContent="Kayıt okunamadı veya artık düzenlenebilir değil. Etiket gönderilmedi.";}
+      finally{writing=false;renderForm();}
+    }
+    field.addEventListener("input",renderForm);
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();
+      if(save.disabled||writing||!current()||!observed||!safeLabel(field.value)||uncertainAgentLabels.has(scopeKey))return;
+      if(uncertainAgentLabels.size>=32){feedback.textContent="Belirsiz işlem sınırı; önce mevcut kayıtları kontrol edin.";return;}
+      const before=observed,label=field.value;
+      writing=true;uncertainAgentLabels.set(scopeKey,{before});renderForm();
+      feedback.textContent="Etiket kaydediliyor; güncel kayıt ayrıca okunacak…";
+      try{
+        const reply=await api("PATCH",endpoint,{expectedLabel:before.label,expectedUpdatedAt:before.updatedAt,label},{...roomDialogDeadline(),expectedStatus:200});
+        if(!current()||!exact(reply)||reply.label!==label||Date.parse(reply.updatedAt)<=Date.parse(before.updatedAt))throw Error("receipt");
+        const seen=await readExact();
+        if(seen.label!==reply.label||seen.updatedAt!==reply.updatedAt)throw Error("readback");
+        apply(seen);observed=seen;uncertainAgentLabels.delete(scopeKey);field.value=seen.label;
+        feedback.textContent="Etiket kaydedildi ve güncel kayıt doğrulandı.";
+      }catch{observed=null;feedback.textContent="Etiket değişikliği doğrulanamadı; tekrar gönderilmedi. Güncel etiketi oku ile kontrol edin.";}
+      finally{writing=false;renderForm();}
+    });
+    modal.addEventListener("cancel",e=>{if(writing)e.preventDefault();});
+    modal.addEventListener("close",()=>modal.remove());
+    document.body.append(modal);modal.showModal();refresh.focus();void read();
+  }
+  const renameAgentButton=()=>{
+    const control=btn("AI etiketini düzenle",mayRenameAgent()?agentLabelDialog:null);
+    if(control.disabled)control.title="Yalnız size ait başlatılmamış AI kaydı ve oda/alan yazma izni ile düzenlenebilir.";
+    return control;
+  };
   const addAgent = () => btn(marked("bot","AI Ekle"), mayRegisterAgent() ? agentSetupDialog : null);
   const startConfiguredButton = () => btn("Kayıtlı AI'yı başlat", mayStartConfiguredAgent() ? startConfiguredAgent : null);
   // Selected-room permanent stop is a separate explicit action. Never infer
@@ -2809,7 +3563,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const selectedRows=()=>choices.filter(choice=>choice.checkbox.checked);
     function labelOf(row,index) {
       const name=row.ownedBySelf?row.label:"Diğer üyeye ait AI "+(index+1);
-      const provider=["codex","claude","gemini"].includes(row.provider)?providerName(row.provider):"Diğer AI";
+      const provider=["codex","claude","gemini","antigravity"].includes(row.provider)?providerName(row.provider):"Diğer AI";
       return name+" · "+provider+" · "+sessionState(row.status)+(row.status==="stopped"?" · varsa yeniden sürdürme iznini kaldır":"");
     }
     function validate() {
@@ -2987,7 +3741,104 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     });
     document.body.append(modal);modal.showModal();target.focus();validate();
   }
-  const notes = new Map();
+  // Private local draft cache, cleared on identity change; durable storage
+  // is only the explicitly saved exact actor/room note endpoint.
+  const notes = new Map(), uncertainRoomNotes = new Map();
+  const mayReadPrivateNote=()=>!busy&&!pending&&!dirtyIdentity()&&Boolean($("room").value)&&
+    ["owner","editor","viewer"].includes(roomRole())&&["owner","editor","viewer"].includes(workspaceRole());
+  const mayWritePrivateNote=()=>mayWrite(roomRole())&&mayWrite(workspaceRole());
+  function privateRoomNoteDialog(){
+    if(!mayReadPrivateNote()||document.querySelector("dialog[open]"))return;
+    const stamp=scopeStamp(),owner=actor,roomId=$("room").value,endpoint="/api/rooms/"+path(roomId)+"/note";
+    const field=make("textarea","");field.id="private-room-note-text";field.rows=7;field.maxLength=4000;field.disabled=true;
+    field.placeholder="Yalnız bu oda için kendi notunuz…";field.autocomplete="off";field.spellcheck=false;
+    const feedback=box("notice","Yerel not okunacak…");feedback.setAttribute("role","status");feedback.id="private-room-note-status";
+    const count=box("small","0 / 4000");count.id="private-room-note-count";
+    const form=make("form","stack"),save=make("button","primary","Özel notu kaydet");save.type="submit";save.disabled=true;
+    const refresh=btn("Güncel notu oku",()=>void read());
+    const restore=btn("Geçici taslağı getir",()=>{if(current()&&observed&&!writing&&mayWritePrivateNote()){
+      const draft=notes.get(stamp);if(draft&&safe(draft.text)){field.value=draft.text;feedback.textContent="Geçici taslak yüklendi; henüz kaydedilmedi.";renderForm();}
+    }});
+    const abandon=btn("Belirsiz denemeyi bırak",()=>{
+      if(!current()||writing||!observed||!uncertainRoomNotes.has(stamp))return;
+      if(!window.confirm("Son okuma eski notu gösteriyor; gecikmiş kayıt ihtimali tamamen dışlanmadı. Önceki denemeyi bırakıp ayrı bir düzenleme yapmak istiyor musunuz?"))return;
+      uncertainRoomNotes.delete(stamp);feedback.textContent="Önceki istek tekrar gönderilmedi. Yeni değişikliği açıkça kaydedebilirsiniz.";renderForm();
+    });
+    const close=btn("Kapat",()=>modal.close(),"dismiss");
+    const hint=box("small","Not yalnız kendi yerel oda kimliğinize kaydedilir; diğer üyeler okuyamaz, AI ajanlarına veya uzak mesajlaşma sunucusuna otomatik aktarılmaz. Aynı yerel kimlik yetkisine sahip istemci erişebilir. Yerel veritabanı ve yedeklerde saklanabilir; anahtar/parola yazmayın.");
+    field.setAttribute("aria-describedby",feedback.id+" "+count.id);
+    form.append(hint,make("label","","Özel oda notu",field),count,feedback,line(refresh,restore,abandon),line(close,save));
+    const modal=make("dialog","admin private-room-note-dialog",title("Özel oda notu"),form);
+    modal.setAttribute("aria-label","Özel oda notu");
+    const safe=v=>typeof v==="string"&&v.length<=4000&&!/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(v.replace(/[\n\t]/g,""))&&
+      (!token||!v.toLowerCase().includes(token.toLowerCase()));
+    const iso=v=>typeof v==="string"&&v.length===24&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
+    const exact=v=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join(",")==="revision,roomId,text,updatedAt"&&
+      v.roomId===roomId&&safe(v.text)&&Number.isSafeInteger(v.revision)&&v.revision>=0&&
+      (v.revision===0?v.text===""&&v.updatedAt===null:iso(v.updatedAt));
+    let observed=null,writing=false,closed=false,accessLost=false;
+    const current=()=>modal.open&&!closed&&!accessLost&&owner===actor&&stamp===scopeStamp()&&mayReadPrivateNote();
+    function renderForm(){
+      const active=current()&&!writing,uncertain=uncertainRoomNotes.has(stamp),editable=active&&Boolean(observed)&&mayWritePrivateNote()&&!uncertain;
+      field.disabled=!editable;save.disabled=!editable||!safe(field.value)||field.value===observed?.text||observed?.revision===Number.MAX_SAFE_INTEGER;
+      refresh.disabled=!active;restore.disabled=!editable||!notes.has(stamp);restore.hidden=!notes.has(stamp);
+      abandon.hidden=!uncertain||!observed;abandon.disabled=!active||!mayWritePrivateNote();close.disabled=writing;
+      count.textContent=field.value.length+" / 4000";
+    }
+    const readExact=async()=>{
+      const note=await api("GET",endpoint,undefined,{...roomDialogDeadline(),expectedStatus:200,expectedActorId:owner});
+      if(!current()||!exact(note))throw Error("scope");return note;
+    };
+    const remember=()=>{
+      if(!current()||!observed||!mayWritePrivateNote())return;
+      if(field.value===observed.text)notes.delete(stamp);
+      else if(safe(field.value)&&(notes.has(stamp)||notes.size<32))notes.set(stamp,{text:field.value,revision:observed.revision});
+    };
+    const clearPrivateNote=()=>{field.value="";observed=null;feedback.textContent="Kimlik, oda veya erişim değişti; özel not bu ekrandan temizlendi.";renderForm();};
+    const denied=error=>/^(401|403|404):/.test(error?.message||"");
+    const retireAccess=()=>{accessLost=true;notes.delete(stamp);uncertainRoomNotes.delete(stamp);clearPrivateNote();};
+    async function read(){
+      if(!current()||writing)return;
+      remember();writing=true;observed=null;field.value="";renderForm();
+      try{
+        const note=await readExact();observed=note;field.value=note.text;
+        const old=uncertainRoomNotes.get(stamp);
+        if(old&&note.revision===old.expectedRevision){
+          feedback.textContent="Önceki kayıt sonucu belirsiz; yeniden gönderilmedi.";
+        }else{
+          uncertainRoomNotes.delete(stamp);
+          if(notes.get(stamp)?.text===note.text)notes.delete(stamp);
+          feedback.textContent=old?"Güncel not okundu; önceki işlemin nedeni doğrulanmadı.":mayWritePrivateNote()?
+            "Güncel özel not doğrulandı.": "Kendi özel notunuz okunabilir; bu oda kapsamında kaydetme yetkiniz yok.";
+        }
+      }catch(error){if(denied(error))retireAccess();else if(current())feedback.textContent="Özel not okunamadı. Yeni yazma gönderilmedi.";else clearPrivateNote();}
+      finally{writing=false;renderForm();}
+    }
+    field.addEventListener("input",()=>{remember();renderForm();});
+    form.addEventListener("submit",async event=>{
+      event.preventDefault();if(save.disabled||!current()||writing||!observed||!mayWritePrivateNote()||!safe(field.value))return;
+      if(uncertainRoomNotes.size>=32){feedback.textContent="Belirsiz işlem sınırı; önce mevcut kayıtları kontrol edin.";return;}
+      const expectedRevision=observed.revision,text=field.value;
+      remember();writing=true;uncertainRoomNotes.set(stamp,{expectedRevision});renderForm();
+      feedback.textContent="Özel not kaydediliyor; güncel kayıt ayrıca okunacak…";
+      try{
+        const reply=await api("PATCH",endpoint,{expectedRevision,text},{...roomDialogDeadline(),expectedStatus:200,expectedActorId:owner});
+        if(!current()||!exact(reply)||reply.text!==text||reply.revision!==expectedRevision+1)throw Error("receipt");
+        const seen=await readExact();
+        if(seen.text!==reply.text||seen.revision!==reply.revision||seen.updatedAt!==reply.updatedAt)throw Error("readback");
+        observed=seen;field.value=seen.text;uncertainRoomNotes.delete(stamp);notes.delete(stamp);
+        feedback.textContent="Özel not kaydedildi ve güncel kayıt doğrulandı.";
+      }catch(error){if(denied(error))retireAccess();else if(current()){observed=null;feedback.textContent="Özel not kaydı doğrulanamadı; tekrar gönderilmedi. Güncel notu oku ile kontrol edin.";}else clearPrivateNote();}
+      finally{writing=false;renderForm();}
+    });
+    const monitor=new MutationObserver(()=>{if(!current())clearPrivateNote();});
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    modal.addEventListener("cancel",e=>{if(writing)e.preventDefault();});
+    modal.addEventListener("close",()=>{remember();closed=true;monitor.disconnect();field.value="";observed=null;modal.remove();});
+    document.body.append(modal);modal.showModal();refresh.focus();void read();
+  }
+  const privateNoteAction=()=>btn("Özel oda notunu aç",mayReadPrivateNote()?privateRoomNoteDialog:null);
+
   const register = btn("Yalnız yapılandırmayı ekle", () =>
     run(async () => {
       requireWriteScope(roomRole());
@@ -3069,9 +3920,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     ["identity-title","Yerel bağlantı","users","hesap kullanıcı profil kimlik bearer token anahtar giriş"],
     ["peer-title","Cihazlar ve paylaşım","chat","ağ p2p dosya konuk mesajlaşma oda kodu"],
     ["workspace-title","Alan ve oda","rooms","çalışma şablon katalog öneri yetki"],
-    ["sessions-title","AI oturumları","bot","ajan bağlantı sağlayıcı gemini codex claude görev mesaj acp"],
+    ["sessions-title","AI oturumları","bot","ajan bağlantı sağlayıcı gemini codex claude antigravity görev mesaj acp"],
     ["prompt-title","İstemler ve izinler","shield","izin onay iptal prompt yanıt güvenlik"],
-    ["inspection-title","Durum ve denetim","pulse","api kayıt yetki mcp sunucu adaptör sağlık"],
+    ["inspection-title","Durum ve denetim","pulse","api kayıt yetki mcp sunucu adaptör sağlık kaynak ram rss bellek cpu performans"],
     ["context-title","Ortam ve gizlilik","screen","yapısal gözlem bağlam veri erişim"],
   ];
   for (const [id,,icon] of chapters.slice(1)) {
@@ -3082,6 +3933,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   for (const link of document.querySelectorAll("#console-panel .peer-link")) {
     link.target = "_blank";
     link.rel = "noopener noreferrer";
+    link.setAttribute("aria-label", link.textContent.trim());
     link.append(symbol("arrow"));
   }
   const search = $("pref-search");
@@ -3124,6 +3976,65 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       highlightChapter(current);
     }
   });
+  // Private, explicit UAP Node server snapshot. The modal owns its result;
+  // no background reading, state cache, other process or room metrics.
+  function localProcessScope() {
+    return view==="settings"&&mode()==="bearer"&&!dirtyIdentity()&&!busy&&!pending&&
+      workspaces.some(item=>item.workspaceId==="ws_default"&&item.selfRole==="owner");
+  }
+  function showLocalProcessResources() {
+    if(!localProcessScope()||document.querySelector("dialog[open]"))return;
+    const owner=actor,started=generation,opener=document.activeElement;
+    const dialog=make("dialog","admin local-process-resources");
+    dialog.setAttribute("aria-label","UAP sunucu süreci kaynak ölçümü");
+    const feedback=make("p","notice","Anlık ölçüm okunuyor…");feedback.setAttribute("role","status");
+    const fields=make("dl","stack");
+    const close=btn("Kapat",()=>dialog.close(),"dismiss");
+    dialog.append(title("UAP sunucu süreci"),make("p","small",
+      "Yalnız bu Node sunucu sürecinin ölçümüdür; bilgisayar, odalar veya ayrı AI süreçlerinin kullanımı değildir. CPU yüzdesi, disk ve GPU bilinmiyor."),feedback,fields,close);
+    const c=new AbortController();let retired=false;
+    const current=()=>!retired&&dialog.open&&localProcessScope()&&generation===started&&actor===owner;
+    function retire(){
+      if(retired)return;
+      retired=true;c.abort();fields.replaceChildren();
+      feedback.textContent="Kimlik, yetki veya sayfa değişti. Ölçüm temizlendi.";
+    }
+    const monitor=new MutationObserver(()=>{if(!current())retire();});
+    for(const node of [$("identity-detail"),$("scope-role")])monitor.observe(node,{childList:true,subtree:true});
+    monitor.observe(document.body,{attributes:true,attributeFilter:["data-view"]});
+    dialog.addEventListener("close",()=>{
+      retired=true;c.abort();fields.replaceChildren();monitor.disconnect();dialog.remove();
+      if(opener?.isConnected&&!opener.disabled&&!$("console-panel").hidden)opener.focus();
+    },{once:true});
+    document.body.append(dialog);dialog.showModal();close.focus();
+    const seconds=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=Number.MAX_SAFE_INTEGER;
+    const exact=(v,keys)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+    const options={signal:c.signal,expectedStatus:200,expectedActorId:owner};
+    const sameIdentity=async()=>{
+      const reply=await api("GET","/api/identity",undefined,options);
+      if(!current()||!exact(reply,["mode","actorId"])||reply.mode!=="local-bearer"||reply.actorId!==owner)throw Error("identity");
+    };
+    const timer=setTimeout(()=>c.abort(),8000);
+    void (async()=>{
+      try{
+        await sameIdentity();
+        const v=await api("GET","/api/local-process/resources",undefined,options);
+        if(!current()||!exact(v,["source","rssBytes","uptimeSeconds","cpuTotalSeconds"])||
+          v.source!=="uap-local-node-process"||!Number.isSafeInteger(v.rssBytes)||v.rssBytes<=0||
+          !seconds(v.uptimeSeconds)||!seconds(v.cpuTotalSeconds))throw Error("projection");
+        await sameIdentity();if(!current())return;
+        const fmt=new Intl.NumberFormat("tr-TR",{maximumFractionDigits:2});
+        for(const [label,value] of [["Yerleşik bellek (RSS)",fmt.format(v.rssBytes/1048576)+" MiB"],
+          ["Çalışma süresi",fmt.format(v.uptimeSeconds)+" sn"],["Birikimli CPU zamanı",fmt.format(v.cpuTotalSeconds)+" sn"]])
+          fields.append(make("dt","",label),make("dd","",value));
+        feedback.textContent="Ölçüm okundu. Canlı gösterge değildir; yeniden okumak için kapatıp tekrar açın.";
+      }catch{
+        fields.replaceChildren();
+        if(current())feedback.textContent="Yerel süreç ölçümü veya mevcut yetki doğrulanamadı.";
+      }finally{clearTimeout(timer);}
+    })();
+  }
+  on("local-process-read",showLocalProcessResources);
   function syncPreferences(connected,ws,room) {
     $("auth-help").textContent = mode() === "bearer" ?
       "Terminaldeki 43 karakterlik anahtarı kullanın. Anahtar tarayıcıya kaydedilmez." :
@@ -3135,6 +4046,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     $("catalog-title").parentNode.hidden=!ws;
     $("identity-detail").classList.toggle("verified",connected && !busy);
     $("disconnect").hidden=$("disconnect").disabled;
+    $("local-process-read").disabled=!localProcessScope();
 
   }
   // Ask before dispatch, leaving the original authorization checks in place.
@@ -3147,9 +4059,23 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     if (view==="settings" && !window.confirm(question)) event.stopImmediatePropagation();
   },true);
   let identity = generation;
-  // Search is only a presentation filter over already authorized, loaded names.
-  // It never changes the selected room or makes a network request.
-  const roomSearch = { workspace: "", child: "", workspaceId: "" };
+  // Search/status are presentation-only filters over the authorized room rows.
+  // All room/overview records, selections and aggregate metrics remain intact.
+  const roomSearch = { workspace: "", child: "", workspaceId: "", childStatus: "all", roleStamp: "" };
+  const roomStatusStates = new Set(["created","connecting","ready","busy","failed","stopped"]);
+  const roomActiveRegistryStates = new Set(["connecting","ready","busy"]);
+  function clearChildRoomFilters(){
+    roomSearch.child="";roomSearch.childStatus="all";
+  }
+  function childRoomRegistryStatus(room,overviewState){
+    if(!["ready","partial"].includes(overviewState)||!Array.isArray(room.sessions)||
+       room.sessions.some(s=>!s||!roomStatusStates.has(s.status)))return "unknown";
+    if(room.sessions.some(s=>roomActiveRegistryStates.has(s.status)))return "active";
+    // An observed active row is positive evidence even in a bounded list.
+    // Absence of active rows is meaningful only for a complete verified list.
+    return room.sessionsTruncated===false&&Number.isSafeInteger(room.sessionCount)&&
+      room.sessionCount===room.sessions.length?"inactive":"unknown";
+  }
   const searchableRoomName = value => String(value).toLocaleLowerCase("tr")
     .normalize("NFKD").replace(/\p{M}/gu, "").replace(/ı/g, "i");
   function roomNameFilter(key, label, rows, emptyLabel) {
@@ -3163,6 +4089,20 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const field = make("label", "room-filter-label", label);
     field.htmlFor = input.id;
     const counter = make("p", "small room-filter-count");
+    const statusSelect=key==="child"?make("select","room-filter-state"):null;
+    const stateLabel=statusSelect?make("label","room-filter-label","Alt oda durumu"):null;
+    const stateHelp=statusSelect?make("p","small room-filter-help",
+      "Yalnız yerel oturum kayıtları; çalışan süreç, hesap bağlantısı veya oda kapanışı garantisi değildir. Belirsiz kayıtlar etkin olmayan odalar olarak gösterilmez."):null;
+    if(statusSelect){
+      statusSelect.id="room-filter-child-state";
+      stateLabel.htmlFor=statusSelect.id;
+      stateHelp.id=statusSelect.id+"-help";
+      for(const [value,name] of [["all","Tümü"],["active_or_unknown","Etkin/bağlanıyor veya belirsiz"],["inactive","Etkin kaydı yok"]]){
+        const option=make("option","",name);option.value=value;statusSelect.append(option);
+      }
+      statusSelect.value=roomSearch.childStatus;
+      statusSelect.setAttribute("aria-describedby",stateHelp.id+" "+input.id+"-status");
+    }
     counter.id = input.id + "-status";
     counter.setAttribute("role", "status");
     counter.setAttribute("aria-atomic", "true");
@@ -3173,12 +4113,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       let visible = 0;
       for (const entry of entries) {
         const name = searchableRoomName(entry.dataset.roomSearchName);
-        entry.hidden = !parts.every(part => name.includes(part));
+        const state=statusSelect?.value||"all",observed=entry.dataset.roomRegistryStatus;
+        const matchesState=state==="all"||(state==="inactive"&&observed==="inactive")||
+          (state==="active_or_unknown"&&observed!=="inactive");
+        entry.hidden = !parts.every(part => name.includes(part))||!matchesState;
         if (!entry.hidden) visible++;
       }
+      const stateFiltered=Boolean(statusSelect&&statusSelect.value!=="all");
       const message = !entries.length ? (busy ? "Oda listesi yenileniyor…" : emptyLabel)
-        : visible === 0 ? "Eşleşen oda yok. Aramayı temizleyin."
-        : visible === entries.length && !parts.length ? entries.length + " oda"
+        : visible === 0 ? (stateFiltered?"Eşleşen oda yok. Filtreleri temizleyin.":"Eşleşen oda yok. Aramayı temizleyin.")
+        : visible === entries.length && !parts.length&&!stateFiltered ? entries.length + " oda"
         : visible + " / " + entries.length + " oda gösteriliyor.";
       if (counter.textContent !== message) counter.textContent = message;
     };
@@ -3199,6 +4143,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         apply();
       }
     });
+    if(statusSelect){
+      statusSelect.addEventListener("change",()=>{
+        roomSearch.childStatus=["all","active_or_unknown","inactive"].includes(statusSelect.value)?statusSelect.value:"all";
+        statusSelect.value=roomSearch.childStatus;
+        apply();
+      });
+      const clearBoth=btn("Filtreleri temizle",()=>{
+        clearChildRoomFilters();input.value="";statusSelect.value="all";apply();input.focus();
+      },"room-filter-clear");
+      clearBoth.setAttribute("aria-label","Alt oda filtrelerini temizle");
+      return {input,statusSelect,apply,element:box("room-filter",field,box("room-filter-controls",input,clear),
+        stateLabel,statusSelect,stateHelp,clearBoth,counter)};
+    }
     return {input, apply, element: box("room-filter", field, box("room-filter-controls", input, clear), counter)};
   }
   function render() {
@@ -3206,13 +4163,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     overviewController?.abort(); overviewController=null;
     register.disabled = $("start").disabled;
     const activeFilter = document.activeElement;
-    const filterFocus = activeFilter?.matches?.(".room-filter-input")
-      ? {id:activeFilter.id,start:activeFilter.selectionStart,end:activeFilter.selectionEnd,direction:activeFilter.selectionDirection}
+    const filterFocus = activeFilter?.matches?.(".room-filter-input,.room-filter-state")
+      ? {id:activeFilter.id,search:activeFilter.matches(".room-filter-input"),
+        start:activeFilter.selectionStart,end:activeFilter.selectionEnd,direction:activeFilter.selectionDirection}
       : null;
     const identityChanged = identity !== generation;
     if (identityChanged) {
-      notes.clear(); uncertainStarts.clear(); uncertainAgentCreates.clear(); bulkStopUncertain.clear();
-      roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
+      notes.clear(); uncertainRoomNotes.clear(); uncertainStarts.clear(); uncertainAgentCreates.clear(); uncertainAgentLabels.clear(); bulkStopUncertain.clear();
+      roomSearch.workspace=roomSearch.workspaceId=roomSearch.roleStamp="";
+      clearChildRoomFilters();
       identity = generation;
     }
     if(activeBulkStop&&!activeBulkStop.current())activeBulkStop.retire();
@@ -3232,20 +4191,35 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const detail = view === "detail",
       home = view === "home",
       settings = view === "settings";
-    if (!connected) roomSearch.workspace = roomSearch.child = roomSearch.workspaceId = "";
+    if (!connected) {
+      roomSearch.workspace=roomSearch.workspaceId=roomSearch.roleStamp="";
+      clearChildRoomFilters();
+    }
     const workspaceId = ws?.workspaceId || (connected && busy ? $("workspace").value || roomSearch.workspaceId : "");
     if (workspaceId !== roomSearch.workspaceId) {
-      roomSearch.child = "";
+      clearChildRoomFilters();roomSearch.roleStamp="";
       roomSearch.workspaceId = workspaceId;
     }
-    if (view !== "rooms") roomSearch.workspace = roomSearch.child = "";
+    // During a normal refresh rooms are temporarily cleared. Compare only the
+    // settled authorized role scope, so same-scope refresh keeps user filters.
+    if(connected&&!busy&&ws){
+      const validRoles=rooms.every(r=>r?.workspaceId===workspaceId&&["owner","editor","viewer"].includes(r.selfRole));
+      const roleStamp=validRoles?JSON.stringify([ws.selfRole,
+        rooms.map(r=>[r.roomId,r.selfRole]).sort((a,b)=>String(a[0]).localeCompare(String(b[0]))) ]):"";
+      if(!roleStamp||(roomSearch.roleStamp&&roleStamp!==roomSearch.roleStamp))clearChildRoomFilters();
+      roomSearch.roleStamp=roleStamp;
+    }
+    if (view !== "rooms"){roomSearch.workspace="";clearChildRoomFilters();}
     $("astra").hidden = false;
     document.body.dataset.view = view;
     if (settings) syncPreferences(connected,ws,room);
+    else { const doctor=$("provider-doctor-ui");if(doctor?.open){doctor.open=false;clearProviderDoctorReport();} }
     document.body.classList.toggle("shell", true);
     document.body.classList.toggle("light", theme === "auto" ? view === "rooms" : theme === "light");
     $("console-panel").hidden = !settings;
-    document.querySelector(".skip-link").setAttribute("href", settings ? "#main-content" : "#screen");
+    // Appearance precedes the technical settings panel. Include it in the keyboard
+    // skip target rather than making the theme selector unreachable by that shortcut.
+    document.querySelector(".skip-link").setAttribute("href", "#screen");
     const shellLive = $("shell-live-status"), liveMode = settings ? "off" : "polite";
     if (shellLive.getAttribute("aria-live") !== liveMode) shellLive.setAttribute("aria-live", liveMode);
     if (settings) { if (shellLive.textContent) shellLive.textContent = ""; }
@@ -3347,17 +4321,21 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           "popup",
           adminButton("edit", "Odayı düzenle", "edit"),
           addAgent(),
+          renameAgentButton(),
           action(marked("stop", "AI Durdur"), "stop"),
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
-          btn(marked("minus", "AI kaydını sil (desteklenmiyor)")),
+          blockedRoomControl(marked("minus", "AI kaydını sil (desteklenmiyor)"),
+            "Silme kapalı; oturum geçmişi ve izin kayıtları korunur.", "room-delete-agent-reason"),
           box("small", "AI Durdur işlemi oturum kaydını ve geçmişini korur."),
           mcpAction(marked("plugin", "Eklenti Kataloğu")),
           mcpRegistrationAction(marked("add", "Eklenti Ekle")),
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
-          btn(marked("folder", "Diğer kaynak (desteklenmiyor)")),
-          btn(marked("rooms", "Oda türünü değiştir (desteklenmiyor)")),
+          referenceAction(marked("folder", "Kaynak bağlantıları")),
+          blockedRoomControl(marked("rooms", "Oda türünü değiştir (desteklenmiyor)"),
+            "Mevcut şablon kimliği değiştirilmez; yeni oda oluşturabilirsiniz.", "room-change-type-reason"),
           ...(canClone ? [btn(marked("copy", "Boş oda şablonu olarak kopyala"), () => cloneRoomDialog(room))] : []),
-          btn(marked("trash", "Odayı sil (desteklenmiyor)"), null, "danger"),
+          blockedRoomControl(marked("trash", "Odayı sil (desteklenmiyor)"),
+            "Silme kapalı; oda üyeleri, oturumlar ve geçmiş korunur.", "room-delete-reason", "danger"),
           box("small", "Soluk işlemler kullanılamıyor."),
         ),
       );
@@ -3389,6 +4367,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       const partial = overviewState === "partial" || (overviewState === "ready" && items.some((r) => !r.sessions || r.sessionsTruncated));
       const unavailable = overviewState === "idle" || overviewState === "loading" || overviewState === "failed" || (overviewState === "partial" && data.size === 0);
       const count = (n) => (unavailable ? "—" : partial ? "≥ " + n : String(n));
+      // Checklist completeness is independent from session truncation. Only
+      // show a ratio after every currently visible room was observed.
+      const taskScopeComplete=overviewState==="ready" && data.size===items.length &&
+        items.every(r=>Number.isSafeInteger(r.taskCount)&&Number.isSafeInteger(r.completedTaskCount));
+      const taskTotal=taskScopeComplete?items.reduce((sum,r)=>sum+r.taskCount,0):0;
+      const taskCompleted=taskScopeComplete?items.reduce((sum,r)=>sum+r.completedTaskCount,0):0;
+      const taskCountText=taskScopeComplete?String(taskTotal):"—";
+      const taskProgressText=taskScopeComplete?(taskTotal
+        ?taskCompleted+" / "+taskTotal+" (%"+Math.floor(taskCompleted/taskTotal*100)+")"
+        :"Görev yok"):"Doğrulanmadı";
+
       totals.replaceChildren(marked("bot", unavailable ? (overviewState === "idle" ? "Alan seçilmedi" : overviewState === "loading" ? "Özet yükleniyor…" : overviewState === "partial" ? "Özet kısmi" : "Özet alınamadı") : count(running.length) + " aktif AI"));
       const providers = [...new Set(["codex", "claude", "gemini", ...all.map((s) => s.provider)])];
       if (providers.length === 3) providers.push("Diğer AI");
@@ -3440,7 +4429,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             ? [...new Set(r.sessions.map((s) => s.provider))].map(providerTag)
             : [r.sessions ? "Boş" : "Bilgi alınamadı"]),
         );
-        const badge = box(
+        const registryStatus=childFilter?childRoomRegistryStatus(r,overviewState):null;
+        const passiveKind=registryStatus==="inactive"&&r.sessions.length&&
+          r.sessions.every(s=>s.status===r.sessions[0].status)?r.sessions[0].status:null;
+        const passiveLabel={created:"Kayıtlı · etkin yok",stopped:"Durduruldu · etkin yok",failed:"Hata · etkin yok"}[passiveKind]||"Etkin kayıt yok";
+        const badge = registryStatus?box(registryStatus==="active"?"online badge":"small badge",
+          registryStatus==="active"?(r.sessions.some(s=>s.status==="connecting")&&!r.sessions.some(active)?"Bağlanıyor kaydı":"Etkin kayıt"):
+          registryStatus==="inactive"?passiveLabel:r.sessionsTruncated?"Kısmi · belirsiz":"Durum belirsiz"):box(
           r.sessions?.some(active) ? "online badge" : "small badge",
           !r.sessions ? "Durum bilinmiyor" : r.sessions.some(active)
             ? "Aktif"
@@ -3466,7 +4461,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         b.dataset.roomFocusId = dots.dataset.roomFocusId = r.roomId;
         b.dataset.roomFocusAction = "open"; dots.dataset.roomFocusAction = "manage";
         const row = box("roomrow", b, dots);
-        if (childFilter) row.dataset.roomSearchName = r.name;
+        if (childFilter){row.dataset.roomSearchName = r.name;row.dataset.roomRegistryStatus=registryStatus;}
         (home ? recent : list).append(row);
       }
       childFilter?.apply();
@@ -3474,13 +4469,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         const replacement = Array.from((home ? recent : list).querySelectorAll("[data-room-focus-id]"))
           .find(button => button.dataset.roomFocusId === focusedRoom.id &&
             button.dataset.roomFocusAction === focusedRoom.action);
-        restoreRoomFocus(replacement);
+        restoreRoomFocus(replacement?.getClientRects().length?replacement:childFilter?.statusSelect);
       }
       const metrics = [
         ["rooms", "Alt oda", unavailable ? "—" : items.length],
         ["bot", "Çalışan AI", count(running.length)],
         ["screen", "Oturum", count(all.length)],
-        ["bolt", "Sağlayıcı", count(new Set(all.map((s) => s.provider)).size)],
+        ["plan", "Manuel görev", taskCountText],
       ];
       summary.replaceChildren(
         ...metrics.map(([i, k, n]) => line(box("glyph", symbol(i)), box("", title(String(n)), k))),
@@ -3493,10 +4488,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       system.replaceChildren(
         line(
           box("ring", unavailable || partial ? "— / —" : running.length + " / " + all.length),
-          box("stack", ...metrics.map(([, k, v]) => line(k, String(v)))),
+          box("stack", ...metrics.map(([, k, v]) => line(k, String(v))),
+            line("Sağlayıcı",count(new Set(all.map(s=>s.provider)).size))),
         ),
         meter,
         box("small", unavailable ? "Oturum sayıları doğrulanmadı" : partial ? "Görünen oturumlar · alt sınır, eksik veri. Genel oran bilinmiyor." : "Aktif / toplam oturum"),
+        box("checklist-overview",line("Manuel görev tamamlanması",taskProgressText),
+          box("small","Görünen odaların kontrol listesi; AI veya proje ilerlemesi değildir.")),
       );
       stats.replaceChildren(
         line("Ana oda", ws?.name || "—"),
@@ -3514,6 +4512,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       "Görevleri yenile",
       $("handoff-refresh").matches(":disabled") ? null : () => $("handoff-refresh").click(),
     );
+    const taskBlockedReason = $("handoff-refresh").disabled
+      ? "Görev aktarımı için kendi etkin ve iletişim izni açık AI oturumunuz ile oda yazma yetkiniz gerekir."
+      : !canOfferTask() ? "Görev önermek için aynı odada iletişime izin veren ikinci etkin bir AI gerekir." : "";
+    const taskHelp=taskBlockedReason ? box("small blocked-action-reason",taskBlockedReason) : null;
+    if(taskHelp){taskHelp.id="room-task-unavailable-reason";if(refreshTasks.disabled)refreshTasks.setAttribute("aria-describedby",taskHelp.id);}
     if (home) {
       screen.append(
         box(
@@ -3631,8 +4634,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 } : null,
                 "primary",
               ),
-              action(marked("task", "Görevler"), "handoff-refresh"),
-              repositoryAction(marked("folder", "Kaynaklar")),
+              roomTasksAction(marked("task", "Görevler")),
+              resourcesHubAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler", "shield"),
@@ -3657,19 +4660,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               repositoryAction(marked("fork", "Fork Bağla"),"fork",true),
               localFileAction(marked("folder", "Dosya önizle")),
               repositoryAction(marked("fork", "Repo Bağla"),"repo",true),
-              btn(marked("folder", "Diğer kaynak (desteklenmiyor)")),
+              referenceAction(marked("folder", "Kaynak bağlantısı")),
             ),
             panel(marked("pulse", "Aktivite · " + (room?.name || "—")), activity),
           ),
         ),
       );
     } else {
-      const key = scopeStamp();
-      const note = make("textarea", "");
-      note.placeholder = "Bu sekmede geçici not…";
-      note.setAttribute("aria-label", "Geçici oda notu");
-      note.value = notes.get(key) || "";
-      note.oninput = () => notes.set(key, note.value);
       const prompt = make("textarea", "");
       prompt.placeholder = "Kendi AI’nıza bir görev veya değişiklik isteyin…";
       prompt.setAttribute("aria-label", "AI istemi");
@@ -3691,6 +4688,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         prompt.disabled ? null : () => $("ask").click(),
         "primary",
       );
+      let chatHelp=null;
+      if(prompt.disabled){
+        const reason=!selected() ? "İstem göndermek için önce bu odaya kendi AI yapılandırmanızı ekleyip başlatın."
+          : !["ready","busy"].includes(selected().status) ? "Seçili AI henüz çalışmıyor. Kurulumunu ve oturum durumunu kontrol edin."
+          : "İstem göndermek için hazır, size ait AI oturumu ve geçerli oda yazma yetkisi gerekir; devam eden işlem bitebilir.";
+        chatHelp=box("small blocked-action-reason",reason);chatHelp.id="room-prompt-unavailable-reason";
+        prompt.setAttribute("aria-describedby",chatHelp.id);send.setAttribute("aria-describedby",chatHelp.id);
+      }
+      const offerTaskButton=btn(marked("add","Ajan görevi öner"),canOfferTask()?taskOfferDialog:null);
+      if(taskHelp&&offerTaskButton.disabled)offerTaskButton.setAttribute("aria-describedby",taskHelp.id);
+      const planReadControl=agentPlanReadControl();
       const result = make("pre", "", $("response").textContent || "Yanıt beklenmiyor.");
       result.tabIndex = 0;
       const preview = make("pre", "", $("context-output").textContent);
@@ -3705,8 +4713,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               marked("settings", "Oda Yönetimi"),
               action(marked("bot", "AI ve ajan yönetimi"), "session"),
               bulkStopButton(),
-              action(marked("task", "Görevler ve plan"), "handoff-refresh"),
-              repositoryAction(marked("folder", "Kaynaklar")),
+              roomTasksAction(marked("task", "Görevler ve plan")),
+              resourcesHubAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               mcpRegistrationAction(marked("add", "Yerel MCP ekle / kaldır")),
               adminButton("members", "Üyeler", "users"),
@@ -3739,7 +4747,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             ),
             line(
               btn(marked("screen", "Çalışma Alanı"), () => go("detail"), "primary"),
-              action(marked("task", "Görevler"), "handoff-refresh"),
+              roomTasksAction(marked("task", "Görevler")),
               localFileAction(marked("code", "Kod / Dosyalar")),
               repositoryAction(marked("fork", "Git / Fork")),
               mcpAction(marked("plugin", "Eklentiler")),
@@ -3763,15 +4771,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               panel(marked("clock", "Yapılan İşlemler"), activity),
               panel(
                 marked("task", "Görevler"),
+                roomTasksAction("Oda görevlerini aç"),
+                title("Ajan görev aktarımı"),
                 tasks,
+                ...(taskHelp ? [taskHelp] : []),
                 refreshTasks,
-                btn(marked("add","Görev Ekle"),canOfferTask()?taskOfferDialog:null),
+                offerTaskButton,
               ),
             ),
             panel(
               marked("bot", "AI ile Canlı İletişim"),
               line(...sessionTabs),
               box("small", pendingHandoff ? "Görev isteği sürüyor; durum ve iptal Görevler bölümünde." : pending ? "İstem çalışıyor…" : $("prompt-status").textContent),
+              ...(chatHelp ? [chatHelp] : []),
               prompt,
               line(
                 send,
@@ -3779,8 +4791,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 action("İptal", "cancel-prompt"),
                 btn(selected()?.messagingEnabled ? "Ajan iletişimini kapat" : "Ajan iletişimini aç", !locked && !$("consent").disabled ? () => $("consent").click() : null),
                 startConfiguredButton(),
+                renameAgentButton(),
+                btn("Model seçeneğini oku", !locked&&mayReadAgentModel()?agentModelDialog:null),
                 action("AI yönetimi", "provider"),
               ),
+              ...(planReadControl?[planReadControl]:[]),
             ),
           ),
           box(
@@ -3798,7 +4813,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               line(...["CPU", "RAM", "Disk", "GPU"].map((k) => box("dial", k + " —"))),
             ),
             panel(marked("folder", "Son Dosya Değişiklikleri"), "Dosya akışı bağlı değil."),
-            panel(marked("plan", "Notlar"), note),
+            panel(marked("plan", "Notlar"), box("small","Yalnız size ait, yerel özel oda notu."),privateNoteAction()),
           ),
         ),
       );
@@ -3808,9 +4823,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     }
     if (filterFocus && !identityChanged && connected && !document.querySelector("dialog[open]")) {
       const replacement = document.getElementById(filterFocus.id);
-      if (replacement?.matches(".room-filter-input") && replacement.getClientRects().length) {
+      if (replacement?.matches(".room-filter-input,.room-filter-state") && replacement.getClientRects().length) {
         replacement.focus({preventScroll:true});
-        replacement.setSelectionRange(filterFocus.start, filterFocus.end, filterFocus.direction);
+        if(filterFocus.search&&replacement.matches(".room-filter-input"))
+          replacement.setSelectionRange(filterFocus.start, filterFocus.end, filterFocus.direction);
       }
     }
     if (!ws || busy) return;
@@ -3833,7 +4849,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       if (expectedRooms.size !== rooms.length) throw new Error("Duplicate local room scope");
       const sessionsSeen = new Set();
       let offset = 0;
-      let pages = 0, sessionRows = 0, declaredSessions = 0, partial = false;
+      let pages = 0, sessionRows = 0, declaredSessions = 0, declaredTasks=0, partial = false;
       while (stamp === revision) {
         if (pages >= OVERVIEW_MAX_PAGES || data.size >= OVERVIEW_MAX_ROOMS) { partial = true; break; }
         if (actor !== expectedActor || ws.workspaceId !== expectedWorkspaceId || ws.selfRole !== expectedWorkspaceRole ||
@@ -3851,16 +4867,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             (page.nextOffset !== null && (page.rooms.length !== OVERVIEW_PAGE_SIZE || page.nextOffset !== requestOffset + page.rooms.length || page.nextOffset <= requestOffset)))
           throw new Error("Invalid overview pagination progress");
         const pageRooms = new Set(),pageSessionIds=new Set();
-        let pageDeclaredSessions = 0;
+        let pageDeclaredSessions = 0, pageDeclaredTasks=0;
         for (const r of page.rooms) {
           if (!r || typeof r !== "object" || Array.isArray(r) ||
-              Object.keys(r).sort().join(",") !== "name,roomId,selfRole,sessionCount,sessions,sessionsTruncated,templateId,templateInCatalog" ||
+              Object.keys(r).sort().join(",") !== "completedTaskCount,name,roomId,selfRole,sessionCount,sessions,sessionsTruncated,taskCount,templateId,templateInCatalog" ||
               !safeId(r.roomId) || !safeName(r.name) ||
               !["owner", "editor", "viewer"].includes(r.selfRole) || expectedRooms.get(r.roomId)?.role !== r.selfRole ||
               expectedRooms.get(r.roomId)?.name!==r.name || expectedRooms.get(r.roomId)?.templateId!==r.templateId ||
               pageRooms.has(r.roomId) || data.has(r.roomId) ||
               !(r.templateId === null || safeId(r.templateId)) ||
               (r.templateId===null ? r.templateInCatalog!==null : typeof r.templateInCatalog!=="boolean") ||
+              !Number.isSafeInteger(r.taskCount) || r.taskCount < 0 || r.taskCount > 100 ||
+              !Number.isSafeInteger(r.completedTaskCount) || r.completedTaskCount < 0 || r.completedTaskCount > r.taskCount ||
               !Number.isSafeInteger(r.sessionCount) || r.sessionCount < 0 || r.sessionCount > OVERVIEW_MAX_DECLARED_SESSIONS ||
               typeof r.sessionsTruncated !== "boolean" || !Array.isArray(r.sessions) || r.sessions.length > 10 ||
               (r.sessionsTruncated ? r.sessions.length !== 10 || r.sessionCount <= r.sessions.length : r.sessionCount !== r.sessions.length))
@@ -3868,6 +4886,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           const localRoom = rooms.find((candidate) => candidate.roomId === r.roomId);
           if (!localRoom || localRoom.selfRole !== r.selfRole) throw new Error("Room role changed during overview read");
           pageDeclaredSessions += r.sessionCount;
+          pageDeclaredTasks+=r.taskCount;
+          if(declaredTasks+pageDeclaredTasks>5000)throw Error("Invalid global checklist count");
           if (declaredSessions + pageDeclaredSessions > OVERVIEW_MAX_DECLARED_SESSIONS) { partial = true; break; }
           for (const s of r.sessions) {
             if (!s || typeof s !== "object" || Array.isArray(s) ||
@@ -3889,6 +4909,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           sessionRows += r.sessions.length;
         }
         declaredSessions += pageDeclaredSessions;
+        declaredTasks += pageDeclaredTasks;
         pages++;
         if (page.nextOffset === null) {
           if (expectedRooms.size <= OVERVIEW_MAX_ROOMS && data.size !== expectedRooms.size)
@@ -3930,10 +4951,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         });
   }
   document.querySelector(".skip-link").addEventListener("click", (event) => {
-    if (view !== "settings") {
-      event.preventDefault();
-      $("screen").focus();
-    }
+    event.preventDefault();
+    $("screen").focus();
   });
   on("home", () => go("home"));
   on("rooms-page", () => go("rooms"));
@@ -4204,5 +5223,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
 })();
 
   new MutationObserver(() => render()).observe($("identity-detail"), { childList: true });
+  $("messages-link").addEventListener("click", event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const activeSession = sessions.some(item => ["ready", "busy"].includes(item.status));
+    if (!(token || actor || busy || pending || pendingPrompt || pendingHandoff || activeSession)) return;
+    if (!window.confirm("Bu sayfadan çıkarsanız geçici yerel kimlik ve form alanları silinir. Çalışan AI veya oda süreçleri sunucuda sürebilir. Devam etmek için Tamam, bu sayfada kalmak için İptal'i seçin.")) event.preventDefault();
+  });
   render();
 }

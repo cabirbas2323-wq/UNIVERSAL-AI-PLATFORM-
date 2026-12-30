@@ -7,6 +7,7 @@ export const PROVIDERS = Object.freeze([
   Object.freeze({ providerId: "codex", basename: "codex-acp" }),
   Object.freeze({ providerId: "claude", basename: "claude-agent-acp" }),
   Object.freeze({ providerId: "gemini", basename: "gemini" }),
+  Object.freeze({ providerId: "antigravity", basename: "agy" }),
 ]);
 const WINDOWS_SUFFIXES = Object.freeze([".com", ".exe", ".bat", ".cmd"]);
 const PATH_LIMIT = 32768, DIR_LIMIT = 128, LINK_LIMIT = 8;

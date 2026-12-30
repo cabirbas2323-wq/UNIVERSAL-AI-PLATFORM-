@@ -119,3 +119,191 @@ otomatik WAN fallback veya yolun hiç değişmeyeceği iddiası değildir.
 Ayrı `UAP_GROUP_PATH_DIAGNOSTICS=1` seçeneği, yalnız yerel sentetik fixture'da
 hata anında üye hazır durumu, RTC durum geçişleri ve seçili çiftin aday türü/durumunu
 raporlar; adres, SDP, aday kimliği, davet veya token değerleri raporlanmaz.
+
+### Geçici eş bağlantı kesintisi (grup)
+
+Her grup üyesinin durumu ayrı takip edilir: `connecting` el sıkışma henüz
+tamamlanmadı; `ready` şifreli eş ve taşıma kullanılabilir; `reconnecting`
+el sıkışma tamamlanmış fakat bu eşin taşıması geçici olarak kullanılamıyor;
+`closed` eş sona erdi. ICE bağlantısının iyileşmesi tek başına kimlik
+doğrulaması değildir. Grup üyeleri için yeni `reconnecting` durumunda alıcı
+seçimi ve yeni gönderim mümkün değildir; SDK bu hedefe `not_ready` döndürür.
+Diğer hazır eşler çalışmaya devam eder. Mevcut şifreli kanaldan ulaşmış
+doğrulanmış bekleyen gelen mesajlar sahibin kendi ekranında kalabilir; diğer
+misafirlere aktarılmaz.
+
+Geçici kesintide önceki seçili ICE yol etiketi artık geçerli kabul edilmez.
+Aynı bağlam geri döndüğünde eski istatistik yanıtları geçersiz sayılır, yeni
+sınırlı tanı okuması yapılır. Bu süreç yeni davet/kod, signaling mailbox
+ya da otomatik yeniden gönderim oluşturmaz. Daha önce gerçekten yerel
+transport'a kabul edilen mesaj yalnız bu kabul durumuyla gösterilir,
+karşı taraf teslimi iddia edilmez. Kesinti mevcut grace süresini aşarsa yalnız
+ilgili eş kapanır ve onun yerel geçmiş/davet/tanı kayıtları temizlenir.
+
+İzole gerçek yerel Workerd ve Chromium fixture'ında bu geçişi ayrıca sınamak
+için önceki smoke komutuna `UAP_GROUP_OUTAGE_REGRESSION=1` eklenebilir.
+Test gerçek loopback WebRTC kanalı üzerinde **sentetik tarayıcı bağlantı durumu**
+bildirimi uygular: bir eş geçici kullanılamaz, diğer eş açık kalır, aynı kanal
+geri gelir ve yeni signaling olmadan açık gönderim denenir. Sonraki kalıcı
+sentetik kesinti gerçek grace zamanlayıcısına bırakılır; yalnız etkilenen eş
+kapanır. Test, fiziksel ağ/WAN/NAT/TURN failover veya canlı Worker doğrulaması
+değildir. `UAP_ISOLATED_CHROMIUM=1` yalnız ayrı test ortamında tarayıcı
+sandbox'ı çalışamıyorsa açık fixture seçeneğidir; kişisel profil ya da canlı
+servis kullanmayın.
+
+### Grup arayüzünde geçici bağlantı kaybı
+
+Normal Mesajlaşma → Grup Odası ve eski deneysel grup ekranında şifreli bir
+misafirin geçici taşıma bağlantı kaybı **Bağlantı toparlanıyor** olarak
+gösterilir; bu misafir gönderim alıcısı olarak seçilemez, eski ICE yolu
+gösterilmez. Diğer bağımsız eşler etkilenmeden devam edebilir.
+Seçilmiş alıcılardan biri geçici olarak kaybolursa gönderilmemiş taslak
+korunabilir, ancak **tüm alıcı seçimi kaldırılır**; kalan alt kümeye
+gönderim kendiliğinden yapılmaz. Kullanıcı alıcıları yeniden açıkça seçer
+ve taslağın yönünü onaylar. Başarısız/belirsiz gönderim otomatik tekrarlanmaz.
+Terminal kaldırma/kapatma ilgili geçmişi ve korunan taslağı temizler.
+Bu yerel gerçek Chromium/WebRTC ve Workerd fixture'ında sentetik tarayıcı
+durum olayı ile sınanır; fiziksel WAN/NAT yeniden bağlantısı değildir.
+
+### Onaylı cihazdan her misafir için ayrı davet kodu
+
+Normal grup mesajlaşmasında önce **Sinyal adresi ayarla** üzerinden güvenilir
+origin'i ayrı doğrulayın. Aynı tarayıcı daha önce deneysel staging operatörü
+tarafından onaylanmışsa, **Onaylı cihazdan kısa kod al** yalnız bir kısa
+create grant ister. Sonra ayrı **Davet oluştur** eylemiyle o misafir için
+bağımsız bağlantı kurarsınız. Yeni misafir için yeni grant gerekir; hiçbir
+grant kendiliğinden alınmaz, paylaşılmaz veya tekrar kullanılmaz. Aktif grup
+origin'i ve ICE ayarı sabittir; tarayıcının güvenilir origin tercihi başka
+sekmede değiştirilirse açık kod/istek temizlenir, aktif grubun adresi
+değişmez ve farklı origin'e onaylı kod isteği açılmaz. Belirsiz grant
+yanıtında tekrar engeli; belirsiz create yanıtında olası tüketim/sona erme
+süresi sonuna kadar cihaz kodu tekrar istenmez. Manuel operatör tarafından
+verilmiş ayrı tek kullanımlık kod hâlâ açık seçenek olarak kalır.
+
+Gerçek yerel Workerd/SQLite ve Chromium, iki bağımsız sentetik misafirin
+ayrı grant+create ve kayıp yanıt davranışını doğrular. Operatör anahtarı ve
+mesaj içeriği browser signaling gövdelerine gitmez; canlı Worker veya
+gerçek internet bağlantısı doğrulanmadı.
+
+Gerçek izole Chromium renderer çökme fixture'ı, normal kapatma düğmesi
+ve pagehide çalışmadan sahibi sonlandırdı. Bir çift oda ve iki misafirli
+grupta native bağlantı kaybı olayından yaklaşık 10 saniye sonra misafirler
+terminal kapandı; çökmeden toplam gözlenen süre yaklaşık 15,6–17,7 saniye.
+Misafir taslak, davet, pin ve geçmiş alanı temizlendi ve gönderim kapanmıştı.
+Bu yerel test koşulunda başarılı olan mevcut davranıştır; gerçek ağda
+native kayıp algılama süresi değişebilir. Canlı Worker/WAN kanıtı değildir.
+
+### Kendi AI'nıza isteğe bağlı, seçilmiş tek eşe mesaj gönderme aracı (SDK)
+
+`src/collaboration/peer-text-send-tool.ts` (derlenmiş
+`dist/collaboration/peer-text-send-tool.js`) güvenilir yerel host kodunda
+**isteğe bağlı ve tek gönderim denemelik** bir generic function-tool fabrikasıdır.
+Mevcut gerçek şifreli eş bağlantısını kullanır. Yeni kullanıcı, oda, key,
+signaling, HTTP/MCP endpoint, AI oturumu, uzak komut, otomatik relay veya
+sunucuda mesaj/geçmiş depolaması yaratmaz. Normal Mesajlaşma ekranına ya da
+bağlı AI sağlayıcılarına kendiliğinden kaydedilmez; kendi güvenilir host
+uygulamanızda/bundle'ınızda açıkça bağlarsınız.
+
+Host, actor kimliğini ve alıcıyı kendi doğrulanmış yerel seçiminden sabitlemeli;
+bunları AI'nın ürettiği argümanlardan almamalı. Bir grup sahibinde örnek:
+
+```ts
+import { createPeerTextSendTool } from "./dist/collaboration/peer-text-send-tool.js";
+
+// group: güvenilir host'un zaten kurup doğruladığı BrowserOwnerPeerGroup.
+// ownerActorId/selectedMemberId: host'un açık yerel kullanıcı/alıcı seçimi.
+const tool = createPeerTextSendTool({
+  kind: "group-member",
+  group,
+  actorId: ownerActorId,
+  recipientId: selectedMemberId,
+  authorize: (binding, text, phase) =>
+    hostPolicy.hasCurrentExplicitMessageApproval(binding, text, phase) === true,
+});
+
+// Generic definition'ı kendi yerel function-tool host'una tanımlayın.
+// invoke yalnız {text: string} biçiminde ayrıştırılmış argümanı kabul eder.
+// HostPolicy örnek bir yerel politika sözleşmesidir; otomatik izin/API değildir.
+const receipt = await tool.invoke({ text: "Test planı hazır." });
+tool.close(); // Yalnız bu aracı devre dışı bırakır, eş bağlantısını kapatmaz.
+```
+
+İki kişilik gerçek bağlantıda `kind: "pair", room: existingBrowserPeerRoom`
+kullanılır. `recipientId`, host'un açıkça seçtiği o eşe verdiği yerel opak
+kimliktir; wire üzerinde doğrulanmış gerçek kişi kimliği değildir. Actor
+kimliği de host bağlamını sabitler; bu araç yerel çalışma odası RBAC izni,
+P2P karşı tarafın kimliğinin bağımsız doğrulanması, MCP izni veya Cloudflare
+operatör yetkisi sağlamaz. Grup üyesi aynı kimlikle çıkarılıp yeniden
+katılsa bile eski araç yeni bağlantıya yönlenmez. Eş değişince host yeni
+seçim ve yeni izinle yeni araç oluşturur.
+
+Host politika callback'i senkron olarak **tam olarak true** döndürmeli;
+başka tür/exception reddedilir. Her çağrıda sabit actor/alıcı ve **aynı
+mesaj metni** için güncel, ayrı yetkiyi gönderimden hemen önce kontrol eder;
+gönderim sonucu dönünce tekrar kontrol eder. Host modelin her metnini
+kendiliğinden onaylayan bir callback kullanmamalı; açık kullanıcı rızasını,
+hedef seçimini, mevcut kimliği ve geri alınan izinleri kendisi uygulamalı.
+Argümanlarda alıcı listesi, room/actor, URL, araç çağrısı veya ek veri
+bulunamaz. Boş/4000 UTF-16 biriminden uzun, kontrol karakterli, bozuk Unicode
+ve bazı tanınabilir Bearer/invitation/grant/uzun token biçimleri reddedilir.
+Bu son filtre **genel gizli bilgi sızıntısı/DLP koruması değildir**; host metnin
+özel veri, kişisel dosya, hesap anahtarı veya başka kişinin konuşması
+içermediğini de denetlemelidir. Araç bu kaynakları okumaz.
+
+Sabit sonucu yalnız `schemaVersion:1`, `status`, `deliveryConfirmed:false`
+alanlarıyla döner; metin, kimlik, ham hata, davet veya token döndürmez.
+`transport_accepted` yalnız yerel şifreli taşımanın kabul ettiği ve son
+yerel izin kontrolünün geçtiği anlamına gelir; karşı tarafın teslim aldığı,
+okuduğu veya görevi uyguladığı anlamına gelmez. `invalid_input`, `denied`,
+`not_ready` daha dispatch edilmeden engellenebilir. İlk yetkili dispatch
+denemesi tek kullanımlık aracı tüketir (`consumed`); tekrar/otomatik deneme
+yoktur. Bir gönderim başlatıldıktan sonra izin geri çekilirse, eş kapanırsa,
+taşıma/sonuç belirsizleşirse veya en çok 5s bekleme dolarsa
+`outcome_unknown` döner. Başlamış bir gönderimi geri almayı veya karşı tarafın
+almadığını garanti etmek mümkün değildir; sonuç belirsizken tekrar
+göndermeyin. `close()` aracı emekliye ayırır, gelecek çağrı `closed` döner;
+başlamış işlemi geri almaz, başka kullanıcının cihazına erişmez.
+
+İzole gerçek Chromium ve yerel Workerd fixture'ı iki seçilmiş şifreli grup
+eşini, misafirin yalnız sahibine pair gönderimini, aynı ID'li yeni eşe eski
+yetkinin taşınmamasını, gönderim sonrası yerel iptalde belirsiz sonucu
+(karşı tarafın gerçekte bir kez almış olması dahil), sunucu sinyalinde
+uygulama mesajı olmamasını doğrular. Gerçek AI hesabı, fiziksel WAN/TURN,
+canlı Worker, üretim RBAC veya dashboard bağlantısı doğrulaması değildir.
+
+```sh
+UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=<trusted-absolute-playwright-core-module> \
+CHROMIUM_EXECUTABLE_PATH=<trusted-absolute-chromium-executable> \
+MINIFLARE_MODULE=<trusted-absolute-miniflare-module> \
+node scripts/peer-text-send-tool-live-smoke.mjs
+```
+
+Bu komut yalnız ayrı sentetik test ortamında çalıştırılmalıdır; kişisel
+tarayıcı profili veya canlı hizmet kullanılmaz. Gerekirse yalnız izole
+ortamda `UAP_ISOLATED_CHROMIUM=1` seçeneği kullanılır.
+
+### Kısmi veya belirsiz grup gönderimi
+
+Normal Mesajlaşma → Grup Odası ve eski deneysel grup ekranında gönderim
+sonucu alıcı başına ayrı gösterilir. **Yerel taşıma kabul etti** ifadesi
+teslim veya okundu onayı değildir. Hata, eksik/çift/geçersiz sonuç ya da
+belirsiz taşıma yanıtı kesin gönderilmedi anlamına gelmez. Geçerli, tekil yerel
+kabulü olmayan alıcı için gönderilmiş mesaj geçmişe eklenmez; hata veya
+belirsizlik ayrı gösterilir. Tüm seçilen alıcılar için doğrulanmış yerel kabul
+varsa taslak temizlenir.
+
+Kısmi veya belirsiz sonuçta aynı grup ve önceki alıcı bağlantıları hâlâ
+mevcutsa gönderilmemiş/tekrar kullanılabilecek metin taslak olarak kalır,
+**tüm alıcı seçimleri kaldırılır**. Sonuçları inceleyip alıcıyı yeniden açıkça
+seçmek gerekir. Aynı mesajı tekrar göndermek mükerrer teslim oluşturabilir;
+arayüz bu riski seçim onayında belirtir, otomatik tekrar göndermez. Önceki
+alıcılardan biri terminal olarak kapanır/kaldırılırsa veya grup kapanırsa
+korunan taslak temizlenir; gecikmiş gönderim sonucu onu geri getirmez.
+Geçici bağlantı toparlanması tek başına önceki alıcıya otomatik gönderim
+yetkisi vermez.
+
+İzole gerçek Chromium/WebRTC ve yerel Workerd fixture'ında bir eş için
+kontrollü send-buffer doluluğu, gerçek gönderim sonrası sentetik eksik
+sonuç, ve bekleyen WebCrypto işlemi sırasında terminal kapatma sınandı.
+Bunlar yerel hata/geri dönüş davranışını doğrular; fiziksel WAN, canlı Worker
+veya uzaktaki teslim onayı değildir.

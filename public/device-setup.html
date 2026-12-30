@@ -9,7 +9,7 @@
 <script type="module" src="/device-setup.js"></script>
 </head>
 <body>
-<header><a href="/#settings">Universal AI Platform</a><button type="button" id="theme">Açık tema</button></header>
+<header><a href="/#settings" target="_blank" rel="noopener noreferrer">Ayarları ayrı sekmede aç</a><button type="button" id="theme">Açık tema</button></header>
 <main>
 <h1>Deneysel yerel cihaz onayı</h1>
 <p class="note">Bu ekran yalnızca operatörün ayrı kanaldan onayladığı, varsayılan kapalı staging Worker özelliği içindir. İnsan veya AI hesabı doğrulamaz. Mevcut canlı Cloudflare pilotunu değiştirmez.</p>
@@ -35,6 +35,13 @@
 <label class="check"><input id="approval-confirm" type="checkbox"> Operatörün bu origin ve açık anahtarı ayrı kanaldan onayladığını teyit ettim.</label>
 <button type="button" id="bind-approved">Yerel olarak eşleştir</button>
 <p>Yerel eşleştirme sunucudan onay alındığının kanıtı değildir. Sonraki imzalı istek, operatörün onayını sunucu tarafında denetler.</p>
+<h3>Alternatif: tek kullanımlık cihaz daveti (deneysel staging)</h3>
+<p>Operatör açık anahtar parmak izinizi onayladıktan sonra, yalnız bu anahtara bağlı 10 dakikalık daveti güvenli kanaldan iletebilir. Genel operatör anahtarını kullanmayın.</p>
+<label for="enrollment-invite">Onaylı cihaz daveti</label>
+<input id="enrollment-invite" type="password" maxlength="49" autocomplete="off" spellcheck="false">
+<label class="check"><input id="enrollment-confirm" type="checkbox"> Bu origin ve kendi açık anahtar parmak izime bağlı daveti güvenilir operatörden aldım.</label>
+<button type="button" id="redeem-invite">Davet ile cihazımı eşleştir</button>
+<p>İşlem özel anahtarı dışarı çıkarmadan tek imzalı kayıt isteği gönderir. Oda açmaz. Sonuç kaybolursa otomatik tekrar yapılmaz.</p>
 </section>
 <section aria-labelledby="grant-title" id="grant-device" hidden>
 <h2 id="grant-title">4. Tek kullanımlık oda kodu</h2>
@@ -48,7 +55,7 @@
 <button type="button" id="show-grant">Kodu göster</button>
 <button type="button" id="clear-grant">Ekrandaki kodu temizle</button>
 <p>Bu kodu yalnız güvendiğiniz UAP mesajlaşma ekranının oda oluşturma alanında kullanın. URL, sohbet, log veya paylaşım dosyasına koymayın. Pano geçmişi/eşitleme varsa dikkat edin. Temizlemek sunucu iznini iptal etmez.</p>
-<a href="/messages" target="_blank" rel="noopener noreferrer">Mesajlaşmayı ayrı aç</a>
+<a href="/messages" target="_blank" rel="noopener noreferrer">Mesajlaşmayı ayrı sekmede aç</a>
 </div>
 </section>
 <section id="forget-device" hidden aria-labelledby="forget-title">

@@ -118,3 +118,61 @@ export async function requestApprovedDeviceGrant(input:DeviceGrantRequest):Promi
   return reject(phase);
  }finally{clearTimeout(timer);outer?.removeEventListener("abort",abort);}
 }
+
+const canonicalEnrollmentInvite=/^uapi1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+export class DeviceEnrollmentInviteClientError extends Error {
+  constructor(readonly reason:"scope"|"unavailable"|"redeem_unverified"){
+    super("Approved device enrollment invitation could not be verified.");
+    this.name="DeviceEnrollmentInviteClientError";
+  }
+}
+export interface DeviceEnrollmentInviteRequest {
+  readonly origin:string;
+  readonly fingerprint:string;
+  readonly invitation:string;
+  readonly vault:Pick<BrowserDeviceProofVault,"read"|"signEnrollmentInvite">;
+  readonly signal?:AbortSignal;
+  readonly fetcher?:typeof fetch;
+}
+/** One explicit redemption against the exact approved HTTPS origin. A
+ * successful response is only a remote approval ID; local bind is separate.
+ * No operator bearer, secret persistence, automatic retry or room creation. */
+export async function requestDeviceEnrollmentInvite(input:DeviceEnrollmentInviteRequest):Promise<{readonly deviceId:string}> {
+  const {origin,fingerprint:fp,invitation,vault,signal:outer,fetcher=globalThis.fetch}=input;
+  const fail=(reason:"scope"|"unavailable"|"redeem_unverified"):never=>{throw new DeviceEnrollmentInviteClientError(reason);};
+  if(!validOrigin(origin)||typeof fp!=="string"||!fingerprint.test(fp)||typeof invitation!=="string"||
+      !canonicalEnrollmentInvite.test(invitation)||typeof fetcher!=="function"||outer?.aborted)fail("scope");
+  const controller=new AbortController(),signal=controller.signal;
+  const abort=()=>controller.abort();
+  outer?.addEventListener("abort",abort,{once:true});if(outer?.aborted)abort();
+  const timer=setTimeout(abort,TIMEOUT);
+  let dispatched=false;
+  async function readUnbound() {
+    signal.throwIfAborted();
+    const metadata=await wait(vault.read(origin),signal);
+    if(!metadata||metadata.origin!==origin||metadata.fingerprint!==fp||metadata.deviceId!==null||
+        typeof metadata.spki!=="string"||! /^[A-Za-z0-9_-]{1,342}$/.test(metadata.spki))return fail("scope");
+    signal.throwIfAborted();return metadata;
+  }
+  try {
+    const before=await readUnbound();
+    const signature=await wait(vault.signEnrollmentInvite(origin,fp,invitation),signal);
+    if(typeof signature!=="string"||!canonicalSignature.test(signature))return fail("scope");
+    const after=await readUnbound();
+    if(before.spki!==after.spki)return fail("scope");
+    dispatched=true;
+    const response=await wait(fetcher(origin+"/v1/signaling/redeem-device-invite",{
+      method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+invitation},
+      body:JSON.stringify({spki:before.spki,fingerprint:fp,signature}),signal,redirect:"error",credentials:"omit",cache:"no-store",referrerPolicy:"no-referrer",
+    }),signal);
+    const result=await readJson(response,signal);
+    if(!exact(result,["deviceId"])||typeof result.deviceId!=="string"||!hexId.test(result.deviceId))return fail("redeem_unverified");
+    const final=await readUnbound();
+    if(final.spki!==before.spki)return fail("redeem_unverified");
+    return Object.freeze({deviceId:result.deviceId});
+  }catch(error){
+    if(dispatched)return fail("redeem_unverified");
+    if(error instanceof DeviceEnrollmentInviteClientError&&error.reason==="scope")throw error;
+    return fail("unavailable");
+  }finally{clearTimeout(timer);outer?.removeEventListener("abort",abort);}
+}

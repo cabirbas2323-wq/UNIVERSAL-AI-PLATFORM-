@@ -60,3 +60,88 @@ Test: `node --import tsx --test src/tests/structural-context.test.ts`.
 ## İsteğe bağlı seçili sayısal konumlar
 
 `context.accept(current, diagnosisIds, geometryIds)` üçüncü parametrede en çok 64 benzersiz eleman kimliği verildiğinde `geometry` çıktısını ekler. Varsayılan önceki değişim/teşhis formatı değişmez. Her kimliğin gözlenip gözlenmediği ve ayrı `local2D` / `world3D` alanları vardır; bilinmeyen geometri null. 2B çerçeve boyutu, birimi, eksenleri, başlangıç, ölçek ve bilinen ekran ofseti, 3B dünya kutusu kendi çerçevesiyle aktarılır. Ham veriler veya etiketler yok; seçilmeyen elemanlar aktarılmaz. Bu sayılar sadece adaptörün bildirdiği örnektir; tıklanabilirlik, görünürlük ya da kamera projeksiyonu garantisi değildir. Yerel yetkili HTTP yolu da `geometryElementIds` kabul eder; fotoğraf/screenshot veya eylem çalıştırmaz.
+
+### Aynı örnekte iki seçilmiş öğenin geometrik ilişkisi
+
+`deriveStructuralRelationship` yetkili host tarafından **zaten alınmış tek** bir
+`EnvironmentObservation` içinde açıkça seçilen iki opak ID'nin sayısal
+dikdörtgen ilişkisini hesaplar. Yeni gözlem, host çağrısı, DOM sorgusu, ekran
+görüntüsü, HTTP/MCP uç noktası, otomatik seçim veya eylem oluşturmaz.
+Yerel kullanıcı/AI izin denetimi bu saf hesaplamadan önce host'tadır.
+
+```ts
+import { deriveStructuralRelationship } from "universal-ai-platform/environment-sdk";
+
+const result = deriveStructuralRelationship(existingAuthorizedObservation, {
+  adapterId: expectedAdapterId,
+  environmentId: expectedEnvironmentId,
+  referenceElementId: firstSelectedId,
+  targetElementId: secondSelectedId,
+  nowMs: Date.now(),
+});
+```
+
+Kapsam birebir aynı olmalıdır. Örnek 5 saniyeden eski veya gelecek
+zamanlıysa, güncel yapısal/API kanıtı yoksa, seçili ID yok/tekrarlıysa,
+frame uyuşmuyorsa, boyut/koordinat geçersizse, dünya geometrisiyle
+karıştırılıyorsa, alan sıfırsa veya dikdörtgen kısmen/tamamen yerel frame
+dışındaysa sonuç `status: "unknown"` ve sayısal ilişki/evidenceRef null
+olur. İki öğenin de aynı frame ID, birim, orijin, eksen, boyut, ölçek ve
+ekran-ofset verisine sahip olması gerekir. Desteklenen yerel frame'ler:
+viewport, window, application ve screen; dünya 2D/3D, document ve
+özel frame'ler bu sürümde desteklenmez. Bu zaman kontrolü host'un verdiği
+saat/örnek güvenine dayanır; ayrı OS doğrulaması veya replay deposu değildir.
+
+Başarılı sonuç `status: "derived"`, `grade: "derived"`, kaynak örnek kimliği
+ve yalnız seçilen geometrik değerlerden türetilmiş hash referansı içerir:
+
+- `centerDelta`: **hedef - referans** merkezi. X pozitif sağ, Y pozitif aşağı;
+  mevcut frame eksen yönleri/orijini normalleştirilir. Ölçek veya ekran
+  ofseti fiziksel konuma dönüştürmek için uygulanmaz. Birimler frame'in kendi
+  mantıksal birimleridir.
+- `centerDistance`: iki merkezin Öklid uzaklığı.
+- `axisGap`: eksenlerde imzalı dikdörtgen ayrımı (negatif sol/yukarı, pozitif
+  sağ/aşağı, dokunma/örtüşmede sıfır). `horizontal` ve `vertical` tam
+  aralıkların göreli yönünü veya eksen örtüşmesini açıkça belirtir.
+- `rectangleDistance`: iki kapalı geometrik dikdörtgen arasındaki minimum
+  ayrım; dokunma/örtüşme/içermede sıfır.
+- `intersection`: ayrık, geometrik dokunma, örtüşme, referansın hedefi
+  içermesi, hedefin referansı içermesi veya eşitlik. Bunlar yalnız raporlanan
+  AABB'lerin sayısal karşılaştırmasıdır; şans tahmini veya gerçek nesne
+  teması değildir.
+
+Sonuç görünürlük, örtülme, tıklanabilirlik, siluet, gerçek fiziksel ekran
+eşlemesi veya öğenin **olması gereken yer** hakkında iddia içermez. Aynı
+anda raporlanan dikdörtgenler atomik görüntü garantisi de değildir. Etiket,
+özel metin, ilgisiz öğe geometrisi, olay payload'ı veya ham ekran/veri
+çıktısı okunmaz/aktarılmaz.
+
+Gerçek disposable kabul fixture'larında Chromium CDP'nin 600→300 piksel
+viewport değişiminde iki seçili öğenin merkez farkı (+290,0) ve 200 piksel
+boşluk değerinden (-10,0) ve referansın hedefi içermesine geçiş doğrulandı.
+Godot 4.8 headless gerçek 2D viewport helper'ında kamera 2× zoom ile aynı
+dünya konumları korunurken merkez farkı (+50,+30)→(+100,+60) oldu; kısmen
+ve tamamen dışarıdaki seçimler unknown döndü. Bunlar yalnız sahip olunan
+sentetik fixture'lardır; gerçek kullanıcı sitesi/oyunu veya fiziksel
+ekran görünürlüğü testi değildir.
+
+### 30 Aralık gerçek Chromium ölçümü
+
+`scripts/real-chromium-context-benchmark.mjs` ile yalnız sahip olunan
+48 kontrollü yerel sentetik sayfada 3 seçili öğe, 3 tekrar ve 45 ölçüm
+(Node 22.13 ile 24.24 ayrı) karşılaştırıldı. İki sürümde de 45/45
+seçili geometri çifti birebir eşleşti. Tam bağlam ortalama 10.853,67
+bayt, seçili bağlam 4.778,67 bayt: bu fixture'da yaklaşık **%55,97**
+daha az JSON verisi.
+
+| Node | Tam izdüşüm + JSON p95 | Seçili izdüşüm + JSON p95 | Gerçek gözlem alma p95 |
+| --- | ---: | ---: | ---: |
+| 24.24 | 0,882 ms | 0,499 ms | 151,095 ms |
+| 22.13 | 1,047 ms | 0,640 ms | 155,189 ms |
+
+Her iki sürümün ikinci tekrarında seçili hesaplamanın p95'i tam
+hesaplamadan daha kötüydü. Gözlem alma süresi hesaplamadan çok daha
+büyüktü. Bu deneyde kaynak event sayısı sıfırdı; event özeti boş
+event dizisinden daha büyüktü. Sonuç yalnız bu yerel Chromium fixture
+ve veri projeksiyonu içindir; gerçek AI yanıt süresi, fiziksel ekran,
+başka oyun veya genel CPU hızlanması garantisi değildir.

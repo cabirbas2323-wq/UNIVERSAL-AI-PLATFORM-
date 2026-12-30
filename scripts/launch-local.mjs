@@ -1,15 +1,19 @@
 /** Optional local launcher. No installs, subprocess wrapper, external services,
  * account setup, production mode or authentication fallback. */
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync, accessSync, constants } from "node:fs";
+import { spawn } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { Server } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
-import { join, relative, isAbsolute, sep } from "node:path";
+import { join, relative, isAbsolute, sep, dirname, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const usage = [
   "Universal AI Platform · yerel başlatma",
-  "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner | --profile DIZIN] [--memory] [--port N]",
+  "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner | --profile DIZIN] [--memory] [--port N] [--open-browser]",
+  "  node scripts/launch-local.mjs --check-new-profile",
   "  node scripts/launch-local.mjs --help",
   "",
   "Varsayılan kimlik: önceden yapılandırılmış UAP_LOCAL_AUTH_JSON (yerel Bearer).",
@@ -18,6 +22,8 @@ const usage = [
   "--dev: yalnızca kendi cihazınızda, açıkça güvensiz geliştirme kimliği.",
   "--memory: geçici veri; çalışma tamamlanınca silinir.",
   "--check: ön kontrol; DB açmaz, sunucu/proses başlatmaz.",
+  "--check-new-profile: yeni ayrı profil için salt okunur paket/ayar kontrolü; profil/token üretmez.",
+  "--open-browser: yalnız etkileşimli yerel başlatmada gerçek 127.0.0.1 adresini normal sistem tarayıcısına açmayı ister.",
   "HOST yalnız 127.0.0.1, localhost veya ::1; PORT varsayılan 3000.",
 ].join("\n");
 
@@ -50,9 +56,10 @@ function bad(message, category="CONFIGURATION", cause) {
 export function launchConfiguration(args, env) {
   const seen = new Set();
   let portArg, profilePath;
+  const newProfileCheck = args.length === 1 && args[0] === "--check-new-profile";
   for (let i = 0; i < args.length; i++) {
     const option = args[i];
-    if (!["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port"].includes(option) || seen.has(option)) {
+    if ((!(newProfileCheck && option === "--check-new-profile") && !["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port", "--open-browser"].includes(option)) || seen.has(option)) {
       bad("Bilinmeyen, tekrar eden veya eksik seçenek. --help ile bakın.");
     }
     seen.add(option);
@@ -89,10 +96,10 @@ export function launchConfiguration(args, env) {
   if (temporaryOwner && (hasBearer || dev || env.UAP_ENABLE_INSECURE_DEV_AUTH === "true")) {
     bad("Geçici yerel sahip kimliği hazır Bearer veya güvensiz geliştirme kimliğiyle birleştirilemez.");
   }
-  if(profilePath && (dev || temporaryOwner || seen.has("--memory") || hasBearer || env.UAP_ENABLE_INSECURE_DEV_AUTH==="true" || env.UAP_STORAGE!==undefined || env.UAP_DB_PATH!==undefined || env.UAP_WORKSPACE_ROOT!==undefined)) {
+  if((profilePath || newProfileCheck) && (dev || temporaryOwner || seen.has("--memory") || hasBearer || env.UAP_ENABLE_INSECURE_DEV_AUTH==="true" || env.UAP_STORAGE!==undefined || env.UAP_DB_PATH!==undefined || env.UAP_WORKSPACE_ROOT!==undefined)) {
     bad("Yerel profil ayrı kullanılmalıdır; hazır kimlik, storage, DB, workspace veya geçici mod ile birleştirilemez.");
   }
-  if (!hasBearer && !dev && !temporaryOwner && !profilePath) {
+  if (!hasBearer && !dev && !temporaryOwner && !profilePath && !newProfileCheck) {
     bad("UAP_LOCAL_AUTH_JSON yapılandırın veya --profile, açıkça --temporary-owner ya da izole deneme için --dev seçin.");
   }
   if (env.UAP_STORAGE !== undefined && !["memory", "sqlite", ""].includes(env.UAP_STORAGE)) {
@@ -106,7 +113,9 @@ export function launchConfiguration(args, env) {
     port: portRaw,
     dev, temporaryOwner,
     ...(profilePath?{profilePath}:{}),
-    check: seen.has("--check"),
+    check: seen.has("--check") || newProfileCheck,
+    ...(newProfileCheck?{newProfileCheck:true}:{}),
+    ...(seen.has("--open-browser")?{openBrowser:true}:{}),
     memory: temporaryOwner || seen.has("--memory") || env.UAP_STORAGE === "memory",
   };
 }
@@ -125,11 +134,29 @@ function regularFile(path) {
   try { return statSync(path).isFile(); } catch { return false; }
 }
 
+// A marker is used only to choose recovery wording, not to authenticate the
+// package, relax any existing checks, or authorize execution.
+function releaseRecoveryGuidance() {
+  const preview = regularFile(join(root, "PREVIEW-MANIFEST.json")) &&
+    !regularFile(join(root, "src", "server.ts"));
+  return preview ? {
+    dependencies: "Yerel bağımlılıklar eksik. Önizleme klasöründe bun install --frozen-lockfile çalıştırın; derleme gerekmez. docs/PREBUILT_PREVIEW_TR.md dosyasına bakın.",
+    publicAssets: "Güvenilir önceden derlenmiş ZIP'i temiz bir klasöre yeniden çıkarın.",
+    compiled: "Güvenilir önceden derlenmiş ZIP'i temiz bir klasöre yeniden çıkarın ve manifesti doğrulayın; kaynak derleme bu pakette desteklenmez.",
+    identity: "Bağımlılık kurulumunu ve önizleme manifestini kontrol edin; gerekirse ZIP'i temiz bir klasöre yeniden çıkarın.",
+  } : {
+    dependencies: "Yerel bağımlılıklar eksik. Güvenilir kaynak kopyasında bun install --frozen-lockfile, ardından npm run build çalıştırın.",
+    publicAssets: "Kaynak ZIP'ini temiz bir klasöre yeniden çıkarın.",
+    compiled: "Güncel kaynak kopyasında npm run build çalıştırın.",
+    identity: "Bağımlılıkları ve npm run build sonucunu kontrol edin.",
+  };
+}
+
 // Explicitly required release assets mirrored from src/server.ts's static
 // routes. A partial extraction can otherwise pass dependency/identity checks
 // and serve an HTTP 200 shell with a missing script. Presence is not integrity.
 const PUBLIC_RELEASE_FILES = [
-  "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js", "mcp-room-register.js", "room-repositories.js",
+  "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js", "mcp-room-register.js", "room-repositories.js","room-references.js",
   "trio.html", "trio.js", "trio.css", "messages.html", "messages-group.js",
   "messages.css", "messages.js", "peer-room.html", "peer-room.css",
   "peer-room-ui.js", "peer-group.html", "peer-group-ui.js", "device-setup.html", "device-setup.js", "device-setup.css",
@@ -147,23 +174,24 @@ function nonemptyFile(path) {
   try { const value = statSync(path); return value.isFile() && value.size > 0; }
   catch { return false; }
 }
-function validateReleaseAssets() {
+function validateReleaseAssets(recovery) {
   const publicMissing = PUBLIC_RELEASE_FILES.filter(name => !nonemptyFile(join(root, "public", name)));
   if (publicMissing.length) {
     bad("Arayüz kaynak dosyaları eksik veya boş: " + publicMissing.join(", ") +
-      ". Kaynak ZIP'ini temiz bir klasöre yeniden çıkarın.","PUBLIC_ASSETS");
+      ". " + recovery.publicAssets,"PUBLIC_ASSETS");
   }
   const compiledMissing = COMPILED_PEER_FILES.filter(name => !nonemptyFile(join(root, "dist", "collaboration", name)));
   if (compiledMissing.length) {
     bad("Derlenmiş tarayıcı modülleri eksik veya boş: " + compiledMissing.join(", ") +
-      ". Güncel kaynak kopyasında npm run build çalıştırın.","PEER_ASSETS");
+      ". " + recovery.compiled,"PEER_ASSETS");
   }
 }
 
 async function dependenciesAndIdentity(config, env) {
   const entry = join(root, "dist", "server.js");
   const identityPath = join(root, "dist", "platform", "local-identity.js");
-  const missingDependency="Yerel bağımlılıklar eksik. Güvenilir kaynak kopyasında bun install --frozen-lockfile, ardından npm run build çalıştırın.";
+  const recovery=releaseRecoveryGuidance();
+  const missingDependency=recovery.dependencies;
   const expressRoot=join(root,"node_modules","express");
   try {
     if(!statSync(join(expressRoot,"package.json")).isFile())bad(missingDependency,"DEPENDENCY_MANIFEST");
@@ -189,15 +217,15 @@ async function dependenciesAndIdentity(config, env) {
   if(!within||isAbsolute(within)||within===".."||within.startsWith(".."+sep))
     bad(missingDependency,"DEPENDENCY_ENTRY_SCOPE");
   if (!regularFile(entry) || !regularFile(identityPath)) {
-    bad("Derlenmiş uygulama eksik. Güncel kaynak kopyasında npm run build çalıştırın.","COMPILED_ENTRY");
+    bad("Derlenmiş uygulama eksik. " + recovery.compiled,"COMPILED_ENTRY");
   }
-  validateReleaseAssets();
+  validateReleaseAssets(recovery);
   try { await import("node:sqlite"); } catch(error) {
     bad("Bu Node.js kurulumunda node:sqlite kullanılabilir değil. Node.js 22.13+ kurulumunu doğrulayın.","NODE_SQLITE",error);
   }
   let loadLocalIdentity;
   try { ({ loadLocalIdentity } = await import(pathToFileURL(identityPath).href)); } catch(error) {
-    bad("Derlenmiş yerel kimlik modülü açılamadı. Bağımlılıkları ve npm run build sonucunu kontrol edin.","IDENTITY_IMPORT",error);
+    bad("Derlenmiş yerel kimlik modülü açılamadı. " + recovery.identity,"IDENTITY_IMPORT",error);
   }
   try {
     const identity = loadLocalIdentity({
@@ -209,6 +237,81 @@ async function dependenciesAndIdentity(config, env) {
     bad("UAP_LOCAL_AUTH_JSON geçersiz. Gerçek token değil, yerel aktör ve SHA-256 fingerprint dizisi gerekir. Güvensiz moda dönülmedi.","IDENTITY_CONFIGURATION");
   }
   return entry;
+}
+
+const READY_EVENT = "uap.local-runtime.listening.v1";
+const OPEN_FALLBACK = "Tarayıcı otomatik açılamadı veya doğrulanamadı. Başlatma başarılıysa terminaldeki gerçek listening on adresini elle açın.";
+// Explicit OS browser handoff, not a browser executable/config supplied by
+// UAP environment, PATH or remote data. Never pass auth/provider environment.
+export function localBrowserHandoff(platform, env, tty, url) {
+  const match=typeof url==="string"&&/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(url);
+  if(!tty||!match||Number(match[1])>65535)return null;
+  let executable;
+  const isolated={};
+  if(platform==="win32"){
+    const root=env.SystemRoot;
+    if(typeof root!=="string"||!/^[a-z]:[\\/][^\x00-\x1f]+$/i.test(root)||
+      /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(root)||root.indexOf(":",2)!==-1)return null;
+    // Explorer dispatches to Windows' registered URL handler. No cmd /c start,
+    // PowerShell, arbitrary command string or profile-directory creation.
+    executable=win32.join(root,"explorer.exe");
+    isolated.SystemRoot=root;isolated.WINDIR=root;
+    for(const k of ["USERPROFILE","LOCALAPPDATA","APPDATA","TEMP","TMP","LANG"])if(typeof env[k]==="string"&&env[k])isolated[k]=env[k];
+  }else if(platform==="darwin"||platform==="linux"){
+    if(platform==="linux"&&!env.DISPLAY&&!env.WAYLAND_DISPLAY)return null;
+    executable=platform==="darwin"?"/usr/bin/open":"/usr/bin/xdg-open";
+    isolated.PATH="/usr/bin:/bin";
+    for(const k of ["HOME","TMPDIR","LANG","LC_ALL","DISPLAY","XAUTHORITY","WAYLAND_DISPLAY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","XDG_CURRENT_DESKTOP","DESKTOP_SESSION","XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_DATA_DIRS","XDG_CONFIG_DIRS"])if(typeof env[k]==="string"&&env[k])isolated[k]=env[k];
+  }else return null;
+  return {executable,args:[url],env:isolated};
+}
+
+/** Subscribe only for this explicit launch, consume exactly one valid app
+ * readiness publication, and never retry. Non-server publications ignored.
+ * Fake spawn/metadata hooks are solely for isolated deterministic fixtures;
+ * no CLI or environment option can inject them. */
+export function watchLocalBrowserReady(config, {
+  platform=process.platform, env=process.env, tty=Boolean(process.stdout.isTTY),
+  spawnProcess=spawn, report=console.log, resolveExecutable=path=>{
+    const actual=realpathSync(path);
+    if(!isAbsolute(actual)||!statSync(actual).isFile()||
+      (process.platform==="win32"&& !/^[a-z]:[\\/].*\.exe$/i.test(actual)))throw Error();
+    if(process.platform!=="win32")accessSync(actual,constants.X_OK);
+    return actual;
+  }
+} = {}) {
+  const fallback=()=>report(OPEN_FALLBACK);
+  if(!config.openBrowser||config.check)return ()=>{};
+  if(config.host!=="127.0.0.1"||!localBrowserHandoff(platform,env,tty,"http://127.0.0.1:3000/")){
+    fallback();return ()=>{};
+  }
+  let subscribed=true;
+  const cancel=()=>{if(subscribed){subscribed=false;unsubscribe(READY_EVENT,onReady);}};
+  function onReady(event){
+    if(!subscribed||!(event?.server instanceof Server))return;
+    cancel();
+    try{
+      const server=event.server,address=server.address();
+      if(!server.listening||!address||typeof address==="string"||address.address!=="127.0.0.1"||
+        !Number.isInteger(address.port)||address.port<1||address.port>65535||
+        (config.port!=="0"&&Number(config.port)!==address.port))return fallback();
+      const spec=localBrowserHandoff(platform,env,tty,"http://127.0.0.1:"+address.port+"/");
+      if(!spec)return fallback();
+      const executable=resolveExecutable(spec.executable);
+      const child=spawnProcess(executable,spec.args,{shell:false,stdio:"ignore",env:spec.env,
+        cwd:platform==="win32"?win32.dirname(executable):dirname(executable),windowsHide:true});
+      let failed=false;
+      const notifyFailure=()=>{if(!failed){failed=true;fallback();}};
+      child.once("error",notifyFailure);
+      child.once("exit",(code,signal)=>{if(code!==0||signal)notifyFailure();});
+      child.once("spawn",()=>{if(!failed)report("Sistem tarayıcısına yerel adresi açma isteği gönderildi; pencere doğrulanmadı. Sunucuyu terminalde Ctrl+C ile kapatın.");});
+      // The browser/handler may be an existing user process. Do not own,
+      // terminate, wait for or treat its exit as the application's shutdown.
+      child.unref();
+    }catch{fallback();}
+  }
+  subscribe(READY_EVENT,onReady);
+  return cancel;
 }
 
 async function main() {
@@ -229,7 +332,12 @@ async function main() {
     try {profile=(await import("./local-owner-profile.mjs")).readLocalOwnerProfile(config.profilePath);}
     catch {bad("Yerel profil okunamadı. Doğru, güvenilen profil dizini ve kimlik dosyası gerekir; güvensiz moda dönülmedi.","PROFILE");}
   }
-  const envForCheck = (temporary||profile) ? {...process.env,UAP_LOCAL_AUTH_JSON:(temporary||profile).config} : process.env;
+  // A deterministic non-credential fingerprint is used only to exercise
+  // the compiled Bearer parser. This mode is check-only by construction;
+  // no random token, environment mutation, profile read or runtime import.
+  const envForCheck = config.newProfileCheck
+    ? {...process.env,UAP_LOCAL_AUTH_JSON:JSON.stringify([{actorId:"user_owner",sha256:"0".repeat(64)}])}
+    : (temporary||profile) ? {...process.env,UAP_LOCAL_AUTH_JSON:(temporary||profile).config} : process.env;
   const entry = await dependenciesAndIdentity(config, envForCheck);
   const hostText = config.host === "::1" ? "[::1]" : config.host;
   console.log("Yerel ön kontrol geçti · Node " + process.version +
@@ -238,6 +346,7 @@ async function main() {
   if (config.dev) console.log("DİKKAT: --dev gerçek kimlik doğrulama değildir. Yalnız izole yerel denemede kullanın.");
   if (config.check) {
     temporary=undefined;
+    if(config.newProfileCheck)console.log("Yeni profil hazırlık kontrolü geçti; profil veya token oluşturulmadı.");
     console.log("Sunucu başlatılmadı; ağ adresi veya portun kullanılabilirliği sınanmadı.");
     return;
   }
@@ -266,7 +375,8 @@ async function main() {
   console.log("Yalnız loopback: http://" + hostText + ":" +
     (config.port === "0" ? "otomatik-port" : config.port) +
     " · gerçek dinleyici adresini sonraki sunucu satırından alın.");
-  await import(pathToFileURL(entry).href);
+  const stopWatching=watchLocalBrowserReady(config);
+  try { await import(pathToFileURL(entry).href); } catch(error) { stopWatching();throw error; }
 }
 
 function invokedDirectly() {

@@ -699,3 +699,27 @@ for(const terminal of ["failed","disconnected","abort"] as const)test("initial a
     assert.equal(fake.owner.closed,true);
   }finally{await owner.close();await pendingGuest.then(guest=>guest.close(),()=>{})}
 });
+
+test("raw TURN ICE config requires actual deadline before native factory or signaling",async()=>{
+ const p=fakePair(),signaling=new RecordingProvider();let factories=0;
+ const options={signaling,onChannel:()=>{},rtcFactory:()=>{factories++;return p.owner.asRtc();},
+  rtcConfig:{iceServers:[{urls:["stun:local.invalid","turns:local.invalid:5349?transport=tcp"],username:"temporary",credential:"fixture"}]}};
+ for(const expiry of [undefined,Date.now()-1,Date.now()+3601000]){
+  await assert.rejects(prepareOwnerNegotiation({...options,relayExpiresAt:expiry}),/Invalid or expired/);
+ }
+ assert.equal(factories,0);assert.equal(signaling.created,undefined);
+});
+
+test("relay expiry during pending signaling create revokes late allocation without publishing or attaching",async t=>{
+ const p=fakePair(),provider=new RecordingProvider();const expiry=Date.now()+30_000;let clock=Date.now(),release!:()=>void;
+ t.mock.method(Date,"now",()=>clock);
+ const start=provider.create.bind(provider);let attached=0;
+ provider.create=async()=>{const created=await start();await new Promise<void>(r=>release=r);return created;};
+ const pending=prepareOwnerNegotiation({signaling:provider,rtcFactory:()=>p.owner.asRtc(),relayExpiresAt:expiry,
+  rtcConfig:{iceServers:[{urls:"turns:local.invalid:5349?transport=tcp",username:"fixture",credential:"temporary"}]},onChannel:()=>attached++});
+ await delay(0);assert.ok(provider.created);
+ clock=expiry;release();
+ await assert.rejects(pending);await delay(0);
+ assert.ok(p.owner.closed);assert.equal(attached,0);assert.equal(provider.published.length,0);
+ assert.equal(provider.closed.length,1);assert.deepEqual(provider.closed[0],provider.created!.owner);
+});

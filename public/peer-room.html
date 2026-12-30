@@ -51,7 +51,7 @@
           <label for="turn-user">Geçici TURN kullanıcı adı</label>
           <input id="turn-user" type="text" maxlength="256" autocomplete="off" spellcheck="false">
           <label for="turn-secret">Geçici TURN parolası</label>
-          <input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false">
+          <input id="turn-secret" type="password" maxlength="512" autocomplete="new-password" spellcheck="false"><label for="turn-expiry">Geçici TURN bitiş zamanı (gerçek UTC, en çok 1 saat ileri; süre dolunca oda kapanır)</label><input id="turn-expiry" type="text" maxlength="24" placeholder="2026-12-30T15:00:00Z" autocomplete="off" spellcheck="false">
         </div>
         <p id="ice-help" class="subtle">Varsayılan yalnız yerel ağ adaylarını kullanır. STUN seçilirse dış servis IP adayınızı görebilir. TURN bilgisi bu sayfada bellekte kalır; her cihaz sahibi kendi kısa ömürlü TURN bilgisini kendi cihazında girer. STUN/TURN ayarları davete veya sinyal servisine gönderilmez. Seçim bağlantı IP metadatasını etkileyebilir.</p>
       </fieldset>

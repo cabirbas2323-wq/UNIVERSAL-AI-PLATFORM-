@@ -20,12 +20,25 @@ function send(message) {
 
 async function handle(message) {
   if (message.id !== undefined && message.method === "initialize") {
+    if (process.argv.includes("--startup-no-response")) return;
+    if (process.argv.includes("--startup-initialize-rejected")) {
+      send({jsonrpc:"2.0",id:message.id,error:{code:1001,message:"synthetic-private-secret /synthetic/private/workspace"}});
+      return;
+    }
+    if (process.argv.includes("--startup-early-exit")) {
+      process.stderr.write("synthetic-private-secret /synthetic/private/workspace");
+      process.exit(42);
+    }
+    if (process.argv.includes("--startup-malformed")) {
+      process.stdout.write("not-json synthetic-private-secret\n");
+      return;
+    }
     if (process.argv.includes("--slow-initialize")) await new Promise(resolve=>setTimeout(resolve,200));
     send({
       jsonrpc: "2.0",
       id: message.id,
       result: {
-        protocolVersion: 1,
+        protocolVersion: process.argv.includes("--startup-protocol-mismatch") ? 2 : 1,
         agentCapabilities: { loadSession: process.argv.includes("--load-session") },
         agentInfo: { name: "fake-test-agent", version: "1.0.0" },
       },

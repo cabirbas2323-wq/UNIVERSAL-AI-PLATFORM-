@@ -1,6 +1,6 @@
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 import { prepareOwnerNegotiation, joinGuestNegotiation } from "/peer-sdk/peer-negotiation.js";
-import { peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
+import { peerRtcConfig, parseTemporaryTurnExpiryUtc } from "/peer-sdk/peer-ice-config.js";
 import { readConnectedPeerIcePath } from "/peer-sdk/peer-ice-path.js";
 import { createBrowserPeerInvitation, BrowserPeerHandshake } from "/peer-sdk/peer-webcrypto.js";
 import { FileCapabilityNegotiatorV4, isFileMetadataV4 } from "/peer-sdk/peer-file-share-contract.js";
@@ -31,18 +31,13 @@ function setIceFields() {
     $(id).disabled = !enabled || locked;
   }
 }
-function captureUtcExpiry(value) {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) throw new Error("Temporary TURN expiry required.");
-  const time = Date.parse(value), expected = value.length === 20 ? value.slice(0,-1) + ".000Z" : value;
-  if (!Number.isSafeInteger(time) || new Date(time).toISOString() !== expected) throw new Error("Invalid TURN expiry.");
-  return time;
-}
+
 function captureIceConfig() {
   const mode = $("ice-mode").value;
   try {
     if (mode === "host-only") return { config: peerRtcConfig(), expiresAt: null };
     if ((mode !== "direct-preferred" && mode !== "relay-only") || !$("turn-consent").checked) throw new Error("Explicit temporary TURN consent required.");
-    const now = Date.now(), expiresAt = captureUtcExpiry($("turn-expiry").value);
+    const now = Date.now(), expiresAt = parseTemporaryTurnExpiryUtc($("turn-expiry").value, now);
     const url = $("turn-url").value, username = $("turn-user").value, credential = $("turn-secret").value;
     // UAP create/master/capability-shaped credentials are not temporary
     // TURN credentials. No automatic account/server credential reuse.
@@ -528,7 +523,7 @@ setup.addEventListener("submit", async event => {
       }, remaining);
     }
     const rtcOptions = {
-      rtcConfig: pendingRtcConfig,
+      rtcConfig: pendingRtcConfig, relayExpiresAt: turnExpiresAt ?? undefined,
       rtcFactory: config => {
         try {
           if (run !== generation || signal.aborted || !checkTurnLifetime()) throw new Error("Pair unavailable.");

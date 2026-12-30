@@ -103,6 +103,16 @@ try {
   run("absent-mode", ["--check"], {}, 1, /UAP_LOCAL_AUTH_JSON/);
   const temporaryCheck=run("temporary-owner-check",["--check","--temporary-owner"],{},0,/geçici veri/);
   assert.equal(/[A-Za-z0-9_-]{43}/.test(temporaryCheck.stdout+temporaryCheck.stderr),false,"temporary-owner check must not log token");
+  const profileEnv={UAP_DB_PATH:undefined,UAP_WORKSPACE_ROOT:undefined};
+  const newCheck=run("new-profile-check",["--check-new-profile"],profileEnv,0,/profil veya token oluşturulmadı/);
+  assert.equal(/[A-Za-z0-9_-]{43}/.test(newCheck.stdout+newCheck.stderr),false);
+  for(const extra of ["--check","--dev","--temporary-owner","--memory","--open-browser","--check-new-profile"]){
+    run("new-profile-check-exclusive",["--check-new-profile",extra],profileEnv,1,/seçenek/);
+  }
+  for(const env of [{UAP_STORAGE:"memory"},{UAP_DB_PATH:"unused"},{UAP_WORKSPACE_ROOT:"unused"},{UAP_LOCAL_AUTH_JSON:"[]"},
+      {UAP_ENABLE_INSECURE_DEV_AUTH:"true"}]){
+    run("new-profile-settings-conflict",["--check-new-profile"],{...profileEnv,...env},1,/Yerel profil ayrı/);
+  }
   run("temporary-owner-noninteractive",["--temporary-owner"],{},1,/etkileşimli yerel terminalde/);
   run("temporary-owner-persistent",["--temporary-owner"],{UAP_STORAGE:"sqlite"},1,/mevcut SQLite/);
 
@@ -138,6 +148,15 @@ try {
   const copy = join(incomplete, "scripts", "launch-local.mjs");
   copyFileSync(entry, copy);
   assert.match(launchDiagnostic(run("missing-deps", ["--check", "--dev"], {}, 1, /bağımlılıklar eksik/, copy)),/^launcher=DEPENDENCY_MANIFEST(?:[:][A-Z_]+)?$/);
+  // The marker changes only actionable wording for prebuilt packages.
+  // No installation, compilation, server start, or acceptance of a partial
+  // package occurs as a consequence of this marker.
+  const previewManifest=join(incomplete, "PREVIEW-MANIFEST.json");
+  writeFileSync(previewManifest, "{}");
+  const missingPreviewDeps=run("preview-missing-deps", ["--check","--dev"], {}, 1, /Önizleme klasöründe bun install --frozen-lockfile/ ,copy);
+  assert.equal(launchDiagnostic(missingPreviewDeps),"launcher=DEPENDENCY_MANIFEST:ENOENT");
+  assert.doesNotMatch(missingPreviewDeps.stderr+missingPreviewDeps.stdout,/npm run build/);
+  rmSync(previewManifest);
   // Minimal fixture metadata only for testing the missing-build branch.
   // The launcher resolves but does not execute this synthetic package.
   const syntheticExpress = join(incomplete, "node_modules", "express");
@@ -151,7 +170,16 @@ try {
   writeFileSync(join(syntheticExpress, "package.json"), JSON.stringify({ name: "express", main: "index.js" }));
   writeFileSync(join(syntheticExpress, "index.js"), "throw Error('fixture package must not be imported');");
   assert.equal(launchDiagnostic(run("missing-build", ["--check", "--dev"], {}, 1, /Derlenmiş uygulama eksik/, copy)),"launcher=COMPILED_ENTRY");
-  console.log("PASS Node version, strict args, explicit auth, unsafe host/port/mode, incomplete install, external dependency entry rejected, fixed diagnostic categories; no preflight stores");
+  writeFileSync(previewManifest, "{}");
+  const missingPreviewBuild=run("preview-missing-build", ["--check","--dev"], {},1,/önceden derlenmiş ZIP.*manifesti doğrulayın/,copy);
+  assert.equal(launchDiagnostic(missingPreviewBuild),"launcher=COMPILED_ENTRY");
+  assert.doesNotMatch(missingPreviewBuild.stderr+missingPreviewBuild.stdout,/npm run build/);
+  // Source tree wins the wording decision even if a stale marker was copied.
+  mkdirSync(join(incomplete,"src"));
+  writeFileSync(join(incomplete,"src","server.ts"),"// fixture only");
+  run("source-with-marker",["--check","--dev"],{},1,/npm run build/,copy);
+  rmSync(previewManifest);
+  console.log("PASS Node version, strict args, explicit auth, unsafe host/port/mode, incomplete install, external dependency entry rejected, source/preview recovery, fixed diagnostic categories; no preflight stores");
 
   const token = randomBytes(32).toString("base64url");
   const fingerprint = createHash("sha256").update(token, "utf8").digest("hex");
@@ -236,6 +264,7 @@ try {
   assert.match(stagedGuide.stdout, /etkileşimli terminalde/);
   console.log("PASS portable setup guide entry and dependencies included in staged release");
   run("portable-complete", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
+  writeFileSync(join(release,"PREVIEW-MANIFEST.json"),"{}");
   rmSync(join(release, "public", "dashboard.js"));
   assert.equal(launchDiagnostic(run("portable-ui-missing", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*dashboard\.js/, releaseEntry)),"launcher=PUBLIC_ASSETS");
   // Normal launch must stop before importing the server as well.
@@ -245,7 +274,9 @@ try {
   run("portable-ui-empty", ["--check", "--dev", "--memory"], {}, 1, /Arayüz kaynak dosyaları eksik.*messages\.css/, releaseEntry);
   copyFileSync(join(repo, "public", "messages.css"), join(release, "public", "messages.css"));
   rmSync(join(release, "dist", "collaboration", "peer-sdk.js"));
-  assert.equal(launchDiagnostic(run("portable-peer-missing", ["--check", "--dev", "--memory"], {}, 1, /Derlenmiş tarayıcı modülleri eksik.*peer-sdk\.js/, releaseEntry)),"launcher=PEER_ASSETS");
+  const missingPeer=run("portable-peer-missing", ["--check", "--dev", "--memory"], {}, 1, /Derlenmiş tarayıcı modülleri eksik.*peer-sdk\.js.*önceden derlenmiş ZIP/, releaseEntry);
+  assert.equal(launchDiagnostic(missingPeer),"launcher=PEER_ASSETS");
+  assert.doesNotMatch(missingPeer.stderr+missingPeer.stdout,/npm run build/);
   copyFileSync(join(repo, "dist", "collaboration", "peer-sdk.js"), join(release, "dist", "collaboration", "peer-sdk.js"));
   run("portable-restored", ["--check", "--dev", "--memory"], {}, 0, /ön kontrol geçti/, releaseEntry);
   console.log("PASS portable release path with spaces/Unicode, partial or empty UI and compiled peer assets rejected before server or DB");

@@ -1,3 +1,7 @@
+import { isLocalProcessResources, type LocalProcessResources } from "../platform/local-process-resources.js";
+export type { LocalProcessResources } from "../platform/local-process-resources.js";
+import { isAcpPlanCounts } from "../adapters/acp-plan-counts.js";
+import { safeAcpModelSelectorId } from "../adapters/acp-model-selector.js";
 import { createHash, randomUUID } from "node:crypto";
 import { types as utilTypes } from "node:util";
 import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipScope, type LocalMembershipQuery,
@@ -12,7 +16,7 @@ import type { RoomRecommendationInput, RoomRecommendations } from "../platform/r
 export type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
 export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
-  LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
+  LocalAcpProvider, LocalAcpModelSelector, LocalAcpPlanCounts, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalSessionConfigurationInput, LocalSessionConfigurationReceipt, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
   LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt, VerifiedSessionMove,
@@ -20,7 +24,7 @@ import type {
   LocalRoomProfile, LocalRoomProfileUpdate, LocalRoomProfileUpdateReceipt,
 } from "./local-room-types.js";
 export type {
-  LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
+  LocalAcpProvider, LocalAcpModelSelector, LocalAcpPlanCounts, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
   LocalAcpEvent, LocalAcpPermission, LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalActionState, LocalAuditCategory,
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
@@ -37,6 +41,29 @@ import type { RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList, RoomR
   RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";
 import type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
 export type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
+import type { RoomReferenceInput, RoomReferenceLink, RoomReferenceList, RoomReferenceAddResult,
+  RoomReferenceRemoveResult } from "../platform/room-reference-contract.js";
+import type { LocalRoomReferenceAddReceipt, LocalRoomReferenceRemoveReceipt } from "./local-room-types.js";
+export type { LocalRoomReferenceAddReceipt, LocalRoomReferenceRemoveReceipt } from "./local-room-types.js";
+import {validReferenceId} from "../platform/room-reference-shape.js";
+import {referenceInput,isReferenceList,isReferenceAdd,isReferenceRemove,sameReferenceLink,projectReferenceLink,parseReferenceWire} from "./local-room-reference-guards.js";
+import type { RoomNote, RoomNoteUpdate } from "../platform/room-note-contract.js";
+import type { LocalPrivateRoomNoteUpdateReceipt } from "./local-room-types.js";
+export type { RoomNote, RoomNoteUpdate } from "../platform/room-note-contract.js";
+export type { LocalPrivateRoomNoteUpdateReceipt } from "./local-room-types.js";
+import { privateNotePath, privateNoteActor, privateNoteInput, isPrivateRoomNote, samePrivateRoomNote,
+  matchesPrivateRoomNoteEdit } from "./local-room-private-note-guards.js";
+import type { SessionLabel, SessionLabelUpdate } from "../platform/session-label-contract.js";
+import type { LocalSessionLabelUpdateReceipt } from "./local-room-types.js";
+export type { SessionLabel, SessionLabelUpdate } from "../platform/session-label-contract.js";
+export type { LocalSessionLabelUpdateReceipt } from "./local-room-types.js";
+import { sessionLabelPath, sessionLabelInput, isSessionLabel, sameSessionLabel, matchesSessionLabelEdit } from "./local-room-session-label-guards.js";
+import type { RoomTask, RoomTaskCreate, RoomTaskUpdate, RoomTaskList } from "../platform/room-task-contract.js";
+import type { LocalRoomTaskMutationReceipt } from "./local-room-types.js";
+export type { RoomTask, RoomTaskCreate, RoomTaskUpdate, RoomTaskList } from "../platform/room-task-contract.js";
+export type { LocalRoomTaskMutationReceipt } from "./local-room-types.js";
+import { taskCreateInput, taskUpdateInput, taskIdInput, taskRoomPath, isTaskList, isTaskReply,
+  sameTask, isCreatedTask, isUpdatedTask } from "./local-room-task-guards.js";
 import { repositoryInput, validRepositoryId, isRoomRepositoryList, isRoomRepositoryAdd, isRoomRepositoryRemove,
   projectRepositoryLink, sameRepositoryLink, parseRepositoryWire } from "./local-room-repository-guards.js";
 
@@ -248,6 +275,177 @@ export class LocalRoomClient {
     return { roomId, status: "unknown", profile: null };
   }
 
+  #privateNoteScope(roomId:string,expectedActorId:string):string {
+    const path=privateNotePath(roomId);
+    privateNoteActor(expectedActorId);
+    if(this.#transport.containsCredential(roomId)||this.#transport.containsCredential(expectedActorId))
+      throw new LocalRoomClientError("input");
+    if(!this.#transport.matchesDevelopmentActor(expectedActorId))
+      throw new LocalRoomClientError("private_note_actor_mismatch");
+    return path;
+  }
+
+  /** Actor confirmation is local verification in addition to the compare-only request precondition. */
+  async #assertPrivateNoteActor(expectedActorId:string):Promise<void> {
+    const identity=await this.#transport.call("/api/identity",
+      (value):value is {actorId:string;mode:"development-header"|"local-bearer"}=>
+        only(value,"actorId","mode")&&typeof value.actorId==="string"&&LOCAL_MEMBER_ID.test(value.actorId)&&
+        (value.mode==="development-header"||value.mode==="local-bearer")&&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson);
+    if(identity.actorId!==expectedActorId||!this.#transport.matchesIdentity(identity.actorId,identity.mode))
+      throw new LocalRoomClientError("private_note_actor_mismatch");
+  }
+
+  async #readPrivateRoomNote(roomId:string,path:string,expectedActorId:string):Promise<RoomNote> {
+    await this.#assertPrivateNoteActor(expectedActorId);
+    const note=await this.#transport.call(path,
+      (value):value is RoomNote=>isPrivateRoomNote(value,roomId)&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
+    await this.#assertPrivateNoteActor(expectedActorId);
+    return note;
+  }
+
+  /** Explicit access to the authenticated actor's own local private note only.
+   * Verify the selected actor before reading and again before returning text. */
+  async getPrivateRoomNote(roomId:string,expectedActorId:string):Promise<RoomNote> {
+    return this.#readPrivateRoomNote(roomId,this.#privateNoteScope(roomId,expectedActorId),expectedActorId);
+  }
+
+  /** One explicit revision-guarded PATCH and independent local readback.
+   * No identity/actor override, retry, autosave, AI execution or sharing. */
+  async updatePrivateRoomNote(roomId:string,expectedActorId:string,input:RoomNoteUpdate):Promise<LocalPrivateRoomNoteUpdateReceipt> {
+    const path=this.#privateNoteScope(roomId,expectedActorId),selected=privateNoteInput(input);
+    if(this.#transport.containsCredential(selected.text))throw new LocalRoomClientError("input");
+    const previous=await this.#readPrivateRoomNote(roomId,path,expectedActorId);
+    if(previous.revision!==selected.expectedRevision||
+        (previous.revision===Number.MAX_SAFE_INTEGER&&previous.text!==selected.text))
+      throw new LocalRoomClientError("private_note_conflict");
+    const unknown:LocalPrivateRoomNoteUpdateReceipt={roomId,status:"unknown",note:null};
+    let reply:RoomNote;
+    try{
+      reply=await this.#transport.call(path,
+        (value):value is RoomNote=>isPrivateRoomNote(value,roomId)&&matchesPrivateRoomNoteEdit(value,previous,selected)&&
+          !this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"PATCH",undefined,200,parseStrictJson,expectedActorId);
+    }catch(error){
+      if(error instanceof LocalRoomClientError&&error.code==="http"&&error.status!==undefined&&
+          [400,401,403,404,409,413,429].includes(error.status))throw error;
+      return unknown;
+    }
+    try{
+      const current=await this.#readPrivateRoomNote(roomId,path,expectedActorId);
+      if(samePrivateRoomNote(current,reply))return {roomId,status:"verified",note:{...reply}};
+    }catch{/* No private text in uncertain outcome; never repeat the write. */}
+    return unknown;
+  }
+
+  #sessionLabelPath(roomId: string, sessionId: string): string {
+    const path = sessionLabelPath(roomId,sessionId);
+    if (this.#transport.containsCredential(roomId) || this.#transport.containsCredential(sessionId))
+      throw new LocalRoomClientError("input");
+    return path;
+  }
+
+  /** Private owner metadata for a known unstarted session; no provider operation. */
+  async getSessionLabel(roomId: string, sessionId: string): Promise<SessionLabel> {
+    return this.#transport.call(this.#sessionLabelPath(roomId,sessionId),
+      (value): value is SessionLabel => isSessionLabel(value,roomId,sessionId) &&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson);
+  }
+
+  /** Exact pre-read, one PATCH, and independent exact GET readback. Never replay an uncertain mutation. */
+  async updateSessionLabel(roomId: string, sessionId: string, input: SessionLabelUpdate): Promise<LocalSessionLabelUpdateReceipt> {
+    const path = this.#sessionLabelPath(roomId,sessionId), selected = sessionLabelInput(input);
+    if (this.#transport.containsCredential(selected.label) || this.#transport.containsCredential(selected.expectedLabel))
+      throw new LocalRoomClientError("input");
+    const previous = await this.getSessionLabel(roomId,sessionId);
+    if (previous.label !== selected.expectedLabel || previous.updatedAt !== selected.expectedUpdatedAt)
+      throw new LocalRoomClientError("session_label_conflict");
+    const unknown: LocalSessionLabelUpdateReceipt = {roomId,sessionId,status:"unknown",record:null};
+    let reply: SessionLabel;
+    try {
+      reply = await this.#transport.call(path,
+        (value):value is SessionLabel => isSessionLabel(value,roomId,sessionId) &&
+          matchesSessionLabelEdit(value,previous,selected) && !this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"PATCH",undefined,200,parseStrictJson);
+    } catch (error) {
+      if (error instanceof LocalRoomClientError && error.code === "http" && error.status !== undefined &&
+          [400,401,403,404,409,413,429].includes(error.status)) throw error;
+      return unknown;
+    }
+    try {
+      const current = await this.getSessionLabel(roomId,sessionId);
+      if (sameSessionLabel(current,reply)) return {roomId,sessionId,status:"verified",record:{...reply}};
+    } catch { /* A readback failure does not prove the explicit patch failed. */ }
+    return unknown;
+  }
+
+  #taskPath(roomId: string): string {
+    const path = taskRoomPath(roomId);
+    if (this.#transport.containsCredential(roomId)) throw new LocalRoomClientError("input");
+    return path;
+  }
+
+  /** Explicit local checklist metadata. No AI session, handoff, execution or P2P operation. */
+  async listRoomTasks(roomId: string): Promise<RoomTask[]> {
+    const result = await this.#transport.call(this.#taskPath(roomId),
+      (value): value is RoomTaskList => isTaskList(value, roomId) &&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined, "GET", undefined, 200, parseStrictJson);
+    return result.tasks.map(task => ({ ...task }));
+  }
+
+  async #verifiedTaskMutation(
+    roomId: string, path: string, selected: RoomTaskCreate | RoomTaskUpdate, method: "POST" | "PATCH",
+    matches: (task: RoomTask) => boolean,
+  ): Promise<LocalRoomTaskMutationReceipt> {
+    const unknown: LocalRoomTaskMutationReceipt = { roomId, status: "unknown", task: null };
+    let reply: { task: RoomTask };
+    try {
+      reply = await this.#transport.call(path, (value): value is { task: RoomTask } =>
+        isTaskReply(value, roomId) && matches(value.task) && !this.#transport.containsCredential(JSON.stringify(value)),
+        selected, method, undefined, method === "POST" ? 201 : 200, parseStrictJson);
+    } catch (error) {
+      if (error instanceof LocalRoomClientError && error.code === "http" && error.status !== undefined &&
+          [400, 401, 403, 404, 409, 429].includes(error.status)) throw error;
+      // No validated task ID means no safe way to identify an ambiguous POST by title.
+      // Never repeat a potentially committed mutation.
+      return unknown;
+    }
+    try {
+      const current = await this.listRoomTasks(roomId);
+      if (current.some(task => sameTask(task, reply.task)))
+        return { roomId, status: "verified", task: { ...reply.task } };
+    } catch { /* A readback error cannot prove the write failed. */ }
+    return unknown;
+  }
+
+  /** One explicit POST; a lost or invalid receipt does not trigger a retry or title-based guess. */
+  async createRoomTask(roomId: string, input: RoomTaskCreate): Promise<LocalRoomTaskMutationReceipt> {
+    const path = this.#taskPath(roomId), selected = taskCreateInput(input);
+    if (this.#transport.containsCredential(selected.title)) throw new LocalRoomClientError("input");
+    const existingIds = new Set((await this.listRoomTasks(roomId)).map(task => task.taskId));
+    return this.#verifiedTaskMutation(roomId, path, selected, "POST", task =>
+      !existingIds.has(task.taskId) && isCreatedTask(task, selected));
+  }
+
+  /** Pre-read exact scope and revision; send one optimistic PATCH, then independently read back. */
+  async updateRoomTask(roomId: string, taskId: string, input: RoomTaskUpdate): Promise<LocalRoomTaskMutationReceipt> {
+    const path = this.#taskPath(roomId) + "/" + taskIdInput(taskId), selected = taskUpdateInput(input);
+    if (this.#transport.containsCredential(taskId) ||
+        (selected.title !== undefined && this.#transport.containsCredential(selected.title)))
+      throw new LocalRoomClientError("input");
+    const previous = (await this.listRoomTasks(roomId)).find(task => task.taskId === taskId);
+    if (!previous) throw new LocalRoomClientError("task_missing");
+    if (previous.revision !== selected.expectedRevision ||
+        (previous.revision === Number.MAX_SAFE_INTEGER &&
+        ((selected.title ?? previous.title) !== previous.title || (selected.completed ?? previous.completed) !== previous.completed)))
+      throw new LocalRoomClientError("task_conflict");
+    return this.#verifiedTaskMutation(roomId, path, selected, "PATCH", task => isUpdatedTask(task, previous, selected));
+  }
+
   #repositoryPath(roomId:string):string {
     if(typeof roomId!=="string"||roomId.trim()!==roomId||this.#transport.containsCredential(roomId))
       throw new LocalRoomClientError("input");
@@ -308,6 +506,72 @@ export class LocalRoomClient {
         return {roomId,linkId,status:"verified",removed:reply.removed};
       }
     }catch{/* Never replay a potentially committed deletion. */}
+    return unknown;
+  }
+
+  #referencePath(roomId:string):string{
+    if(typeof roomId!=="string"||roomId.trim()!==roomId||this.#transport.containsCredential(roomId))
+      throw new LocalRoomClientError("input");
+    return `/api/rooms/${localId(roomId)}/references`;
+  }
+  async #referenceActor():Promise<string>{
+    const actor=await this.#setupActor();
+    if(!LOCAL_MEMBER_ID.test(actor)||this.#transport.containsCredential(actor))throw new LocalRoomClientError("response");
+    return actor;
+  }
+  async #readReferences(roomId:string,path:string,actor:string):Promise<RoomReferenceLink[]>{
+    const reply=await this.#transport.call(path,
+      (value):value is RoomReferenceList=>isReferenceList(value,roomId)&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseReferenceWire,actor);
+    if(await this.#referenceActor()!==actor)throw new LocalRoomClientError("response");
+    return reply.links.map(projectReferenceLink);
+  }
+  /** Local metadata only. Never resolves DNS, visits or fetches the reference. */
+  async listRoomReferences(roomId:string):Promise<RoomReferenceLink[]>{
+    const path=this.#referencePath(roomId),actor=await this.#referenceActor();
+    return this.#readReferences(roomId,path,actor);
+  }
+  async addRoomReference(roomId:string,input:RoomReferenceInput):Promise<LocalRoomReferenceAddReceipt>{
+    const path=this.#referencePath(roomId),selected=referenceInput(input);
+    if(this.#transport.containsCredential(selected.title)||this.#transport.containsCredential(selected.url))
+      throw new LocalRoomClientError("input");
+    const actor=await this.#referenceActor();
+    const unknown:LocalRoomReferenceAddReceipt={roomId,status:"unknown",link:null,created:null};
+    let reply:RoomReferenceAddResult;
+    try{
+      reply=await this.#transport.call(path,(value,status):value is RoomReferenceAddResult=>
+        isReferenceAdd(value,roomId,selected,status)&&!this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"POST",undefined,[200,201],parseReferenceWire,actor);
+    }catch(error){
+      if(error instanceof LocalRoomClientError&&error.code==="http"&&error.status!==undefined&&
+        [400,401,403,404,409,413,429].includes(error.status))throw error;
+      return unknown;
+    }
+    try{
+      if((await this.#readReferences(roomId,path,actor)).some(link=>sameReferenceLink(link,reply.link)))
+        return {roomId,status:"verified",link:projectReferenceLink(reply.link),created:reply.created};
+    }catch{/* Never replay a possibly committed write. */}
+    return unknown;
+  }
+  async removeRoomReference(roomId:string,linkId:string):Promise<LocalRoomReferenceRemoveReceipt>{
+    const path=this.#referencePath(roomId);
+    if(!validReferenceId(linkId)||this.#transport.containsCredential(linkId))throw new LocalRoomClientError("input");
+    const actor=await this.#referenceActor();
+    const unknown:LocalRoomReferenceRemoveReceipt={roomId,linkId,status:"unknown",removed:null};
+    let reply:RoomReferenceRemoveResult;
+    try{
+      reply=await this.#transport.call(path+"/"+linkId,
+        (value):value is RoomReferenceRemoveResult=>isReferenceRemove(value,linkId)&&!this.#transport.containsCredential(JSON.stringify(value)),
+        undefined,"DELETE",undefined,200,parseReferenceWire,actor);
+    }catch(error){
+      if(error instanceof LocalRoomClientError&&error.code==="http"&&error.status!==undefined&&
+        [400,401,403,404,409,413,429].includes(error.status))throw error;
+      return unknown;
+    }
+    try{
+      if(!(await this.#readReferences(roomId,path,actor)).some(link=>link.linkId===linkId))
+        return {roomId,linkId,status:"verified",removed:reply.removed};
+    }catch{/* Never replay a possibly committed deletion. */}
     return unknown;
   }
 
@@ -829,6 +1093,62 @@ export class LocalRoomClient {
       { text: input.text.trim(), clientRequestId: input.clientRequestId }, "POST", input.timeoutMs);
     const { session, response, stopReason, promptRunId, cancelRequested } = value;
     return { session: acpSummary(session), response, stopReason, promptRunId, cancelRequested };
+  }
+
+  /** One explicit, owner-private local read. No provider request is made. */
+  async getAcpModelSelector(sessionId:string,roomId:string,expectedActorId:string):Promise<LocalAcpModelSelector>{
+    if(![sessionId,roomId,expectedActorId].every(v=>typeof v==="string"&&LOCAL_MEMBER_ID.test(v)&&!this.#transport.containsCredential(v)))
+      throw new LocalRoomClientError("input");
+    const assertIdentity=async()=>{
+      const identity=await this.#transport.call("/api/identity",
+        (value):value is {actorId:string;mode:"local-bearer"}=>only(value,"actorId","mode")&&value.actorId===expectedActorId&&value.mode==="local-bearer",
+        undefined,"GET",undefined,200,parseStrictJson);
+      if(!this.#transport.matchesIdentity(identity.actorId,identity.mode))throw new LocalRoomClientError("input");
+    };
+    await assertIdentity();
+    const model=await this.#transport.call("/api/acp/sessions/"+localId(sessionId)+"/model",
+      (value):value is LocalAcpModelSelector=>only(value,"source","sessionId","roomId","modelId")&&
+        value.source==="provider-reported-session-selector"&&value.sessionId===sessionId&&value.roomId===roomId&&
+        (value.modelId===null||safeAcpModelSelectorId(value.modelId))&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
+    await assertIdentity();return model;
+  }
+
+  /** Explicit secure owner-only snapshot; not a monitor, host metric or provider operation. */
+  async getLocalProcessResources(expectedActorId:string):Promise<LocalProcessResources>{
+    if(typeof expectedActorId!=="string"||!LOCAL_MEMBER_ID.test(expectedActorId)||
+      this.#transport.containsCredential(expectedActorId))throw new LocalRoomClientError("input");
+    const assertIdentity=async()=>{
+      const identity=await this.#transport.call("/api/identity",
+        (value):value is {actorId:string;mode:"local-bearer"}=>only(value,"actorId","mode")&&
+          value.actorId===expectedActorId&&value.mode==="local-bearer",
+        undefined,"GET",undefined,200,parseStrictJson);
+      if(!this.#transport.matchesIdentity(identity.actorId,identity.mode))throw new LocalRoomClientError("input");
+    };
+    await assertIdentity();
+    const observation=await this.#transport.call("/api/local-process/resources",
+      (value):value is LocalProcessResources=>isLocalProcessResources(value),
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
+    await assertIdentity();return observation;
+  }
+
+  /** Last provider-reported session checklist, not attributable to this prompt. */
+  async getAcpPlanCounts(sessionId:string,roomId:string,expectedActorId:string):Promise<LocalAcpPlanCounts>{
+    if(![sessionId,roomId,expectedActorId].every(v=>typeof v==="string"&&LOCAL_MEMBER_ID.test(v)&&!this.#transport.containsCredential(v)))
+      throw new LocalRoomClientError("input");
+    const assertIdentity=async()=>{
+      const identity=await this.#transport.call("/api/identity",
+        (value):value is {actorId:string;mode:"local-bearer"}=>only(value,"actorId","mode")&&value.actorId===expectedActorId&&value.mode==="local-bearer",
+        undefined,"GET",undefined,200,parseStrictJson);
+      if(!this.#transport.matchesIdentity(identity.actorId,identity.mode))throw new LocalRoomClientError("input");
+    };
+    await assertIdentity();
+    const observation=await this.#transport.call("/api/acp/sessions/"+localId(sessionId)+"/plan-counts",
+      (value):value is LocalAcpPlanCounts=>only(value,"source","sessionId","roomId","counts")&&
+        value.source==="provider-reported-session-checklist"&&value.sessionId===sessionId&&value.roomId===roomId&&
+        (value.counts===null||isAcpPlanCounts(value.counts))&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
+    await assertIdentity();return observation;
   }
 
   async activeAcpPrompt(sessionId: string, expectedClientRequestId?: string): Promise<LocalAcpActivePrompt | null> {

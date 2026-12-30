@@ -7,6 +7,14 @@ import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, Coor
 import type { ElementSnapshot, EnvironmentObservation, WorldGeometry3D } from "./models.js";
 import { ValidationError } from "../platform/models.js";
 import { summarizeContextEvents, type ContextEventSummary } from "./context-events.js";
+import { projectStructuralElementCatalog, validElementCatalogLimit, type StructuralElementCatalog } from "./context-element-catalog.js";
+import { projectStructuralTargetState, type StructuralTargetState } from "./context-target-state.js";
+import { projectStructuralControlStates, validControlStateSelection, type StructuralControlStates } from "./context-control-states.js";
+import { projectStructuralGameState, type StructuralGameState } from "./context-game-state.js";
+export type { StructuralGameState } from "./context-game-state.js";
+export type { StructuralControlStates, StructuralControlStateEntry, StructuralControlRole } from "./context-control-states.js";
+export type { StructuralTargetState } from "./context-target-state.js";
+export type { StructuralElementCatalog, StructuralElementCatalogEntry, ElementCatalogRole } from "./context-element-catalog.js";
 
 const MAX_ITEMS = 5_000;
 const MAX_CHANGES = 1_000;
@@ -383,9 +391,22 @@ export interface StructuralContextUpdate {
   readonly diagnoses: readonly ElementDiagnosis[];
   /** Absent unless a caller explicitly selects geometry targets. */
   readonly geometry?: readonly StructuralElementGeometry[];
+  /** Absent unless the caller explicitly asks for bounded observed IDs. */
+  readonly elementCatalog?: StructuralElementCatalog;
+  /** Omitted by default; null means target-level state is not safely available. */
+  readonly targetState?: StructuralTargetState | null;
+  /** Absent unless explicit opaque control IDs were selected. */
+  readonly controlStates?: StructuralControlStates;
+  /** Trusted host SDK only, never requested or returned by local Context HTTP. */
+  readonly gameState?: StructuralGameState | null;
   /** Monotonic within this sampling session; reset starts a new sequence. */
   readonly sampleSequence: number;
   readonly eventSummary: ContextEventSummary;
+}
+
+export interface HostStructuralContextOptions {
+  /** Explicit local host opt-in for the already authorized game API sample. */
+  readonly includeGameState?: boolean;
 }
 
 /**
@@ -415,7 +436,26 @@ export class StructuralContextSession {
     diagnoseIds: readonly string[] = [],
     geometryIds: readonly string[] = [],
     deltaElementIds?: readonly string[],
+    elementCatalogLimit?: number,
+    includeTargetState?: boolean,
+    controlStateIds?: readonly string[],
+    hostOptions?: HostStructuralContextOptions,
   ): StructuralContextUpdate {
+    if (hostOptions !== undefined && (!hostOptions || typeof hostOptions !== "object" || Array.isArray(hostOptions) ||
+      Object.keys(hostOptions).some(key=>key!=="includeGameState") ||
+      (hostOptions.includeGameState!==undefined &&
+        (!Object.hasOwn(hostOptions,"includeGameState") || typeof hostOptions.includeGameState!=="boolean")))) {
+      throw new ValidationError("Invalid host structural context options");
+    }
+    if (controlStateIds !== undefined && !validControlStateSelection(controlStateIds)) {
+      throw new ValidationError("Invalid structural control state selection");
+    }
+    if (includeTargetState !== undefined && typeof includeTargetState !== "boolean") {
+      throw new ValidationError("Invalid structural target state opt-in");
+    }
+    if (elementCatalogLimit !== undefined && !validElementCatalogLimit(elementCatalogLimit)) {
+      throw new ValidationError("Invalid structural element catalog limit");
+    }
     validateDeltaSelection(deltaElementIds);
     validateObservation(observation);
     if (observation.adapterId !== this.#adapterId || observation.environmentId !== this.#environmentId) {
@@ -433,7 +473,7 @@ export class StructuralContextSession {
     for (const id of geometryIds) requireId(id);
     // Validate limits before cloning, and keep inputs detached from later mutations.
     boundedMap(observation.frames, f => f.frameId);
-    boundedMap(observation.elements, e => e.elementId);
+    const currentElements = boundedMap(observation.elements, e => e.elementId);
     const metadata: Record<string, unknown> = {};
     for (const key of ["elementsTruncated", "accessibilityTreeTruncated", "windowActive", "windowVisible"] as const) {
       if (typeof observation.metadata[key] === "boolean") metadata[key] = observation.metadata[key];
@@ -517,9 +557,19 @@ export class StructuralContextSession {
       return diagnosis;
     });
     const geometry = geometryIds.length ? projectGeometry(indexForSelection(), geometryIds) : undefined;
+    const elementCatalog = elementCatalogLimit === undefined ? undefined :
+      projectStructuralElementCatalog(snapshot, indexForSelection().elements, elementCatalogLimit);
+    // Project the trusted current sample, not the minimal baseline from
+    // which raw evidence, private origin and source metadata were stripped.
+    const targetState = includeTargetState === true ? projectStructuralTargetState(observation) : undefined;
+    const controlStates = controlStateIds === undefined ? undefined :
+      projectStructuralControlStates(observation, currentElements, controlStateIds);
+    const gameState = hostOptions?.includeGameState === true ? projectStructuralGameState(observation) : undefined;
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;
-    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
+    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}),
+      ...(elementCatalog ? { elementCatalog } : {}), ...(targetState !== undefined ? { targetState } : {}),
+      ...(controlStates !== undefined ? { controlStates } : {}), ...(gameState !== undefined ? { gameState } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

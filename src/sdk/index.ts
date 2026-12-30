@@ -17,3 +17,5 @@ export type { AcpPreflightProviderId, AcpPreflightPlatform, AcpCandidateMetadata
 
 export type { RoomRepositoryKind, RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList,
   RoomRepositoryAddResult, RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";
+
+export type {RoomReferenceInput, RoomReferenceLink, RoomReferenceList, RoomReferenceAddResult, RoomReferenceRemoveResult} from "../platform/room-reference-contract.js";

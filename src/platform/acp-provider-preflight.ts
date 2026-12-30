@@ -10,7 +10,7 @@
 import { types } from "node:util";
 import { AccessDeniedError, ValidationError } from "./models.js";
 
-export type AcpPreflightProviderId = "codex" | "claude" | "gemini";
+export type AcpPreflightProviderId = "codex" | "claude" | "gemini" | "antigravity";
 export type AcpPreflightPlatform = "posix" | "windows";
 export type AcpCandidateMetadata = "present" | "not_found" | "indeterminate";
 export type AcpCandidateStatus = "candidate_present" | "not_found" | "indeterminate";
@@ -66,9 +66,13 @@ const PROFILES = {
     basename: "claude-agent-acp",
     installGuidance: "Install the official ACP bridge with 'npm install -g @agentclientprotocol/claude-agent-acp' and configure Claude credentials.",
   },
+  antigravity: {
+    basename: "agy",
+    installGuidance: "Optional: install Antigravity CLI yourself from Google, verify account and usage terms permit this integration, and ensure 'agy' is on PATH. UAP does not verify live account or plan eligibility.",
+  },
   gemini: {
     basename: "gemini",
-    installGuidance: "Install Google Gemini CLI, authenticate it, and ensure 'gemini' is available on PATH.",
+    installGuidance: "Install Google Gemini CLI for a supported enterprise or API-key account; individual free/Google AI Pro/Ultra accounts no longer receive Gemini CLI service. Ensure 'gemini' is available on PATH.",
   },
 } as const;
 // Fixed conventional Windows suffixes, not an implementation of cmd/PATHEXT

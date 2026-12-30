@@ -7,6 +7,7 @@ import pty
 import re
 import select
 import signal
+import shutil
 import socket
 import subprocess
 import tempfile
@@ -22,15 +23,17 @@ new_prompt = "Yeni profil için boş".encode()
 existing_prompt = "Mevcut profilin mutlak".encode()
 confirm = "onaylıyor musunuz?".encode()
 open_prompt = "Şimdi bu profili aç?".encode()
+browser_prompt = "Yerel arayüzü varsayılan tarayıcıda aç?".encode()
 listener = b"Universal AI Platform listening on http://127.0.0.1:"
 
 class Session:
-    def __init__(self, work):
+    def __init__(self, work, entry=guide, env_overrides=None):
         master, slave = pty.openpty()
         self.master = master
         self.env = {"PATH": os.environ.get("PATH", ""), "HOME": str(work),
                     "TMPDIR": str(work), "PORT": "0", "HOST": "127.0.0.1"}
-        self.proc = subprocess.Popen([node, guide], cwd=work, env=self.env,
+        if env_overrides: self.env.update(env_overrides)
+        self.proc = subprocess.Popen([node, entry], cwd=work, env=self.env,
             stdin=slave, stdout=slave, stderr=slave, close_fds=True, start_new_session=True)
         os.close(slave)
         self.buf = bytearray()
@@ -141,9 +144,37 @@ with tempfile.TemporaryDirectory(prefix="uap-setup-guide-") as scratch:
         assert set(p.name for p in existing.iterdir()) == {"marker"} and sentinel.read_bytes() == b"unchanged disposable fixture"
     print("PASS real refusal/relative path/existing profile preservation with no reset")
 
+    # Real entry point against isolated incomplete package fixtures. No package
+    # installs, shared checkout writes or synthetic token output.
+    for failure, expected in [("deps", "DEPENDENCY_MANIFEST"), ("build", "COMPILED_ENTRY")]:
+        fixture = work / ("incomplete-" + failure)
+        (fixture / "scripts").mkdir(parents=True)
+        for name in ["local-setup-guide.mjs", "launch-local.mjs", "local-owner-profile.mjs"]:
+            shutil.copyfile(root / "scripts" / name, fixture / "scripts" / name)
+        shutil.copyfile(root / "package.json", fixture / "package.json")
+        if failure == "build":
+            (fixture / "node_modules").symlink_to(root / "node_modules", target_is_directory=True)
+        new_target = work / ("blocked-profile-" + failure)
+        with Session(work, str(fixture / "scripts/local-setup-guide.mjs")) as x:
+            x.answer(menu, "3"); x.answer(new_prompt, str(new_target)); x.answer(confirm, "evet")
+            x.finish(1)
+            assert ("UAP-LAUNCH:" + expected).encode() in x.buf
+            assert "Yeni profil veya token oluşturulmadı".encode() in x.buf
+            assert not new_target.exists() and listener not in x.buf and open_prompt not in x.buf
+            assert not re.search(rb"(?:^|\r?\n)[A-Za-z0-9_-]{43}\r?\n", x.buf)
+    # The new check mirrors actual persistent-profile environment constraints.
+    config_target = work / "blocked-profile-config"
+    with Session(work, env_overrides={"UAP_STORAGE":"memory"}) as x:
+        x.answer(menu, "3"); x.answer(new_prompt, str(config_target)); x.answer(confirm, "evet"); x.finish(1)
+        assert not config_target.exists() and listener not in x.buf
+        assert "Yeni profil veya token oluşturulmadı".encode() in x.buf
+        assert not re.search(rb"(?:^|\r?\n)[A-Za-z0-9_-]{43}\r?\n", x.buf)
+    print("PASS real new-profile readiness rejects missing dependencies/build and incompatible settings before profile or token")
+
     with Session(work) as x:
         before = sorted(p.name for p in work.iterdir())
         x.answer(menu, "1")
+        x.answer(browser_prompt, "hayır")
         port = local_port(x)
         tokens = re.findall(rb"(?:^|\r?\n)([A-Za-z0-9_-]{43})\r?\n", x.buf)
         assert len(tokens) == 1, "expected one ephemeral child token"
@@ -174,6 +205,7 @@ with tempfile.TemporaryDirectory(prefix="uap-setup-guide-") as scratch:
 
     with Session(work) as x:
         x.answer(menu, "2"); x.answer(existing_prompt, str(target))
+        x.answer(browser_prompt, "hayır")
         port = local_port(x)
         request = urllib.request.Request(f"http://127.0.0.1:{port}/api/identity",
             headers={"Authorization": "Bearer " + token.decode()})
@@ -188,3 +220,22 @@ with tempfile.TemporaryDirectory(prefix="uap-setup-guide-") as scratch:
         assert json.loads((target / "owner-auth.json").read_text()) == config
     del token
     print("PASS real existing profile launch/local bearer/clean shutdown, fingerprint unchanged")
+
+    open_target=work / "new-and-open"
+    with Session(work) as x:
+        x.answer(menu, "3"); x.answer(new_prompt, str(open_target)); x.answer(confirm, "evet")
+        x.wait(open_prompt)
+        tokens = re.findall(rb"(?:^|\r?\n)([A-Za-z0-9_-]{43})\r?\n", x.buf)
+        assert len(tokens) == 1
+        x.answer(open_prompt, "evet")
+        x.answer(browser_prompt, "hayır")
+        port=local_port(x)
+        request=urllib.request.Request(f"http://127.0.0.1:{port}/api/identity",
+            headers={"Authorization":"Bearer "+tokens[0].decode()})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(request,timeout=3) as response:
+            assert json.loads(response.read())["actorId"]=="user_owner"
+        x.stop(); no_listener(port)
+        assert (open_target/"workspace.sqlite").is_file()
+        assert json.loads((open_target/"owner-auth.json").read_text()) == [{"actorId":"user_owner","sha256":hashlib.sha256(tokens[0]).hexdigest()}]
+        del tokens
+    print("PASS real new profile immediate-open/one token/clean shutdown")

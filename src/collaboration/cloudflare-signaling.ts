@@ -8,9 +8,12 @@ import {
   validCreateGrantToken, validConnectionId, cleanHttpSignal, readBoundedJson, WireError,
 } from "./http-signaling-protocol.js";
 import { inspectDevicePublicIdentity, makeDeviceGrantChallenge, verifyDeviceChallengeRequest,
-  verifyDeviceGrantProof } from "./device-provisioning-proof.js";
+  verifyDeviceGrantProof, verifyDeviceEnrollmentInvite } from "./device-provisioning-proof.js";
 import { APPROVAL_MS, DEVICE_CAP, DEVICE_KEY, approved, checkBudget, checkChallenge, checkRequest,
   deviceRoute, devicesAt, type Devices } from "./device-enrollment.js";
+import { DEVICE_INVITE_KEY, DEVICE_INVITE_TTL_MS, validDeviceInviteToken, validDeviceFingerprint,
+  invitesAt, issueDeviceInvite, activeDeviceInvite, reserveInviteProofAttempt, revokeDeviceInvite,
+  inviteCleanupTimes, revokeInvitesForFingerprint, parseInviteJson, type DeviceInvites } from "./device-enrollment-invite.js";
 import type { DataChannelDescription } from "./peer-sdp.js";
 
 export interface SignalingTransaction {
@@ -262,6 +265,13 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
           if (current.devices.length) await tx.put(DEVICE_KEY, current);
           else await tx.delete(DEVICE_KEY);
         }
+        const invites = await tx.get<DeviceInvites>(DEVICE_INVITE_KEY);
+        if (invites !== undefined) {
+          const current = invitesAt(invites, now);
+          times.push(...inviteCleanupTimes(current, now));
+          if (current.invites.length) await tx.put(DEVICE_INVITE_KEY, current);
+          else await tx.delete(DEVICE_INVITE_KEY);
+        }
         return times.length ? Math.min(...times) : null;
       });
       if (next === null) await storage.deleteAlarm();
@@ -301,7 +311,10 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
         // storage on missing/malformed bearer. A syntactically valid bogus
         // bearer still consumes its lane budget to limit expensive work.
         const signed = pilot === "device-challenge" || pilot === "device-grant";
-        const auth = signed ? /^Bearer uapd1_([A-Za-z0-9_-]{86})$/.exec(request.headers.get("authorization") ?? "")?.[1]
+        const redeemInvite = pilot === "redeem-device-invite";
+        const auth = redeemInvite
+          ? /^Bearer (uapi1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048])$/.exec(request.headers.get("authorization") ?? "")?.[1]
+          : signed ? /^Bearer uapd1_([A-Za-z0-9_-]{86})$/.exec(request.headers.get("authorization") ?? "")?.[1]
           : readAuth(request);
         if (!auth) deny();
         // Separate bounded close admission keeps ordinary polling/create flood
@@ -318,10 +331,78 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
           if (regularParallel >= MAX_REGULAR_PARALLEL || requestCount >= globalLimit) deny(429);
           regularParallel++; requestCount++; admitted = "regular";
         }
-        const body = await readBoundedJson(request);
+        const isInviteRoute = redeemInvite || pilot === "issue-device-invite" || pilot === "revoke-device-invite";
+        const body = await readBoundedJson(request, isInviteRoute ? parseInviteJson : undefined);
         if (pilot) {
           const target = url.origin;
-          if (!signed && !equalHash(await hash(auth), await hash(configured))) deny();
+          if (!signed && !redeemInvite && !equalHash(await hash(auth), await hash(configured))) deny();
+          if (pilot === "issue-device-invite") {
+            if (!exactKeys(body, ["fingerprint"]) || !validDeviceFingerprint(body.fingerprint)) deny(400);
+            const fingerprint = body.fingerprint, invitation = "uapi1_" + randomToken(), inviteHash = await hash(invitation);
+            const expiresAt = await serial(async () => {
+              await armBeforeWrite(checkedTime(clock) + DEVICE_INVITE_TTL_MS);
+              return storage.transaction(async tx => {
+                const time = checkedTime(clock), state = invitesAt(await tx.get<DeviceInvites>(DEVICE_INVITE_KEY), time);
+                const registry = devicesAt(await tx.get<Devices>(DEVICE_KEY), time);
+                if (registry.devices.length >= DEVICE_CAP) deny(429);
+                if (registry.devices.some(d => d.fingerprint === fingerprint)) deny();
+                const issued = issueDeviceInvite(state, inviteHash, target, fingerprint, time);
+                await tx.put(DEVICE_INVITE_KEY, invitesAt(state, time));
+                return issued.expiresAt;
+              });
+            });
+            return response({ invitation, expiresAt }, 201, origin);
+          }
+          if (pilot === "revoke-device-invite") {
+            if (!exactKeys(body, ["invitation"]) || !validDeviceInviteToken(body.invitation)) deny(400);
+            const inviteHash = await hash(body.invitation);
+            await serial(() => storage.transaction(async tx => {
+              const raw = await tx.get<DeviceInvites>(DEVICE_INVITE_KEY);
+              if (raw === undefined) return;
+              const time = checkedTime(clock), state = invitesAt(raw, time);
+              revokeDeviceInvite(state, inviteHash, target, time);
+              if (state.invites.length) await tx.put(DEVICE_INVITE_KEY, invitesAt(state, time));
+              else await tx.delete(DEVICE_INVITE_KEY);
+            }));
+            return response({ ok: true }, 200, origin);
+          }
+          if (redeemInvite) {
+            if (!exactKeys(body, ["spki", "fingerprint", "signature"]) ||
+                typeof body.spki !== "string" || !/^[A-Za-z0-9_-]{121}[AQgw]$/.test(body.spki) ||
+                !validDeviceFingerprint(body.fingerprint) || typeof body.signature !== "string" ||
+                !/^[A-Za-z0-9_-]{85}[AQgw]$/.test(body.signature) || !validDeviceInviteToken(auth)) deny(400);
+            const fingerprint = body.fingerprint, inviteHash = await hash(auth);
+            // Spend a bounded durable attempt *before* expensive public key verification.
+            // Unknown/mismatched tokens create no durable records; bad proofs never enroll.
+            await serial(() => storage.transaction(async tx => {
+              const time = checkedTime(clock), state = invitesAt(await tx.get<DeviceInvites>(DEVICE_INVITE_KEY), time);
+              const invite = activeDeviceInvite(state, inviteHash, target, fingerprint, time);
+              reserveInviteProofAttempt(invite);
+              await tx.put(DEVICE_INVITE_KEY, invitesAt(state, time));
+            }));
+            const identity = await verifyDeviceEnrollmentInvite(body.spki, fingerprint, target, auth, body.signature);
+            if (!identity) deny();
+            const deviceId = randomId(), revision = randomId();
+            await serial(async () => {
+              await armBeforeWrite(checkedTime(clock) + APPROVAL_MS);
+              await storage.transaction(async tx => {
+                const time = checkedTime(clock), inviteState = invitesAt(await tx.get<DeviceInvites>(DEVICE_INVITE_KEY), time);
+                const invite = activeDeviceInvite(inviteState, inviteHash, target, fingerprint, time);
+                const state = devicesAt(await tx.get<Devices>(DEVICE_KEY), time);
+                if (invite.attempts < 1) deny();
+                if (state.devices.length >= DEVICE_CAP) deny(429);
+                if (state.devices.some(d => d.fingerprint === fingerprint)) deny();
+                state.devices.push({ ...identity, deviceId, revision, approvedAt: time, origin: target,
+                  lastRequest: null, pending: null, issued: [] });
+                invite.status = "consumed";
+                // One transaction: a consumed invitation can never exist without enrollment,
+                // and a successfully approved device cannot retain a usable invitation.
+                await tx.put(DEVICE_KEY, devicesAt(state, time));
+                await tx.put(DEVICE_INVITE_KEY, invitesAt(inviteState, time));
+              });
+            });
+            return response({ deviceId }, 201, origin);
+          }
           if (pilot === "enroll-device") {
             if (!exactKeys(body, ["spki", "fingerprint"])) deny(400);
             const identity = await inspectDevicePublicIdentity(body.spki).catch(() => deny());
@@ -337,6 +418,12 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
                 state.devices.push({ ...identity, deviceId, revision, approvedAt, origin: target,
                   lastRequest: null, pending: null, issued: [] });
                 await tx.put(DEVICE_KEY, devicesAt(state, approvedAt));
+                const rawInvites = await tx.get<DeviceInvites>(DEVICE_INVITE_KEY);
+                if (rawInvites !== undefined) {
+                  const invites = invitesAt(rawInvites, approvedAt);
+                  revokeInvitesForFingerprint(invites, identity.fingerprint, approvedAt);
+                  await tx.put(DEVICE_INVITE_KEY, invitesAt(invites, approvedAt));
+                }
               });
             });
             return response({ deviceId }, 201, origin);
@@ -360,6 +447,12 @@ export function createSignalingHandler(options: SignalingHandlerOptions) {
               if (grants) await tx.put(GRANTS_KEY, ledger);
               if (state.devices.length) await tx.put(DEVICE_KEY, state);
               else await tx.delete(DEVICE_KEY);
+              const rawInvites = await tx.get<DeviceInvites>(DEVICE_INVITE_KEY);
+              if (rawInvites !== undefined) {
+                const invites = invitesAt(rawInvites, time);
+                revokeInvitesForFingerprint(invites, device.fingerprint, time);
+                await tx.put(DEVICE_INVITE_KEY, invitesAt(invites, time));
+              }
             }));
             return response({ ok: true }, 200, origin);
           }

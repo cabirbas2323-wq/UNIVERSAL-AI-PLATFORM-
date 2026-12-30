@@ -267,3 +267,60 @@ test("desktop child gets only local Unix accessibility session routing, not remo
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("desktop window state flags require genuine own booleans; hidden reply never exposes an observation", async()=>{
+  const request={environmentId:windowFixture.id,requestedBy:"owner",includeLabels:true};
+  for(const field of ["is_active","is_visible"] as const) {
+    for(const invalid of [undefined,null,0,1,"false","true",[],{}]) {
+      const malformed={...windowFixture,[field]:invalid};
+      const {adapter}=adapterWith({ok:true,windows:[malformed],elements:[elementFixture]});
+      await assert.rejects(adapter.listTargets(),{statusCode:502});
+      await assert.rejects(adapter.observe(request),{statusCode:502});
+    }
+    const inherited=Object.create({[field]:true}) as Record<string,unknown>;
+    for(const [key,value] of Object.entries(windowFixture)) if(key!==field) inherited[key]=value;
+    const {adapter}=adapterWith({ok:true,windows:[inherited],elements:[elementFixture]});
+    await assert.rejects(adapter.observe(request),{statusCode:502});
+  }
+  const {adapter:hidden}=adapterWith({ok:true,windows:[{...windowFixture,is_visible:false}],elements:[elementFixture]});
+  assert.deepEqual(await hidden.listTargets(),[]);
+  await assert.rejects(hidden.observe(request),error=>{
+    assert.equal((error as {statusCode:number}).statusCode,404);
+    assert.doesNotMatch(String(error),/private|Settings|configuration/i);
+    return true;
+  });
+  const {adapter:inactive}=adapterWith({ok:true,windows:[{...windowFixture,is_active:false}],elements:[elementFixture]});
+  const sample=await inactive.observe({...request,includeLabels:false});
+  assert.equal(sample.metadata.windowActive,false);assert.equal(sample.metadata.windowVisible,true);
+  assert.doesNotMatch(JSON.stringify(sample),/private|settings|configuration/i);
+});
+
+test("real helper transport rejects duplicate or malformed window flags without exposing helper payload",async()=>{
+  const {mkdtemp,writeFile,rm}=await import("node:fs/promises");
+  const {tmpdir}=await import("node:os");
+  const {join}=await import("node:path");
+  const directory=await mkdtemp(join(tmpdir(),"uap-desktop-state-"));
+  const script=join(directory,"sidecar.mjs");
+  try {
+    const malformed=[
+      '{"ok":true,"windows":[{"id":"fixture","position":[0,0],"size":[10,10],"is_active":false,"is_active":true,"is_visible":true,"title":"PRIVATE-FIXTURE-PAYLOAD"}]}',
+      '{"ok":true,"windows":[{"id":"fixture","position":[0,0],"size":[10,10],"is_active":true,"is_visible":false,"is_\\u0076isible":true,"title":"PRIVATE-FIXTURE-PAYLOAD"}]}',
+      '{"ok":true,"windows":[{"id":"fixture","position":[0,0],"size":[10,10],"is_active":"false","is_visible":true,"title":"PRIVATE-FIXTURE-PAYLOAD"}]}',
+    ];
+    for(const output of malformed) {
+      await writeFile(script,`process.stdin.resume();process.stdin.on("end",()=>console.log(${JSON.stringify(output)}));`);
+      const adapter=new TouchpointDesktopAdapter({pythonExecutable:process.execPath,helperPath:script});
+      await assert.rejects(adapter.observe({environmentId:"fixture",requestedBy:"owner",includeLabels:true}),error=>{
+        assert.equal((error as {statusCode:number}).statusCode,502);
+        assert.doesNotMatch(String(error),/PRIVATE-FIXTURE-PAYLOAD/);
+        return true;
+      });
+    }
+    await writeFile(script,'process.stdin.resume();process.stdin.on("end",()=>{console.error("PRIVATE-FIXTURE-PAYLOAD");process.exitCode=1});');
+    const failed=new TouchpointDesktopAdapter({pythonExecutable:process.execPath,helperPath:script});
+    await assert.rejects(failed.observe({environmentId:"fixture",requestedBy:"owner"}),error=>{
+      assert.equal((error as {statusCode:number}).statusCode,503);
+      assert.doesNotMatch(String(error),/PRIVATE-FIXTURE-PAYLOAD/);return true;
+    });
+  } finally {await rm(directory,{recursive:true,force:true});}
+});

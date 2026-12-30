@@ -49,10 +49,28 @@ try {
   await page.goto(origin+"/#settings");
   const el=id=>page.locator("#"+id);
   const text=(id,part)=>page.waitForFunction(([i,p])=>document.getElementById(i).textContent.includes(p),[id,part]);
+  // Settings now deliberately confirms the fixture's own lifecycle actions.
+  // Match the exact synthetic confirmation instead of disabling the guard.
+  const confirmations={
+    start:"Bu bilgisayarda kendi hesabınızla yeni bir AI süreci başlatılsın mı?",
+    resume:"Sağlayıcı oturumunuz yeniden başlatılsın mı?",
+    stop:"Seçili AI durdurulsun mu? Devam eden işlem kesilebilir.",
+    consent:"Seçili oturumun aynı odadaki mesajlaşma izni değiştirilsin mi?"
+  };
+  async function affirm(id,keyboard=false){
+    if(keyboard)await el(id).focus();
+    const event=page.waitForEvent("dialog",{timeout:5000});
+    const activation=keyboard?page.keyboard.press("Enter"):el(id).click();
+    const dialog=await event;
+    if(dialog.type()!=="confirm"||dialog.message()!==confirmations[id]){
+      await dialog.dismiss();await activation;throw Error("Unexpected fixture confirmation");
+    }
+    await dialog.accept();await activation;
+  }
   await el("actor").fill("browser_cancel_owner");await el("connect").click();await text("status","Çalışma alanları yüklendi");
   await el("workspace-name").fill("Cancel UI fixture");await el("create-workspace").click();await text("scope-role","Alan: Sahip");
   await el("room-name").fill("Cancel room");await el("create-room").click();await text("scope-role","Oda: Sahip");
-  await el("session-label").fill("Fake agent");await el("start").click();await text("session-detail","ready");
+  await el("session-label").fill("Fake agent");await affirm("start");await text("session-detail","ready");
   assert.ok(await el("cancel-prompt").isDisabled());
   assert.equal(await el("cancel-status").getAttribute("aria-live"),"polite");
   await el("prompt").fill("hold-cancel");await el("ask").click();await text("prompt-status","İstem çalışıyor");
@@ -65,20 +83,20 @@ try {
   await el("prompt").fill("reuse same process");await el("ask").click();await text("response","fake reply: reuse same process");
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320);
   const stoppedId=await el("session").inputValue();
-  await el("stop").click();await text("session-detail","stopped");
+  await affirm("stop");await text("session-detail","stopped");
   assert.ok(await el("resume").isEnabled());
-  await el("resume").focus();await page.keyboard.press("Enter");
+  await affirm("resume",true);
   await text("status","Sağlayıcı oturumu sürdürüldü");
   await text("session-detail","ready");
   assert.notEqual(await el("session").inputValue(),stoppedId);
   assert.ok(await el("resume").isDisabled());
   const resumedId=await el("session").inputValue();
-  await el("consent").click();await text("session-detail","mesajlaşma açık");
-  await el("session-label").fill("Handoff receiver");await el("start").click();
+  await affirm("consent");await text("session-detail","mesajlaşma açık");
+  await el("session-label").fill("Handoff receiver");await affirm("start");
   await page.waitForFunction(()=>document.querySelector("#session").selectedOptions[0]?.textContent.startsWith("Handoff receiver") &&
     document.querySelector("#session-detail").textContent.includes("ready"));
   const receiverId=await el("session").inputValue();
-  await el("consent").click();await text("session-detail","mesajlaşma açık");
+  await affirm("consent");await text("session-detail","mesajlaşma açık");
   await el("session").selectOption(resumedId);
   await el("recipient").selectOption(receiverId);
   await el("message").fill("Review the local fixture");
@@ -92,7 +110,7 @@ try {
   await text("handoff-list","Sonuç: Fixture checked");
   await el("session").selectOption(resumedId);
   await el("handoff-refresh").click();await text("handoff-list","Sonuç: Fixture checked");
-  await el("consent").click();await text("session-detail","mesajlaşma kapalı");
+  await affirm("consent");await text("session-detail","mesajlaşma kapalı");
   assert.equal(await el("handoff-list").textContent(),"");
   // A provider can decline cancellation, even after permission withdrawal.
   await el("prompt").fill("ask-permission");await el("ask").click();

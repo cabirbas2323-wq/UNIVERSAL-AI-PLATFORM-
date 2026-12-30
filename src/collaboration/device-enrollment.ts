@@ -2,7 +2,7 @@ import { exactKeys, SIGNALING_BASE_PATH, validCapabilityToken, validConnectionId
 import { DEVICE_PROOF_TTL_MS, type DeviceGrantChallenge, type DevicePublicIdentity } from "./device-provisioning-proof.js";
 
 export const DEVICE_KEY = "signaling-devices-v1";
-const routes = ["enroll-device", "revoke-device", "device-challenge", "device-grant"] as const;
+const routes = ["enroll-device", "revoke-device", "device-challenge", "device-grant", "issue-device-invite", "redeem-device-invite", "revoke-device-invite"] as const;
 export function deviceRoute(url: URL, enabled: boolean, target?: string) {
   if (!enabled || url.protocol !== "https:" || target !== url.origin || target.length > 253 || url.search || url.hash) return null;
   return routes.find(r => url.pathname === SIGNALING_BASE_PATH + "/" + r) ?? null;

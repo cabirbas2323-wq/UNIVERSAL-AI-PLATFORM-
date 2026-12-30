@@ -8,6 +8,9 @@ localhost'una veya genel internete sunucu açmaz.
 Bağımlılık kurulumundan sonra seçenekli yerel başlatma rehberi için Windows'ta
 Start-UAP-Setup.cmd, Linux/macOS'ta sh Start-UAP-Setup.sh kullanabilirsiniz.
 Ayrıntılar: [Yerel kurulum sihirbazı](LOCAL_SETUP_GUIDE_TR.md).
+Temiz önceden derlenmiş önizleme paketinde sihirbazın ayrı 4. seçeneği,
+mevcut Bun ile kilitli bağımlılıkları açık onaydan sonra kurabilir; kaynak
+paketinde bu seçenek yoktur. Otomatik profil/token/sunucu açılmaz.
 
 ## 1. İlk kurulum
 
@@ -44,6 +47,34 @@ Başlatıcı kendisi paket indirmez, yüklemez, yükseltmez, shell komutu
 frozen install (gerekliyse) ve build çalıştır; ön kontrol eski bir derlemenin
 güncel kaynakla aynı olduğunu kanıtlamaz.
 
+## İsteğe bağlı: normal tarayıcıda aç
+
+Kurulumdan sonra tarayıcı adresini elle açmak yerine, kendi bilgisayarınızın
+etkileşimli terminalinde açıkça şu seçeneği kullanabilirsiniz:
+
+```text
+node scripts/launch-local.mjs --temporary-owner --open-browser
+```
+
+Kalıcı yerel sahip profiliniz varsa mevcut `--profile DIZIN` komutuna
+`--open-browser` ekleyebilirsiniz. Varsayılan başlatıcılar ve kurulum sihirbazı
+eskisi gibi tarayıcıyı kendiliğinden açmaz. Bu seçenek yalnız sunucu gerçekten
+127.0.0.1 üzerinde dinlemeye başladığında gerçek portunu, normal sistem
+tarayıcısı/URL işleyicisine tek seferlik açma isteği olarak iletir.
+`--port 0` gerçek tahsis edilen portu kullanır. Token, profil yolu veya AI
+hesap bilgisi URL'ye/başlatılan işleyiciye aktarılmaz; Bearer'ı yalnız yerel
+parola alanına yine kendiniz girersiniz.
+
+Grafik oturumu olmayan Linux, yönlendirilmiş terminal çıktısı, IPv6 loopback,
+desteklenmeyen platform veya işleyici hatasında gerçek **listening on**
+adresini kendiniz açın. `--check` hiçbir tarayıcı veya sunucu başlatmaz.
+İşleyicinin çalıştırılması pencerenin gerçekten açıldığı anlamına gelmez.
+Normal tarayıcı mevcut kullanıcı profilini ve ayarlarını kullanabilir; bu
+özellik bir tarayıcı sandbox'ı, özel pencere veya native .exe değildir.
+Tarayıcı sekmesini kapatmak UAP sunucusunu kapatmaz. İş bitince terminalde
+Ctrl+C; UAP mevcut tarayıcı işlemlerini kapatmaya çalışmaz. Windows/macOS
+işleyicileri fiziksel cihazda doğrulanmamıştır.
+
 ## 2. İlk kez dene: tek çalıştırmaya özel yerel Bearer (önerilen demo)
 
 Güvenilir kendi bilgisayarının etkileşimli terminalinde, önceden
@@ -54,8 +85,11 @@ Start-UAP-Preview.cmd dosyasına çift tıklayabilir, Linux/macOS'ta kendi
 terminalinden sh Start-UAP-Preview.sh çalıştırabilirsin. Bu küçük sarmalayıcılar
 aynı açık temporary-owner memory demosunu çalıştırır; Node/Bun yüklemez,
 kaynakları derlemez, tarayıcıya otomatik token göndermez, internete deploy
-etmez. POSIX sarmalayıcı izole fixture'da doğrulandı; gerçek Windows çift
-tıklama davranışı burada doğrulanmadı, bu bir .exe değildir.
+etmez. POSIX sarmalayıcı izole fixture'da doğrulandı. GitHub Actions üzerindeki
+Windows Node 22 ve 24 testlerinde üç .cmd sarmalayıcısı, boşluk ve Türkçe
+karakter içeren geçici klasörde doğru giriş/argümanlarla yalnız fixture
+çalıştırdı. Bu fiziksel Windows çift tıklama veya gerçek tarayıcı/AI
+kurulumu testi değildir; bir .exe de değildir.
 
 
 ~~~text
@@ -302,3 +336,18 @@ gerçek sıfır gösterilebilir. Özet bir hesap/kurulum doğrulaması değildir
 Sayfalama için sunucu atomik snapshot tokenı sağlamadığından eşzamanlı
 içerik değişimlerinde tam atomik anlık ölçüm garantisi yoktur; Yenile ile
 güncel kapsamı tekrar kontrol edin.
+
+Dilerseniz açık tercih olarak Windows'ta **Start-UAP-Browser.cmd** dosyasını,
+Linux/macOS'ta **sh Start-UAP-Browser.sh** komutunu kullanın. Bunlar geçici
+yerel önizlemeyi başlatır ve hazır olduğu doğrulanan loopback adresini normal
+varsayılan tarayıcıya devretmeyi dener. Mevcut Preview/Setup sarmalayıcıları
+otomatik tarayıcı açmaya başlamaz; terminal kapanınca yerel sunucu da
+kapanır. Tarayıcı normal adres çubuğunu korur; native .exe/installer değildir.
+İşletim sistemi pencere devri fiziksel test edilmediyse URL'yi kendiniz
+terminalden açın, gerçek açılış iddia edilmez.
+
+Yeni boş yerel profil, sabit kimlikleri korunmuş Türkçe adlandırılmış
+“Varsayılan Çalışma Alanı” ve “Genel İş Birliği Odası” ile açılır.
+Bunlar örnek bot veya bağlı AI hesabı değildir; AI oturumu otomatik
+başlatılmaz. Mevcut kayıtlı profilinizdeki oda/alan adları yeniden
+yazılmaz.

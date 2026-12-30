@@ -111,7 +111,7 @@ export function cleanHttpSignal(value: unknown): DataChannelDescription {
   if (!["v", "o", "s", "t", "m", "c", "ufrag", "pwd", "fingerprint", "sctp-port"].every(k => singleton.has(k))) invalid();
   return description;
 }
-export async function readBoundedJson(message: Request | Response): Promise<unknown> {
+export async function readBoundedJson(message: Request | Response, decode: (text: string) => unknown = JSON.parse): Promise<unknown> {
   const length = message.headers.get("content-length");
   if (length !== null && (!/^\d{1,10}$/.test(length) || Number(length) > MAX_SIGNALING_JSON_BYTES)) {
     throw new WireError(413);
@@ -147,6 +147,6 @@ export async function readBoundedJson(message: Request | Response): Promise<unkn
   const bytes = new Uint8Array(size);
   let offset = 0;
   for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-  try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) as unknown; }
+  try { return decode(new TextDecoder("utf-8", { fatal: true }).decode(bytes)); }
   catch { return invalid(); }
 }

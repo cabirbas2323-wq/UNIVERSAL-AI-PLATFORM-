@@ -73,14 +73,106 @@ for replacement in (
     assert not rejected["ok"] and "private" not in json.dumps(rejected)
 mock.windows = lambda: [window, window]
 assert not run('{"operation":"observe","environmentId":"window-fixture"}', 1)["ok"]
-# Active status can change without invalidating a stable frame. Use the
-# latest active status, and never require a title lookup for private labels.
-scans = iter(([window], [SimpleNamespace(**{**vars(window), "is_active": True})]))
-mock.windows = lambda: next(scans)
-stable = run('{"operation":"observe","environmentId":"window-fixture"}')
-assert stable["windows"][0]["is_active"] and "private" not in json.dumps(stable)
+# Same geometry but contradictory active flag is no longer accepted:
+# returning the newest focus flag beside stale accessibility elements is not
+# an observation of a coherent window state.
+request = '{"operation":"observe","environmentId":"window-fixture","includeLabels":true}'
+def check_rejected(response):
+    assert response["ok"] is False
+    assert "private" not in json.dumps(response).lower()
+    assert set(response) == {"ok", "error", "errorType"}
+
+for first_state in (False, True):
+    first = SimpleNamespace(**{**vars(window), "is_active": first_state})
+    last = SimpleNamespace(**{**vars(window), "is_active": not first_state})
+    scans = iter(([first], [last]))
+    mock.windows = lambda: next(scans)
+    check_rejected(run(request, 1))
+    # Stable explicit true/false remains a useful observation.
+    mock.windows = lambda: [first]
+    stable = run('{"operation":"observe","environmentId":"window-fixture"}')
+    assert stable["windows"][0]["is_active"] is first_state
+    assert stable["windows"][0]["is_visible"] is True
+    assert "private" not in json.dumps(stable)
+
+# Real helper with dynamic synthetic properties: capture a contradictory
+# intermediate read even if the state later returns to its original value.
+class DynamicWindow:
+    def __init__(self, active=None, visible=None):
+        self.id, self.position, self.size = window.id, window.position, window.size
+        self.title, self.app = window.title, window.app
+        self._active = iter(active or [False] * 16)
+        self._visible = iter(visible or [True] * 16)
+
+    @property
+    def is_active(self):
+        return next(self._active)
+
+    @property
+    def is_visible(self):
+        return next(self._visible)
+
+for changed_field, values in (("active", [False, True, False]), ("visible", [True, False, True])):
+    dynamic = DynamicWindow(**{changed_field: values})
+    mock.windows = lambda: [dynamic]
+    check_rejected(run(request, 1))
+
+# Both after-rediscovery and the final projection must agree, not just
+# original and final stored objects.
+for changed_field, values in (("active", [False, True, False]), ("visible", [True, False, True])):
+    after = DynamicWindow(**{changed_field: values})
+    scans = iter(([window], [after]))
+    mock.windows = lambda: next(scans)
+    check_rejected(run(request, 1))
+# Also reject a change observed after reading final projected labels.
+for changed_field, values in (("active", [False, False, True]), ("visible", [True, True, False])):
+    after = DynamicWindow(**{changed_field: values})
+    scans = iter(([window], [after]))
+    mock.windows = lambda: next(scans)
+    check_rejected(run(request, 1))
+
+# Discovery and explicit observation must never coerce malformed or missing
+# upstream booleans. Do not call arbitrary __bool__ on unknown backend data.
+class UnknownState:
+    def __bool__(self):
+        raise AssertionError("private truthiness must not be called")
+
+for field in ("is_active", "is_visible"):
+    for invalid in (None, 0, 1, "false", "true", [], {}, UnknownState()):
+        invalid_window = SimpleNamespace(**{**vars(window), field: invalid})
+        mock.windows = lambda: [invalid_window]
+        check_rejected(run('{"operation":"targets"}', 1))
+        check_rejected(run(request, 1))
+    missing = SimpleNamespace(**{k: v for k, v in vars(window).items() if k != field})
+    mock.windows = lambda: [missing]
+    check_rejected(run('{"operation":"targets"}', 1))
+    check_rejected(run(request, 1))
+
+class PrivateFixtureError(RuntimeError):
+    pass
+
+class FailedStateWindow(DynamicWindow):
+    @property
+    def is_active(self):
+        raise PrivateFixtureError("private application and window state")
+
+mock.windows = lambda: [FailedStateWindow()]
+for operation in ('{"operation":"targets"}', request):
+    failed = run(operation, 1)
+    check_rejected(failed)
+    assert failed["errorType"] == "Exception"
+
+hidden = SimpleNamespace(**{**vars(window), "is_visible": False})
+mock.windows = lambda: [hidden]
+num_calls = len(calls)
+assert run(request)["windows"] == []
+assert run('{"operation":"targets"}')["windows"] == []
+assert len(calls) == num_calls
+changed_visibility = DynamicWindow(visible=[True, False])
+mock.windows = lambda: [changed_visibility]
+check_rejected(run('{"operation":"targets"}', 1))
 mock.windows = standard_windows
-print("PASS real Python helper, simulated UI Automation: bounded request/window/tree, explicit target, private fields omitted")
+print("PASS real Python helper, simulated UI Automation: bounded request/window/tree; active/visible strict state and reconciliation; no private fields")
 
 # Exercise the new Windows fixture validator offline. This is not native proof
 # and does not import Touchpoint, launch GUI, or inspect Windows.

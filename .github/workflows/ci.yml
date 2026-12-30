@@ -9,6 +9,7 @@ on:
       - "dot/dec28-1800"
       - "dot/dec29-1800"
       - "dot/dec30-1000"
+      - "dot/dec30-1800"
   pull_request:
   workflow_dispatch:
 
@@ -17,8 +18,8 @@ permissions:
 
 # Cancel superseded integration-branch checks, not other branches or PRs.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000') && 'integration' || github.run_id }}
-  cancel-in-progress: ${{ github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000' || github.ref == 'refs/heads/dot/dec30-1800') && 'integration' || github.run_id }}
+  cancel-in-progress: ${{ github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000' || github.ref == 'refs/heads/dot/dec30-1800' }}
 
 jobs:
   validate:
@@ -75,6 +76,10 @@ jobs:
       - name: Offline local launcher and asset preflight
         run: node scripts/local-launch-smoke.mjs
 
+      - name: Offline explicit browser handoff recorder
+        if: runner.os == 'Linux'
+        run: node scripts/local-browser-handoff-smoke.mjs
+
       - name: Offline local setup guide state machine
         run: node scripts/local-setup-guide-smoke.mjs
 
@@ -84,6 +89,10 @@ jobs:
 
       - name: Offline prebuilt preview staging and manifest checks
         run: node scripts/stage-local-preview-smoke.mjs
+
+      - name: Native Windows local launch wrapper fixture
+        if: runner.os == 'Windows'
+        run: node scripts/windows-wrapper-smoke.mjs
 
       - name: Native Windows ACP npm shim fixture
         if: runner.os == 'Windows'
@@ -97,7 +106,7 @@ jobs:
       # runner may not provide an interactive UIA desktop. Report blocked
       # explicitly rather than presenting a capability probe as native proof.
       - name: Optional native Windows own-window UIA diagnostic
-        if: runner.os == 'Windows' && matrix.node-version == 24 && (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000')
+        if: runner.os == 'Windows' && matrix.node-version == 24 && (github.ref == 'refs/heads/dot/dec28-1800' || github.ref == 'refs/heads/dot/dec29-1800' || github.ref == 'refs/heads/dot/dec30-1000' || github.ref == 'refs/heads/dot/dec30-1800')
         shell: pwsh
         run: |
           $venv = Join-Path $env:RUNNER_TEMP ("uap-touchpoint-" + [Guid]::NewGuid().ToString("N"))
@@ -122,13 +131,58 @@ jobs:
             Remove-Item -LiteralPath $venv -Recurse -Force -ErrorAction SilentlyContinue
           }
 
+      # Optional own-window observation in a disposable hosted Linux runner.
+      # No current user desktop, public display, provider, deployment or action.
+      - name: Optional native Linux own-window AT-SPI diagnostic
+        if: runner.os == 'Linux' && matrix.node-version == 24 && github.ref == 'refs/heads/dot/dec30-1800'
+        shell: bash
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_ACTIONS:-}" != true || "${RUNNER_ENVIRONMENT:-}" != github-hosted ]]; then
+            echo '{"status":"blocked","reason":"hosted_runner_opt_in_required","nativeVerified":false}'
+            exit 0
+          fi
+          scratch="$(mktemp -d "${RUNNER_TEMP}/uap-atspi-XXXXXX")"
+          trap 'rm -rf -- "$scratch"' EXIT
+          if ! sudo apt-get update -qq >/dev/null 2>&1 || ! sudo apt-get install -y --no-install-recommends xvfb xauth dbus at-spi2-core libatk-adaptor python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 python3-venv >/dev/null 2>&1; then
+            echo '{"status":"blocked","reason":"official_distro_dependencies_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          if ! /usr/bin/python3 -m venv --system-site-packages "$scratch/venv"; then
+            echo '{"status":"blocked","reason":"isolated_python_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          py="$scratch/venv/bin/python"
+          if ! "$py" -m pip download --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: --no-deps --dest "$scratch" touchpoint-py==0.3.0 >"$scratch/pip-download.log" 2>&1; then
+            echo '{"status":"blocked","reason":"pinned_wheel_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          (cd "$scratch" && printf '%s  %s\n' f31f49a02f1d6c81e71145cf2712567983cb0de91c9fc0fb1252d6c4d48f0199 touchpoint_py-0.3.0-py3-none-any.whl | sha256sum -c -)
+          if ! "$py" -m pip install --disable-pip-version-check --index-url https://pypi.org/simple --only-binary=:all: "$scratch/touchpoint_py-0.3.0-py3-none-any.whl" >"$scratch/pip-install.log" 2>&1; then
+            echo '{"status":"blocked","reason":"pinned_provider_dependencies_unavailable","nativeVerified":false}'
+            exit 0
+          fi
+          if UAP_TOUCHPOINT_TEST_PYTHON="$py" UAP_TOUCHPOINT_LINUX_CI_FIXTURE=1 node scripts/touchpoint-linux-ci-fixture.mjs; then
+            :
+          else
+            status=$?
+            if [[ "$status" != 2 ]]; then exit "$status"; fi
+          fi
+
       - name: Verify public SDK entry points
         run: node scripts/sdk-entrypoints-smoke.mjs
 
+      - name: Verify public SDK TypeScript consumer declarations
+        run: npm run check -- --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck scripts/sdk-public-contract.ts
+
       - name: Offline game SDK and Bedrock fixtures
+        env:
+          UAP_GAME_CONTEXT_TOOL_EXAMPLE: "1"
         run: |
           node scripts/peer-process-smoke.mjs
           node scripts/game-stream-example.mjs
+          node scripts/game-context-tool-example.mjs
           node --test scripts/minecraft-bedrock-smoke.mjs scripts/game-stream-bedrock-smoke.mjs
 
       - name: Offline local MVP smoke

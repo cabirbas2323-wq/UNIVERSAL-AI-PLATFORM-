@@ -67,12 +67,16 @@ test("manual MCP/context panel has labelled controls, live statuses, keyboard-ac
 });
 test("peer preview is an explicit local navigation link, not automatic connection, and static palette has accessible contrast",async()=>{
   const html=await(await fetch(base+"/",{headers:{accept:"text/html"}})).text();
-  assert.match(html,/<a class="peer-link" href="\/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git<\/a>/);
+  assert.match(html,/<a class="peer-link" href="\/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması · ayrı sekme<\/a>/);
   assert.match(html,/Cloudflare dağıtımı yok/);
   assert.match(html,/kendiliğinden bağlantı kurmaz/);
   assert.doesNotMatch(html,/<(?:iframe|object|embed)[^>]*peer-room/i);
   const js=await(await fetch(base+"/ui/dashboard.js")).text();
   assert.doesNotMatch(js,/["']\/peer-room["']|RTCPeerConnection/);
+  assert.match(js,/link\.target = "_blank"/);
+  assert.match(js,/noopener noreferrer/);
+  assert.match(js,/\$\("messages-link"\)\.addEventListener\("click"/);
+  assert.match(js,/Çalışan AI veya oda süreçleri sunucuda sürebilir/);
   const css=await(await fetch(base+"/ui/dashboard.css")).text();
   assert.match(css,/\.peer-preview\s*\{[^}]*background:\s*#e0e7ff;[^}]*color:\s*#1e3a8a/);
   assert.match(css,/pre:focus-visible\s*\{[^}]*#93c5fd/);

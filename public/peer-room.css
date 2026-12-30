@@ -3,3 +3,7 @@
 
 /* Multi-peer UI; keep native checkbox keyboard interaction. */
 a{color:var(--primary)}input[type=checkbox]{width:auto;display:inline;margin-right:.65rem;accent-color:var(--primary)}#members>div{border-top:1px solid var(--border);padding:.5rem 0 1rem}#recipients label{display:block}#send-results{overflow-wrap:anywhere}
+/* Long native ICE option labels must not expand the 320px layout. */
+fieldset{min-width:0;min-inline-size:0}
+select{display:block;width:100%;min-width:0;max-width:100%;font:inherit;background:#111b2a;color:var(--text);border:1px solid var(--border);border-radius:.4rem;padding:.6rem}
+select:focus-visible{outline:3px solid #f3c56b;outline-offset:3px}

@@ -101,8 +101,12 @@ test("browser refuses concurrent encrypt/decrypt operations so nonce/receive ord
   assert.equal((await p.browser.open(n2)).text, "incoming two");
   const f3 = p.browser.seal("retire");
   const n3 = p.browser.open(p.node.seal("retire"));
+  // Attach both independent rejection observers before close invalidates
+  // pending WebCrypto work; under Node 22 the second operation can reject
+  // while the first assertion is still awaiting its result.
+  const retiredSeal=assert.rejects(f3), retiredOpen=assert.rejects(n3);
   p.browser.close();
-  await assert.rejects(f3); await assert.rejects(n3);
+  await Promise.all([retiredSeal,retiredOpen]);
   await assert.rejects(p.browser.seal("closed"));
   p.node.close();
 });

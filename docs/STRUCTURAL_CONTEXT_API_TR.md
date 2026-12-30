@@ -352,3 +352,256 @@ kendiliğinden seçmez ve gözlem başlatmaz. Kullanıcı seçtikten sonra
 `observe({ adapterId, environmentId })` ayrı çağrıdır; listeleme anı ile
 gözlem arasında hedef değişebilir. Liste bir erişim izni veya sürekli
 canlılık kanıtı değildir. Oyun/host SDK kaynakları bu rotalara eklenmez.
+
+### İlk örnekten açık eleman kimliği seçimi
+
+İlk bağlam örneği normalde yalnız gözlem referansı ve seçilmiş tanıları
+taşır; fark tabanı henüz yoktur. SDK'ya daha önce verilmiş eleman kimlikleri
+yoksa tek bir açık gözlem içinde **`elementCatalogLimit` (1–256)** verin:
+
+```ts
+// Kullanıcı tarafından ayrı açıkça seçilen ortam; otomatik hedef seçimi yok.
+const scope = { adapterId: selected.adapterId, environmentId: selected.environmentId };
+const sample = await client.observe({
+  ...scope,
+  elementCatalogLimit: 128,
+  // Bilinmeyen bütün elemanların geometrisini toplama ihtiyacını azaltır.
+  deltaElementIds: [],
+});
+console.log(sample.elementCatalog);
+const candidates = sample.elementCatalog!.entries.filter(row => row.role === "button");
+// Bu seçim, rol/ID'nin eylem yetkisi veya gerçek tıklanabilirlik kanıtı olduğu anlamına gelmez.
+// Kullanıcı ya da yetkili AI, adayları kapsam dahilinde ayrıca inceleyebilir.
+const chosenIds = candidates.slice(0, 16).map(row => row.elementId);
+if (chosenIds.length) {
+  const selectedGeometry = await client.observe({
+    ...scope, geometryElementIds: chosenIds, diagnoseElementIds: chosenIds,
+    deltaElementIds: chosenIds,
+  });
+}
+```
+
+Katalog yalnız o anda zaten gözlenen opak eleman kimliklerini, sabit sınırlı
+rol sözlüğünü (`button`, `textbox`, `player` vb.; bilinmeyen `other`) ve
+adaptörün açıkça bildirdiği `visible`/`enabled` değerlerini (`null` =
+bilinmiyor) verir. Etiket, metin, başlık, CSS seçici, URL, ham rol, sayısal
+geometri ve keyfi metadata verilmez. `adapterId`, `environmentId` ve
+`observation` aynı örneğin kanıt kapsamını bağlar. Gözlemin sınırlandırılması
+ve kimliklerin hassas bağlam bilgisi olabileceği hâlâ geçerlidir.
+
+`observedCount` sadece adaptörün döndürdüğü bounded örnekteki sayıdır;
+`outputTruncated` istenen katalog sınırından dolayı satır atlanmasını ve
+`coverage` adaptörün ayrı kapsama beyanını ifade eder. Sıra opak kimliğin
+kod-birimi sırasıdır; yerleşim/önem sırası değildir. Katalog yokluğu,
+boş liste veya bir ID'nin bulunmaması ortamda eleman olmadığı/silindiği
+anlamına gelmez. Sayfa/belge/dünya değiştiğinde önceki kimliği yeniden
+kullanmak yerine yeni açık katalog örneği isteyin.
+
+Bu seçenek yeni bir rota açmaz: mevcut owner-only gözlem çağrısına,
+aynı yetkiyi yeniden doğrulayan ve aynı örnekten elde edilen bir projeksiyon
+ekler. Reset, listeleme ve watch otomatik katalog istemez; seçenek verilmezse
+yanıt önceki gibi kalır. SDK beklenmeyen katalog, başka kapsam, yanlış
+referans, çoğaltılmış/sırasız satır, çelişkili aynı örnek bulgusu ve hassas
+bearer/fingerprint içeren çıktıyı reddeder. Katalogdan otomatik eylem, görüntü
+yakalama, AI planlayıcısı veya başka kullanıcıya/sunucuya aktarım yoktur.
+
+## Hedef düzeyinde durum ve element olmadan izleme
+
+Seçili yerel Chromium veya Touchpoint hedefinin mevcut boyutunu/aktiflik
+durumunu görmek için artık her zaman bir element kimliği gerekmiyor.
+`includeTargetState: true` aynı yetkili gözlemden sınırlı hedef
+projeksiyonu ister; ek gözlem başlatmaz. Alan isteğe bağlıdır ve
+varsayılan davranış değişmez.
+
+```ts
+const sample = await client.observe({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+  includeTargetState: true,
+  deltaElementIds: [], // target-only; element geometri kutuları istenmez
+});
+console.log(sample.targetState);
+```
+
+- Chromium: `browser_visual_viewport`, CSS pixel genişlik/yükseklik,
+  visual viewport scale ve viewport frame kimliği. Layout viewport
+  fallback, ölçüsü/ölçeği bilinmeyen veya yetersiz kanıt içeren durum
+  `null` döner. Fiziksel pencere/ekran ölçüsü, DPI veya zoom nedeni
+  olarak sunulmaz.
+- Touchpoint: `desktop_window`, backend tarafından raporlanan pencere
+  genişliği/yüksekliği, ekran ofseti ve açık aktif/görünür bayrakları.
+  Yerel backend koordinatları fiziksel DPI doğrulaması değildir.
+  Gizli pencere zaten gözlem erişiminde reddedilir; gözlenmemiş
+  görünürlük için false varsayılmaz. Bu örnek aynı gözlem için rapordur;
+  farklı native lifetime/window handle'larının aynı hedef olduğunu
+  doğrulamaz.
+- Bilinmeyen veya desteklenmeyen hedef durumunda `targetState: null`;
+  opt-in yoksa alan hiç dönmez. Referans/scope/koordinat birimleri ve
+  sınırları doğrulanır. Ham URL/origin, başlık, etiket, form değeri,
+  screenshot veya raw metadata döndürülmez.
+- `deltaElementIds: []` kullanmak eski davranış gibi geniş frame/element
+  delta listesini de kapatır. Target-state değerini güncel örneğin
+  `targetState` alanından okuyun; yalnız yeni observation referansı
+  oluştu diye gerçek bir değişim varsaymayın.
+
+Bir boş tarayıcı sayfası veya element seçiminden bağımsız pencere için:
+
+```ts
+const watch = client.watch({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+}, {
+  elementIds: [], // yalnız includeTargetState:true iken geçerli
+  includeTargetState: true,
+  maxSamples: 16,
+  maxDurationMs: 30_000,
+});
+for await (const event of watch) {
+  if (event.kind === "initial" || event.kind === "update") {
+    console.log(event.context.targetState);
+  }
+}
+```
+
+Yalnız tüketici sonraki örneği istediğinde mevcut yetkili ve sınırlı
+watch mekanizması çalışır; izin değişiklikleri ve deadline kontrolleri
+değişmez. Hedef projeksiyonu değerleri değişirse
+`target_state_changed` bildirilir. Gerçek değişiklik olmadan yeni
+observation ID oluşması hedef değişimi sayılmaz. Bilinen durumun
+`null` olması da bir durum değişimidir. Reload/başka belge ve baseline
+kopukluğunda mevcut refresh davranışı korunur; aynı native identity'nin
+ömür boyu geçerli olduğu iddia edilmez.
+
+Gerçek Chromium, owner-only loopback HTTP SDK ve sentetik boş sayfa
+fixture'ı:
+
+```sh
+npm run build
+UAP_TARGET_WATCH_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/context-target-watch-chromium.mjs
+```
+
+Disposable test browser'da emulated CSS viewport 800×600→900×700,
+element olmadan size update, unauthorized ret sıfır çağrı, demand yokken
+sıfır ek çağrı, quiet checkpoint ve reload refresh doğrulanır. Bu
+fiziksel pencere veya harici kullanıcı hesabı testi değildir. Yalnız
+ayrı atılabilir test bilgisayarında açık `UAP_ISOLATED_CHROMIUM=1`
+opt-in ile sandbox dışı çalıştırma yapılabilir.
+
+Yerel dashboard'da **Ortam Algısı** veya oda yönetiminde **Ortamı incele**
+penceresini açın, yerel hedefi açıkça seçin, **Yalnız hedef boyutu ve
+pencere durumu** seçeneğini işaretleyin ve **Tek gözlem al** düğmesine basın.
+Bu modda öğe kataloğu ve öğe tanısı gönderilmez. Seçenek değiştirmek veya
+hedef seçmek kendi başına hiçbir gözlem başlatmaz. Bilinmeyen durum aynı
+örnekte doğrulanamadı olarak gösterilir; fiziki ekran bilgisi iddia edilmez.
+
+## Seçili checkbox/radio/switch durumunu güvenli okuma
+
+Chromium erişilebilirlik ağacından keşfedilen opak bir öğe kimliğiyle
+AI ajanı kendi kullanıcı görevi için mevcut işaretleme durumunu doğrudan
+sorabilir. Önceden element katalog rol/kimlik gösteriyordu ama explicit
+checked bilgisi Context SDK üzerinden görülmüyordu. Şimdi yalnız açıkça
+seçilen (en çok 64 benzersiz) kimlik için, aynı yetkili gözlemde,
+`controlStateElementIds` isteğe bağlı alanı kullanılır:
+
+```ts
+const catalog = await client.observe({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+  elementCatalogLimit: 128,
+  deltaElementIds: [],
+});
+const checkboxes = catalog.elementCatalog!.entries
+  .filter(item => item.role === "checkbox").map(item => item.elementId);
+const control = await client.observe({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+  controlStateElementIds: checkboxes.slice(0, 64),
+  deltaElementIds: [], // durum için element geometri kutusu gerekmez
+});
+console.log(control.controlStates);
+```
+
+Sonuç, örneğin scope ve observation referansına bağlı, istenen sırada
+`{elementId,presence,role,checked}` kayıtları taşır:
+
+- `presence:` observed veya not_observed. Sonuncusu yok edildi anlamına
+  gelmez; seçili sınırlandırılmış gözlemde görülmedi.
+- `role:` checkbox, radio, switch veya null (diğer/unsupported roller
+  için). Yalnız Chromium'dan normalleştirilmiş AX rolü.
+- `checked:` explicit true, false, checkbox için "mixed" veya null.
+  null bilgisi eksik, belirsiz, desteklenmeyen veya yeterli yapısal
+  source/target/document/origin kanıtı olmayan demektir; false varsayılmaz.
+  Radio/switch için "mixed" kabul edilmez.
+- Sadece bu sonlu state; input value, label, metin, arbitrary attribute,
+  URL, origin veya screenshot yok. Aynı gözlemdeki kaynak referansı
+  bağımsız fiziksel doğrulama/eylemin neden olduğu değişim imzası değildir.
+  SDK isteği işlem yapmaz, yeni izin vermez veya seçerek tıklamaz.
+
+`controlStateElementIds` verilmezse alan yoktur. Açık boş liste için
+boş, scope'a bağlı envelope dönmesi dışında mevcut Context protokolü
+değişmez. Tekrarlı/geçersiz kimlik, yanlış scope/referans, rol-state
+çelişkisi veya aynı örnek katalog/geometri/diagnosis/delta çelişkisi
+reddedilir. Reset ucu bu alanı almaz. Desteklenmeyen diğer adaptörlerde
+role/state null; native desktop durumları doğrulanmış Chromium AX
+değerleri olarak sunulmaz.
+
+Mevcut seçili-element demand-driven watch'a ayrı opt-in verilebilir:
+
+```ts
+const watch = client.watch({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+}, {
+  elementIds: checkedIds,
+  includeControlStates: true,
+  maxSamples: 12,
+  maxDurationMs: 20_000,
+});
+for await (const event of watch) {
+  if (event.kind === "initial" || event.kind === "update") {
+    console.log(event.context.controlStates);
+  }
+}
+```
+
+Boş element seçimiyle control izleme başlatılmaz. Var olan watch
+seçiminin geometri/diagnosis davranışı korunur; bu opt-in ek observation
+başlatmaz. Checked/presence/role projeksiyonu değişince
+`control_state_changed` oluşur; yalnız yeni observation referansı
+farklıysa quiet checkpoint korunur. Uygulama kendi kararını verir.
+Yerel trusted-host eylem kontrolü için ayrı `browser_checked` doğrulama
+ve mevcut permission fence akışı kullanılabilir.
+
+Gerçek Chromium fixture'ı yalnız kendi sentetik localhost sayfasında
+gerçek sabit mouse input ile checkbox false→true ve gerçek AX
+mixed/radio/switch okunmasını test eder; tıklama genel uygulama
+eyleyicisi değildir:
+
+```sh
+npm run build
+UAP_CONTROL_STATE_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/context-control-states-chromium.mjs
+```
+
+Sandbox dışı seçenek yalnız atılabilir test bilgisayarında explicit
+`UAP_ISOLATED_CHROMIUM=1` ile. Gerçek harici kullanıcı hesabı veya
+fiziksel Windows masaüstü testi değildir.
+
+Dashboard'da yapısal öğe kataloğundan onay kutusu, tekli seçim veya anahtarı
+seçip **Tanıya ekle** düğmesine basabilirsiniz. İsteğe bağlı eleman tanısında
+**Seçili kontrollerin işaret durumunu da göster** seçeneğini açıp açıkça yeni
+gözlem isteyin. Durum işaretli, işaretsiz, kısmi, bilinmiyor veya gözlenmedi
+olarak gösterilir; form değeri, etiket ve canlı hesap bilgisi gösterilmez.
+Bu yapı otomatik tıklama ya da sürekli izleme başlatmaz.
+
+## Oyun state'i (yalnız explicit yerel host SDK)
+
+Configured game adapter için `projectStructuralGameState(observation)`
+veya `StructuralContextSession.accept(..., {includeGameState:true})` final
+host-options argümanı erişilebilir (bkz. [GAME_STATE_SDK_TR.md](GAME_STATE_SDK_TR.md)).
+Bu, mevcut browser/desktop Context HTTP body/target-state protokolüne
+oyun adaptörü eklemez. Yerel host, önceden yetkilendirilmiş read-only oyun
+gözlemini kendisi toplar; HTTP istemcisi host-only `gameState` alanını
+reddeder. Herhangi bir oyun yolu, network adresi, game action ya da
+başka kullanıcı cihazına erişim bu işlevle açılmaz.

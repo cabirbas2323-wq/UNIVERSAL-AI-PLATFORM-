@@ -11,7 +11,7 @@ const modulePath=process.env.PLAYWRIGHT_MODULE;
 if(!modulePath||!isAbsolute(modulePath)||executablePath&&!isAbsolute(executablePath)||process.env.UAP_RTC_LOOPBACK!=="1")throw new Error("Isolated loopback opt-in and trusted absolute paths required");
 const {chromium}=await import(pathToFileURL(modulePath).href);
 const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-const files=new Set(["peer-owner-group.js","peer-browser-room.js","peer-ice-path.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-sdp.js"]);
+const files=new Set(["peer-owner-group.js","peer-browser-room.js","peer-ice-config.js","peer-ice-path.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-sdp.js"]);
 const server=createServer(async(req,res)=>{
  try{
   if(req.method!=="GET"){res.writeHead(405).end();return;}
@@ -50,7 +50,7 @@ try{
   provider=workerFixture.host;guestProvider=workerFixture.guest;
  }
  if(process.env.UAP_LOCAL_TURN==="1")turnFixture=await(await import("./peer-local-turn-fixture.mjs")).createLocalTurnFixture();
- browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath:executablePath||undefined,
+ browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:executablePath||undefined,
   ...(turnFixture?{env:{PATH:process.env.PATH,HOME:turnFixture.home}}:{}),
   args:["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"]});
  const pages=[];
@@ -59,15 +59,26 @@ try{
   const page=await context.newPage();pages.push(page);
   await page.exposeFunction("localSignal",(method,...args)=>signal(i!==0,method,...args));
   await page.goto("http://127.0.0.1:"+port+"/");
-  await page.evaluate(async rtcConfig=>{
+  await page.evaluate(async ({rtcConfig,relayExpiresAt,outageRegression})=>{
    globalThis.sdk=await import("/lib/peer-browser-room.js");
    globalThis.messages=[];
    const call=method=>(...args)=>globalThis.localSignal(method,...args);
    globalThis.signaling={create:call("create"),join:call("join"),publish:call("publish"),poll:call("poll"),close:call("close")};
    globalThis.peers=[];
-   globalThis.roomOptions={rtcConfig,rtcFactory:config=>{const peer=new RTCPeerConnection(config);peers.push(peer);return peer;},
-    timeoutMs:15000,disconnectGraceMs:2000};
-  },turnFixture?.rtcConfig??{iceServers:[]});
+   // Controlled browser state notification on a real local peer. Native
+   // channel stays open during the temporary outage, so this is NOT WAN failover.
+   const Native=RTCPeerConnection,forced=new WeakSet();
+   const Peer=outageRegression?class extends Native{
+     get connectionState(){return forced.has(this)?"disconnected":super.connectionState;}
+   }:Native;
+   if(outageRegression)globalThis.fixtureGroupOutage=(index,active)=>{
+     const peer=peers[index];if(!peer)throw Error("Missing local peer fixture");
+     if(active)forced.add(peer);else forced.delete(peer);
+     peer.dispatchEvent(new Event("connectionstatechange"));
+   };
+   globalThis.roomOptions={rtcConfig,relayExpiresAt,rtcFactory:config=>{const peer=new Peer(config);peers.push(peer);return peer;},
+    timeoutMs:15000,disconnectGraceMs:outageRegression?5000:2000};
+  },{rtcConfig:turnFixture?.rtcConfig??{iceServers:[]},relayExpiresAt:turnFixture?.relay.expiresAt,outageRegression:process.env.UAP_GROUP_OUTAGE_REGRESSION==="1"});
  }
  const [owner,...guests]=pages;
  await owner.evaluate(async()=>{
@@ -137,13 +148,49 @@ try{
  const expected=[{text:"group-broadcast",sender:"owner"},{text:"after-revoke",sender:"owner"}];
  assert.deepEqual(await guests[0].evaluate(()=>messages),expected);
  assert.deepEqual(await guests[2].evaluate(()=>messages),[{text:"guest-c-only",sender:"owner"},...expected]);
+ if(process.env.UAP_GROUP_OUTAGE_REGRESSION==="1"){
+   // a and c remain after explicit b revocation. Both actual channels are
+   // established and signaling mailboxes already retired.
+   await owner.waitForFunction(async()=>!!await group.getSelectedIcePath("a"),null,{timeout:5000});
+   const bodyCount=workerFixture?.bodies.length;
+   await owner.evaluate(()=>fixtureGroupOutage(0,true));
+   await owner.waitForFunction(()=>group.list().some(m=>m.memberId==="a"&&m.state==="reconnecting"),null,{timeout:3000});
+   assert.deepEqual(await owner.evaluate(()=>group.list()),[{memberId:"a",state:"reconnecting"},{memberId:"c",state:"ready"}]);
+   assert.equal(await owner.evaluate(()=>group.getSelectedIcePath("a")),null);
+   assert.deepEqual(await owner.evaluate(()=>group.send(["a","c"],"outage-c-only")),
+     [{memberId:"a",status:"not_ready"},{memberId:"c",status:"transport_accepted"}]);
+   await guests[2].waitForFunction(()=>messages.length===4,null,{timeout:2000});
+   assert.equal(await guests[0].evaluate(()=>messages.length),2,"unavailable peer received no application payload");
+   await owner.evaluate(()=>fixtureGroupOutage(0,false));
+   await owner.waitForFunction(()=>group.list().some(m=>m.memberId==="a"&&m.state==="ready"),null,{timeout:3000});
+   await owner.waitForFunction(async()=>!!await group.getSelectedIcePath("a"),null,{timeout:5000});
+   assert.deepEqual(await owner.evaluate(()=>group.send(["a"],"after-recover-a")),[{memberId:"a",status:"transport_accepted"}]);
+   await guests[0].waitForFunction(()=>messages.length===3,null,{timeout:3000});
+   assert.equal(await guests[0].evaluate(()=>messages.at(-1).text),"after-recover-a");
+   assert.equal(await guests[2].evaluate(()=>messages.length),4);
+   if(workerFixture)assert.equal(workerFixture.bodies.length,bodyCount,"no new signaling during temporary outage/recovery or application traffic");
+   assert.equal(ownerCapabilities.length,3,"same room pair, no new invite");
+   // Persistent synthetic outage now runs past the actual negotiation grace
+   // timer. Only that pair closes; remaining guest retains a real channel.
+   await owner.evaluate(()=>fixtureGroupOutage(0,true));
+   await owner.waitForFunction(()=>group.list().some(m=>m.memberId==="a"&&m.state==="reconnecting"),null,{timeout:3000});
+   await owner.waitForFunction(()=>!group.list().some(m=>m.memberId==="a"),null,{timeout:12000});
+   await guests[0].waitForFunction(()=>room.state==="closed",null,{timeout:12000});
+   assert.deepEqual(await owner.evaluate(()=>group.list()),[{memberId:"c",state:"ready"}]);
+   assert.deepEqual(await owner.evaluate(()=>group.send(["a","c"],"after-expiry-c")),
+     [{memberId:"a",status:"not_ready"},{memberId:"c",status:"transport_accepted"}]);
+   await guests[2].waitForFunction(()=>messages.length===5,null,{timeout:3000});
+   assert.equal(await guests[2].evaluate(()=>messages.at(-1).text),"after-expiry-c");
+   assert.equal(ownerCapabilities.length,3);
+   console.log("PASS synthetic browser outage on real local group: unavailable peer blocked/path null, other peer live, recovery same pair without signaling, grace expiry closes only affected guest");
+ }
  assert.equal(published.length,6);
  for(const d of published){
   const candidates=[...d.sdp.matchAll(/^a=candidate:\S+ \d+ \S+ \d+ (\S+) \d+ typ (\w+)/gm)];
   assert.ok(candidates.length&&candidates.every(([,host,kind])=>(host==="127.0.0.1"||host==="::1")&&(!turnFixture||kind==="relay")));
  }
  const wire=JSON.stringify(published);
- const privateValues=["group-broadcast","after-revoke","guest-b-private","guest-c-only",...invites.map(i=>i.invite.invitation),...(turnFixture?.privateValues??[])];
+ const privateValues=["group-broadcast","after-revoke","guest-b-private","guest-c-only","outage-c-only","after-recover-a","after-expiry-c",...invites.map(i=>i.invite.invitation),...(turnFixture?.privateValues??[])];
  for(const value of privateValues)assert.ok(!wire.includes(value));
  if(workerFixture){
   for(const body of workerFixture.bodies){

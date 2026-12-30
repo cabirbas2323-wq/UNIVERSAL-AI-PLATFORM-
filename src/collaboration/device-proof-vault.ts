@@ -5,7 +5,7 @@
  * it). Binding a local device ID is not enrollment/authorization, and local
  * forget is not remote revocation. No automatic scan, network or grant. */
 import {
-  generateDeviceProofIdentity, signDeviceGrantProof, signDeviceChallengeRequest,
+  generateDeviceProofIdentity, signDeviceGrantProof, signDeviceChallengeRequest, signDeviceEnrollmentInvite,
   type DeviceGrantChallenge, type DevicePublicIdentity,
 } from "./device-provisioning-proof.js";
 
@@ -26,6 +26,7 @@ export interface BrowserDeviceProofVault {
   bind(origin: string, expectedFingerprint: string, approvedDeviceId: string): Promise<BrowserDeviceProofMetadata>;
   sign(origin: string, expectedFingerprint: string, approvedDeviceId: string, approvedChallenge: unknown): Promise<string>;
   signChallengeRequest(origin: string, expectedFingerprint: string, approvedDeviceId: string, issuedAt: number): Promise<string>;
+  signEnrollmentInvite(origin: string, expectedFingerprint: string, invitation: string): Promise<string>;
   forget(origin: string, expectedFingerprint: string): Promise<boolean>;
 }
 
@@ -255,6 +256,20 @@ export function createBrowserDeviceProofVault(): BrowserDeviceProofVault {
         requireFreshRequestTime(issuedAt);
         return signature;
       } finally { active.delete(token); }
+    },
+    async signEnrollmentInvite(origin, expectedFingerprint, invitation) {
+      requireOrigin(origin); requireFingerprint(expectedFingerprint);
+      if(typeof invitation!=="string"||!/^uapi1_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(invitation))fail();
+      const token=start(origin,expectedFingerprint);
+      try {
+        const before=await readRecord(origin);check(token);
+        // Enrollment proof is for a currently-unbound local key only.
+        if(!before||before.fingerprint!==expectedFingerprint||before.deviceId!==null)fail();
+        const signature=await signDeviceEnrollmentInvite(before.privateKey,origin,invitation,expectedFingerprint);
+        check(token);const after=await readRecord(origin);check(token);
+        if(!after||after.generation!==before.generation||after.fingerprint!==expectedFingerprint||after.deviceId!==null)fail();
+        return signature;
+      } finally {active.delete(token);}
     },
     async forget(origin, expectedFingerprint) {
       requireOrigin(origin); requireFingerprint(expectedFingerprint);

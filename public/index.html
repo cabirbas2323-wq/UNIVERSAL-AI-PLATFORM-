@@ -8,6 +8,7 @@
   <script src="/ui/mcp-room-admin.js" defer></script>
   <script src="/ui/mcp-room-register.js" defer></script>
   <script src="/ui/room-repositories.js" defer></script>
+  <script src="/ui/room-references.js" defer></script>
   <script src="/ui/dashboard.js" defer></script>
 </head>
 <body>
@@ -53,7 +54,7 @@
       </g>
     </svg>
   </template>
-  <div id="astra" hidden><p id="shell-live-status" class="shell-live-status" role="status" aria-live="polite" aria-atomic="true"></p><nav aria-label="Ana menü" id="rail"><div class="rail-decoration" aria-hidden="true"></div><div class="brand"><i></i>UNIVERSAL<br>AI PLATFORM</div><button id="home">Ana Ekran</button><button id="rooms-page">Odalar</button><a id="messages-link" href="/messages" target="_blank" rel="noopener noreferrer" title="Mesajlaşmayı ayrı sekmede aç">Mesajlaşma</a><button id="settings">Ayarlar</button><div id="signals"></div></nav><div id="stage"><div id="bar"></div><div id="screen" tabindex="-1"></div></div></div>
+  <div id="astra" hidden><p id="shell-live-status" class="shell-live-status" role="status" aria-live="polite" aria-atomic="true"></p><nav aria-label="Ana menü" id="rail"><div class="rail-decoration" aria-hidden="true"></div><div class="brand"><i></i>UNIVERSAL<br>AI PLATFORM</div><button id="home">Ana Ekran</button><button id="rooms-page">Odalar</button><a id="messages-link" href="/messages" title="Mesajlaşmaya geç">Mesajlaşma</a><button id="settings">Ayarlar</button><div id="signals"></div></nav><div id="stage"><div id="bar"></div><div id="screen" tabindex="-1"></div></div></div>
   <div id="console-panel">
   <main id="main-content" tabindex="-1">
     <noscript>Bu yerel yönetim arayüzü JavaScript gerektirir. API'yi terminalden kullanabilirsiniz.</noscript>
@@ -93,10 +94,10 @@
     <section aria-labelledby="peer-title">
       <h2 id="peer-title">Cihazlar ve paylaşım</h2>
     <nav class="peer-preview" aria-label="Deneysel eşler arası iletişim">
-      <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması sayfasına git</a>
-      <a class="peer-link" href="/peer-group" aria-describedby="peer-preview-hint">Deneysel çoklu misafir P2P odası</a>
-      <a class="peer-link" href="/file-pair" aria-describedby="peer-preview-hint">Deneysel iki cihaz dosya paylaşımı (açık onay)</a>
-      <a class="peer-link" href="/device-setup" aria-describedby="peer-preview-hint">Deneysel cihaz onayı ve kısa oda kodu</a>
+      <a class="peer-link" href="/peer-room" aria-describedby="peer-preview-hint">Deneysel iki cihaz mesajlaşması · ayrı sekme</a>
+      <a class="peer-link" href="/peer-group" aria-describedby="peer-preview-hint">Deneysel çoklu misafir P2P odası · ayrı sekme</a>
+      <a class="peer-link" href="/file-pair" aria-describedby="peer-preview-hint">Deneysel iki cihaz dosya paylaşımı · ayrı sekme, açık onay</a>
+      <a class="peer-link" href="/device-setup" aria-describedby="peer-preview-hint">Deneysel cihaz onayı ve kısa oda kodu · ayrı sekme</a>
       <p id="peer-preview-hint">Yeni sekme kendiliğinden bağlantı kurmaz veya dosya göndermez. Bu panelde Cloudflare dağıtımı yok.</p>
     </nav>
     </section>
@@ -153,6 +154,18 @@
     <section aria-labelledby="sessions-title">
       <h2 id="sessions-title">AI oturumları</h2>
       <p class="hint pref-need">AI bağlamak için bir oda seçin. Sağlayıcı, kendi bilgisayarınızda kendi hesabınızla çalışır.</p>
+      <details id="provider-doctor-ui" class="catalog-panel">
+        <summary>AI kurulum kontrolü · yerel terminal</summary>
+        <p class="hint">Bu kontrol yalnız güvendiğiniz yerel PATH ve bağlantı hedeflerinde komut dosyası adaylarını inceler. Sağlayıcıyı başlatmaz, hesap girişi yapmaz ve UAP kendi başına bilgisayarınızda arama yapmaz.</p>
+        <label for="provider-doctor-command">UAP klasöründe terminale kopyalanacak komut</label>
+        <div class="row"><input id="provider-doctor-command" readonly value="node scripts/acp-provider-doctor.mjs --trusted-local-path --json"><button id="provider-doctor-select" type="button">Komutu seç</button></div>
+        <label for="provider-doctor-report">Yalnız komutun tek satırlık JSON çıktısı</label>
+        <textarea id="provider-doctor-report" rows="3" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="Komut çıktısını buraya yapıştırın; parola veya API anahtarı girmeyin."></textarea>
+        <div class="row"><button id="provider-doctor-check" type="button">Raporu yerelde incele</button><button id="provider-doctor-clear" type="button">Temizle</button></div>
+        <p id="provider-doctor-status" class="hint" role="status" aria-live="polite">Henüz rapor alınmadı.</p>
+        <ul id="provider-doctor-results" aria-label="AI komut adayı durumu"></ul>
+      </details>
+
       <fieldset id="session-controls">
         <legend>Oda oturumları</legend>
         <button id="refresh-sessions" type="button">Oturumları yenile</button>
@@ -168,10 +181,10 @@
         <div class="grid">
           <div>
             <label for="provider">Yerel ACP sağlayıcısı</label>
-            <select id="provider"><option value="gemini">Gemini</option><option value="codex">Codex</option><option value="claude">Claude</option></select>
+            <select id="provider"><option value="gemini">Gemini</option><option value="codex">Codex</option><option value="claude">Claude</option><option value="antigravity">Antigravity (isteğe bağlı)</option></select>
             <label for="session-label">Oturum etiketi</label><input id="session-label" maxlength="120">
             <button id="start" type="button">Yerel sağlayıcıyı başlat</button>
-            <p class="hint">Yalnız kurulu ve kendi hesabınızla yapılandırılmış sağlayıcıyı başlatın. Bu işlem gerçek süreç açar.</p>
+            <p class="hint">Yalnız kurulu ve kendi hesabınızla yapılandırılmış sağlayıcıyı başlatın. Bu işlem gerçek süreç açar. Gemini CLI bireysel ücretsiz, Pro ve Ultra hesaplarını desteklemez. Antigravity için hesap ve sağlayıcı koşullarının bu entegrasyona izin verdiğini doğrulayın; UAP canlı hesabı doğrulamadı.</p>
           </div>
           <div>
             <label for="recipient">Mesaj alıcısı (aynı oda)</label><select id="recipient"><option value="">Oturum seçin</option></select>
@@ -204,6 +217,8 @@
     <section aria-labelledby="inspection-title">
       <h2 id="inspection-title">Durum ve denetim</h2>
       <div class="row"><button id="health" type="button">API durumu</button><button id="audit" type="button">Oda denetim kayıtları</button><button id="grants" type="button">Oda izinleri</button><button id="adapters" type="button">Ortam adaptörleri</button><button id="mcp" type="button">MCP sunucuları</button></div>
+      <p id="local-process-hint" class="hint">UAP'ın kendi yerel sunucu süreci için anlık ölçüm. Yalnız doğrulanmış yerel platform sahibi okuyabilir; otomatik izleme yoktur.</p>
+      <button id="local-process-read" type="button" aria-describedby="local-process-hint" disabled>UAP kaynak ölçümünü oku</button>
       <pre id="output" aria-label="API çıktısı" tabindex="0">İşlem çıktısı burada görünecek.</pre>
     </section>
     <section aria-labelledby="context-title">

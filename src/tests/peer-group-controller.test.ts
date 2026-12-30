@@ -166,3 +166,143 @@ test("late selected path from a retired generation cannot label the same member 
    assert.equal(c.view.members[0].icePath,"relay-tls");assert.equal(reads,3);
  }finally{c.close();}
 });
+
+test("group UI coordinator clears stale ready/ICE on one outage, preserves other peer and reobserves on recovery",async()=>{
+ const path:SelectedPeerIcePath={kind:"direct",local:"host",remote:"host",localRelayProtocol:null};
+ let reads=0;
+ const f=fixture(async()=>{reads++;return path;}),c=f.controller;
+ try{
+  await c.add(origin,token);await c.add(origin,token);f.entries.forEach(e=>e.ready());
+  await until(()=>c.view.members.every(m=>m.icePath==="direct"));
+  assert.equal(reads,2);
+  assert.equal(await c.send(["misafir-1"],"existing history"),true);
+  f.entries[0].opts.onTransportAvailability?.(false);
+  assert.deepEqual(c.view.members.map(m=>[m.state,m.icePath,m.invite]),[["reconnecting","unknown",""],["ready","direct",""]]);
+  assert.equal(await c.send(["misafir-1"],"unavailable"),false);
+  assert.equal(await c.send(["misafir-2"],"other still ready"),true);
+  f.entries[0].opts.onMessage({sender:"guest",text:"authenticated queued"});
+  assert.ok(c.view.transcript.some(m=>m.memberId==="misafir-1"&&m.text==="authenticated queued"));
+  assert.deepEqual(f.entries[0].sent,["existing history"]);assert.deepEqual(f.entries[1].sent,["other still ready"]);
+  f.entries[0].opts.onTransportAvailability?.(true);
+  await until(()=>c.view.members[0].state==="ready"&&c.view.members[0].icePath==="direct");
+  assert.equal(reads,3);assert.equal(f.provision.length,2,"no new invite or provision during recovery");
+  f.entries[0].opts.onTransportAvailability?.(false);f.entries[0].opts.onState?.("closed","transport");await Promise.resolve();
+  assert.deepEqual(c.view.members.map(m=>m.memberId),["misafir-2"]);
+  assert.ok(c.view.transcript.every(m=>m.memberId!=="misafir-1"));
+  f.entries[0].opts.onTransportAvailability?.(true);assert.equal(c.view.members.length,1);
+ }finally{c.close();}
+});
+
+test("group initial authentication during outage clears invite but never enables sending; obsolete path cannot overwrite recovery",async()=>{
+ let reads=0,release:(path:SelectedPeerIcePath)=>void=()=>{};
+ const slow=new Promise<SelectedPeerIcePath>(r=>release=r);
+ const f=fixture(()=>++reads===1?slow:Promise.resolve({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"})),c=f.controller;
+ try{
+  await c.add(origin,token);const e=f.entries[0];
+  e.opts.onTransportAvailability?.(false);assert.equal(c.view.members[0].state,"connecting");
+  assert.ok(c.view.members[0].invite);
+  e.ready();await Promise.resolve();assert.equal(c.view.members[0].state,"reconnecting");
+  assert.equal(c.view.members[0].invite,"");assert.equal(await c.send(["misafir-1"],"not live"),false);assert.equal(reads,0);
+  e.opts.onTransportAvailability?.(true);await until(()=>reads===1);assert.equal(c.view.members[0].state,"ready");
+  e.opts.onTransportAvailability?.(false);assert.equal(c.view.members[0].icePath,"unknown");
+  e.opts.onTransportAvailability?.(true);await until(()=>c.view.members[0].icePath==="relay-tls");
+  release({kind:"direct",local:"host",remote:"host",localRelayProtocol:null});
+  await new Promise(resolve=>setTimeout(resolve,200));assert.equal(c.view.members[0].icePath,"relay-tls");assert.equal(reads,2);
+ }finally{c.close();}
+});
+
+function sendProjectionFixture(send:(ids:readonly string[],text:string)=>Promise<unknown>){
+  const groups:{members:{memberId:string;state:"ready"}[];remove:(id:string)=>void}[]=[];
+  const c=new PeerGroupController({provider:()=>({}) as SignalingProvider,render:()=>{},createGroup:opts=>{
+    const members:{memberId:string;state:"ready"}[]=[];
+    const remove=(id:string)=>{
+      const index=members.findIndex(m=>m.memberId===id);if(index>=0)members.splice(index,1);
+      opts.onMemberState?.({memberId:id,state:"closed"});
+    };
+    groups.push({members,remove});
+    return {list:()=>members.slice(),invite:async memberId=>{
+      members.push({memberId,state:"ready"});
+      return {memberId,invite:{v:1,connectionId:"a".repeat(32),ticket:"T".repeat(43),invitation:"synthetic"},signalingExpiresAt:9999};
+    },send:async(ids,text)=>await send(ids,text) as Awaited<ReturnType<BrowserOwnerPeerGroup["send"]>>,
+    remove:async id=>{remove(id);return true;},close:async()=>{members.length=0;}};
+  }});
+  return {c,groups};
+}
+const allSelected=["misafir-1","misafir-2"] as const;
+const ok=(memberId:string)=>({memberId,status:"transport_accepted"});
+test("missing, duplicate, invalid or foreign peer result never becomes full acceptance; only unique valid rows enter local transcript",async()=>{
+  const a=ok(allSelected[0]),b=ok(allSelected[1]);
+  for(const [response,expected,history] of [
+    [[a],["transport_accepted","outcome_unknown"],[allSelected[0]]],
+    [[a,a,b],["outcome_unknown","transport_accepted"],[allSelected[1]]],
+    [[{...a,status:"delivered"},b],["outcome_unknown","transport_accepted"],[allSelected[1]]],
+    [[{...a,raw:"private"},b],["outcome_unknown","transport_accepted"],[allSelected[1]]],
+    [[a,ok("other-member")],["outcome_unknown","outcome_unknown"],[]],
+    [null,["outcome_unknown","outcome_unknown"],[]],
+  ] as const){
+    const {c}=sendProjectionFixture(async()=>response);
+    try{
+      await c.add(origin,token);await c.add(origin,token);
+      assert.equal(await c.send(allSelected,"synthetic local draft"),false);
+      assert.deepEqual(c.view.results.map(r=>r.status),expected);
+      assert.deepEqual(c.view.transcript.map(r=>r.memberId),history);
+      assert.match(c.view.error,/yerel gönderim onayı/);
+      assert.doesNotMatch(JSON.stringify(c.view.results),/other-member|private|delivered/);
+    }finally{c.close();}
+  }
+});
+test("transport exception is unknown for every current selected peer, not a definitive send failure; raw error never projected",async()=>{
+  const {c}=sendProjectionFixture(async()=>{throw Error("raw-private-transport-error");});
+  try{
+    await c.add(origin,token);await c.add(origin,token);
+    assert.equal(await c.send(allSelected,"synthetic private draft"),false);
+    assert.deepEqual(c.view.results,allSelected.map(memberId=>({memberId,status:"outcome_unknown"})));
+    assert.deepEqual(c.view.transcript,[]);
+    assert.match(c.view.error,/bazı kişilere ulaşmış olabilir/);
+    assert.doesNotMatch(JSON.stringify(c.view),/raw-private-transport-error|synthetic private draft/);
+  }finally{c.close();}
+});
+test("late accepted response for removed member or retired owner never republishes their private text or labels a fresh same-ID group",async()=>{
+  let settle!:(value:unknown)=>void;
+  const f=sendProjectionFixture(()=>new Promise(r=>settle=r)),c=f.c;
+  await c.add(origin,token);await c.add(origin,token);
+  const first=c.send(allSelected,"old peer text");
+  f.groups[0].remove(allSelected[0]);
+  settle(allSelected.map(ok));
+  assert.equal(await first,false);
+  assert.deepEqual(c.view.results,[ok(allSelected[1])]);
+  assert.deepEqual(c.view.transcript.map(r=>r.memberId),[allSelected[1]]);
+  const second=c.send([allSelected[1]],"old group secret");
+  c.close();
+  await c.add(origin,token);await c.add(origin,token);
+  settle([ok(allSelected[1])]);
+  assert.equal(await second,false);
+  assert.deepEqual(c.view.results,[]);assert.deepEqual(c.view.transcript,[]);
+  assert.equal(c.view.sending,false);assert.equal(c.view.active,true);c.close();
+});
+test("a refused new group attempt clears old receipt rows and never writes or relabels the previously accepted message",async()=>{
+  const f=fixture(),c=f.controller;
+  try{
+    await c.add(origin,token);f.entries[0].ready();await Promise.resolve();
+    assert.equal(await c.send(["misafir-1"],"previous accepted"),true);
+    assert.equal(c.view.results[0]?.status,"transport_accepted");
+    assert.equal(await c.send(["misafir-1","misafir-2"],"new undispatched"),false);
+    assert.deepEqual(c.view.results,[]);assert.match(c.view.error,/Gönderim başlatılmadı/);
+    assert.deepEqual(c.view.transcript.map(r=>r.text),["previous accepted"]);
+    assert.deepEqual(f.entries[0].sent,["previous accepted"]);
+  }finally{c.close();}
+});
+
+test("group controller expiry retires view and refuses to consume another invite or expose late guest message",async t=>{
+ const f=fixture(),c=f.controller,expiry=Date.now()+30_000;let clock=Date.now();
+ t.mock.method(Date,"now",()=>clock);
+ const ice={mode:"relay-only" as const,relays:[{url:"turns:relay.example:5349?transport=tcp",username:"fixture",credential:"temporary",expiresAt:expiry}]};
+ await c.add(origin,token,ice);await c.add(origin,token,ice);f.entries.forEach(e=>e.ready());await Promise.resolve();
+ assert.equal(await c.send(["misafir-1"],"before"),true);
+ clock=expiry;
+ const provisions=f.provision.length;
+ assert.equal(await c.add(origin,token,ice),null);assert.equal(f.provision.length,provisions);
+ assert.equal(await c.send(["misafir-1"],"late"),false);f.entries[0].opts.onMessage({sender:"guest",text:"late"});
+ assert.equal(c.view.active,false);assert.deepEqual(c.view.members,[]);assert.deepEqual(c.view.transcript,[]);
+ assert.match(c.view.error,/TURN süresi doldu/);await Promise.resolve();c.close();
+});

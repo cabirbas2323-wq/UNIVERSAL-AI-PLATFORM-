@@ -97,6 +97,8 @@ export interface ValidatedGeometry {
   readonly world: "world_2d_reported" | "world_3d_reported" | null;
   readonly clipping: Clipping | null;
   readonly hasLocal2D: boolean;
+  /** Existing frame-local conversion, retained for pure selected geometry consumers. */
+  readonly localEdges?: Readonly<{left:number;top:number;right:number;bottom:number}>;
 }
 const noGeometry: ValidatedGeometry = { local: false, world: null, clipping: null, hasLocal2D: false };
 const localSpaces = [CoordinateSpace.WINDOW, CoordinateSpace.VIEWPORT, CoordinateSpace.SCREEN, CoordinateSpace.APPLICATION];
@@ -169,7 +171,8 @@ export function validateSelectedGeometry(value: unknown): ValidatedGeometry | nu
     else if (left < 0 || top < 0 || right > f.width || bottom > f.height) clipping = "partly_outside_frame";
     else clipping = "inside_frame";
   }
-  return { local: b.width > 0 && b.height > 0, world: null, clipping, hasLocal2D: true };
+  return { local: b.width > 0 && b.height > 0, world: null, clipping, hasLocal2D: true,
+    ...(clipping !== null && {localEdges:{left,top,right,bottom}}) };
 }
 
 const bases: Record<DiagnosticFinding, "reported" | "derived" | "unknown"> = {

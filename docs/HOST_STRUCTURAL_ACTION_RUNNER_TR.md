@@ -108,3 +108,69 @@ hareketinin digest sonucu succeeded; aynı idempotency key 0 ek girdi,
 Ayrı atılabilir cloud test bilgisayarında açık sandbox dışı opt-in kullanıldı,
 normal sandbox varsayılanı değiştirilmedi. Fixture kaynakları kapatıldı.
 Genel kullanıcı tarayıcısı, üretim eyleyici veya nedensellik garantisi değildir.
+
+## Chromium işaretleme durumu
+Host, aynı izin modeliyle `expectation: { kind: "browser_checked",
+elementId, expected: true }` kullanabilir; boolean false için ayrı
+kaynak/grant gerekir. Runner yalnızca Chromium adaptörünü kabul eder,
+katalogdan seçilen opak öğe kimliği ve açık önkoşul gerekir; already
+satisfied durumunda dispatch olmaz. Gözlemde kutu geometrisi istenmez,
+etiketler/screenshot istenmez ve yalnız ilgili `checked` state
+projeksiyonu işlenir. Eylem izin fencing'i, idempotency ve iptal
+kontrolleri korunur. Yeni bir browser eyleyicisi veya HTTP API yoktur.
+
+İsteğe bağlı `scripts/verified-checked-browser-smoke.mjs` kendi
+atılabilir Chromium profili ve sentetik loopback checkbox üzerinde
+sabit gerçek CDP mouse input'u kullanır (DOM/script değişikliği yok).
+Sandbox varsayılan açık kalır; sadece ayrı atılabilir test bilgisayarında
+izinli `UAP_ISOLATED_CHROMIUM=1` ile kapatılabilir.
+
+```sh
+npm run build
+UAP_CHECKED_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/verified-checked-browser-smoke.mjs
+```
+
+Fixture; ayrı izin, gerçek false→true geçiş, tekrarda işlem yapılmaması,
+already-satisfied iptali, ikinci gerçek tıklama sonrası izin iptalinin
+sonuç kanıtını engellemesi ve özel veri aktarımının olmamasını doğrular.
+Gerçek harici kullanıcı sayfası, Windows veya üretim hesabı değildir.
+
+## Host oyun hedef koordinatı
+
+Yerel güvenilen çalışma zamanı, yalnız açık izin verilmiş oyun adaptörü ve
+önceden gözlenen opak oyuncu/nesne kimliği için mevcut runner'a şu
+beklentiyi verebilir:
+
+```ts
+const expectation = {
+  kind: "game_world_destination", dimension: "3d",
+  elementId: selectedElementId, anchor: "aabb_center",
+  x: 5, y: 3, z: 14, tolerance: 0.25,
+} as const;
+// Grant kaynağı yalnız aynı adaptör, ortam, öğe, boyut, anchor,
+// x/y/z ve tolerans için structuralActionResourceId(target).
+// operation mevcut ActionPolicy tarafından ayrıca eşleştirilir.
+const result = await runVerifiedStructuralAction(policy, trustedHostAdapter, {
+  ...authorizedActionInput, expectation,
+});
+```
+
+2D için `dimension:"2d"` ve yalnız x/y kullanılır; z alanı kabul edilmez.
+AABB min veya center ve 0–1000 dünya birimi tolerans açıkça belirtilir;
+ekran/viewport koordinatı değildir. Varış hedefi veya tolerans değiştiğinde
+ayrı grant gerekir; eski displacement grant kimlikleri değişmez.
+Saf doğrulayıcı ile aynı katı oyun API sample/evidence, frame ve tick
+kuralları kullanılır. Hedef zaten tolerans içindeyse hiç dispatch yapılmaz.
+Aynı idempotency key tekrarında ikinci dispatch yoktur. İzin değişimi
+önceki veya sonraki örnek sırasında gerçekleşirse sonuç güvenli biçimde
+iptal edilir veya doğrulanamadı olarak kalır. Taze zaman aralığı kesin
+değilse başarı sayılmaz; yanlış yön/overshoot başarısız gözlenen koşuldur.
+Sonuç digest'i gözlenen varışı bağlar, nedensellik, güvenli yol veya fizik
+motoru garantisi değildir.
+
+Bu entegrasyon istemciye/game control API'si, komut, fiziksel oyun
+eyleyicisi veya HTTP/MCP endpoint'i eklemez. Host kendi mevcut, ayrı
+izinli güvenilen callback'ini verir; yalnız disposable GameStateAdapter
+fixture ile runner lifecycle doğrulanmıştır. Fiziksel kullanıcı oyunu
+ve gerçek AI hesabı test edilmemiştir.

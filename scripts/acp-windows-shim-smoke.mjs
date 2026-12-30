@@ -45,6 +45,7 @@ const result = {
   acpReady: false,
   promptVerified: false,
   stopVerified: false,
+  antigravityVerified: false,
   cleanupVerified: false,
   failedStage: null,
   statusCode: null,
@@ -122,6 +123,12 @@ try {
   // shim launches this entry, its marker proves a trusted fixture executed.
   writeFileSync(join(bin, "gemini.cmd"),
     '@echo off\r\nif not "%~1"=="--acp" exit /b 23\r\n' +
+    `"${process.execPath}" "${entry}"\r\n`);
+
+  // Antigravity has its own fixed profile and exact subcommand, not a
+  // mapping of Gemini; this isolated shim does not install or run Google CLI.
+  writeFileSync(join(bin, "agy.cmd"),
+    '@echo off\r\nif not "%~1"=="acp" exit /b 23\r\nif not "%~2"=="" exit /b 23\r\n' +
     `"${process.execPath}" "${entry}"\r\n`);
 
   stage = "gemini-preflight";
@@ -209,6 +216,21 @@ try {
   assert.equal(stopped.status, "stopped");
   assert.deepEqual(manager.managedSessionIds("owner"), []);
   result.stopVerified = true;
+
+  stage = "antigravity-start";
+  clearMarkers();
+  const agy = await manager.startSession({ roomId: room.roomId, actorUserId: "owner",
+    provider: "antigravity", label: "Synthetic Antigravity shim" });
+  assert.equal(agy.session.provider, "antigravity");
+  assert.ok(existsSync(shimMarker) && existsSync(nodeMarker) && agy.session.status === "ready");
+  stage = "antigravity-prompt";
+  const agyReply = await manager.prompt(agy.session.sessionId, "owner", "windows-agy-fixture");
+  assert.equal(agyReply.response, "fake reply: windows-agy-fixture");
+  assert.equal(agyReply.stopReason, "end_turn");
+  stage = "antigravity-stop";
+  assert.equal((await manager.stopSession(agy.session.sessionId, "owner")).status, "stopped");
+  assert.deepEqual(manager.managedSessionIds("owner"), []);
+  result.antigravityVerified = true;
 } catch (error) {
   failed = true;
   result.failedStage = stage;
@@ -244,4 +266,4 @@ try {
 }
 console.log(JSON.stringify(result));
 if (failed) process.exitCode = 1;
-else console.log("PASS native Windows synthetic ACP npm shim, prompt and stop");
+else console.log("PASS native Windows synthetic Gemini and Antigravity ACP command shims, prompt and stop");

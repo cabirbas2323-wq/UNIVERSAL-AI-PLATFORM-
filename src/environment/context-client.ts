@@ -4,6 +4,8 @@ import type { IncomingMessage } from "node:http";
 import { createHash } from "node:crypto";
 import { parseStrictJson } from "../mcp-host/strict-json.js";
 import type { StructuralContextUpdate } from "./context.js";
+import { validElementCatalogLimit } from "./context-element-catalog.js";
+import { validControlStateSelection } from "./context-control-states.js";
 import { projectEnvironmentAdapterDiscovery, type DiscoveredEnvironmentAdapter } from "./adapter-discovery.js";
 import { createContextWatch, type ContextWatchOptions } from "./context-watch.js";
 import { contextId, contextResponse, resetResponse, localTargetResponse, type LocalStructuralAdapterId, type LocalStructuralTarget, type ContextResetResult } from "./context-client-validation.js";
@@ -27,6 +29,12 @@ export interface ContextObserveRequest extends ContextScope {
   readonly diagnoseElementIds?: readonly string[];
   readonly geometryElementIds?: readonly string[];
   readonly deltaElementIds?: readonly string[];
+  /** Explicit bounded catalog of observed structural IDs; never labels or raw geometry. */
+  readonly elementCatalogLimit?: number;
+  /** Read current target-level structural state from the same authorized sample. */
+  readonly includeTargetState?: boolean;
+  /** Explicit bounded opaque IDs for AX checked-state projection. */
+  readonly controlStateElementIds?: readonly string[];
 }
 export interface ContextCallOptions {
   readonly signal?: AbortSignal;
@@ -69,7 +77,7 @@ function selection(value: readonly string[] | undefined): readonly string[] | un
   return [...value];
 }
 
-async function readJson(response: IncomingMessage, maxBytes: number, strict = false): Promise<unknown> {
+async function readJson(response: IncomingMessage, maxBytes: number): Promise<unknown> {
   const bytes = Number(response.headers["content-length"]);
   if (bytes > maxBytes) throw new StructuralContextClientError("response_too_large");
   if (!/^application\/json(?:\s*;|\s*$)/i.test(response.headers["content-type"] ?? "") ||
@@ -85,7 +93,7 @@ async function readJson(response: IncomingMessage, maxBytes: number, strict = fa
   }
   try {
     const text=new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks, total));
-    return strict?parseStrictJson(text):JSON.parse(text);
+    return parseStrictJson(text);
   } catch {
     throw new StructuralContextClientError("invalid_response");
   }
@@ -112,6 +120,8 @@ export function createStructuralContextClient(options: ContextClientOptions) {
   } else {
     throw new StructuralContextClientError("invalid_input");
   }
+  const protectedCredentialMarkers = secret ?
+    [secret.toLowerCase(), createHash("sha256").update(secret).digest("hex")] : [];
   const secure = origin.protocol === "https:";
   const send = secure ? httpsRequest : httpRequest;
   const hostname = origin.hostname === "[::1]" ? "::1" : "127.0.0.1";
@@ -143,9 +153,10 @@ export function createStructuralContextClient(options: ContextClientOptions) {
       if (status === undefined || status < 200 || status >= 300) {
         throw new StructuralContextClientError("http_error", status);
       }
-      const localTargets=route==="browser-targets"||route==="desktop-targets";
-      if(localTargets&&status!==200)throw new StructuralContextClientError("invalid_response");
-      return await readJson(response, maxBytes, localTargets);
+      // All fixed local routes return exactly 200; an ambiguous partial or
+      // asynchronous success cannot establish a structural observation.
+      if(status!==200)throw new StructuralContextClientError("invalid_response");
+      return await readJson(response, maxBytes);
     } catch (error) {
       if (signal.aborted) throw new StructuralContextClientError(signal.reason === deadline.reason ? "timeout" : "aborted");
       if (error instanceof StructuralContextClientError) throw error;
@@ -156,20 +167,37 @@ export function createStructuralContextClient(options: ContextClientOptions) {
   }
 
   async function observe(input: ContextObserveRequest, call: ContextCallOptions = {}): Promise<StructuralContextUpdate> {
+    if (input.controlStateElementIds !== undefined && !validControlStateSelection(input.controlStateElementIds)) {
+      throw new StructuralContextClientError("invalid_input");
+    }
+    if (input.includeTargetState !== undefined && typeof input.includeTargetState !== "boolean") {
+      throw new StructuralContextClientError("invalid_input");
+    }
+    if (input.elementCatalogLimit !== undefined && !validElementCatalogLimit(input.elementCatalogLimit)) {
+      throw new StructuralContextClientError("invalid_input");
+    }
     const payload = { ...readScope(input), diagnoseElementIds: selection(input.diagnoseElementIds),
-      geometryElementIds: selection(input.geometryElementIds), deltaElementIds: selection(input.deltaElementIds) };
+      geometryElementIds: selection(input.geometryElementIds), deltaElementIds: selection(input.deltaElementIds),
+      elementCatalogLimit: input.elementCatalogLimit, includeTargetState: input.includeTargetState,
+      controlStateElementIds: input.controlStateElementIds === undefined ? undefined : [...input.controlStateElementIds] };
     const result = contextResponse(await request("observe", payload, call), payload);
-    if (!result || (secret && JSON.stringify(result).includes(secret))) {
+    if (!result || containsProtectedCredential(result)) {
       throw new StructuralContextClientError("invalid_response");
     }
     return result;
+  }
+
+  function containsProtectedCredential(value: unknown): boolean {
+    if (!protectedCredentialMarkers.length) return false;
+    const projected = JSON.stringify(value).toLowerCase();
+    return protectedCredentialMarkers.some(marker => projected.includes(marker));
   }
 
   return {
     /** List registered built-in adapters; does not probe or observe any target. */
     async discoverAdapters(call: ContextCallOptions = {}): Promise<readonly DiscoveredEnvironmentAdapter[]> {
       const result = projectEnvironmentAdapterDiscovery(await request("discovery", undefined, call));
-      if (!result || (secret && JSON.stringify(result).includes(secret))) {
+      if (!result || containsProtectedCredential(result)) {
         throw new StructuralContextClientError("invalid_response");
       }
       return result;
@@ -181,9 +209,7 @@ export function createStructuralContextClient(options: ContextClientOptions) {
       }
       const route = adapterId === "chromium-cdp-browser" ? "browser-targets" : "desktop-targets";
       const result = localTargetResponse(await request(route, undefined, call), adapterId);
-      const projected=result?JSON.stringify(result).toLowerCase():"";
-      if (!result || (secret && (projected.includes(secret.toLowerCase())||
-          projected.includes(createHash("sha256").update(secret).digest("hex"))))) {
+      if (!result || containsProtectedCredential(result)) {
         throw new StructuralContextClientError("invalid_response");
       }
       return result;

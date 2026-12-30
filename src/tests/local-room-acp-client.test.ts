@@ -205,6 +205,28 @@ test("ACP SDK exercises the actual loopback workflow with a mock stdio provider"
       assert.deepEqual(pending.options.map((option) => option.kind), ["allow_once", "reject_once"]);
       assert.equal((await client.listAcpPermissions(id))[0].permissionId, pending.permissionId);
       await assert.rejects(another.listAcpPermissions(id), { code: "http", status: 403 });
+      // Raw HTTP malformed consent must not resolve/cancel a live request.
+      // The same pending ID remains available after every rejected body.
+      const permissionUrl=baseUrl+"/api/acp/sessions/"+id+"/permissions/"+pending.permissionId;
+      const marker="synthetic-private-consent-marker";
+      const malformed: Array<{body?:string|Buffer;contentType?:string;encoding?:string;status?:number}>=[
+        {body:"{}"},{body:'{"optionID":"'+marker+'"}'},{body:'{"optionId":42}'},{body:'{"optionId":false}'},
+        {body:'{"optionId":{}}'},{body:'{"optionId":[]}'},{body:'{"optionId":""}'},{body:'{"optionId":"   "}'},
+        {body:'{"optionId":"'+ "a".repeat(129)+'"}'},{body:'{"optionId":"x\\u0000"}'},{body:'null'},{body:'[]'},
+        {body:'{"optionId":null,"extra":"'+marker+'"}'},
+        {body:'{"optionId":null,"optionId":"allow-once"}'},
+        {body:'{"optionId":"allow-once","\\u006fptionId":null}'},{body:'{"optionId":'},
+        {body:Buffer.from([0xff,0xfe])},{body:marker,contentType:"text/plain"},
+        {body:marker,encoding:"gzip"},{body:" ".repeat(2050)+marker,status:413},{},
+      ];
+      for(const bad of malformed){
+        const response=await fetch(permissionUrl,{method:"POST",headers:{"X-Actor-User-Id":editor,
+          "Content-Type":bad.contentType??"application/json",...(bad.encoding?{"Content-Encoding":bad.encoding}:{})},
+          body:bad.body as BodyInit|undefined});
+        assert.equal(response.status,bad.status??400);
+        assert.doesNotMatch(await response.text(),new RegExp(marker));
+        assert.equal((await client.listAcpPermissions(id))[0]?.permissionId,pending.permissionId);
+      }
       const selected = { decision: "allow-once", optionId: "allow-once" } as const;
       await assert.rejects(another.decideAcpPermission(id, pending.permissionId, selected), { code: "http", status: 403 });
       const unrelated = store.createAgentSession(room.roomId, editor, "local", "Other session");

@@ -51,3 +51,114 @@ Test: `node --import tsx --test src/tests/action-verification.test.ts` ve tüm p
 ### Açık host-application API koşulları
 
 `application_visibility`, `application_enabled` ve `application_position_changed` ayrı izin kaynaklarıdır. Güvenilir host tarafından bağlanan `HostApplicationAdapter` API örneklerinde opak uygulama elemanı kimliği, aynı belge/görünüm ve paylaşım kapsamı, iki farklı revizyon kanıt referansı ve taze önce/sonra zaman penceresi gerekir. Yer değiştirme yalnız aynı uygulama-yerel frame, ölçek ve AABB boyutlarıyla ölçülür; ekran veya dünya projeksiyonu değildir. Referans hash'i imza değildir, host tarafından bildirilen durumu bağlar. Uygulama içinde gerçek eylemi yalnız açıkça yetkilendirilmiş host eyleyici sağlar; ürün kendi uygulama komutunu keşfetmez. Host fixture testi görünürlük ve konum değişimini doğrular, dış uygulama üzerinde otomasyon veya nedensellik kanıtı değildir.
+
+## Chromium işaret kutusu / anahtar sonucu
+`browser_checked` beklentisi, sadece mevcut Chromium CDP adaptörünün taze
+AX (erişilebilirlik) gözlemlerindeki açık `checked` durumunu doğrular:
+
+```ts
+const check = verifyStructuralAction(before, after, {
+  kind: "browser_checked",
+  elementId: selectedCheckboxId,
+  expected: true, // false: işaretin kaldırılması
+}, hostOwnedActionWindow);
+```
+
+- `checkbox`, `switch`, `radio`, `menuitemcheckbox` ve
+  `menuitemradio` dışındaki roller kabul edilmez.
+- Aynı hedef, aynı tanımlı HTTP(S) origin ve belge kimliği, aynı opak
+  `cdp:` öğe kimliği, aynı rol, iki taze ve hedefe referans veren
+  yapısal gözlem gerekir. `checked` açıkça true/false olmalıdır;
+  yalnızca checkbox türlerinde `mixed` geçerli üçüncü durumdur.
+- `mixed` bir false varsayımı değildir; açık true/false geçişinin
+  başlangıcı olabilir, ancak beklenen boolean sonuca eşit sayılmaz.
+- Tekrarlı/çelişkili AX özellikleri, sayı/değer/metin benzeri checked
+  alanları, kayıp öğe veya belirsiz kimlik başarı kanıtı oluşturmaz.
+  Beklenen durum zaten sağlanmışsa `already_satisfied`, son durum
+  açıkça aykırıysa `postcondition_not_met`, durum eksikse
+  `state_unreported` döner.
+- Host tarafından gözlemlenen AX durumu bağımsız imza veya nedensellik
+  garantisi değildir. Etiket, form metni, screenshot veya ham içerik
+  sonuçta bulunmaz. Başarılı/başarısız gözlem sonucu sadece digest
+  biçiminde kanıt referansı taşır.
+
+## Hedef düzeyinde Chromium visual viewport boyutu
+
+Bir boş sayfada dahi AI kullanıcısının açıkça seçtiği tarayıcı hedefinin
+`projectBrowserViewportSize(observation)` ile güncel visual viewport
+boyutları okunabilir. İki taze yapı örneği ile exact boyut postcondition'ı
+`verifyBrowserViewportSize` kontrol eder; hedef bir öğe olmak zorunda
+değildir. Her ikisi de yerel environment SDK'dan dışa aktarılır.
+
+```ts
+const beforeSize = projectBrowserViewportSize(before);
+const result = verifyBrowserViewportSize(before, after, {
+  width: 900,
+  height: 700,
+}, hostOwnedActionWindow);
+```
+
+- Gözlem Chromium CDP'den gelmeli, `cssVisualViewport` türü ve açık
+  ölçek raporu bulunmalı, tek `viewport:<environmentId>` çerçevesi
+  sağ/aşağı eksenli CSS piksel, top-left ve ekran ofsetsiz olmalı.
+  Layout viewport fallback ya da bilinmeyen scale başarı olarak sunulmaz.
+- İki örneğin hedef, adaptör, canonical HTTP(S) origin ve belge kimliği
+  aynı; visual viewport scale aynı; taze structural kanıt aynı hedefe
+  referans vermeli. Yeniden kullanılan veya geçersiz zaman pencereli
+  gözlemler, çapraz belge, farklı ölçek, farklı koordinat çerçevesi,
+  çelişkili/eksik geometri veya kanıt reddedilir.
+- Son boyut tam beklenen değer ve ilk boyut farklıysa `succeeded`;
+  ilk ve son zaten aynı beklenen boyuttaysa `already_satisfied`, son
+  boyut açıkça farklı ise `postcondition_not_met`.
+- Sonuç CSS visual viewport boyutunu doğrular; fiziksel pencerenin
+  yeniden boyutlandırıldığını, DPI veya browser zoom düzeyinin aynı
+  kaldığını veya eylemin değişikliğe neden olduğunu kanıtlamaz.
+  CDP visual viewport scale, cihaz piksel oranı değil.
+- Saf readback yardımcılarıdır. Gözlem başlatmaz, izin vermez, işlem
+  çalıştırmaz, dosya/ekran görüntüsü/metin okumaz ve ActionPolicy kaydını
+  kendiliğinden tamamlamaz. Host gerekiyorsa ayrı, önceden izin verilmiş
+  işlem için kendi doğrulama penceresini oluşturur; önce/sonra gözlemleri
+  ayrı toplar. Geometri kutularının toplanması gerekmez
+  (`geometryTargetIds: []`).
+- Gerçek Chromium fixture'ı yalnız ayrı sentetik boş loopback sayfasını
+  kullanır. Emulated visual viewport 800×600→900×700; yanlış beklenen
+  değer başarısız, aynı boyut zaten sağlanmış, aynı-origin reload ise
+  belge sınırını aştığından doğrulanamaz; fiziksel Windows pencere testi değil.
+
+```sh
+npm run build
+UAP_VIEWPORT_SIZE_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/verified-viewport-browser-smoke.mjs
+```
+
+Yalnız açık atılabilir test bilgisayarı opt-in'iyle
+`UAP_ISOLATED_CHROMIUM=1` sandbox dışı fixture çalıştırılabilir.
+
+## Yerel oyun pause/resume postcondition'ı
+
+Trusted host SDK `verifyGamePauseState(before, after, expectedPaused,
+hostOwnedActionWindow)` açık pause boolean geçişini aynı yetkili world
+API kanıtı üzerinden değerlendirir. Host producer tick ilerlemediyse yeni
+işlem başarısı iddia edilmez; pause halinde aynı tick'in tekrar
+okunabilmesi normaldir ve observation sample ID tek başına revision
+geçişi değildir. Zaten beklenen durumdaysa unverified/already_satisfied.
+Scope/world değişikliği, stale/ref/revision çelişkisi ve eksik bilgi için
+unverified; yeni tick'li açıkça ters son durum failed. Başarı gözlenen
+durum geçişidir, fiziksel doğrulama/eylemin neden olduğu geçiş imzası
+değildir. Host-only saf helper; yeni game action control veya HTTP yok.
+Kullanım ve gerçek disposable SceneTree fixture kanıtı:
+[GAME_STATE_SDK_TR.md](GAME_STATE_SDK_TR.md).
+
+## Oyun world destination postcondition'ı
+
+Trusted-host SDK `verifyGameWorldDestination(before,after,expectation,
+hostOwnedActionWindow)` farklı bir kontrol sunar: same-world 2D/3D
+AABB minimum köşesi veya center anchor'ı, açık world coordinates ve
+0–1000 world-unit finite Euclidean tolerance. Yeni ve sıralı game API
+sample revision/kanıtı, aynı world/frame/entity/role/extent,
+before tolerance dışında→after içinde ise başarı. Ters yönde hareket
+veya tolerance dışı overshoot, displacement miktarı yeterli olsa da
+failed. Already-at-target unverified, duplicate/stale tick veya evidence
+unverified. Generic `world_position_changed[_2d]` aynen devam eder.
+Yeni game executor/UI/HTTP yok; tam kullanım ve gerçek disposable
+Godot destination fixture'ı için [GAME_STATE_SDK_TR.md](GAME_STATE_SDK_TR.md).

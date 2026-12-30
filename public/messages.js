@@ -1,6 +1,10 @@
+import { capturePeerIcePolicy } from "/peer-sdk/peer-ice-config.js";
 import { PeerRoomController, selectedIcePathSummary } from "/peer-sdk/peer-room-controller.js";
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-sdk.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
+import { createBrowserDeviceProofVault } from "/peer-sdk/device-proof-vault.js";
+import { requestApprovedDeviceGrant, DeviceGrantClientError } from "/peer-sdk/device-grant-client.js";
+import { installInternalNavigationGuard } from "/internal-navigation-guard.js";
 
 const $ = (id) => document.getElementById(id);
 const TRUSTED_ORIGIN_KEY = "uap.messaging.trusted-origin.v1";
@@ -91,25 +95,156 @@ function updateTrustedOriginButton() {
   $("origin-settings").setAttribute("aria-label", trustedOrigin ? "Güvenilir sinyal adresini gözden geçir veya değiştir" : "Güvenilir sinyal adresi ayarla");
   $("origin-settings").replaceChildren(symbol("settings"), trustedOrigin ? "Sinyal adresi · ayarlı" : "Sinyal adresi ayarla");
 }
-let connectOriginSnapshot = "";
+let connectOriginSnapshot = "", groupGrantFixedOrigin = "";
+const groupView=location.pathname==="/messages-group";
 let connectionDialogOwner = false,
   connectionDialogSerial = 0;
-function readIcePolicy() {
-  const mode = $("ice-mode").value;
-  if (mode === "host-only") return undefined;
-  const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
-  const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
-  const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
-  return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
+// An approved-device grant is a narrowly scoped, explicit request, not
+// automatic room creation or enrollment. Never persist the short token.
+let deviceGrantAttempt = null, deviceGrant = null, deviceGrantTimer, deviceGrantRetryTimer;
+const deviceGrantRetryUntil = new Map();
+function grantOrigin() {
+  const origin = normalizeTrustedOrigin($("origin").value);
+  return connectionDialogOwner && origin && origin.length <= 253 &&
+    origin === trustedOrigin && origin === connectOriginSnapshot &&
+    origin === readTrustedOrigin() ? origin : "";
 }
+function rememberUncertainGrant(origin, milliseconds) {
+  for (const [key, expiry] of deviceGrantRetryUntil) if (expiry <= Date.now()) deviceGrantRetryUntil.delete(key);
+  if (deviceGrantRetryUntil.size >= 8 && !deviceGrantRetryUntil.has(origin)) {
+    // Bounded memory; evict only the earliest deadline. Server-side limits
+    // and one-time grants remain authoritative.
+    const oldest = [...deviceGrantRetryUntil].sort((a,b)=>a[1]-b[1])[0];
+    if (oldest) deviceGrantRetryUntil.delete(oldest[0]);
+  }
+  deviceGrantRetryUntil.set(origin, Math.max(deviceGrantRetryUntil.get(origin)||0, Date.now()+milliseconds));
+}
+function updateGrantControls() {
+  clearTimeout(deviceGrantRetryTimer);deviceGrantRetryTimer=undefined;
+  const origin = grantOrigin();
+  const remaining=(deviceGrantRetryUntil.get(origin)||0)-Date.now();
+  $("device-grant-request").disabled = !origin || !!deviceGrantAttempt ||
+    !!$("token").value || remaining>0;
+  $("start").disabled = !!deviceGrantAttempt;
+  if(remaining>0) {
+    if (!$("device-grant-status").textContent)
+      $("device-grant-status").textContent="Önceki kısa kod denemesinin süresi bitene kadar yeniden istek gönderilmez.";
+    deviceGrantRetryTimer=setTimeout(()=>{
+      if($("device-grant-status").textContent.startsWith("Önceki kısa kod") ||
+         $("device-grant-status").textContent.includes("bekleyin") ||
+         $("device-grant-status").textContent.includes("sonra yeniden"))
+        $("device-grant-status").textContent="Bekleme süresi tamamlandı; isterseniz kodu yeniden isteyin.";
+      updateGrantControls();
+    },remaining+10);
+  }
+}
+function invalidateDeviceGrant({ consumption = false } = {}) {
+  const current = deviceGrantAttempt;
+  deviceGrantAttempt = null;
+  if (current) {
+    if (current.networkPossible) rememberUncertainGrant(current.origin, 5*60_000);
+    current.controller.abort();
+  }
+  clearTimeout(deviceGrantTimer); deviceGrantTimer = undefined;
+  if (deviceGrant) {
+    if (!consumption && deviceGrant.expiresAt > Date.now())
+      rememberUncertainGrant(deviceGrant.origin, deviceGrant.expiresAt - Date.now());
+    if ($("token").value === deviceGrant.grant) $("token").value = "";
+    deviceGrant = null;
+  }
+  $("device-grant-status").textContent = "";
+  updateGrantControls();
+}
+$("device-grant-request").addEventListener("click", async () => {
+  const origin = grantOrigin();
+  if (!$("setup").open || !origin || deviceGrantAttempt || $("token").value ||
+      (deviceGrantRetryUntil.get(origin)||0) > Date.now()) return;
+  const attempt = {origin, controller:new AbortController(), networkPossible:false};
+  deviceGrantAttempt=attempt;updateGrantControls();
+  const current = () => deviceGrantAttempt === attempt && $("setup").open &&
+    !!grantOrigin() && grantOrigin() === origin && !$("token").value && !attempt.controller.signal.aborted;
+  $("device-grant-status").textContent = "Bu tarayıcıdaki onaylı cihaz kaydı kontrol ediliyor…";
+  try {
+    const vault=createBrowserDeviceProofVault();
+    const identity=await vault.read(origin);
+    if (!current()) return;
+    if (!identity || identity.origin!==origin || !identity.deviceId) {
+      $("device-grant-status").textContent="Bu adres için onaylı yerel cihaz kaydı bulunmadı. Ağ isteği gönderilmedi; cihaz onayı ekranına bakın.";
+      return;
+    }
+    attempt.networkPossible=true;
+    $("device-grant-status").textContent="Yalnızca kısa oda kodu isteniyor; henüz oda açılmıyor…";
+    const result=await requestApprovedDeviceGrant({origin,deviceId:identity.deviceId,fingerprint:identity.fingerprint,vault,signal:attempt.controller.signal});
+    if (!current()) return;
+    if (result.expiresAt <= Date.now()) throw new Error("Expired");
+    deviceGrant={...result,origin};
+    $("token").value=result.grant;
+    $("device-grant-status").textContent=groupView?"Kısa kod doğrulandı ve güvenli alana yerleştirildi. Davet için ayrıca Davet oluştur düğmesine basın.":"Kısa kod doğrulandı ve güvenli alana yerleştirildi. Oda açmak için ayrıca Oda oluştur düğmesine basın.";
+    deviceGrantTimer=setTimeout(()=>{
+      if (deviceGrant?.grant===result.grant) {
+        invalidateDeviceGrant();
+        $("device-grant-status").textContent=groupView?"Kısa kodun süresi doldu; davet oluşturulmadı.":"Kısa kodun süresi doldu; oda açılmadı.";
+      }
+    },Math.max(0,result.expiresAt-Date.now()));
+  } catch(error) {
+    if (!current()) return;
+    if (error instanceof DeviceGrantClientError && error.reason==="challenge_unverified") {
+      rememberUncertainGrant(origin,60_000);
+      $("device-grant-status").textContent="Cihaz challenge doğrulanamadı. Otomatik tekrar yok; 60 saniye sonra yeniden deneyebilirsiniz.";
+    } else if (error instanceof DeviceGrantClientError && error.reason==="grant_unverified") {
+      rememberUncertainGrant(origin,5*60_000);
+      $("device-grant-status").textContent="Kısa kod isteği doğrulanamadı. Otomatik tekrar yok; olası izin süresi için 5 dakika bekleyin.";
+    } else {
+      $("device-grant-status").textContent="Yerel cihaz veya yetki doğrulanamadı. Cihaz özelliği kapalı olabilir; operatör kodunu elle kullanabilirsiniz.";
+    }
+  } finally {
+    if (deviceGrantAttempt===attempt) {
+      deviceGrantAttempt=null;updateGrantControls();
+    }
+  }
+});
+// Changing the destination invalidates both manual and device-scoped codes.
+// Manual editing aborts a pending request, leaving user's new value intact.
+$("origin").addEventListener("input",()=>{
+  invalidateDeviceGrant();$("token").value="";$("origin").setCustomValidity("");updateGrantControls();
+});
+$("token").addEventListener("input",()=>{
+  if(deviceGrantAttempt||deviceGrant)invalidateDeviceGrant();
+  updateGrantControls();
+});
+
+function readIcePolicy() {
+  return capturePeerIcePolicy($("ice-mode").value, {
+    url: $("turn-url").value.trim(), username: $("turn-user").value.trim(),
+    credential: $("turn-secret").value, expiryUtc: $("turn-expiry").value,
+    stun: $("stun-url").value.trim()
+  });
+}
+function reportIceError() {
+  const field = $("turn-expiry");
+  const target = field.disabled || field.closest("[hidden]") ? $("ice-mode") : field;
+  target.setCustomValidity("Ağ bilgisi geçersiz. TURN için sağlayıcının gerçek UTC bitiş zamanını girin (en çok 1 saat).");
+  target.reportValidity();
+  target.setCustomValidity("");
+}
+
 function updateIceFields() {
   const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
   $("ice-server-fields").hidden = !enabled;
-  $("stun-url").hidden = relayOnly;
-  for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+  $("stun-url").hidden = $("stun-url-label").hidden = relayOnly;
+  for (const id of ["turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).required = relayOnly;
+  // Describe the requested policy, never claim the actual selected network
+  // path before the peer connection's verified ICE statistics.
+  const description = mode === "host-only"
+    ? "Aynı yerel ağda ilk deneme; dış bağlantı servisi kullanılmaz. Farklı ağlarda bağlantı garanti değildir."
+    : mode === "direct-preferred"
+      ? "Farklı ağlarda kendi STUN adresiniz ve gerekirse geçici TLS TURN bilgisiyle doğrudan bağlantı denenir. Başarı ve otomatik röle kullanımı garanti değildir."
+      : "Yalnız kendi TLS TURN röleniz kullanılır. Geçici adres, kullanıcı adı ve parola zorunludur; röle bağlantısı ve maliyet sağlayıcıya bağlıdır.";
+  if($("ice-mode-explanation").textContent!==description)$("ice-mode-explanation").textContent=description;
 }
 $("ice-mode").addEventListener("change", updateIceFields);
 function configureConnectDialog(asOwner, currentSerial) {
+  invalidateDeviceGrant();
   connectionDialogOwner = asOwner;
   connectionDialogSerial = currentSerial;
   connectOriginSnapshot = trustedOrigin;
@@ -133,10 +268,25 @@ function configureConnectDialog(asOwner, currentSerial) {
   $("setup-title").textContent = asOwner ? "Yeni Oda" : "Davet koduyla katıl";
   $("start").textContent = asOwner ? "Oda oluştur" : "Katıl";
   updateIceFields();
+  updateGrantControls();
 }
 function refreshOpenConnectDialog(latest) {
   trustedOrigin = latest;
   updateTrustedOriginButton();
+  if(groupView){
+    // A preference change cannot substitute another origin for an active
+    // group or reset its title/ICE policy/owner mode as a pair dialog.
+    invalidateDeviceGrant();connectionDialogOwner=true;
+    connectOriginSnapshot=latest;connectionDialogSerial++;
+    $("token").value="";$("remember-origin").checked=false;
+    $("origin").value=groupGrantFixedOrigin||latest;
+    $("origin").setCustomValidity("");
+    $("origin-change-notice").textContent=groupGrantFixedOrigin?
+      "Güvenilir adres tercihi değişti. Aktif grup adresi değişmedi; açık kısa kod temizlendi. Onaylı cihaz kodu için aynı adres güvenilir olmalıdır.":
+      "Güvenilir adres tercihi değişti. Açık kısa kod temizlendi; adresi yeniden kontrol edin.";
+    $("origin-change-notice").hidden=false;updateGrantControls();
+    return;
+  }
   configureConnectDialog(connectionDialogOwner, connectionDialogSerial);
   $("origin-change-notice").textContent = "Sinyal adresi tercihi başka bir sekmede değişti. Açık davet kodu veya kurulum anahtarı temizlendi; bilgileri yeniden girin.";
   $("origin-change-notice").hidden = false;
@@ -244,13 +394,60 @@ $("file").onchange = async () => {
     if (generation === previewGeneration) $("metadata").append(" · Görsel açılamadı.");
   }
 };
-if (location.pathname === "/messages-group") {
+// Reuse the exact same explicit, same-origin, bound-device grant fence
+// for the normal group surface; each guest still gets an independent pair.
+const groupDeviceGrant={
+  prepare(lockedOrigin){
+    syncTrustedOrigin();invalidateDeviceGrant();
+    groupGrantFixedOrigin=lockedOrigin||"";connectionDialogOwner=true;connectionDialogSerial++;
+    connectOriginSnapshot=trustedOrigin;
+    $("token").value="";$("remember-origin").checked=false;
+    $("origin-change-notice").hidden=true;$("origin-change-notice").textContent="";
+    $("origin").setCustomValidity("");
+    $("remember-origin").disabled=!!groupGrantFixedOrigin;
+    return groupGrantFixedOrigin||trustedOrigin;
+  },
+  update:updateGrantControls,
+  take(){
+    if(deviceGrantAttempt)return null;
+    const latest=readTrustedOrigin();
+    if(latest!==connectOriginSnapshot){refreshOpenConnectDialog(latest);return null;}
+    trustedOrigin=latest;
+    const origin=normalizeTrustedOrigin($("origin").value),token=$("token").value;
+    if(!origin||(groupGrantFixedOrigin&&origin!==groupGrantFixedOrigin)){
+      $("origin").setCustomValidity("Yalnızca geçerli ve aynı grup HTTPS origin adresini kullanın.");$("origin").reportValidity();return null;
+    }
+    $("origin").setCustomValidity("");
+    if(deviceGrant&&(deviceGrant.origin!==origin||deviceGrant.expiresAt<=Date.now()||deviceGrant.grant!==token||grantOrigin()!==origin)){
+      invalidateDeviceGrant();$("device-grant-status").textContent="Kısa kod artık geçerli değil. Davet oluşturulmadı.";return null;
+    }
+    // Saving an origin is an explicit local preference, not a grant request.
+    if(!groupGrantFixedOrigin&&!trustedOrigin&&$("remember-origin").checked&&writeTrustedOrigin(origin))syncTrustedOrigin();
+    const attempted=deviceGrant?{origin,expiresAt:deviceGrant.expiresAt}:null;
+    invalidateDeviceGrant({consumption:true});
+    return {origin,token,attempted};
+  },
+  finish(attempted,id){
+    if(!id&&attempted&&attempted.expiresAt>Date.now()){
+      rememberUncertainGrant(attempted.origin,attempted.expiresAt-Date.now());updateGrantControls();
+    }
+  },
+  close(){
+    connectionDialogOwner=false;groupGrantFixedOrigin="";connectOriginSnapshot="";
+    invalidateDeviceGrant();$("token").value="";$("remember-origin").checked=false;
+  }
+};
+if (groupView) {
   const { startGroup } = await import("/messages-group.js");
-  startGroup({ $, node, symbol, clearPreview });
+  startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, renderIceChoice:updateIceFields });
 } else startPairs();
 
 function startPairs() {
 const rooms = new Set();
+installInternalNavigationGuard({
+  shouldWarn: () => rooms.size > 0 || !!$("message").value || !!$("token").value || !!$("guest-code").value || $("setup").open || deviceGrantAttempt !== null,
+  message: "Bu sekmede oda, davet veya taslak durumu var. Devam ederseniz geçici bilgiler temizlenir ve açık P2P odaları kapanır. Bu sayfada kalmak için İptal'i seçin.",
+});
 let selected,
   readyOnly = false,
   owner = true;
@@ -435,15 +632,19 @@ function openDialog(asOwner) {
   syncTrustedOrigin();
   configureConnectDialog(asOwner, serial);
   $("setup").showModal();
-  $("label").select();
+  // A trusted-origin guest has no visible room-name field. Keep keyboard
+  // focus on the actual first input rather than the modal's close button.
+  if (!asOwner && connectOriginSnapshot) $("guest-code").focus();
+  else { $("label").focus(); $("label").select(); }
 }
 $("create").onclick = () => openDialog(true);
 $("join").onclick = () => openDialog(false);
 $("label").oninput = () => $("label").setCustomValidity("");
 $("cancel").onclick = () => $("setup").close();
-$("setup").onclose = () => $("connect").reset();
+$("setup").onclose = () => { invalidateDeviceGrant(); $("connect").reset(); updateGrantControls(); };
 $("connect").onsubmit = (e) => {
   e.preventDefault();
+  if (deviceGrantAttempt) return;
   const latestTrustedOrigin = readTrustedOrigin();
   if (latestTrustedOrigin !== connectOriginSnapshot) {
     refreshOpenConnectDialog(latestTrustedOrigin);
@@ -466,13 +667,20 @@ $("connect").onsubmit = (e) => {
     return;
   }
   $("origin").setCustomValidity("");
+  let ice;
+  try { ice = readIcePolicy(); } catch { reportIceError(); return; }
   let preferenceNotice = "";
   if (saveOrigin) {
     if (writeTrustedOrigin(normalizedOrigin)) syncTrustedOrigin();
     else preferenceNotice = "Adres saklanamadı; bu bağlantıda yalnızca bir kez kullanılacak.";
   }
   const input = owner ? $("token").value : $("guest-code").value;
-  const ice = readIcePolicy();
+  if (owner && deviceGrant && (deviceGrant.origin!==normalizedOrigin || deviceGrant.expiresAt<=Date.now() || deviceGrant.grant!==input)) {
+    invalidateDeviceGrant();
+    $("device-grant-status").textContent="Kısa kod artık geçerli değil. Oda açılmadı.";
+    return;
+  }
+  invalidateDeviceGrant({consumption:true});
   $("connect").reset();
   $("setup").close();
   const room = { id: "pair-" + ++serial, name, unread: 0, draft: "", pin: "", times: [], sequence: 0,
@@ -575,6 +783,7 @@ $("copy").onclick = async () => {
   }
 };
 window.addEventListener("pagehide", () => {
+  invalidateDeviceGrant();clearTimeout(deviceGrantRetryTimer);
   for (const room of rooms) room.controller.close();
   rooms.clear();
   select(null);

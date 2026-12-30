@@ -3,11 +3,10 @@
 Kullanıcı bir ACP sağlayıcısını başlatmadan önce host, o sağlayıcı için
 yerel bir komut adayının görülüp görülmediğini bildirebilir.
 `createAcpProviderPreflight`, bu amaçla **açık, isteğe bağlı** bir yerel SDK
-yeteneğidir. Codex, Claude, Gemini haricinde sağlayıcı kabul etmez.
+yeteneğidir. Sabit Codex, Claude, Gemini ve isteğe bağlı Antigravity (agy) profilleri haricinde sağlayıcı kabul etmez.
 SDK'nin kendi filesystem tarayıcısı yoktur; hiçbir komut veya süreç
 çalıştırmaz, PATH/iş dizini/environment/hesap/credential okumaz, eklenti
-kurmaz, uzak bağlantı başlatmaz. Mevcut ACP launcher ve sağlayıcı listesi
-davranışı değişmez.
+kurmaz, uzak bağlantı başlatmaz. Mevcut ACP launcher davranışı ve diğer sağlayıcı profilleri değişmez.
 
 Bu aşama yüklemenin başarılı olduğunu veya sağlayıcının kullanılabildiğini
 doğrulayan gerçek bir kurulum testi değildir. Güvenilen host'un geri
@@ -156,3 +155,21 @@ Testler geçici boşluklu PATH dizinlerinde gerçek metadata, fake executable,
 POSIX link, Windows PATHEXT simülasyonu ve no-execution/secret-leak kontrolleri
 kullanır. Bunlar kullanıcının gerçek provider hesabına veya native Windows
 başlatmasına ilişkin kanıt değildir.
+
+### Dashboard'da yerel raporu inceleme
+
+Ayarlar → **AI oturumları** → **AI kurulum kontrolü · yerel terminal**.
+UAP klasöründe gösterilen komutu kendi güvenilen terminalinizde çalıştırın:
+
+```sh
+node scripts/acp-provider-doctor.mjs --trusted-local-path --json
+```
+
+Yalnız komutun tek satırlık JSON çıktısını ilgili alana yapıştırıp **Raporu
+yerelde incele** düğmesine basın. Tarayıcı yalnız sabit rapor biçimini ve
+tutarlılığını kontrol eder. PATH, dosya veya hesabı kendiliğinden taramaz,
+yeni HTTP isteği göndermez ve sonucu saklamaz; alan incelemeden sonra
+temizlenir. Geçersiz, tekrar eden JSON alanı, doğrulama iddiası veya
+beklenmeyen metin reddedilir. Ekran çıktısı yalnız kullanıcı tarafından
+sunulan komut adayı metadata'sıdır; sağlayıcının gerçek başlatılması,
+kimlik doğrulaması, sürümü veya ACP uyumluluğu anlamına gelmez. 

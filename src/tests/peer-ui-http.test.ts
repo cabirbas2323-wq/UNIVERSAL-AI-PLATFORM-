@@ -116,6 +116,7 @@ test("source and compiled server serve only the exact browser SDK allowlist with
     assert.equal(await rawStatus(port,"/file-pair-ui.js",{"Sec-Fetch-Site":"cross-site"}),403);
     for (const path of ["/peer-sdk/server.js", "/peer-sdk/peer-data-channel.js", "/peer-sdk/peer-room.js",
       "/peer-sdk/peer-messages.js", "/peer-sdk/signaling.js", "/peer-sdk/cloudflare-signaling.js",
+      "/peer-sdk/peer-text-send-tool.js", "/peer-sdk/local-game-context-tool.js",
       "/dist/server.js", "/peer-sdk/../server.js", "/peer-sdk/%2e%2e/server.js",
       "/peer-sdk/peer-browser-room.js?token=ignored", "/peer-sdk/peer-browser-room.js/"]) {
       assert.equal(await rawStatus(port, path), 404, path);
@@ -160,12 +161,12 @@ test("served browser module graph is self-contained and initializes without any 
     assert.deepEqual([...fetched.keys()].sort(), ["/peer-room-ui.js", ...modulePaths].sort());
     assert.ok(experimentalModules.every(name=>!fetched.has("/peer-sdk/"+name)));
     const roomUi=fetched.get("/peer-room-ui.js")!;
-    assert.match(roomUi,/stun-url/);assert.match(roomUi,/stunUrls/);
+    assert.match(roomUi,/stun-url/);assert.match(roomUi,/capturePeerIcePolicy/);assert.match(fetched.get("/peer-sdk/peer-ice-config.js")!,/stunUrls/);
     assert.doesNotMatch(roomUi,/localStorage|sessionStorage|indexedDB|sendBeacon/);
     const groupPage=await fetch(base+"/peer-group"),groupUi=await fetch(base+"/peer-group-ui.js");
     const groupCode=await groupUi.text();
     checkHeaders(groupPage,/text\/html/);checkHeaders(groupUi,/javascript/);
-    assert.match(groupCode,/stunUrls/);assert.match(groupCode,/groupIcePolicy/);
+    assert.match(groupCode,/capturePeerIcePolicy/);assert.match(groupCode,/groupIcePolicy/);
     assert.doesNotMatch(groupCode,/localStorage|sessionStorage|indexedDB|sendBeacon/);
     class Element {
       value = ""; checked = false; textContent = ""; hidden = false; disabled = false; required = false;
@@ -211,6 +212,11 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.equal(page.headers.get("content-security-policy"), (await fetch(base+"/peer-room")).headers.get("content-security-policy"));
     assert.match(page.headers.get("permissions-policy") || "", /camera=\(\), microphone=\(\)/);
     const html = await page.text();
+    assert.match(html,/href="\/" data-icon="home"/);
+    assert.match(html,/href="\/#rooms" data-icon="rooms"/);
+    assert.match(html,/href="\/#settings" data-icon="settings"/);
+    assert.doesNotMatch(html,/<a href="(?:\/|\/#rooms|\/#settings)" target="_blank"/);
+    assert.match(html,/ayrı sekme/);
     assert.match(html,/type="module" src="\/messages.js"/);
     assert.match(html,/id="send"[^>]*disabled/);
     assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
@@ -218,6 +224,7 @@ test("messaging page uses isolated peer headers and the existing controller in s
     assert.doesNotMatch(html,/onclick=|<iframe|<script>/i);
     const script=await fetch(base+"/messages.js");
     checkHeaders(script,/javascript/);
+    checkHeaders(await fetch(base+"/internal-navigation-guard.js"),/javascript/);
     checkHeaders(await fetch(base+"/messages.css"),/text\/css/);
     const code=await script.text();
     assert.match(code,/from "\/peer-sdk\/peer-room-controller.js"/);
@@ -235,7 +242,13 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const groupCode=await groupScript.text();
     const groupController=await (await fetch(base+"/peer-sdk/peer-group-controller.js")).text();
     assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
-    assert.match(groupCode,/controller\.add\(\$\("origin"\)\.value, token, ice\)/);
+    // The group must use the same validated explicit grant boundary as the
+    // pair dialog, then make exactly one deliberate controller add call.
+    assert.match(groupCode,/const grant=groupDeviceGrant\.take\(\);\s*if\(!grant\)return;/);
+    assert.match(groupCode,/controller\.add\(grant\.origin,grant\.token,ice\)/);
+    assert.equal((groupCode.match(/controller\.add\(/g)??[]).length,1);
+    assert.match(groupCode,/groupDeviceGrant\.finish\(grant\.attempted,id\)/);
+    assert.match(code,/startGroup\(\{[^}]*groupDeviceGrant[^}]*\}\)/);
     assert.match(groupController,/httpSignalingGuidance\(error\)/);
     assert.match(groupCode,/icePath\(m\.icePath\)/);
     assert.match(groupController,/Promise\.race/);
@@ -258,7 +271,7 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const controllerCode=await (await fetch(base+"/peer-sdk/peer-room-controller.js")).text();
     assert.match(controllerCode,/httpSignalingGuidance\(error\)/);
     assert.match(await (await fetch(base+"/messages.css")).text(),/white-space:\s*nowrap/);
-    for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js"]){
+    for(const path of ["/messages","/messages.js","/messages.css","/messages-group","/messages-group.js","/internal-navigation-guard.js"]){
       assert.equal(await rawStatus(port,path,{"Sec-Fetch-Site":"cross-site"}),403);
       assert.equal(await rawStatus(port,path+"?invite=blocked",{}),404);
     }
@@ -272,6 +285,10 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     assert.equal(page.headers.get("content-security-policy"),(await fetch(base+"/peer-room")).headers.get("content-security-policy"));
     assert.match(page.headers.get("permissions-policy")||"",/camera=\(\), microphone=\(\)/);
     const html=await page.text();
+    assert.match(html,/href="\/">Ana Ekran/);
+    assert.match(html,/href="\/#rooms">Odalar/);
+    assert.match(html,/href="\/messages">Mesajlaşma/);
+    assert.doesNotMatch(html,/<a href="(?:\/|\/#rooms|\/messages)" target="_blank"/);
     assert.match(html,/id="send"[^>]*disabled/);
     assert.match(html,/id="accept"[^>]*hidden/);
     assert.match(html,/id="token1"/);
@@ -289,7 +306,7 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     assert.match(code,/TURN rölesi \(TLS\)/);
     assert.match(code,/Bağlantı yolu doğrulanamadı/);
     assert.match(code,/from "\/peer-sdk\/http-signaling-protocol\.js"/);
-    assert.match(code,/rtcConfig = peerRtcConfig\(readIcePolicy\(\)\)/);
+    assert.match(code,/ice = readIcePolicy\(\); peerRtcConfig\(ice\)/);assert.match(code,/capturePeerRtcConfig\(ice\)/);
     assert.match(code,/provision\(id, tokens\[index\]\)/);
     assert.match(code,/validDistinctCreateGrants\(tokens\)/);
     assert.match(code,/peers\[0\]\?\.transportReady !== true/);

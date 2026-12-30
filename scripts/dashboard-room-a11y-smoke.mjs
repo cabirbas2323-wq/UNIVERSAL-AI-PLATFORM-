@@ -126,8 +126,10 @@ try {
   await names("Home disconnected");
   await page.locator("#settings").click();
   await page.locator(".skip-link").focus();await page.keyboard.press("Enter");
-  observe("Settings skip reaches actual visible main",(await focus()).id==="main-content"&&
-    await page.locator(".skip-link").getAttribute("href")==="#main-content",{focus:await focus()});
+  observe("Settings skip reaches actual visible appearance region",(await focus()).id==="screen"&&
+    await page.locator(".skip-link").getAttribute("href")==="#screen",{focus:await focus()});
+  await page.keyboard.press("Tab");
+  observe("Settings skip includes theme choice",(await focus()).id==="theme-choice"&&(await focus()).visible,{focus:await focus()});
   await page.locator("#actor").fill(owner);await page.locator("#connect").click();
   await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
   if(await page.locator("#room").inputValue()!==room.roomId){

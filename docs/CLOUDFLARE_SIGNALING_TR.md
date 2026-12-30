@@ -149,3 +149,24 @@ TLS TURN ile dört tarayıcı bağlamı/üç şifreli eş bağlantısı doğrula
 Node 22.13.0 üzerinde in-memory signaling ile aynı gerçek Chromium/TLS TURN
 fixture ayrıca geçti. Bu fark isteğe bağlı test aracına aittir; canlı
 Cloudflare veya fiziksel WAN doğrulaması değildir.
+
+### Yerel bağlantı isteği ölçümü (grup)
+
+Onaylı cihazla iki misafir daveti fixture'ı yalnız sabit istek yolu
+kategorilerinin sayısını verir (POST ve gözlenen OPTIONS ayrı, ham token,
+URL veya gövde raporlanmaz). Başarılı yerel hazırlık ve seçili eşe tek
+uygulama mesajı sırasındaki sinyal istekleri ayrı tutulur; operatörün test
+host'undan yaptığı kayıt işlemleri bu tarayıcı sayımına dahil değildir.
+Tarayıcı interceptor'ü bazı CORS preflight davranışlarını gerçek ağdaki
+haliyle yakalamayabilir. Sonuç canlı Cloudflare faturalandırma, ücretsiz
+kota veya WAN kapasitesi ölçümü değildir.
+
+Boş sinyal poll'u varsayılan yaklaşık 750 ms'den 5 saniyeye kadar
+uyarlanabilir geri çekilir; 5 dakikalık son bağlantı süresi aşılmaz.
+Yerel P2P veri kanalı kurulduğunda uygulama mesajları sinyal Worker'ına
+gönderilmez. Gerçek bağlantı gecikme, preflight, hata ve kota davranışı
+ayrıca ölçülmeden günlük kullanıcı sayısı garantisi verilmez.
+
+### Normal kullanıcı: ağ yolu seçimi
+
+Sinyal adresi yalnız cihazların bağlantı bilgilerini değiştirir; sohbet mesajlarını saklamaz veya iletmez. Aynı yerel ağda önce varsayılanı deneyin (dış STUN/TURN yok). Farklı internet ağlarında doğrudan bağlantı için kullanıcı kendi güvenilir STUN adresini ve gerekiyorsa kısa ömürlü TLS TURN bilgisini açıkça seçer; TURN ücreti/erişimi sağlayıcıya bağlıdır. Yalnız röle modunda adres, kullanıcı, parola ve sağlayıcının verdiği gerçek UTC bitiş zamanı zorunludur. Doğrudan modda TURN bilgisi girildiyse bitiş zamanı da girilir (ISO UTC, ör. `2026-12-30T15:00:00Z`; başvuru anından en çok bir saat ileri). STUN-only ve varsayılan host-only için TURN bitişi gerekmez. Bu süre sunucu tarafından doğrulanmaz veya tahmin edilmez; kullanıcı sağlayıcıdan gerçek süreyi almalıdır. Süre dolunca bu cihazda TURN yapılandırılmış tüm yerel oda bağlantıları kapanır; tarayıcı doğrudan yol seçse bile yenileme veya otomatik geçiş yapılmaz. Yeni geçici bilgilerle yeni davet gerekir. Askıya alınan tarayıcıda zamanlayıcı gecikebilir; uygulama işlemleri saat sınırında tekrar engellenir ve kapanış çalışır çalışmaz yerel taşıma kapatılır. Daha önce gönderilmiş ağ paketlerinin geri çekilmesi garanti edilmez. Bu seçenekler bağlantı talebidir, seçilmiş gerçek ICE yolu daha sonra doğrulanır. Canlı WAN veya otomatik fallback garantisi yoktur. Misafir yalnız özel davet kodunu kullanır; operatör ana anahtarını veya AI hesabını girmez.

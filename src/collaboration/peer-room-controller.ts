@@ -3,7 +3,7 @@
  */
 import type { SignalingProvider } from "./signaling.js";
 import type { BrowserPeerRoom, BrowserOwnerPeerRoom, BrowserRoomOptions } from "./peer-browser-room.js";
-import { peerRtcConfig, type PeerIcePolicy } from "./peer-ice-config.js";
+import { capturePeerRtcConfig, relayDeadlineExpired, type PeerIcePolicy } from "./peer-ice-config.js";
 import { validCreateGrantToken } from "./http-signaling-protocol.js";
 import type { SelectedPeerIcePath } from "./peer-sdk.js";
 import { httpSignalingGuidance } from "./http-signaling.js";
@@ -69,6 +69,8 @@ export class PeerRoomController {
   #icePath: SelectedPeerIcePath | null = null;
   #iceMode: PeerIcePolicy["mode"] = "host-only";
   #generation = 0;
+  #relayExpiresAt?:number;
+  #relayTimer?:ReturnType<typeof setTimeout>;
   #pathRevision = 0;
   #transportAvailable = true;
   #abort?: AbortController;
@@ -78,11 +80,18 @@ export class PeerRoomController {
     this.#render();
   }
   get view(): RoomView {
+    this.#expiry();
     return { state: this.#state, role: this.#role, invite: this.#invite, sending: this.#sending,
       error: this.#error, icePath: this.#icePath, transcript: this.#transcript.map(m => ({ ...m })) };
   }
   #render(): void { try { this.#deps.render(this.view); } catch {} }
-  #live(generation: number): boolean { return generation === this.#generation && !this.#abort?.signal.aborted; }
+  #expiry():void { if(relayDeadlineExpired(this.#relayExpiresAt))this.#retire("closed","Geçici TURN süresi doldu; yeni oda ve güncel bilgiler gerekir."); }
+  #setRelayDeadline(expiry:number|undefined):void {
+    this.#relayExpiresAt=expiry;
+    const generation=this.#generation;
+    if(expiry!==undefined)this.#relayTimer=setTimeout(()=>{if(generation===this.#generation)this.#retire("closed","Geçici TURN süresi doldu; yeni oda ve güncel bilgiler gerekir.");},Math.max(0,expiry-Date.now()));
+  }
+  #live(generation: number): boolean { this.#expiry(); return generation === this.#generation && !this.#abort?.signal.aborted; }
   #clear(state: RoomView["state"], error = ""): void {
     this.#state = state; this.#role = null; this.#invite = ""; this.#transcript = [];
     this.#sending = false; this.#error = error;
@@ -92,6 +101,7 @@ export class PeerRoomController {
   }
   #retire(state: RoomView["state"], error = ""): void {
     const room = this.#room;
+    clearTimeout(this.#relayTimer);this.#relayTimer=undefined;this.#relayExpiresAt=undefined;
     this.#generation++;
     this.#abort?.abort();
     this.#abort = undefined;
@@ -157,16 +167,25 @@ export class PeerRoomController {
     const getPath = room.getSelectedIcePath;
     if (typeof getPath !== "function") return;
     const revision = ++this.#pathRevision;
-    const timedOut = Symbol("ice-stats-timeout");
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<typeof timedOut>(resolve => {
-      timer = setTimeout(() => resolve(timedOut), 1_000);
-    });
-    void Promise.race([Promise.resolve().then(() => getPath.call(room)), timeout]).then(path => {
-      if (path === timedOut || !this.#live(generation) || this.#room !== room || this.#state !== "ready" || revision !== this.#pathRevision) return;
-      this.#icePath = safeIcePath(path);
-      this.#render();
-    }).catch(() => {}).finally(() => { if (timer !== undefined) clearTimeout(timer); });
+    const current = () => this.#live(generation) && this.#room === room && this.#state === "ready" && revision === this.#pathRevision;
+    // Native selected-pair stats can settle after authentication. Retry only
+    // completed null observations, never wait for stats to enable sending.
+    void (async () => {
+      for(const delay of [0,150,300]) {
+        if(delay)await new Promise<void>(resolve=>setTimeout(resolve,delay));
+        if(!current())return;
+        const timedOut = Symbol("ice-stats-timeout");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const timeout = new Promise<typeof timedOut>(resolve => {timer=setTimeout(()=>resolve(timedOut),1000);});
+          const path = await Promise.race([Promise.resolve().then(()=>getPath.call(room)),timeout]);
+          if(path===timedOut||!current())return;
+          this.#icePath=safeIcePath(path);this.#render();
+          if(path!==null)return;
+        } catch {return;}
+        finally {if(timer!==undefined)clearTimeout(timer);}
+      }
+    })();
   }
   async #adopt(generation: number, pending: Promise<BrowserPeerRoom>, origin: string): Promise<void> {
     try {
@@ -191,10 +210,11 @@ export class PeerRoomController {
     }
   }
   async create(origin: string, token: string, ice?: PeerIcePolicy): Promise<void> {
-    let url: string;
-    try { url = endpoint(origin); peerRtcConfig(ice); } catch (e) { this.#retire("idle", (e as Error).message); return; }
+    let url: string, expiry:number|undefined;
+    try { url = endpoint(origin); expiry=capturePeerRtcConfig(ice).relayExpiresAt; } catch (e) { this.#retire("idle", (e as Error).message); return; }
     if (!validCreateGrantToken(token)) { this.#retire("idle", "Operatörün verdiği, tek oda için kısa ömürlü create kodu gerekli. Global operatör secret'ını bu forma girmeyin."); return; }
     const generation = this.#begin("owner");
+    this.#setRelayDeadline(expiry);
     this.#iceMode=ice?.mode??"host-only";
     // Keep only a tokenless provider for repeated requests. The provisioning
     // provider and secret are released after the one create call; no storage.
@@ -222,10 +242,10 @@ export class PeerRoomController {
     } finally { oneTimeToken = undefined; }
   }
   async join(origin: string, rawInvite: string, ice?: PeerIcePolicy): Promise<void> {
-    let url: string, invitation: unknown;
+    let url: string, invitation: unknown, expiry:number|undefined;
     try {
       url = endpoint(origin);
-      peerRtcConfig(ice);
+      expiry=capturePeerRtcConfig(ice).relayExpiresAt;
       if (!rawInvite.length || rawInvite.length > MAX_INVITE) throw new Error("Davet kodu geçersiz veya çok uzun.");
       try {
         const parsed: unknown = JSON.parse(rawInvite);
@@ -244,11 +264,13 @@ export class PeerRoomController {
     } catch (e) { this.#retire("idle", (e as Error).message); return; }
     rawInvite = "";
     const generation = this.#begin("guest");
+    this.#setRelayDeadline(expiry);
     this.#iceMode=ice?.mode??"host-only";
     try { await this.#adopt(generation, this.#deps.joinGuest(invitation, this.#options(generation, this.#deps.provider(url), ice)), url); }
     catch { if (this.#live(generation)) this.#retire("closed", this.#connectionHelp()); }
   }
   async send(text: string): Promise<boolean> {
+    this.#expiry();
     if (!validateText(text) || this.#state !== "ready" || !this.#room || !this.#role || this.#sending) return false;
     const room = this.#room, generation = this.#generation, role = this.#role;
     this.#sending = true; this.#error = ""; this.#render();

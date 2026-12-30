@@ -45,7 +45,7 @@ try {
   async function select(name,id){await main.getByRole("button",{name:new RegExp(name)}).click();await page.waitForFunction(id=>document.querySelector("#session").value===id,id)}
   async function enable(){await main.getByRole("button",{name:"Ajan iletişimini aç"}).click();await page.waitForFunction(()=>document.querySelector("#session-detail").textContent.includes("mesajlaşma açık"))}
   await select("Sender fixture",sender.sessionId);
-  const add=main.getByRole("button",{name:"Görev Ekle",exact:true});assert.equal(await add.isDisabled(),true);
+  const add=main.getByRole("button",{name:"Ajan görevi öner",exact:true});assert.equal(await add.isDisabled(),true);
   await enable();assert.equal(await add.isDisabled(),true);
   await select("Recipient fixture",recipient.sessionId);await enable();
   await select("Sender fixture",sender.sessionId);assert.equal(await add.isEnabled(),true);

@@ -4,6 +4,7 @@
  * URLs, account credentials, or network signaling service.
  */
 import type { SignalingProvider, SignalingCapability, SignalingJoin, SignalDescription } from "./signaling.js";
+import { validateRelayDeadline, relayDeadlineExpired } from "./peer-ice-config.js";
 import { cleanDataChannelSignal } from "./peer-sdp.js";
 
 const LABEL = "uap-peer-v1";
@@ -20,6 +21,8 @@ export interface NegotiationOptions {
   onChannel: (channel: RTCDataChannel, context: Readonly<{ connectionId: string }>) => void;
   /** Explicit opt-in ICE configuration; omitted means host candidates only. */
   rtcConfig?: RTCConfiguration;
+  /** Earliest actual deadline of all configured TURN credentials; local only. */
+  relayExpiresAt?: number;
   rtcFactory?: (config: RTCConfiguration) => RTCPeerConnection;
   timeoutMs?: number;
   /** Initial interval after an empty poll; specifying this alone preserves
@@ -86,6 +89,7 @@ class NegotiationScope {
   readonly #timers = new Set<ReturnType<typeof setTimeout>>();
   readonly #detach = new Set<() => void>();
   #deadline?: ReturnType<typeof setTimeout>;
+  #relayTimer?: ReturnType<typeof setTimeout>;
   #disconnectTimer?: ReturnType<typeof setTimeout>;
   #transportAvailable = true;
   #capability?: SignalingCapability;
@@ -99,6 +103,7 @@ class NegotiationScope {
   #resolveChannel!: (value: RTCDataChannel) => void;
   constructor(options: NegotiationOptions) {
     const validated = validOptions(options);
+    validateRelayDeadline(options.rtcConfig, options.relayExpiresAt);
     const { rtcConfig: _rtcConfig, rtcFactory: _rtcFactory, ...lifecycleOptions } = options;
     const { signal } = lifecycleOptions;
     this.options = lifecycleOptions; this.pollMs = validated.pollIntervalMs; this.maxPollMs = validated.maxPollIntervalMs;
@@ -106,11 +111,12 @@ class NegotiationScope {
     this.pc = (options.rtcFactory ?? (c => new RTCPeerConnection(c)))(config(options));
     this.#channelPromise = new Promise(resolve => { this.#resolveChannel = resolve; });
     this.#deadline = setTimeout(() => { void this.close(); }, validated.timeoutMs);
+    if (options.relayExpiresAt!==undefined) this.#relayTimer=setTimeout(()=>{void this.close();},Math.max(0,options.relayExpiresAt-Date.now()));
     const external = () => { void this.close(); };
     signal?.addEventListener("abort", external, { once: true });
     this.#detach.add(() => signal?.removeEventListener("abort", external));
     const state = () => {
-      if (this.#closed) return;
+      if (!this.#live()) return;
       const peer = this.pc.connectionState, ice = this.pc.iceConnectionState;
       if (peer === "failed" || peer === "closed" || ice === "failed" || ice === "closed") { void this.close(); return; }
       const connected = transportConnected(peer, ice);
@@ -140,11 +146,15 @@ class NegotiationScope {
     // The injected factory can synchronously abort before the external
     // listener was registered. Do not leave a new socket or signaling slot
     // alive in that case; all listeners are installed before cleanup.
-    if (signal?.aborted) void this.close();
+    if (signal?.aborted || relayDeadlineExpired(options.relayExpiresAt)) void this.close();
   }
-  check(): void { if (this.#closed) fail(); }
+  #live(): boolean {
+    if (!this.#closed && relayDeadlineExpired(this.options.relayExpiresAt)) void this.close();
+    return !this.#closed;
+  }
+  check(): void { if (!this.#live()) fail(); }
   setCapability(capability: SignalingCapability): void {
-    if (this.#closed) {
+    if (!this.#live()) {
       // A slow provider may resolve after timeout. Best-effort revoke its
       // newly acquired capability; TTL is the final mailbox safeguard.
       void Promise.resolve().then(() => this.options.signaling.close(capability)).catch(() => {});
@@ -161,7 +171,7 @@ class NegotiationScope {
       signal.addEventListener("abort", abort, { once: true });
       work.then(v => {
         cleanup();
-        if (signal.aborted) reject(new Error("Peer negotiation failed, closed or timed out."));
+        if (signal.aborted || !this.#live()) reject(new Error("Peer negotiation failed, closed or timed out."));
         else resolve(v);
       }, () => { cleanup(); reject(new Error("Peer negotiation failed, closed or timed out.")); });
       if (signal.aborted) abort();
@@ -176,7 +186,7 @@ class NegotiationScope {
     return this.wait(delay).finally(() => { clearTimeout(timer); this.#timers.delete(timer); });
   }
   accept(channel: RTCDataChannel): void {
-    if (this.#closed || this.#channel || channel.label !== LABEL || channel.protocol !== LABEL ||
+    if (!this.#live() || this.#channel || channel.label !== LABEL || channel.protocol !== LABEL ||
       !channel.ordered || channel.maxRetransmits !== null || channel.maxPacketLifeTime !== null) {
       try { channel.close(); } catch {}
       void this.close();
@@ -195,7 +205,7 @@ class NegotiationScope {
       this.options.onChannel(channel, { connectionId: this.#capability.connectionId });
     }
     catch { void this.close(); return; }
-    if (this.#closed || channel.readyState === "closed" || channel.readyState === "closing") {
+    if (!this.#live() || channel.readyState === "closed" || channel.readyState === "closing") {
       void this.close(); return;
     }
     this.#resolveChannel(channel);
@@ -203,6 +213,7 @@ class NegotiationScope {
   async local(type: "offer" | "answer"): Promise<SignalDescription> {
     this.check();
     const description = await this.wait(type === "offer" ? this.pc.createOffer() : this.pc.createAnswer());
+    this.check();
     await this.wait(this.pc.setLocalDescription(description));
     // Non-trickle: one completed description per role.
     await this.eventUntil(this.pc, "icegatheringstatechange", () => this.pc.iceGatheringState === "complete");
@@ -227,11 +238,12 @@ class NegotiationScope {
     }
   }
   async eventUntil(target: EventTarget, events: string | readonly string[], condition: () => boolean): Promise<void> {
+    this.check();
     if (condition()) return;
     const names = typeof events === "string" ? [events] : events;
     let check = () => {};
     const promise = new Promise<void>(resolve => {
-      check = () => { if (condition()) resolve(); };
+      check = () => { if (this.#live() && condition()) resolve(); };
       for (const event of names) target.addEventListener(event, check);
       check();
     });
@@ -292,6 +304,7 @@ class NegotiationScope {
     if (this.#closed) return this.#cleanup ?? Promise.resolve();
     this.#closed = true;
     clearTimeout(this.#deadline);
+    clearTimeout(this.#relayTimer); this.#relayTimer = undefined;
     clearTimeout(this.#disconnectTimer); this.#disconnectTimer = undefined;
     // Establish the cleanup promise before closing native transport: synchronous
     // event callbacks may re-enter close(), which must share this same promise.
@@ -327,10 +340,12 @@ export async function prepareOwnerNegotiation(options: NegotiationOptions): Prom
     const channel = scope.pc.createDataChannel(LABEL, { ordered: true, protocol: LABEL });
     scope.accept(channel);
     scope.check();
-    await scope.wait(options.signaling.publish(created.owner, await scope.local("offer")));
+    const offer = await scope.local("offer"); scope.check();
+    await scope.wait(options.signaling.publish(created.owner, offer));
     const ready = (async () => {
       try {
         const answer = await scope.poll("answer");
+        scope.check();
         await scope.wait(scope.pc.setRemoteDescription(answer));
         const endpoint = await scope.endpoint();
         // Only the owner retires an established mailbox here: the answer
@@ -363,8 +378,10 @@ export async function joinGuestNegotiation(join: SignalingJoin, options: Negotia
     }));
     scope.listenForChannels();
     const offer = await scope.poll("offer");
+    scope.check();
     await scope.wait(scope.pc.setRemoteDescription(offer));
-    await scope.wait(options.signaling.publish(capability, await scope.local("answer")));
+    const answer = await scope.local("answer"); scope.check();
+    await scope.wait(options.signaling.publish(capability, answer));
     return await scope.endpoint();
   } catch (error) {
     await scope.close();

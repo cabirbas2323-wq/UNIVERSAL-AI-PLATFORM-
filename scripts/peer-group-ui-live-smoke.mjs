@@ -16,7 +16,7 @@ const local="http://127.0.0.1:"+server.address().port;
 let browser,fixture;const contexts=[],posts=[],errors=[];
 try{
  fixture=await createLocalWorkerFixture(local);
- browser=await chromium.launch({headless:true,chromiumSandbox:true,executablePath,args:["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"]});
+ browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath,args:["--use-fake-device-for-media-stream","--allow-loopback-in-peer-connection"]});
  async function newPage(path){
   const context=await browser.newContext({permissions:["microphone"],viewport:{width:320,height:900}});contexts.push(context);
   const page=await context.newPage();page.on("pageerror",e=>errors.push(e.message));
@@ -38,7 +38,7 @@ try{
  await owner.locator("#origin").fill(fixture.origin);
  const invites=[];
  for(const [i,guest] of [a,b].entries()){
-   await owner.locator("#provision").fill(fixture.operator);
+   await owner.locator("#provision").fill(await fixture.issueGrant());
    await owner.locator("#invite").click();
    const code=owner.locator("#invite-misafir-"+(i+1));
    await code.waitFor({state:"visible",timeout:20000});

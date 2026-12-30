@@ -534,3 +534,84 @@ test("owner authorization revocation observed by active work invalidates that ac
     assert.equal(unaffected.sampleSequence, 2);
   } finally { pending.resolve(sample({ environmentId: "tab", requestedBy: "owner" }, 1)); await f.close(); }
 });
+
+test("explicit catalog bootstraps first-sample SDK target selection without extra observation or private fields", async () => {
+  const f = await fixture();
+  f.setObserve(async (req, serial) => {
+    const base = sample(req, serial);
+    return {
+      ...base,
+      metadata: { ...base.metadata, elementsTruncated: serial === 1 },
+      elements: [
+        { elementId: "z", role: "Private-custom-role", label: "Private custom label",
+          attributes: { private: "raw" }, frameId: "viewport", bounds: { x: 30, y: 0, width: 10, height: 10 } },
+        { ...base.elements[0], elementId: "b", role: "Button", enabled: false },
+        { elementId: "a", role: "link", visible: false, enabled: true },
+      ],
+    };
+  });
+  try {
+    for (const value of [0, -1, 257, 1.5, "2", true, null, []]) {
+      const response = await f.send("observe", { ...scope, elementCatalogLimit: value }, "owner");
+      assert.equal(response.status, 400);
+    }
+    const request = { ...scope, elementCatalogLimit: 2, deltaElementIds: [] };
+    assert.equal((await f.send("observe", request)).status, 401);
+    assert.equal((await f.send("observe", request, "guest")).status, 403);
+    assert.equal((await f.send("reset", { ...scope, elementCatalogLimit: 2 }, "owner")).status, 400);
+    assert.equal(f.calls.length, 0);
+
+    const client = createStructuralContextClient({ origin: f.origin, auth: { kind: "development", actorId: "owner" } });
+    const initial = await client.observe(request);
+    assert.equal(initial.delta, null);
+    assert.deepEqual(initial.elementCatalog, {
+      adapterId: scope.adapterId, environmentId: scope.environmentId,
+      observation: initial.observation, observedCount: 3, coverage: "bounded_or_unknown",
+      outputTruncated: true, entries: [
+        { elementId: "a", role: "link", visible: false, enabled: true },
+        { elementId: "b", role: "button", visible: true, enabled: false },
+      ],
+    });
+    assert.equal(f.calls.length, 1);
+    assert.deepEqual(f.calls[0], { environmentId: "tab", requestedBy: "owner", includeVisualEvidence: false,
+      includeLabels: false, includePageTitle: false, geometryTargetIds: [] });
+    assert.doesNotMatch(JSON.stringify(initial), /private|raw|secret|internal.test|bounds/i);
+    const selectedId = initial.elementCatalog!.entries[1].elementId;
+    const selected = await client.observe({ ...scope, diagnoseElementIds: [selectedId],
+      geometryElementIds: [selectedId], deltaElementIds: [selectedId] });
+    assert.equal(selected.elementCatalog, undefined, "catalog is never implicit on later targeted calls");
+    assert.equal(selected.geometry?.[0].presence, "observed");
+    assert.equal(selected.diagnoses[0].findings.some(item => item.code === "enabled_reported_false"), true);
+    assert.equal(selected.delta?.previous.observationId, initial.observation.observationId);
+    assert.equal(f.calls.length, 2);
+    assert.deepEqual(f.calls[1].geometryTargetIds, [selectedId]);
+
+    // Captured private/unrecognized roles and data remain unavailable, even when
+    // all observed rows fit the projection. Adapter attestation is distinct.
+    const all = await client.observe({ ...scope, elementCatalogLimit: 3, deltaElementIds: [] });
+    assert.equal(all.elementCatalog?.coverage, "adapter_reports_not_truncated");
+    assert.equal(all.elementCatalog?.outputTruncated, false);
+    assert.deepEqual(all.elementCatalog?.entries[2], { elementId: "z", role: "other", visible: null, enabled: null });
+    assert.doesNotMatch(JSON.stringify(all), /private|raw|secret|internal.test/i);
+  } finally { await f.close(); }
+});
+
+test("catalog rejects malformed unreturned row identities and duplicate identities rather than committing a false baseline", async () => {
+  const f = await fixture();
+  try {
+    for (const badId of ["z\u000a", "z\u202e", "node", " z", "z".repeat(513)]) {
+      f.setObserve(async (req, serial) => {
+        const base = sample(req, serial);
+        return { ...base, elements: [...base.elements, { elementId: badId, role: "button" }] };
+      });
+      assert.equal((await f.send("observe", { ...scope, elementCatalogLimit: 1 }, "owner")).status, 502);
+    }
+    f.setObserve(async (req, serial) => ({ ...sample(req, serial), elements: [] }));
+    const valid = await (await f.send("observe", { ...scope, elementCatalogLimit: 1 }, "owner")).json();
+    assert.equal(valid.context.delta, null);
+    assert.equal(valid.context.sampleSequence, 1);
+    assert.equal(valid.context.elementCatalog.observedCount, 0);
+    assert.deepEqual(valid.context.elementCatalog.entries, []);
+    assert.equal(valid.context.elementCatalog.outputTruncated, false);
+  } finally { await f.close(); }
+});

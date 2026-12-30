@@ -32,6 +32,15 @@ import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handof
 import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, validateRoomRepositoryRecords, type RoomRepositoryLink,
   type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
+import { ROOM_REFERENCE_LIMIT, GLOBAL_REFERENCE_LIMIT } from "./room-reference-shape.js";
+import { validateRoomReferenceRecords, type RoomReferenceLink, type RoomReferenceAddResult,
+  type RoomReferenceRemoveResult } from "./room-reference-contract.js";
+
+import { GLOBAL_ROOM_TASK_LIMIT, ROOM_TASK_LIMIT, validateRoomTaskRecords, type RoomTask } from "./room-task-contract.js";
+
+import { GLOBAL_ROOM_NOTE_LIMIT, ROOM_NOTE_PER_ROOM_LIMIT, ROOM_NOTE_PER_ACTOR_LIMIT,
+  validateRoomNoteRecords, type RoomNoteRecord } from "./room-note-contract.js";
+
 type SqlRow = Record<string, unknown>;
 
 function queryRows<T extends object>(database: DatabaseSync, sql: string, ...parameters: import("node:sqlite").SQLInputValue[]): T[] {
@@ -69,8 +78,8 @@ function schemaSignature(database: DatabaseSync): string {
 }
 
 const canonicalSignatures = new Map<number, string>();
-export const PLATFORM_SCHEMA_VERSION = 5 as const;
-export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | typeof PLATFORM_SCHEMA_VERSION;
+export const PLATFORM_SCHEMA_VERSION = 8 as const;
+export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
 export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
@@ -83,6 +92,9 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
       if (version >= 3) migrateSchemaV2ToV3(reference);
       if (version >= 4) migrateSchemaV3ToV4(reference);
       if (version >= 5) migrateSchemaV4ToV5(reference);
+      if (version >= 6) migrateSchemaV5ToV6(reference);
+      if (version >= 7) migrateSchemaV6ToV7(reference);
+      if (version >= 8) migrateSchemaV7ToV8(reference);
       canonicalSignature = schemaSignature(reference);
       canonicalSignatures.set(version, canonicalSignature);
     } finally {
@@ -93,7 +105,7 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
 }
 
 export function platformSchemaVersion(database: DatabaseSync): PlatformSchemaVersion | undefined {
-  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 6");
+  const versions = queryRows<{ version: number }>(database, `SELECT version FROM schema_migrations ORDER BY version LIMIT ${PLATFORM_SCHEMA_VERSION+1}`);
   if (versions.length>=1 && versions.length<=PLATFORM_SCHEMA_VERSION && versions.every((row,i)=>row.version===i+1))
     return versions.length as PlatformSchemaVersion;
 }
@@ -117,7 +129,10 @@ function initializeSchema(database: DatabaseSync): void {
         (version >= 2 && !existing.has("template_instantiation_retries")) ||
         (version >= 3 && !existing.has("handoff_execution_records")) ||
         (version >= 4 && !existing.has("room_profiles")) ||
-        (version >= 5 && !existing.has("room_repository_links"))) {
+        (version >= 5 && !existing.has("room_repository_links")) ||
+        (version >= 6 && !existing.has("room_tasks")) ||
+        (version >= 7 && !existing.has("room_private_notes")) ||
+        (version >= 8 && !existing.has("room_reference_links"))) {
       throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
     if (!matchesPlatformSchema(database, version)) {
@@ -126,6 +141,9 @@ function initializeSchema(database: DatabaseSync): void {
     // Reject malformed catalog data before journal changes or startup recovery
     // mutates unrelated existing rows. Backups can use the same read-only check.
     if(version>=5)validateRoomRepositoryCatalog(database);
+    if(version>=6)validateRoomTaskCatalog(database);
+    if(version>=7)validateRoomNoteCatalog(database);
+    if(version>=8)validateRoomReferenceCatalog(database);
   }
   database.exec(`
     PRAGMA trusted_schema = OFF;
@@ -144,6 +162,9 @@ function initializeSchema(database: DatabaseSync): void {
     if (version === undefined || version <= 2) migrateSchemaV2ToV3(database);
     if (version === undefined || version <= 3) migrateSchemaV3ToV4(database);
     if (version === undefined || version <= 4) migrateSchemaV4ToV5(database);
+    if (version === undefined || version <= 5) migrateSchemaV5ToV6(database);
+    if (version === undefined || version <= 6) migrateSchemaV6ToV7(database);
+    if (version === undefined || version <= 7) migrateSchemaV7ToV8(database);
     if (!matchesPlatformSchema(database)) throw new Error("Unexpected migrated SQLite schema.");
   });
 }
@@ -335,6 +356,128 @@ function migrateSchemaV4ToV5(database: DatabaseSync): void {
   `);
 }
 
+/** Additive room-local human checklist. Existing handoff and provider
+ * tables and all v1–v5 schema signatures remain unchanged. */
+function migrateSchemaV5ToV6(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE room_tasks (
+      task_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(task_id)='text' AND length(task_id)=36),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      title TEXT NOT NULL CHECK (typeof(title)='text' AND length(title) BETWEEN 1 AND 200
+        AND length(CAST(title AS BLOB)) BETWEEN 1 AND 800),
+      completed INTEGER NOT NULL CHECK (typeof(completed)='integer' AND completed IN (0,1)),
+      revision INTEGER NOT NULL CHECK (typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+      created_at TEXT NOT NULL CHECK (typeof(created_at)='text' AND length(created_at)=24),
+      updated_at TEXT NOT NULL CHECK (typeof(updated_at)='text' AND length(updated_at)=24)
+    );
+    CREATE INDEX idx_room_tasks_room ON room_tasks(room_id,created_at,task_id);
+    INSERT INTO schema_migrations(version, applied_at) VALUES (6, datetime('now'));
+  `);
+}
+
+/** Add one bounded private note per room/actor. A revoked member's note is
+ * retained but inaccessible until that exact actor regains room+workspace access. */
+function migrateSchemaV6ToV7(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE room_private_notes (
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      actor_id TEXT NOT NULL CHECK (typeof(actor_id)='text' AND length(CAST(actor_id AS BLOB)) BETWEEN 1 AND 128),
+      text TEXT NOT NULL CHECK (typeof(text)='text' AND length(text)<=4000 AND length(CAST(text AS BLOB))<=16000),
+      revision INTEGER NOT NULL CHECK (typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+      updated_at TEXT NOT NULL CHECK (typeof(updated_at)='text' AND length(updated_at)=24),
+      PRIMARY KEY(room_id,actor_id)
+    );
+    CREATE INDEX idx_room_private_notes_actor ON room_private_notes(actor_id);
+    INSERT INTO schema_migrations(version, applied_at) VALUES (7, datetime('now'));
+  `);
+}
+/** Additive public-intended reference metadata; no content or network access. */
+function migrateSchemaV7ToV8(database:DatabaseSync):void{
+  database.exec(`
+    CREATE TABLE room_reference_links (
+      link_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(link_id)='text' AND length(CAST(link_id AS BLOB))=36),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      title TEXT NOT NULL CHECK (typeof(title)='text' AND length(title) BETWEEN 1 AND 120
+        AND length(CAST(title AS BLOB)) BETWEEN 1 AND 480),
+      url TEXT NOT NULL CHECK (typeof(url)='text' AND length(CAST(url AS BLOB)) BETWEEN 12 AND 1024
+        AND substr(url,1,8)='https://' AND instr(url,'?')=0 AND instr(url,'#')=0 AND instr(url,'@')=0),
+      created_at TEXT NOT NULL CHECK (typeof(created_at)='text' AND length(CAST(created_at AS BLOB))=24),
+      UNIQUE(room_id,url)
+    );
+    INSERT INTO schema_migrations(version, applied_at) VALUES (8, datetime('now'));
+  `);
+}
+function readRoomReferenceCatalog(database:DatabaseSync):RoomReferenceLink[]{
+  // Decode bounded UTF-8 bytes explicitly; malformed SQLite TEXT is never
+  // silently replaced or materialized into logs or response rows.
+  const rows=queryRows<{linkId:unknown;roomId:unknown;title:unknown;url:unknown;createdAt:unknown;roomExists:number}>(database,`SELECT
+    CASE WHEN typeof(link_id)='text' AND length(CAST(link_id AS BLOB))=36 THEN CAST(link_id AS BLOB) END AS linkId,
+    CASE WHEN typeof(room_id)='text' AND length(CAST(room_id AS BLOB))<=512 THEN CAST(room_id AS BLOB) END AS roomId,
+    CASE WHEN typeof(title)='text' AND length(CAST(title AS BLOB))<=480 THEN CAST(title AS BLOB) END AS title,
+    CASE WHEN typeof(url)='text' AND length(CAST(url AS BLOB))<=1024 THEN CAST(url AS BLOB) END AS url,
+    CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))=24 THEN CAST(created_at AS BLOB) END AS createdAt,
+    EXISTS(SELECT 1 FROM rooms WHERE rooms.room_id=room_reference_links.room_id) AS roomExists
+    FROM room_reference_links LIMIT ${GLOBAL_REFERENCE_LIMIT+1}`);
+  if(rows.length>GLOBAL_REFERENCE_LIMIT||rows.some(row=>row.roomExists!==1))throw new Error("Invalid room reference catalog metadata.");
+  const decode=(value:unknown):string=>{
+    try{if(!(value instanceof Uint8Array))throw new Error();return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(value);}
+    catch{throw new Error("Invalid room reference catalog metadata.");}
+  };
+  const records=rows.map(row=>({linkId:decode(row.linkId),roomId:decode(row.roomId),title:decode(row.title),
+    url:decode(row.url),createdAt:decode(row.createdAt),verified:false}));
+  return validateRoomReferenceRecords(records,new Set(records.map(row=>row.roomId)));
+}
+export function validateRoomReferenceCatalog(database:DatabaseSync):void{readRoomReferenceCatalog(database);}
+
+function readRoomNoteCatalog(database: DatabaseSync): RoomNoteRecord[] {
+  // Bound row count and byte sizes before materializing any private note text.
+  const rows=queryRows<{roomIdBytes:unknown;actorIdBytes:unknown;textBytes:unknown;revision:unknown;updatedAtBytes:unknown;roomExists:number}>(database,`SELECT
+    CASE WHEN typeof(room_id)='text' AND length(CAST(room_id AS BLOB))<=512 THEN CAST(room_id AS BLOB) END AS roomIdBytes,
+    CASE WHEN typeof(actor_id)='text' AND length(CAST(actor_id AS BLOB))<=128 THEN CAST(actor_id AS BLOB) END AS actorIdBytes,
+    CASE WHEN typeof(text)='text' AND length(CAST(text AS BLOB))<=16000 THEN CAST(text AS BLOB) END AS textBytes,
+    CASE WHEN typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991 THEN revision END AS revision,
+    CASE WHEN typeof(updated_at)='text' AND length(CAST(updated_at AS BLOB))=24 THEN CAST(updated_at AS BLOB) END AS updatedAtBytes,
+    EXISTS(SELECT 1 FROM rooms WHERE rooms.room_id=room_private_notes.room_id) AS roomExists
+    FROM room_private_notes LIMIT ${GLOBAL_ROOM_NOTE_LIMIT+1}`);
+  if(rows.length>GLOBAL_ROOM_NOTE_LIMIT||rows.some(row=>row.roomExists!==1))throw new Error("Invalid private room note metadata.");
+  function decode(value:unknown):string{
+    try{
+      if(!(value instanceof Uint8Array))throw new Error();
+      // SQLite may otherwise decode malformed TEXT into a replacement character.
+      // Keep a genuine leading BOM as note text; do not silently normalize it.
+      return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(value);
+    }catch{throw new Error("Invalid private room note metadata.");}
+  }
+  const decoded=rows.map(row=>({roomId:decode(row.roomIdBytes),actorId:decode(row.actorIdBytes),text:decode(row.textBytes),
+    revision:row.revision,updatedAt:decode(row.updatedAtBytes)}));
+  return validateRoomNoteRecords(decoded,new Set(decoded.map(row=>row.roomId)));
+}
+/** Private text is never included in error messages or snapshot metadata results. */
+export function validateRoomNoteCatalog(database:DatabaseSync):void {readRoomNoteCatalog(database);}
+
+function readRoomTaskCatalog(database: DatabaseSync): RoomTask[] {
+  // Bound row count and byte sizes before pulling malformed persisted data
+  // into JavaScript. Validate exact canonical text, dates and IDs afterwards.
+  const rows=queryRows<{taskId:unknown;roomId:unknown;title:unknown;completed:unknown;revision:unknown;createdAt:unknown;updatedAt:unknown;roomExists:number}>(database,`SELECT
+    CASE WHEN typeof(task_id)='text' AND length(CAST(task_id AS BLOB))=36 THEN task_id END AS taskId,
+    CASE WHEN typeof(room_id)='text' AND length(CAST(room_id AS BLOB))<=512 THEN room_id END AS roomId,
+    CASE WHEN typeof(title)='text' AND length(CAST(title AS BLOB))<=800 THEN title END AS title,
+    CASE WHEN typeof(completed)='integer' AND completed IN (0,1) THEN completed END AS completed,
+    CASE WHEN typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991 THEN revision END AS revision,
+    CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))=24 THEN created_at END AS createdAt,
+    CASE WHEN typeof(updated_at)='text' AND length(CAST(updated_at AS BLOB))=24 THEN updated_at END AS updatedAt,
+    EXISTS(SELECT 1 FROM rooms WHERE rooms.room_id=room_tasks.room_id) AS roomExists
+    FROM room_tasks LIMIT ${GLOBAL_ROOM_TASK_LIMIT+1}`);
+  if(rows.length>GLOBAL_ROOM_TASK_LIMIT||rows.some(row=>row.roomExists!==1))throw new Error("Invalid room task catalog metadata.");
+  const roomIds=new Set(rows.map(row=>row.roomId).filter((id):id is string=>typeof id==="string"));
+  return validateRoomTaskRecords(rows.map(({roomExists:_,completed,...row})=>{
+    return {...row,completed:completed===1?true:completed===0?false:completed};
+  }),roomIds);
+}
+
+/** Read-only row checks used also by backup/restore validation. */
+export function validateRoomTaskCatalog(database:DatabaseSync):void { readRoomTaskCatalog(database); }
+
 function readRoomRepositoryCatalog(database: DatabaseSync): RoomRepositoryLink[] {
   const rows = queryRows<{linkId:string;roomId:string;url:string;kind:unknown;createdAt:string;roomExists:number}>(database,`SELECT
     CASE WHEN typeof(link_id)='text' AND length(link_id)=36 THEN link_id END AS linkId,
@@ -476,7 +619,7 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
 
   const roomProfiles = queryRows<{roomId: string; description: string; revision: number}>(database,
     "SELECT room_id AS roomId, description, revision FROM room_profiles");
-  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
+  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomReferences:readRoomReferenceCatalog(database), roomTasks:readRoomTaskCatalog(database), roomNotes:readRoomNoteCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
 /** Caller must already own the membership/authority transaction. */
@@ -936,6 +1079,116 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     return this.applyRoomRepositoryRemove(result);
   }
 
+  override addRoomReference(roomId:string,actorUserId:string,input:unknown):RoomReferenceAddResult{
+    const result=this.prepareRoomReferenceAdd(roomId,actorUserId,input);
+    const link=result.link;
+    try{
+      if(!result.created){
+        // Exact duplicate must still correspond to the durable record; do not
+        // silently claim a replay if an unsupported external edit removed it.
+        const saved=this.database.prepare("SELECT 1 AS matched FROM room_reference_links WHERE link_id=? AND room_id=? AND title=? AND url=? AND created_at=?")
+          .get(link.linkId,link.roomId,link.title,link.url,link.createdAt);
+        if(saved?.matched!==1)throw new Error("Reference replay readback did not match.");
+        return result;
+      }
+      withTransaction(this.database,()=>{
+        this.database.prepare("INSERT INTO room_reference_links(link_id,room_id,title,url,created_at) VALUES(?,?,?,?,?)")
+          .run(link.linkId,link.roomId,link.title,link.url,link.createdAt);
+        const saved=this.database.prepare("SELECT 1 AS matched FROM room_reference_links WHERE link_id=? AND room_id=? AND title=? AND url=? AND created_at=?")
+          .get(link.linkId,link.roomId,link.title,link.url,link.createdAt);
+        const count=this.database.prepare("SELECT count(*) AS n FROM room_reference_links").get();
+        const roomCount=this.database.prepare("SELECT count(*) AS n FROM room_reference_links WHERE room_id=?").get(link.roomId);
+        if(saved?.matched!==1||typeof count?.n!=="number"||count.n>GLOBAL_REFERENCE_LIMIT||
+           typeof roomCount?.n!=="number"||roomCount.n>ROOM_REFERENCE_LIMIT)throw new Error("Reference readback did not match.");
+      });
+    }catch{throw new PlatformError("Room reference could not be saved; refresh before retrying.",503);}
+    return this.applyRoomReferenceAdd(result);
+  }
+  override removeRoomReference(roomId:string,actorUserId:string,rawLinkId:unknown):RoomReferenceRemoveResult{
+    const result=this.prepareRoomReferenceRemove(roomId,actorUserId,rawLinkId);
+    if(!result.removed)return result;
+    try{
+      withTransaction(this.database,()=>{
+        const removed=this.database.prepare("DELETE FROM room_reference_links WHERE room_id=? AND link_id=?").run(roomId.trim(),result.linkId);
+        if(Number(removed.changes)!==1||this.database.prepare("SELECT link_id FROM room_reference_links WHERE link_id=?").get(result.linkId)!==undefined)
+          throw new Error("Reference removal could not be confirmed.");
+      });
+    }catch{throw new PlatformError("Room reference could not be removed; refresh before retrying.",503);}
+    return this.applyRoomReferenceRemove(result);
+  }
+
+  private verifyRoomTaskWrite(task:RoomTask):void {
+    const saved=this.database.prepare("SELECT 1 AS matched FROM room_tasks WHERE task_id=? AND room_id=? AND title=? AND completed=? AND revision=? AND created_at=? AND updated_at=?")
+      .get(task.taskId,task.roomId,task.title,task.completed?1:0,task.revision,task.createdAt,task.updatedAt);
+    const count=this.database.prepare("SELECT count(*) AS n FROM room_tasks").get();
+    const roomCount=this.database.prepare("SELECT count(*) AS n FROM room_tasks WHERE room_id=?").get(task.roomId);
+    if(saved?.matched!==1||typeof count?.n!=="number"||count.n>GLOBAL_ROOM_TASK_LIMIT||
+       typeof roomCount?.n!=="number"||roomCount.n>ROOM_TASK_LIMIT)
+      throw new Error("Room task readback did not match.");
+  }
+
+  override createRoomTask(roomId:string,actorUserId:string,input:unknown):RoomTask {
+    const task=this.prepareRoomTaskCreate(roomId,actorUserId,input);
+    try {
+      withTransaction(this.database,()=>{
+        this.database.prepare("INSERT INTO room_tasks(task_id,room_id,title,completed,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+          .run(task.taskId,task.roomId,task.title,task.completed?1:0,task.revision,task.createdAt,task.updatedAt);
+        this.verifyRoomTaskWrite(task);
+      });
+    } catch {throw new PlatformError("Room task could not be saved; refresh before retrying.",503);}
+    return this.applyRoomTask(task);
+  }
+
+  override updateRoomTask(roomId:string,actorUserId:string,taskId:unknown,input:unknown):RoomTask {
+    const result=this.prepareRoomTaskUpdate(roomId,actorUserId,taskId,input);
+    if(!result.changed)return result.task;
+    const {task,previous}=result;
+    try {
+      withTransaction(this.database,()=>{
+        const updated=this.database.prepare("UPDATE room_tasks SET title=?,completed=?,revision=?,updated_at=? WHERE room_id=? AND task_id=? AND revision=?")
+          .run(task.title,task.completed?1:0,task.revision,task.updatedAt,task.roomId,task.taskId,previous.revision);
+        if(Number(updated.changes)!==1)throw new Error("Room task revision could not be confirmed.");
+        this.verifyRoomTaskWrite(task);
+      });
+    } catch {throw new PlatformError("Room task could not be saved; refresh before retrying.",503);}
+    return this.applyRoomTask(task);
+  }
+
+  override updateRoomNote(roomId:unknown,actorUserId:string,input:unknown) {
+    const result=this.prepareRoomNoteUpdate(roomId,actorUserId,input),{record,previous}=result;
+    try{
+      withTransaction(this.database,()=>{
+        if(result.changed&&record){
+          if(previous){
+            const changed=this.database.prepare("UPDATE room_private_notes SET text=?,revision=?,updated_at=? WHERE room_id=? AND actor_id=? AND revision=? AND text=? AND updated_at=?")
+              .run(record.text,record.revision,record.updatedAt,record.roomId,record.actorId,previous.revision,previous.text,previous.updatedAt);
+            if(Number(changed.changes)!==1)throw new Error("Room note write not confirmed.");
+          } else {
+            const changed=this.database.prepare("INSERT INTO room_private_notes(room_id,actor_id,text,revision,updated_at) VALUES(?,?,?,?,?)")
+              .run(record.roomId,record.actorId,record.text,record.revision,record.updatedAt);
+            if(Number(changed.changes)!==1)throw new Error("Room note insert not confirmed.");
+          }
+        }
+        // Read back exact record (or virtual absence on first empty submit)
+        // before publishing memory state. Never restore unrelated authority on failure.
+        const saved=this.database.prepare("SELECT room_id,actor_id,CASE WHEN typeof(text)='text' AND length(CAST(text AS BLOB))<=16000 THEN CAST(text AS BLOB) END AS textBytes,revision,updated_at FROM room_private_notes WHERE room_id=? AND actor_id=?")
+          .get(result.roomId,result.actorId);
+        if(record ? (!saved||saved.room_id!==record.roomId||saved.actor_id!==record.actorId||
+            !(saved.textBytes instanceof Uint8Array)||!Buffer.from(saved.textBytes).equals(Buffer.from(record.text,"utf8"))||
+            saved.revision!==record.revision||saved.updated_at!==record.updatedAt) : saved!==undefined)
+          throw new Error("Room note readback not confirmed.");
+        if(result.changed){
+          const total=this.database.prepare("SELECT count(*) AS n FROM room_private_notes").get()?.n;
+          const perRoom=this.database.prepare("SELECT count(*) AS n FROM room_private_notes WHERE room_id=?").get(result.roomId)?.n;
+          const perActor=this.database.prepare("SELECT count(*) AS n FROM room_private_notes WHERE actor_id=?").get(result.actorId)?.n;
+          if(typeof total!=="number"||total>GLOBAL_ROOM_NOTE_LIMIT||typeof perRoom!=="number"||perRoom>ROOM_NOTE_PER_ROOM_LIMIT||
+              typeof perActor!=="number"||perActor>ROOM_NOTE_PER_ACTOR_LIMIT)throw new Error("Room note capacity not confirmed.");
+        }
+      });
+    }catch{throw new PlatformError("Private room note could not be saved; refresh before retrying.",503);}
+    return this.applyRoomNoteUpdate(result);
+  }
+
   override createRooms(inputs: RoomCreationInput[]): Room[] {
     return this.commitMutation(() =>
       inputs.map((input) =>
@@ -1020,6 +1273,29 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
     // Publish in memory only after the transaction commits both session rows.
     persistPlatformSnapshot(this.database, snapshot);
     return this.applyCreatedAgentSessionMove(move);
+  }
+
+  override updateSessionLabel(roomId: unknown, actorUserId: string, sessionId: unknown, input: unknown) {
+    const result = this.prepareSessionLabelUpdate(roomId, actorUserId, sessionId, input);
+    const {previous, session} = result;
+    try {
+      withTransaction(this.database, () => {
+        if (result.changed) {
+          // Exact previous durable row CAS. This path neither rewrites the snapshot nor touches authority ledgers.
+          const changed = this.database.prepare("UPDATE agent_sessions SET label=?,updated_at=? WHERE session_id=? AND room_id=? AND owner_user_id=? AND provider=? AND label=? AND status=? AND messaging_enabled=? AND created_at=? AND updated_at=?")
+            .run(session.label, session.updatedAt, previous.sessionId, previous.roomId, previous.ownerUserId, previous.provider,
+              previous.label, previous.status, previous.messagingEnabled ? 1 : 0, previous.createdAt, previous.updatedAt);
+          if (Number(changed.changes) !== 1) throw new Error("Session label write not confirmed.");
+        }
+        const row = this.database.prepare("SELECT session_id,room_id,owner_user_id,provider,label,status,messaging_enabled,created_at,updated_at FROM agent_sessions WHERE session_id=?").get(session.sessionId);
+        if (!row || row.session_id !== session.sessionId || row.room_id !== session.roomId ||
+            row.owner_user_id !== session.ownerUserId || row.provider !== session.provider || row.label !== session.label ||
+            row.status !== session.status || row.messaging_enabled !== (session.messagingEnabled ? 1 : 0) ||
+            row.created_at !== session.createdAt || row.updated_at !== session.updatedAt)
+          throw new Error("Session label readback not confirmed.");
+      });
+    } catch { throw new PlatformError("Session label could not be saved; refresh before retrying.",503); }
+    return this.applySessionLabelUpdate(result);
   }
 
   override updateAgentSessionStatus(

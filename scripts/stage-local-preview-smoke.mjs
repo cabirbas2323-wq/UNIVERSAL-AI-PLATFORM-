@@ -6,7 +6,7 @@ import { spawn,spawnSync } from "node:child_process";
 import { copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { dirname,join } from "node:path";
+import { dirname,join,relative,resolve,sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { copyPortableFixtureTree } from "./portable-fixture-copy.mjs";
 const root=fileURLToPath(new URL("../",import.meta.url)),fixture=mkdtempSync(join(tmpdir(),"uap-prebuilt-smoke-"));
@@ -41,12 +41,36 @@ try{
  for(const path of ["src","node_modules",".git",".env","profiles","test-logs","dist/tests","data.sqlite","config.json","tsconfig.json"])
   assert.equal(existsSync(join(release,path)),false,"excluded path unexpectedly created");
  verify(release,digest);
- for(const path of ["Start-UAP-Setup.cmd","Start-UAP-Setup.sh","scripts/local-setup-guide.mjs","docs/LOCAL_SETUP_GUIDE_TR.md"])
+ for(const path of ["Start-UAP-Setup.cmd","Start-UAP-Setup.sh","Start-UAP-Browser.cmd","Start-UAP-Browser.sh","scripts/local-setup-guide.mjs","docs/LOCAL_SETUP_GUIDE_TR.md"])
   assert.ok(manifest.files.some(f=>f.path===path)&&existsSync(join(release,path)),"required setup asset not staged");
  const guide=join(release,"scripts","local-setup-guide.mjs");
  assert.match(invoke(guide,["--help"],0),/etkileşimli terminalde/);
  invoke(guide,[],1);
  console.log("PASS staged local setup guide, wrappers and documentation included; non-TTY refuses to start");
+ for(const name of ["Start-UAP-Browser.cmd","Start-UAP-Browser.sh"]){
+  const wrapper=readFileSync(join(release,name),"utf8");assert.match(wrapper,/--temporary-owner --open-browser/);
+ }
+ for(const name of ["Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh"])
+  assert.doesNotMatch(readFileSync(join(release,name),"utf8"),/--open-browser/);
+
+ for(const path of ["docs/BLENDER_SCENE_SDK_TR.md","docs/ROOM_REFERENCES_TR.md","docs/ROOM_REPOSITORIES_TR.md","docs/ROOM_REPOSITORY_SDK_TR.md","docs/MCP_HOST_BRIDGE_TR.md","docs/MCP_HOST_REPOSITORIES_TR.md","docs/LOCAL_BEARER_IDENTITY_TR.md","docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
+   "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md","scripts/signaling-device-admin.mjs","scripts/acp-initialize-probe.mjs","public/room-references.js",
+   "dist/platform/session-label-contract.js","dist/platform/room-note-contract.js","dist/collaboration/device-enrollment-invite.js","dist/environment/browser-viewport-verification.js","dist/environment/context-control-states.js","dist/environment/context-game-state.js","dist/environment/game-destination-verification.js","dist/environment/local-game-context-tool.js","dist/environment/context-explanation.js","dist/collaboration/peer-text-send-tool.js","public/device-setup.html"])
+   assert.ok(manifest.files.some(f=>f.path===path)&&existsSync(join(release,path)),"required current functionality/guide not staged");
+ const listedDocs=new Set(JSON.parse(readFileSync(join(release,"PREVIEW-MANIFEST.json"),"utf8")).files.map(row=>row.path));
+ for(const rel of listedDocs){
+  if(!rel.endsWith(".md"))continue;
+  const text=readFileSync(join(release,rel),"utf8");
+  for(const match of text.matchAll(/\]\(([^) ]+\.md(?:#[^ )]+)?)\)/g)){
+   const target=match[1].split("#")[0];if(target.includes("://"))continue;
+   const resolved=relative(release,resolve(release,dirname(rel),target)).split(sep).join("/");
+   assert.ok(listedDocs.has(resolved),"Missing packaged Markdown link from "+rel);
+  }
+ }
+ assert.match(readFileSync(join(release,"README-ONIZLEME.md"),"utf8"),/Start-UAP-Setup\.cmd/);
+ console.log("PASS root quickstart and all relative packaged Markdown document links resolve; guides only, no extra runtime integration");
+ console.log("PASS release includes current local task/label, device invite and environment runtime and guides; no operator credential or user profile included");
+
  invoke(entry,["--output",release],1,"OUTPUT_EXISTS");assert.equal(hash(readFileSync(manifestFile)),digest);
  invoke(join(release,"scripts","stage-local-preview.mjs"),["--verify",release,"--expect-manifest-sha256","0".repeat(64)],1,"MANIFEST_HASH");
  const asset=join(release,"public","dashboard.js"),assetBytes=readFileSync(asset);
@@ -94,10 +118,12 @@ try{
  // Independent source fixture, never edit the real source checkout.
  const source=join(fixture,"synthetic source");mkdirSync(source);
  for(const dir of ["src","dist","public","node_modules"])copyPortableFixtureTree(join(root,dir),join(source,dir));
- for(const path of ["LICENSE","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh",
+ for(const path of ["LICENSE","README-ONIZLEME.md","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh","Start-UAP-Browser.cmd","Start-UAP-Browser.sh",
   "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
-  "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
-  "docs/SQLITE_SNAPSHOT_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md"]){
+  "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/acp-initialize-probe.mjs","scripts/signaling-device-admin.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
+  "docs/SQLITE_SNAPSHOT_TR.md","docs/UI_NAVIGATION_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/ACP_MODEL_SELECTOR_TR.md","docs/ACP_PLAN_COUNTS_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md","docs/LOCAL_PROCESS_RESOURCES_TR.md",
+  "docs/BLENDER_SCENE_SDK_TR.md","docs/ROOM_REFERENCES_TR.md","docs/ROOM_REPOSITORIES_TR.md","docs/ROOM_REPOSITORY_SDK_TR.md","docs/MCP_HOST_BRIDGE_TR.md","docs/MCP_HOST_REPOSITORIES_TR.md","docs/LOCAL_BEARER_IDENTITY_TR.md","docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
+  "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md"]){
   const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,...path.split("/")),target);
  }
  for(const path of [".env",".git/config","profile/auth.json","data.sqlite","test-logs/private.log","config.json"]){

@@ -1,8 +1,9 @@
+import { capturePeerIcePolicy, peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
 import { PeerGroupController } from "/peer-sdk/peer-group-controller.js";
 import { BrowserOwnerPeerGroup } from "/peer-sdk/peer-owner-group.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
-export function startGroup({ $, node, symbol, clearPreview }) {
+export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, renderIceChoice }) {
   const directory = $("directory"),
     message = $("message"),
     send = $("send"),
@@ -11,12 +12,13 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   const selected = new Set(),
     list = node("div", ""),
     targets = node("div", ""),
-    back = node("a", "group-back", "Odalarım ve davetle katıl (yeni sekme)");
+    back = node("a", "group-back", "Mesajlaşmayı ayrı sekmede aç");
   let view,
     title = "",
     showing = "",
     pending = false,
-    groupIcePolicy;
+    pendingAttempt = null,
+    groupIcePolicy, recoveryDraftMembers = null, partialDraft = false;
   back.href = "/messages";
   back.target = "_blank";
   back.rel = "noopener noreferrer";
@@ -36,7 +38,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     node(
       "small",
       "",
-      "Her kişi için ayrı kod oluşturun. Misafirler yalnızca size yazar. Mesajlar diğer katılımcılara otomatik iletilmez.",
+      "Bu ekran oda sahibi içindir. Her misafir ayrı kodla Mesajlaşma ekranından katılır ve yalnızca size yazar. Mesajlar diğer katılımcılara otomatik iletilmez.",
     ),
     node("h3", "", "Katılımcılar · alıcı seç"),
     list,
@@ -53,6 +55,8 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   $("token").required = true;
   $("setup-title").textContent = "Özel misafir daveti";
   $("start").textContent = "Davet oluştur";
+  $("device-grant-help").textContent="Her davet için ayrı kısa kod gerekir. Önce Sinyal adresi ayarla üzerinden adresi güvenilir olarak kaydedin. Aynı tarayıcı daha önce operatörce onaylandıysa kısa kod isteyebilirsiniz; davet otomatik oluşturulmaz.";
+
   const codeDialog = node("dialog", ""),
     code = $("code"),
     copy = $("copy"),
@@ -98,29 +102,39 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   function controls() {
     const busy = view.adding || view.sending || pending;
     const names = [...selected].map(label).join(", ");
-    targets.textContent = names
-      ? "Yalnızca → " + names
-      : "Göndermek için hazır bir alıcı seçin";
+    const targetHint = names
+      ? "Yalnızca → " + names + (partialDraft ? " · Önceki denemenin sonuçlarını inceleyin; mesaj tekrar ulaşabilir." : "")
+      : recoveryDraftMembers ? (partialDraft ? "Taslak korundu. Kısmi veya belirsiz gönderimin sonuçlarını inceleyin; alıcıları yeniden açıkça seçin. Mesaj tekrar ulaşabilir." : "Taslak korundu. Göndermek için alıcıları yeniden açıkça seçin.") : !view.members.length
+        ? (view.adding ? "Davet hazırlanıyor; bağlantı hazır olunca alıcı seçebilirsiniz." : "Henüz alıcı yok. Önce Davet oluştur seçeneğini kullanın.")
+        : !view.members.some(m => m.state === "ready")
+          ? "Gönderim için önce bir misafirin bağlantısının hazır olması gerekir."
+          : "Göndermek için hazır bir alıcı seçin";
+    // Avoid re-announcing identical guidance on every input/render.
+    if (targets.textContent !== targetHint) targets.textContent = targetHint;
     message.disabled = busy || !selected.size;
     send.disabled = message.disabled || !message.value.trim();
     create.disabled = busy || view.members.length >= 8;
     leave.disabled = !view.active;
   }
   function readIcePolicy() {
-    const mode = $("ice-mode").value;
-    if (mode === "host-only") return undefined;
-    const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
-    const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
-    const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
-    return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
-  }
+  return capturePeerIcePolicy($("ice-mode").value, {
+    url: $("turn-url").value.trim(), username: $("turn-user").value.trim(),
+    credential: $("turn-secret").value, expiryUtc: $("turn-expiry").value,
+    stun: $("stun-url").value.trim()
+  });
+}
+function reportIceError() {
+  const field = $("turn-expiry");
+  const target = field.disabled || field.closest("[hidden]") ? $("ice-mode") : field;
+  target.setCustomValidity("Ağ bilgisi geçersiz. TURN için sağlayıcının gerçek UTC bitiş zamanını girin (en çok 1 saat).");
+  target.reportValidity();
+  target.setCustomValidity("");
+}
+
   function updateIceFields() {
-    const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
-    $("ice-server-fields").hidden = !enabled;
-    $("stun-url").hidden = relayOnly;
-    for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+    renderIceChoice();
     $("ice-mode").disabled = !!view?.active || !!view?.adding;
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).disabled = !!view?.active || !!view?.adding;
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).disabled = !!view?.active || !!view?.adding;
   }
   function render(next) {
     view = next;
@@ -132,12 +146,19 @@ export function startGroup({ $, node, symbol, clearPreview }) {
       !view.members.some((m) => m.memberId === showing && m.invite)
     )
       hideCode();
-    if (
-      [...selected].some((id) => !ready.some((m) => m.memberId === id)) ||
-      !view.active
-    ) {
-      selected.clear();
-      message.value = "";
+    const memberFor=id=>view.members.find(m=>m.memberId===id);
+    const unavailable=[...selected].filter(id=>!ready.some(m=>m.memberId===id));
+    // Temporary outage keeps only the unsent draft, never the old recipient
+    // set. A terminal close/removal of an original recipient clears it.
+    const terminal=id=>!memberFor(id)||memberFor(id).state==="closed";
+    const recoveryTerminal=recoveryDraftMembers&&[...recoveryDraftMembers].some(terminal);
+    if(pendingAttempt&&(!view.active||[...pendingAttempt.members].some(terminal))){pendingAttempt.retired=true;pendingAttempt.text="";}
+    if(!view.active||recoveryTerminal||pendingAttempt?.retired){
+      selected.clear();message.value="";recoveryDraftMembers=null;partialDraft=false;
+    }else if(unavailable.length){
+      if(!pending&&message.value&&unavailable.every(id=>memberFor(id)?.state==="reconnecting")){
+        recoveryDraftMembers=new Set([...(recoveryDraftMembers??[]),...selected]);selected.clear();
+      }else{selected.clear();message.value="";recoveryDraftMembers=null;partialDraft=false;}
     }
     $("room-title").textContent = view.active ? title : "Çok kişili oda";
     $("subtitle").textContent = view.active
@@ -155,6 +176,8 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     $("total").textContent =
       (view.active ? 1 + ready.length : 0) + " katılımcı";
     list.replaceChildren();
+    if (!view.members.length)
+      list.append(node("small", "soft", view.adding ? "Misafir daveti hazırlanıyor…" : "Henüz davet edilen misafir yok."));
     if (view.active)
       list.append(
         node(
@@ -165,11 +188,12 @@ export function startGroup({ $, node, symbol, clearPreview }) {
         ),
       );
     const states = {
-      transport_accepted: "Yerel taşıma kabul etti",
-      busy: "Meşgul",
-      failed: "Başarısız",
-      not_ready: "Hazır değil",
-      closed: "Kapandı",
+      transport_accepted: "Yerel taşıma kabul etti · teslim doğrulanmadı",
+      busy: "Meşgul · yerel onay yok",
+      failed: "Gönderim hatası · sonuç doğrulanmadı",
+      not_ready: "Hazır değil · yerel onay yok",
+      closed: "Kapandı · sonuç doğrulanmadı",
+      outcome_unknown: "Gönderim sonucu belirsiz",
     };
     for (const m of view.members) {
       const id = m.memberId,
@@ -181,14 +205,16 @@ export function startGroup({ $, node, symbol, clearPreview }) {
       choice.disabled =
         m.state !== "ready" || view.adding || view.sending || pending;
       choice.onchange = () => {
-        if (
-          message.value &&
-          !confirm("Alıcı değişirse mevcut taslak silinir. Devam edilsin mi?")
-        ) {
-          choice.checked = selected.has(id);
-          return;
+        if(message.value&&recoveryDraftMembers){
+          if(!confirm(partialDraft?"Önceki denemede mesaj bazı alıcılara ulaşmış olabilir; yerel taşıma onayı teslim garantisi değildir. Aynı metin tekrar ulaşabilir. Korunan taslak için alıcı seçimini değiştirmek istiyor musunuz?":"Bağlantı değişti. Korunan taslak için alıcı seçimini açıkça değiştirmek istiyor musunuz?")){
+            choice.checked=selected.has(id);return;
+          }
+        }else{
+          if(message.value&&!confirm("Alıcı değişirse mevcut taslak silinir. Devam edilsin mi?")){
+            choice.checked=selected.has(id);return;
+          }
+          message.value="";recoveryDraftMembers=null;partialDraft=false;
         }
-        message.value = "";
         if (choice.checked) selected.add(id);
         else selected.delete(id);
         controls();
@@ -204,7 +230,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
         node(
           "small",
           "",
-          m.state === "ready" ? "Şifreli hazır · " + icePath(m.icePath) : "Bağlantı bekleniyor",
+          m.state === "ready" ? "Şifreli hazır · " + icePath(m.icePath) : m.state==="reconnecting"?"Bağlantı toparlanıyor":m.state==="closed"?"Bağlantı kapandı":"Bağlantı bekleniyor",
         ),
       );
       const result = view.results.find((r) => r.memberId === id);
@@ -240,7 +266,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     const rows = view.transcript.map((item) => {
       const own = item.sender === "owner";
       const meta = own
-        ? "Siz → " + label(item.memberId)
+        ? "Siz → " + label(item.memberId) + " · yerel taşıma kabul etti"
         : label(item.memberId) + " → Siz";
       return node(
         "div",
@@ -272,33 +298,40 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   create.onclick = () => {
     $("label").value = view.active ? title : "Grup odası";
     $("label").readOnly = view.active;
-    $("origin").value = view.origin;
+    $("origin").value = groupDeviceGrant.prepare(view.active ? view.origin : "");
     $("origin").readOnly = view.active;
     if (view.active && groupIcePolicy) $("ice-mode").value = groupIcePolicy.mode;
     else $("ice-mode").value = "host-only";
     updateIceFields();
     $("setup").showModal();
+    groupDeviceGrant.update();
     $(view.active ? "token" : "label").focus();
   };
   $("cancel").onclick = () => $("setup").close();
   $("setup").onclose = () => {
+    groupDeviceGrant.close();
     $("token").value = "";
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).value = "";
   };
   $("connect").onsubmit = async (e) => {
     e.preventDefault();
+    let ice;
+    try { ice = view.active ? groupIcePolicy : readIcePolicy(); peerRtcConfig(ice); }
+    catch { reportIceError(); return; }
+    const grant=groupDeviceGrant.take();
+    if(!grant)return;
     if (!view.active) title = $("label").value.trim() || "Grup odası";
-    const token = $("token").value;
-    const ice = view.active ? groupIcePolicy : readIcePolicy();
     if (!view.active) groupIcePolicy = ice;
     $("token").value = "";
     $("setup").close();
-    const id = await controller.add($("origin").value, token, ice);
+    let id=null;
+    try{id=await controller.add(grant.origin,grant.token,ice);}
+    finally{groupDeviceGrant.finish(grant.attempted,id);}
     if (id) reveal(id);
   };
   $("ice-mode").addEventListener("change", updateIceFields);
   updateIceFields();
-  message.oninput = controls;
+  message.oninput = ()=>{if(!message.value){recoveryDraftMembers=null;partialDraft=false;}controls();};
   message.onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -308,18 +341,29 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   $("composer").onsubmit = async (e) => {
     e.preventDefault();
     if (send.disabled) return;
-    pending = true;
+    const recipients=[...selected],attempt={text:message.value,members:new Set([...(recoveryDraftMembers??[]),...recipients]),retired:false};
+    pendingAttempt=attempt;pending=true;
+    let accepted=false;
     try {
-      await controller.send([...selected], message.value);
-    } finally {
+      accepted=await controller.send(recipients,attempt.text)===true;
+    } catch { accepted=false; } finally {
       pending = false;
+      pendingAttempt=null;
       selected.clear();
-      message.value = "";
-      render(controller.view);
+      // Keep exact text only for the same still-live group and recipients.
+      // A terminal event during the await latches retirement; never resurrect
+      // private text after the room/member close or a later same-ID room.
+      const current=controller.view;
+      const preserve=!accepted&&!attempt.retired&&current.active&&
+        [...attempt.members].every(id=>current.members.some(m=>m.memberId===id&&m.state!=="closed"));
+      message.value=preserve?attempt.text:"";
+      recoveryDraftMembers=preserve?attempt.members:null;partialDraft=preserve;
+      render(current);
       list.querySelector("input:enabled")?.focus();
     }
   };
   function close() {
+    groupDeviceGrant.close();
     hideCode();
     $("setup").close();
     $("connect").reset();

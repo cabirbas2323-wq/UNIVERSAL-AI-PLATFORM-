@@ -1,6 +1,13 @@
 # Güncel açık engeller — Universal AI Platform
 
-Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipin **henüz tamamlanmamış** ürün alanlarını izler. Eski başlangıç engelleri ayrı [tarihsel kayıtta](docs/HISTORICAL_BLOCKERS_DEC29_EARLY_TR.md) korunmuştur; o kayıttaki eski araç eksiklikleri güncel durum değildir.
+Bu dosya, 29–30 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipin **henüz tamamlanmamış** ürün alanlarını izler. Eski başlangıç engelleri ayrı [tarihsel kayıtta](docs/HISTORICAL_BLOCKERS_DEC29_EARLY_TR.md) korunmuştur; o kayıttaki eski araç eksiklikleri güncel durum değildir.
+
+## 30 Aralık ek doğrulama kapsamı
+
+- AI olmadan manuel oda görevleri, başlatılmamış kişisel AI etiketi ve kişisel yerel oda notu (SQLite v7) gerçek yerel arayüzde doğrulandı. Bunlar paylaşılan proje dosyası/sunucu depo alanı veya otomatik planlayıcı değildir. Notlar yerel veritabanında ve yedeklerde şifresizdir; erişim sınırı OS izolasyonu değildir.
+- Yerel Chromium gerçek CSS viewport emülasyonu ve seçili checkbox/radio/switch AX durum gözlemi doğrulandı; fiziksel ekran veya başka kullanıcının uygulamasında canlı kontrol anlamına gelmez. Touchpoint çelişkili aktiflik/görünürlük sinyalini reddeder; gerçek kullanıcı Windows testi ayrı.
+- Mevcut staging cihaz daveti, kullanıcı tarayıcısındaki private anahtarı ve operatör onayını kullanır; normal kullanıcının operatör anahtarını görmesi gerekmez. Anonim kullanıcı kaydı, canlı Worker değişikliği veya WAN doğrulaması yapılmadı.
+- Temiz hesap ortamında gerçek Codex ACP ilk protokol bağlantısı doğrulandı; session/new için kimlik doğrulaması gerekti. Gerçek model hesabı, prompt sonucu ve ödeme doğrulanmadı. Yerel sahte sağlayıcı testleri bunların yerine geçmez.
 
 ## P0 — Gerçek kullanıcı kurulumu ve güvenlik
 
@@ -28,6 +35,8 @@ Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipi
 
 ## Sıradaki güvenli adım
 
+Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı kabul planı](docs/UAP_KULLANICI_KABUL_PLANI_TR.md) kullanılır. Aşağıdaki eksikler canlı yapılandırma değişikliği için izin değildir.
+
 1. Hosted CI'yi commit bazında incele; eski platforma özgü skip ve aktif hataları sakla.
 2. Gerçek kullanıcı makinesi/iki bağımsız cihaz ve ayrı izinli Cloudflare/TURN pilotu için güvenlik ön koşullarını ve ölçülebilir kabul senaryolarını belirle.
 3. Gerçek sağlayıcıların bağımsız oturum/izin, hata ve iptal davranışlarını kullanıcı açıkça yetkilendirdiğinde sınayarak üretim hazırlığını artır.
@@ -45,3 +54,46 @@ Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipi
 - Son gerçek Chromium testinde hatalı davet için bağlama özgü negatif kontroller geçti; üç ardışık koşunun ikisi tüm 19 aşamayı geçti. Üçüncü koşuda ayrı yenilenen üçlü oturumun misafir kabulü 18 saniyede hazır olmadı; önceki üç bağımsız geçişe rağmen aralıklı trio kusuru çözülmüş değildir. Yeni tanı sürüyor.
 - Yerel kurulum sihirbazı mevcut güvenli araçlara devreder. Gerçek Linux PTY'de geçici demo, yeni profil yalnız hash, mevcut profil aç/kapat, iptal ve mevcut dizini koruma doğrulandı; hedefte bağımlılıkları kullanıcı kurar. Fiziksel Windows/macOS kurulum veya .exe değildir.
 - Yenilenen üçlü RTC erken kapanışının doğrulanmış bir nedeni: Chromium'da şifreli datachannel açılırken peer aggregate connecting, ICE connected olabiliyor; eski endpoint bunu established outage olarak yorumluyordu. Başlangıçtaki aynı deadline içinde peer+ICE+channel doğrulaması bekleniyor; trio accept/confirm yalnız doğrulanmış endpoint ile. Bağımsız red/green ve iki tam gerçek yerel Chromium/Worker koşusu geçti; diğer olası still-invited/connecting timeout'un nedeni ayrı, evrensel ağ güvencesi değildir. Pair crypto-ready ile aggregate endpoint mevcut ayrımını korur.
+
+- Yerel kimlik yapılandırması çalışma sırasında değiştirilmemelidir. Güvenilir sunucu/kimlik profili eşlemesi değişirse açık istemcileri kapatıp yeniden kimlik doğrulayın; bütün eski SDK mutasyonları için aynı aktör sürekliliği henüz uçtan uca garanti edilmemektedir. Yeni referans kataloğu zorunlu, özel not kendi karşılaştırma-bağlama kontrolünü kullanır.
+
+- 30 Aralık taze staged önizleme için gerçek Bun 1.5.0 seçeneği, açık sentetik PTY onayıyla başlatıldı; izole Linux ağındaki DNSResolveFailed nedeniyle bağımlılıklar tamamlanmadı. Güvenli durma ve profil/DB yokluğu doğrulandı. Fake Bun gerçek PTY seçenek/iptal/başarı ve gerçek read-only ön kontrol testleri ayrıca geçti. Fiziksel Windows/gerçek ağ kurulum garantisi yoktur.
+
+### 30 Aralık öğleden sonra
+
+- Resmi Gemini CLI ile yalnız çevrimdışı ACP v1 initialize gerçek
+  çalıştırması yapıldı. Eski bireysel ücretsiz/Pro/Ultra hesap geçişi
+  sağlayıcıya aittir. İsteğe bağlı Antigravity profili yalnız sentetik
+  `agy acp` ile, hosted Windows dahil, doğrulanmıştır. Gerçek kullanıcının
+  hesabı, model yanıtı veya kullanım limiti ölçülmemiştir.
+- Windows hosted CI üzerinde üç yerel .cmd başlatıcısı boşluk ve Türkçe
+  karakterli geçici dizinde doğru giriş/argümanlarla yalnız fixture
+  çalıştırmıştır. Fiziksel Windows kurulumu, çift tıklama veya gerçek
+  tarayıcı/AI açılışının doğrulandığı anlamına gelmez.
+- ACP v1 plan bildiriminde istem kimliği yoktur. Özel yerel SDK/etkin istem arayüzündeki
+  sağlayıcı-bildirilen kontrol listesi sayıları mevcut istem veya proje
+  tamamlanmasının kanıtı değildir; geçmiş veya gerçek model ilerlemesi
+  tutulmaz. Otomatik yüzde üretimi bu sürümün özelliği değildir.
+- Mevcut izole Linux geliştirme ortamında AF_UNIX soketi işletim
+  ortamı tarafından EPERM ile reddedildi; yeni özel D-Bus ve Xorg
+  fixture oturumları bu nedenle açılamadı. Native Linux AT-SPI gözlemi
+  burada doğrulanmadı. Gerçek bir kullanıcı masaüstü veya başka pencere
+  taranmadı; bu kısıt atlatılmadı.
+
+- Geliştirme dalında yalnız GitHub-hosted Ubuntu Node 24 için izole
+  GTK/AT-SPI fixture denetimi eklendi. İlk hosted CI tanısı bağımlılıkları ve wheel özetini doğruladı, fakat
+  özel Xvfb/D-Bus çıktısını doğrulayamadı (nativeVerified=false). Yerel
+  soket kısıtı değiştirilmedi ve main üzerinde otomatik çalışmaz.
+  Sınırlı çıktı çerçevesi düzeltmesi sonrası hosted CI 52755164589,
+  Ubuntu Node 24 iş 163281754602 gerçek özel GTK/AT-SPI fixture + Node
+  adaptör dönüşümünde nativeVerified=true döndürdü. Sonraki hosted CI
+  52757692742 aynı kendi GTK penceresinde gerçek varsayılan Node/Python
+  subprocess taşımasını da doğruladı (defaultTransportVerified=true).
+  Bu kullanıcının masaüstü, fiziksel ekran veya genel Linux uygulama
+  uyumluluğu değildir. Yerel AF_UNIX engeli sürüyor.
+
+- Hosted run 52759688669 aynı özel GTK örnek uygulamasındaki sentetik
+  düğmenin içeriden +12 Y yer değiştirmesini ikinci açık default
+  subprocess gözlemi ve seçili bounds delta ile doğruladı. Native
+  desktop sürekli olay aboneliği, fiziksel ekran ve genel kullanıcı
+  uygulamaları henüz ayrı doğrulama gerektirir.

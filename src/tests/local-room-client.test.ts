@@ -274,9 +274,19 @@ test("room client rejects extra fields, reflected credentials and mixed or mis-s
     await assertSafeFailure(client.roomOverview("ws_expected"));
     response = { ...overview, rooms: [{
       roomId: "room_test", name: token, selfRole: "viewer", templateId: null,
-      templateInCatalog: null, sessionCount: 0, sessions: [], sessionsTruncated: false,
+      templateInCatalog: null, sessionCount: 0, sessions: [], sessionsTruncated: false,taskCount:0,completedTaskCount:0,
     }] };
     await assertSafeFailure(client.roomOverview("ws_expected"));
+    const validRoom={roomId:"room_test",name:"Visible room",selfRole:"viewer",templateId:null,
+      templateInCatalog:null,sessionCount:0,sessions:[],sessionsTruncated:false,taskCount:2,completedTaskCount:1};
+    response={...overview,rooms:[validRoom]};
+    assert.deepEqual((await client.roomOverview("ws_expected")).rooms,[validRoom]);
+    for(const invalid of [{...validRoom,taskCount:101},{...validRoom,completedTaskCount:3},
+      {...validRoom,completedTaskCount:-1},{...validRoom,completedTaskCount:0.5},
+      {...validRoom,taskCount:undefined},{...validRoom,taskTitle:"secret fixture"}]){
+      response={...overview,rooms:[invalid]};
+      await assertSafeFailure(client.roomOverview("ws_expected"));
+    }
 
     const session = { sessionId: "session_new", roomId: "room_target", ownerUserId: "owner", label: "test",
       provider: "local", status: "created", messagingEnabled: false, createdAt: "test", updatedAt: "test" };

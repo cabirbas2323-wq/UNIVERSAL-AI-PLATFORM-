@@ -37,9 +37,10 @@ export function isOverview(value: unknown): value is RoomOverviewPage {
   return only(value, "workspaceId", "source", "rooms", "nextOffset") && strings(value, "workspaceId") && value.source === "local-platform-registry" &&
     (value.nextOffset === null || integer(value.nextOffset, 1)) &&
     Array.isArray(value.rooms) && value.rooms.length <= 20 && value.rooms.every((room: unknown) =>
-      only(room, "roomId", "name", "selfRole", "templateId", "templateInCatalog", "sessionCount", "sessions", "sessionsTruncated") &&
+      only(room, "roomId", "name", "selfRole", "templateId", "templateInCatalog", "taskCount", "completedTaskCount", "sessionCount", "sessions", "sessionsTruncated") &&
       strings(room, "roomId", "name") && choices(room.selfRole, ROOM_ROLES) &&
       nullableText(room.templateId) && (room.templateInCatalog === null || typeof room.templateInCatalog === "boolean") &&
+      integer(room.taskCount,0,100) && integer(room.completedTaskCount,0,room.taskCount) &&
       integer(room.sessionCount) && typeof room.sessionsTruncated === "boolean" &&
       Array.isArray(room.sessions) && room.sessions.length <= 10 && room.sessions.every((session: unknown) =>
         only(session, "sessionId", "provider", "status") && strings(session, "sessionId", "provider") && choices(session.status, SESSION_STATUSES)

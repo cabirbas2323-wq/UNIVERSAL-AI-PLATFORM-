@@ -31,7 +31,8 @@ try{
   for(let i=0;i<80&&!debuggable;i++){try{debuggable=(await fetch(debugOrigin+"/json/version")).ok;}catch{}if(!debuggable)await wait(100)}
   assert.ok(debuggable,"disposable Chromium CDP ready");
   observedBrowser=await chromium.connectOverCDP(debugOrigin);
-  const observed=observedBrowser.contexts()[0].pages().find(p=>p.url().startsWith(origin));
+  let observed;
+  for(let i=0;i<80&&!observed;i++){observed=observedBrowser.contexts().flatMap(c=>c.pages()).find(p=>p.url().startsWith(origin));if(!observed)await wait(100);}
   assert.ok(observed);await observed.waitForLoadState("domcontentloaded");
   process.env.UAP_CHROME_CDP_URL=debugOrigin;process.env.NODE_ENV="test";process.env.UAP_STORAGE="memory";
   delete process.env.UAP_LOCAL_AUTH_JSON;delete process.env.UAP_TOUCHPOINT_ENABLED;
@@ -52,11 +53,26 @@ try{
   console.log("PASS public typed SDK enumerates actual selected local Chromium target, owner-only, no labels or native auto activation");
   browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:executable});
   const ctx=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:"block"});
-  let holdPost=false, held, release;
+  let holdPost=false, spoofCatalog=false, spoofTarget=false, spoofControl=false, held, release;
   await ctx.route("**/*",async route=>{
     const req=route.request(),url=req.url();
     if(!url.startsWith(local+"/")){errors.push("unexpected external destination");return route.abort()}
     const path=new URL(url).pathname;calls.push({method:req.method(),path,body:req.method()==="POST"?req.postDataJSON():null});
+    if(spoofControl&&path==="/api/environment/context/observe"){
+      spoofControl=false;const resp=await route.fetch();assert.equal(resp.status(),200);
+      const value=await resp.json();assert.ok(value.context.controlStates.entries.length);value.context.controlStates.entries[0].checked="PRIVATE-CONTROL-FIXTURE";
+      await resp.dispose();return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(value)});
+    }
+    if(spoofTarget&&path==="/api/environment/context/observe"){
+      spoofTarget=false;const resp=await route.fetch();assert.equal(resp.status(),200);
+      const value=await resp.json();assert.ok(value.context.targetState);value.context.targetState.environmentId="PRIVATE-TARGET-FIXTURE";
+      await resp.dispose();return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(value)});
+    }
+    if(spoofCatalog&&path==="/api/environment/context/observe"){
+      spoofCatalog=false;const resp=await route.fetch();assert.equal(resp.status(),200);
+      const value=await resp.json();value.context.elementCatalog.entries[0].role="PRIVATE-ROLE-FIXTURE";
+      await resp.dispose();return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(value)});
+    }
     if(holdPost&&path==="/api/environment/context/observe"){
       holdPost=false;const resp=await route.fetch();held?.();
       await new Promise(resolve=>release=resolve);
@@ -141,7 +157,7 @@ try{
   console.log("PASS closure clears selected target and late held observation cannot repopulate a new dialog");
   await page.locator("#settings").click();await page.locator("#theme-choice").selectOption("light");
   await page.locator("#rooms-page").click();
-  await screen.locator(".roomrow button").filter({hasText:"General Collaboration Room"}).first().click();
+  await screen.locator(".roomrow button").filter({hasText:"Genel İş Birliği Odası"}).first().click();
   await page.waitForFunction(()=>document.querySelector("#screen").getAttribute("aria-label")==="Oda yönetimi");
   await page.setViewportSize({width:320,height:800});
   await screen.getByRole("button",{name:"Ortamı incele",exact:true}).click();await dialog.waitFor();
@@ -154,10 +170,64 @@ try{
   await page.keyboard.press("Escape");await dialog.waitFor({state:"detached"});
   await page.setViewportSize({width:1280,height:900});
   console.log("PASS direct room entry, keyboard focus, light 320px dialog and no automatic observation");
+  await page.locator("#home").click();await open();const catalogTarget=await chooseBrowser();
+  const discover=dialog.getByRole("button",{name:"Yapısal öğeleri keşfet"}),catalog=dialog.getByLabel("Gözlenen yapısal öğe");
+  assert.equal(observationCalls().length,5);assert.equal(await catalog.isDisabled(),true);
+  await discover.click();await status.getByText(/Öğe kataloğu doğrulandı/).waitFor();
+  assert.equal(observationCalls().length,6);
+  assert.deepEqual(observationCalls()[5].body,{adapterId:"chromium-cdp-browser",environmentId:catalogTarget,elementCatalogLimit:64,deltaElementIds:[]});
+  const buttonChoice=(await catalog.locator("option").evaluateAll(items=>items.map(o=>({value:o.value,label:o.textContent})))).find(item=>item.label.includes("Düğme"));
+  assert.ok(buttonChoice);assert.doesNotMatch(await dialog.textContent(),/PRIVATE|private-path|private-query/);
+  await catalog.selectOption(buttonChoice.value);
+  await dialog.getByRole("button",{name:"Tanıya ekle"}).click();
+  assert.equal(await dialog.locator("#direct-context-elements").inputValue(),buttonChoice.value);
+  assert.equal(observationCalls().length,6,"selecting catalog item must not observe automatically");
+  await observe.click();await result.getByText(/çerçeve içinde/).waitFor();
+  assert.deepEqual(observationCalls()[6].body.diagnoseElementIds,[buttonChoice.value]);
+  assert.deepEqual(observationCalls()[6].body.deltaElementIds,[buttonChoice.value]);
+  if(output)await page.screenshot({path:join(output,"direct-context-catalog.png")});
+  console.log("PASS real UI explicitly discovers opaque roles and selects element for exact diagnosis without extra probe");
+  spoofCatalog=true;await discover.click();await status.getByText(/Yerel istek doğrulanamadı/).waitFor();
+  assert.equal(observationCalls().length,8);assert.equal(await catalog.isDisabled(),true);
+  assert.doesNotMatch(await dialog.textContent(),/PRIVATE-ROLE-FIXTURE/);
+  await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
+  console.log("PASS mismatched catalog role is rejected without disclosing arbitrary text or retry");
+  // Target-only UI on the same real browser, now with an empty page.
+  await observed.setContent("<!doctype html><title>PRIVATE-EMPTY-TARGET</title><body></body>");
+  const cdp=await observed.context().newCDPSession(observed);
+  await cdp.send("Emulation.setDeviceMetricsOverride",{width:800,height:600,deviceScaleFactor:1,mobile:false});
+  await open();const stateTarget=await chooseBrowser(),targetOnly=dialog.getByLabel("Yalnız hedef boyutu ve pencere durumu");
+  await targetOnly.check();assert.equal(observationCalls().length,8);assert.ok(await discover.isDisabled());
+  await observe.click();await result.getByText(/800 × 600 CSS piksel/).waitFor();
+  assert.deepEqual(observationCalls()[8].body,{adapterId:"chromium-cdp-browser",environmentId:stateTarget,includeTargetState:true,deltaElementIds:[],diagnoseElementIds:[]});
+  await cdp.send("Emulation.setDeviceMetricsOverride",{width:900,height:700,deviceScaleFactor:1,mobile:false});
+  await observe.click();await result.getByText(/900 × 700 CSS piksel/).waitFor();
+  assert.equal(observationCalls().length,10);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-EMPTY-TARGET/);
+  if(output)await page.screenshot({path:join(output,"direct-context-target-size.png")});
+  spoofTarget=true;await observe.click();await status.getByText(/Yerel istek doğrulanamadı/).waitFor();
+  assert.equal(observationCalls().length,11);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-TARGET-FIXTURE/);
+  await cdp.detach();await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
+  console.log("PASS real target-only UI on empty page, 800x600 to 900x700 CSS viewport; wrong target response denied, explicit observations only");
+  // Real checkbox state, selected from structural catalog through explicit UI.
+  await observed.setContent('<!doctype html><label><input id="fixture-check" type="checkbox">PRIVATE-CHECKBOX-LABEL</label>');
+  await open();const controlTarget=await chooseBrowser();
+  await discover.click();await status.getByText(/Öğe kataloğu doğrulandı/).waitFor();
+  const checkChoice=(await catalog.locator("option").evaluateAll(items=>items.map(o=>({value:o.value,label:o.textContent})))).find(item=>item.label.includes("Onay kutusu"));
+  assert.ok(checkChoice);await catalog.selectOption(checkChoice.value);await dialog.getByRole("button",{name:"Tanıya ekle"}).click();
+  await dialog.getByLabel("Seçili kontrollerin işaret durumunu da göster").check();assert.equal(observationCalls().length,12);
+  await observe.click();await result.getByText(/işaretsiz\/kapalı/).waitFor();
+  assert.deepEqual(observationCalls()[12].body,{adapterId:"chromium-cdp-browser",environmentId:controlTarget,diagnoseElementIds:[checkChoice.value],deltaElementIds:[checkChoice.value],controlStateElementIds:[checkChoice.value]});
+  await observed.locator("#fixture-check").check();await observe.click();await result.getByText(/işaretli\/açık/).waitFor();
+  assert.equal(observationCalls().length,14);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-CHECKBOX-LABEL/);
+  if(output)await page.screenshot({path:join(output,"direct-context-control-state.png")});
+  spoofControl=true;await observe.click();await status.getByText(/Yerel istek doğrulanamadı/).waitFor();
+  assert.equal(observationCalls().length,15);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-CONTROL-FIXTURE/);
+  await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
+  console.log("PASS real checkbox chosen by opaque catalog ID; false to true AX state, malformed state rejected without leaking label or extra observation");
   await connect("fixture_outsider");await open();await adapter.selectOption("chromium-cdp-browser");await list.click();
   await page.waitForFunction(()=>document.querySelector(".direct-context-status").textContent.includes("yalnız platform sahibi"));
   assert.equal(await observe.isDisabled(),true);assert.equal(await target.inputValue(),"");
-  assert.equal(observationCalls().length,5);
+  assert.equal(observationCalls().length,15);
   assert.deepEqual(errors,[]);
   console.log("PASS separate non-owner is denied before any observation, no raw errors or external requests");
 }finally{

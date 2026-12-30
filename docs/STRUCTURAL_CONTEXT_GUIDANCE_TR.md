@@ -63,3 +63,64 @@ Bu kontrol örneğin gerçek dış dünyadan geldiğini ispatlamaz; yalnız
 sunulan yapısal kanıtın kendi iç tutarlılığını denetler. Bir görsel model,
 otomatik ekran görüntüsü alma sistemi, yeni güven yüzdesi veya eylem
 yürütücüsü eklenmemiştir.
+
+## Bir hedefin çoklu kanıta dayalı açıklaması
+
+`explainStructuralTarget` öneri seçmez; aynı mevcut örnekte bir hedefin
+birden fazla bulgu ve olası katkı nedenini ayrı ayrı listeler. Yeni gözlem
+almaz, yükleme/internet kontrolü yapmaz, otomatik karar veya işlem başlatmaz.
+
+```ts
+const update = await client.observe({
+  adapterId: "chromium-cdp-browser", environmentId: approvedTargetId,
+  diagnoseElementIds: [selectedElementId], geometryElementIds: [selectedElementId],
+  deltaElementIds: [selectedElementId], elementCatalogLimit: 32,
+  includeTargetState: true,
+});
+const explanation = explainStructuralTarget(update, {
+  adapterId: "chromium-cdp-browser", environmentId: approvedTargetId,
+  elementId: selectedElementId,
+}, { nowMs: Date.now(), maxAgeMs: 5_000 });
+```
+
+Çıktı bir gözlem referansı, yalnız seçili opak öğe kimliği ve sabit bulgu
+kodları içerir. Scope, delta veya mevcut katalog/hedef/kontrol
+projeksiyonundan doğrulanamıyorsa sonuç `scope_unconfirmed` olur.
+Desteklenen kanıt dereceleri:
+
+- `reported`: adaptör/katalogun açık bildirimi. Örneğin gizli veya
+  devre dışı öğe, raporlanan viewport ölçüsü, eksik katalog satırı.
+- `derived`: aynı örneğin seçili sayısal geometrisinden türetilen
+  kırpılma veya bağlı delta kanıtı. Örneğin çerçeve dışı kutu, belge değişimi.
+- `possible`: taze aynı-scope viewport extent değişimi ile mevcut
+  eksik/kırpılmış öğe birlikte gözlenmiştir ve olay sürekliliği güvenilirdir.
+  Viewport değişimi katkıda bulunmuş olabilir, nedeni kesin değildir.
+- `unknown`: eksik, eski, çelişkili veya kısıtlı kanıt. Yüzde değildir.
+
+Belge/dünya değişiminde eski öğe için yenileme gerekir. Yalnız event
+`viewport_resized` görülmesi neden iddiasını desteklemez. Sayısal
+geometri istenmediyse metinsel kırpılma tek başına türetilmiş kanıt olmaz.
+Sınırlı örnek veya kısmi katalogda bulunmama silinme kanıtı değildir.
+Mevcut internet bağlantısı, sayfanın şu an yükleniyor olması, CSS'in
+nedeni, başka öğe tarafından örtülme ve nedensellik açıkça bilinmiyor
+olarak döner. Boyut CSS pikseli veya backend pencere birimidir; fiziksel
+ekran koordinatı değildir.
+
+Örneğin atılabilir yerel Chromium fixture 800×600'den 500×600 emüle
+viewport'a küçültüldüğünde bir düğme çerçevenin dışına çıkar, medya
+sorgusuyla gizlenen arama alanı artık AX örneğinde bulunmaz. Açıklama
+iki gözlenen durumu ayırır, viewport katkısını yalnız possible olarak
+bildirir ve CSS nedenini bilmez. Bu gerçek Chromium fixture'dır,
+gerçek kullanıcı sayfası ya da fiziksel pencere yeniden boyutlandırması
+değildir.
+
+```sh
+npm run build
+UAP_EXPLANATION_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/chromium \
+  node scripts/context-explanation-chromium.mjs
+```
+
+Sandbox varsayılan açık; yalnız ayrı atılabilir test bilgisayarında
+izinli `UAP_ISOLATED_CHROMIUM=1` ile kapatılabilir. HTTP şeması ve
+eski guide değişmedi; yeni yardımcı host SDK'nin sunulan örneğini
+yorumlar, oyun state projeksiyonunu kullanmaz.

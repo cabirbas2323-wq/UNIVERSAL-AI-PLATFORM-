@@ -17,7 +17,7 @@ export async function createLocalWorkerFixture(allowedOrigin="http://127.0.0.1:3
   const operator=randomBytes(32).toString("base64url");
   const origin="https://uap-fixture.invalid";
   const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-  const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","device-enrollment.js","device-provisioning-proof.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
+  const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","device-enrollment.js","device-enrollment-invite.js","device-provisioning-proof.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
   if(resourcePersistencePath!==undefined && (process.env.UAP_SIGNALING_STORAGE_AUDIT!=="1" || !isAbsolute(resourcePersistencePath)))
     throw new Error("Explicit isolated storage privacy fixture required");
   if(resourcePersistencePath!==undefined){

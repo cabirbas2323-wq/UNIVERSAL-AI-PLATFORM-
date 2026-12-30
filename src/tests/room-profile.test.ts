@@ -128,7 +128,7 @@ test("game template is data only, keyed retry does not duplicate rooms or undo a
   assert.equal(store.getRoom(id, "designer").templateId, "game-development@1");
 });
 
-test("canonical v2 database retains receipts through v5; profiles survive backup, restart and write failure", () => {
+test("canonical v2 database retains receipts through v7; profiles survive backup, restart and write failure", () => {
   const dir = mkdtempSync(join(tmpdir(), "uap-profile-"));
   const path = join(dir, "main.sqlite"),
     backup = join(dir, "backup.sqlite"),
@@ -144,11 +144,11 @@ test("canonical v2 database retains receipts through v5; profiles survive backup
       selectedRooms: [{ key: "execution", name: "Test Execution" }],
     };
     const id = db.instantiateTemplate(input).rooms[0].roomId;
-    db.database.exec("DROP TABLE room_repository_links; DROP TABLE room_profiles; DROP TABLE handoff_execution_records; DELETE FROM schema_migrations WHERE version>2");
+    db.database.exec("DROP TABLE room_reference_links; DROP TABLE room_private_notes; DROP TABLE room_tasks; DROP TABLE room_repository_links; DROP TABLE room_profiles; DROP TABLE handoff_execution_records; DELETE FROM schema_migrations WHERE version>2");
     db.close();
     assert.equal(createLocalSQLiteSnapshot(path, legacy).schemaVersion, 2);
     db = new SQLitePlatformStore(path);
-    assert.equal(validateLocalSQLiteSnapshot(path).schemaVersion, 5);
+    assert.equal(validateLocalSQLiteSnapshot(path).schemaVersion, 8);
     assert.equal(validateLocalSQLiteSnapshot(legacy).schemaVersion, 2);
     assert.equal(db.instantiateTemplate(input).replayed, true);
     const saved = db.updateRoomProfile(id, "owner", change);
@@ -161,7 +161,7 @@ test("canonical v2 database retains receipts through v5; profiles survive backup
     );
     assert.deepEqual(db.getRoomProfile(id, "owner"), saved);
     db.database.exec("DROP TRIGGER fail_profile");
-    assert.equal(createLocalSQLiteSnapshot(path, backup).schemaVersion, 5);
+    assert.equal(createLocalSQLiteSnapshot(path, backup).schemaVersion, 8);
     db.close();
     for (const location of [path, backup]) {
       db = new SQLitePlatformStore(location);

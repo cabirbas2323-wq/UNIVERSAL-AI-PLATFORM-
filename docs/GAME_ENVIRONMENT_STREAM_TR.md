@@ -139,3 +139,118 @@ Bağlantı sınırında olay kapsamı eksik olabileceğinden bu örnekte
 zaman aşımı veya nesne izni nedeniyle alamadıysa sıradaki kabul edilen
 karenin olay kapsamı eksik işaretlenir. Context Engine bunu
 `eventSummary.truncated` olarak yansıtır. Geometri kapsamı ayrı kalır.
+
+## Kullanıcının kendi AI'sına yerel function-tool olarak bağlama
+
+Var olan `game-stream-example.mjs` örneği küçük bir stream'in sayım/delta
+akışını gösterir. UAP'nin mevcut oda-metadata MCP stdio köprüsü ise
+oyun adapter'ı seçmez. Özel oyun bağlamını kullanıcının kendi yerel
+function-tool host'una vermek için **`createLocalGameContextTool`** var.
+Bu ayrı, explicit opt-in, salt okunur **in-process host SDK** aracıdır;
+public/network MCP/HTTP listener değildir. Gerçek bir model çalıştırmaz,
+account token istemez, arbitrary engine/path scan veya game action
+yapmaz. Context HTTP oyun allowlist'i değiştirilmedi.
+
+### 1. Herhangi bir hesap veya oyun kurmadan demo
+
+```sh
+npm run build
+UAP_GAME_CONTEXT_TOOL_EXAMPLE=1 node scripts/game-context-tool-example.mjs
+```
+
+Windows PowerShell'de komutun başına eklenen değişken yerine:
+`$env:UAP_GAME_CONTEXT_TOOL_EXAMPLE="1"`; ardından aynı node script'i.
+Bu bir platformlar arası çalıştırma reçetesidir, fiziksel Windows testi
+yapılmış anlamına gelmez.
+
+Demo yalnız iki yerel **sentetik disposable game-stream** sample'ı
+yayımlar ve JSON tool_definition ile iki tool_result gösterir. İlk
+çağrı katalogdan player'ın opak kimliğini alır, ikinci çağrı açık
+kimlikle seçilmiş 3D world geometry döndürür. Tutorial caller
+deterministiktir; başka bir AI veya planner çağırmaz. Grant kapatılınca
+okuma reddedilir.
+
+### 2. Kendi güvenilir host kodunuzdaki function-tool bağlantısı
+
+Önce bu belgenin önceki bölümündeki gibi adapter'ı/stream'i **host sahibi**
+açıkça kurar ve kaynak/room/entity erişim politikasını uygular. Aşağıdaki
+`hostPolicy` mevcut uygulamanızın canlı izin kontrolünü temsil eder
+(UAP'de otomatik izin veren bir model yok).
+
+```ts
+import { createLocalGameContextTool } from "./dist/environment/sdk.js";
+
+const gameTool = createLocalGameContextTool({
+  adapter: configuredAuthorizedGameAdapter,
+  environmentId: configuredGameEnvironmentId,
+  actorId: configuredUserAIAgentId,
+  authorize: binding => hostPolicy.canReadGame(binding),
+});
+
+// Güvenilir yerel function-tool host'unuzda definition.name,
+// definition.description ve definition.inputSchema değerlerini
+// kendi AI sağlayıcınızın tool şemasına eşleyin. Sağlayıcıdan gelen
+// parsed JSON arguments'ı kapalı scope'lu invoke'a iletin.
+const definition = gameTool.definition;
+const result = await gameTool.invoke({ catalogLimit: 16 });
+const player = result.elementCatalog.entries.find(e => e.role === "player");
+if (player) {
+  const selected = await gameTool.invoke({
+    selectedEntityIds: [player.elementId],
+  });
+  // selected.gameState + selected.geometry + selected.eventSummary
+  // aynı yetkili örnekten gelir.
+}
+gameTool.close(); // Yalnız capability'yi emekli eder, oyunu kapatmaz.
+```
+
+Her ayrı kullanıcı/AI ve oyun ortamı için ayrı, açıkça yetkilendirilmiş
+host capability kurun. `actorId`, `environmentId` ve adapter deployment
+config'inde sabittir; **model tarafından gönderilen tool arguments** bunları
+veya working directory, command, URI/path değerlerini seçemez.
+`authorize` side-effect-free canlı host policy callback olmalı ve açık
+true dönmelidir; configured adapter kendi erişim kontrolünü de uygulamaya
+devam eder. Gerçek MCP istemci/provider mapping, Codex/Claude/Gemini
+oturum kurulumu ve hesap doğrulaması bu örnekte yoktur. Buradaki tool
+definition generic function-tool şemasıdır; gerçek model bağlama
+uygulamanızın güvenilir yerel host'unda yapılır.
+
+**Tek tool invocation sözleşmesi**:
+- Yalnız plain parsed JSON object, isteğe bağlı `catalogLimit` (1–64,
+  default 32) ve `selectedEntityIds` (en çok 16 eşsiz, katalogdan alınan
+  `game:` opak ID). Ek alanlar, malformed/dynamic accessor değerler,
+  modelin actor/target/path/command seçmesi reddedilir.
+- Her çağrı bir yeni authorized observation alır. Önce, async read
+  sonrasında ve delivery öncesinde canlı izin kontrolü; revoked, scope
+  uyuşmazlığı, invalid game evidence veya reader error => no result.
+  Bir pending invocation; en çok 5 saniye host deadline (host config'inde
+  1–5000 ms). Timeout/close geç sonucu gizler. Alttaki host read
+  iptali desteklemeyebilir; settle olana kadar ikinci read kabul
+  edilmez. Otomatik retry/polling yok. `close()` engine/stream ownership'i
+  hostta bırakır.
+- Dönen kısıtlı JSON: `schemaVersion`, `observation`, `gameState`,
+  `elementCatalog`, `geometry`, `eventSummary`. Hepsi tek sample'a
+  bağlıdır; max 64 KiB. Ham isim/path/label, event payload, screengrab,
+  diğer aktör bilgisi veya runtime control yok.
+- **Baseline/cache yoktur**. Bu read tool geçmiş delta döndürmez veya
+  izin değişmiş önceki ID'leri yeniden yayımlamaz. Event summary yalnız
+  current bounded sample'dır; aynı producer tick tekrar okunursa aynı
+  event sayımı görülebilir, eksiksiz geçmiş/unique event garantisi yok.
+  Host/AI açıkça önceki kendi yetkili sample'ıyla kıyaslamayı seçebilir.
+
+### 3. Gerçek disposable Godot fixture ile doğrulama
+
+```sh
+npm run build
+UAP_GAME_CONTEXT_TOOL_FIXTURE=1 GODOT_EXECUTABLE=/trusted/path/godot \
+  node scripts/game-context-tool-godot-smoke.mjs
+```
+
+Script yalnız repo içindeki disposable Godot demo sahnesini sabit path
+ile headless çalıştırır, yayımlanan yedi fresh sample'ı mevcut local
+game stream publisher ile alır, fixed authorized function-tool'dan
+sırayla okur. Seçili player'ın world x=14 konumu, pause/resume, bounded
+entity coverage, raw private data çıkmaması ve policy kapanınca sıfır
+yeni gözlem doğrulanır. Her sample'da tek adapter observation.
+Gerçek engine; kullanıcı oyunu veya gerçek AI model/account bağlantısı
+değildir.

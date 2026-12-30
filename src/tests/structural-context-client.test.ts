@@ -254,3 +254,89 @@ test("local target SDK rejects ambiguous lists, raw private fields, credentials,
     await assert.rejects(client.listLocalTargets("chromium-cdp-browser"), { code: "http_error", status: 403 });
   } finally { await host.close(); }
 });
+
+test("typed element catalog rejects unrequested, unscoped, reordered or credential-bearing responses", async () => {
+  const observation = { observationId: "catalog-o", capturedAt: "2026-12-28T00:00:00.000Z" };
+  const projection = {
+    ...scope, observation, observedCount: 3, coverage: "bounded_or_unknown",
+    outputTruncated: true, entries: [
+      { elementId: "a", role: "button", visible: null, enabled: true },
+      { elementId: "b", role: "other", visible: false, enabled: null },
+    ],
+  };
+  const context = {
+    schemaVersion: 1, observation, delta: null, diagnoses: [], sampleSequence: 1,
+    eventSummary: { coverage: "sample_only", truncated: false, counts: [], sourceRevision: null,
+      sourceContinuity: "unknown", eventOrder: "unknown", sequenceGap: "unknown", staleEvents: false, duplicateEvents: false },
+    elementCatalog: projection,
+  };
+  let text = "", statusCode = 200, calls = 0;
+  const host = await serve((_req, res) => { calls++; res.writeHead(statusCode, { "Content-Type": "application/json" }); res.end(text); });
+  const replace = (change: Record<string, unknown>) => JSON.stringify({ context: { ...context, elementCatalog: { ...projection, ...change } } });
+  try {
+    const client = createStructuralContextClient({ origin: host.origin, auth });
+    for (const badLimit of [0, -1, 257, 1.1, "2", null, true]) {
+      await assert.rejects(client.observe({ ...scope, elementCatalogLimit: badLimit } as never), { code: "invalid_input" });
+    }
+    assert.equal(calls, 0);
+    const request = { ...scope, elementCatalogLimit: 2, deltaElementIds: [] };
+    text = JSON.stringify({ context });
+    await assert.rejects(client.observe(scope), { code: "invalid_response" }, "unsolicited catalog");
+    const good = await client.observe(request);
+    assert.deepEqual(good.elementCatalog, projection);
+    statusCode = 206;
+    await assert.rejects(client.observe(request), { code: "invalid_response" }, "partial HTTP success");
+    statusCode = 200;
+
+    const invalid = [
+      replace({ adapterId: "different" }),
+      replace({ environmentId: "different" }),
+      replace({ observation: { ...observation, observationId: "wrong" } }),
+      replace({ observedCount: 1 }),
+      replace({ observedCount: 5_001 }),
+      replace({ observedCount: 3.5 }),
+      replace({ outputTruncated: false }),
+      replace({ coverage: "complete_environment" }),
+      replace({ entries: projection.entries.slice(0, 1) }),
+      replace({ entries: [...projection.entries, { ...projection.entries[0], elementId: "c" }] }),
+      replace({ entries: [...projection.entries].reverse() }),
+      replace({ entries: [projection.entries[0], { ...projection.entries[1], elementId: "a" }] }),
+      replace({ entries: [projection.entries[0], { ...projection.entries[1], elementId: "b\u202e" }] }),
+      replace({ entries: [projection.entries[0], { ...projection.entries[1], role: "private role" }] }),
+      replace({ entries: [projection.entries[0], { ...projection.entries[1], label: "raw private" }] }),
+      replace({ entries: [projection.entries[0], { ...projection.entries[1], visible: "true" }] }),
+      replace({ entries: [projection.entries[0], { ...projection.entries[1], elementId: "z-" + auth.token.toLowerCase() }] }),
+      replace({ entries: [projection.entries[0], { ...projection.entries[1], elementId: "z-" + createHash("sha256").update(auth.token).digest("hex") }] }),
+      JSON.stringify({ context: { ...context, elementCatalog: undefined } }),
+      JSON.stringify({ context }).replace('"observedCount":3', '"observedCount":999,"observedCount":3'),
+      JSON.stringify({ context }).replace('"role":"button"', '"role":"private","r\\u006fle":"button"'),
+    ];
+    for (const bad of invalid) {
+      text = bad;
+      await assert.rejects(client.observe(request), { code: "invalid_response" });
+    }
+    // Contradictory same-sample evidence must never leave the SDK.
+    const complete = { ...projection, observedCount: 2, outputTruncated: false };
+    for (const [id, presence] of [["a", "not_observed"], ["outside", "observed"]]) {
+      text = JSON.stringify({ context: { ...context, elementCatalog: complete,
+        geometry: [{ elementId: id, presence, local2D: null, world3D: null }] } });
+      await assert.rejects(client.observe({ ...request, geometryElementIds: [id] }), { code: "invalid_response" });
+    }
+    text = JSON.stringify({ context: { ...context, elementCatalog: complete, diagnoses: [{
+      schemaVersion: 1, elementId: "a", observation,
+      findings: [{ code: "not_observed", basis: "reported", observation, evidence: [] }],
+    }] } });
+    await assert.rejects(client.observe({ ...request, diagnoseElementIds: ["a"] }), { code: "invalid_response" });
+    text = JSON.stringify({ context: { ...context, elementCatalog: complete, sampleSequence: 2, delta: {
+      schemaVersion: 1, ...scope, previous: { ...observation, observationId: "previous" }, current: observation,
+      coverage: "bounded_or_unknown", pageOriginChanged: false, documentBoundaryChanged: false,
+      worldBoundaryChanged: false, changes: [{ subject: "element", id: "a", kind: "no_longer_observed", fields: [] }],
+      outputTruncated: false, windowStateChanged: [],
+    } } });
+    await assert.rejects(client.observe({ ...request, deltaElementIds: ["a"] }), { code: "invalid_response" });
+    // Honest empty bounded sample is not a complete or nonexistent environment.
+    text = replace({ observedCount: 0, outputTruncated: false, entries: [] });
+    const empty = await client.observe(request);
+    assert.equal(empty.elementCatalog?.observedCount, 0);
+  } finally { await host.close(); }
+});

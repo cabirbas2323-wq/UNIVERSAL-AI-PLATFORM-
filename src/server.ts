@@ -1,7 +1,11 @@
+import { isLocalProcessResources, type LocalProcessResources } from "./platform/local-process-resources.js";
+import { isAcpPlanCounts } from "./adapters/acp-plan-counts.js";
 import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membership-contract.js";
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { inspectDefaultRoomFolder } from "./platform/default-room-folder.js";
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands, publicExistingAcpStartupDiagnostic } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
@@ -34,7 +38,7 @@ import {
   PrincipalType,
 } from "./platform/security.js";
 import { InMemoryPlatformStore, requiredText } from "./platform/store.js";
-import { loadLocalIdentity, type LocalIdentityProvider } from "./platform/local-identity.js";
+import { loadLocalIdentity, localBearerFingerprint, type LocalIdentityProvider } from "./platform/local-identity.js";
 import { SQLiteActionPolicy, SQLitePlatformStore } from "./platform/sqlite.js";
 import { getRoomTemplate, listRoomTemplates } from "./platform/room-templates.js";
 import { recommendRoomTemplates } from "./platform/room-recommendations.js";
@@ -42,6 +46,7 @@ import { createPluginDescriptorRegistry, MAX_PLUGIN_MANIFEST_BYTES, parsePluginD
 import { TaskHandoffQueue } from "./platform/task-handoff.js";
 import { registerMcpPermissionApi } from "./platform/mcp-permission-api.js";
 import { registerMcpRoomRecommendationApi } from "./platform/mcp-room-api.js";
+import { parseStrictJson } from "./mcp-host/strict-json.js";
 
 // Validate runtime settings before creating persistent stores, seeds, or managers.
 const localIdentity = runtimeIdentityFromConfiguration(process.env);
@@ -74,6 +79,89 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   }
   next();
 });
+// For the narrow label mutation only, parse the bounded raw body before the
+// global parser loses duplicate decoded key names. Legacy routes are unchanged.
+app.patch("/api/rooms/:roomId/sessions/:sessionId/label", express.raw({ type: "application/json", limit: "2kb", inflate: false }),
+  (req: Request, _res: Response, next: NextFunction) => {
+    try {
+      if (!Buffer.isBuffer(req.body)) throw new ValidationError("Session label requires JSON.");
+      req.body = parseStrictJson(new TextDecoder("utf-8", { fatal: true }).decode(req.body));
+    } catch { throw new ValidationError("Invalid session label JSON."); }
+    next();
+  });
+// Private note text must never reach parser diagnostics or generic error logs.
+// Keep a separate strict, bounded parser for this exact mutation only.
+const privateRoomNoteParser=express.raw({type:"application/json",limit:"32kb",inflate:false});
+app.patch("/api/rooms/:roomId/note",(req:Request,res:Response,next:NextFunction)=>{
+  privateRoomNoteParser(req,res,(error?:unknown)=>{
+    if(error){
+      const large=typeof error==="object"&&error!==null&&"type" in error&&error.type==="entity.too.large";
+      return next(new PlatformError("Invalid or oversized private room note request.",large?413:400));
+    }
+    try{
+      if(!Buffer.isBuffer(req.body))throw new ValidationError("Private room note requires JSON.");
+      req.body=parseStrictJson(new TextDecoder("utf-8",{fatal:true}).decode(req.body));
+    }catch{return next(new ValidationError("Invalid private room note JSON."));}
+    next();
+  });
+});
+// New reference catalog uses strict bounded JSON; duplicate member names,
+// malformed UTF-8, compressed or oversized bodies never reach the store/logs.
+const referenceBodyParser=express.raw({type:"application/json",limit:"4kb",inflate:false});
+function parseReferenceBody(req:Request,res:Response,next:NextFunction):void{
+  const hasBody=req.headers["transfer-encoding"]!==undefined||
+    (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0");
+  if(req.method==="DELETE"&&!hasBody)return next();
+  referenceBodyParser(req,res,(error?:unknown)=>{
+    if(error){
+      const large=typeof error==="object"&&error!==null&&"type" in error&&error.type==="entity.too.large";
+      return next(new PlatformError("Invalid or oversized room reference request.",large?413:400));
+    }
+    try{
+      if(!Buffer.isBuffer(req.body))throw new Error();
+      req.body=parseStrictJson(new TextDecoder("utf-8",{fatal:true}).decode(req.body));
+    }catch{return next(new ValidationError("Invalid room reference JSON."));}
+    next();
+  });
+}
+app.get("/api/rooms/:roomId/references",(req:Request,_res:Response,next:NextFunction)=>{
+  if(req.headers["transfer-encoding"]!==undefined||
+      (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0"))
+    return next(new ValidationError("Room reference list accepts no body."));
+  next();
+});
+app.post("/api/rooms/:roomId/references",parseReferenceBody);
+app.delete("/api/rooms/:roomId/references/:linkId",parseReferenceBody);
+// ACP permission choices require explicit intent; malformed bodies must
+// never be converted into a cancellation or last-wins duplicate selection.
+const acpPermissionBodyParser=express.raw({type:"application/json",limit:"2kb",inflate:false});
+app.post("/api/acp/sessions/:sessionId/permissions/:permissionId",(req:Request,res:Response,next:NextFunction)=>{
+  acpPermissionBodyParser(req,res,(error?:unknown)=>{
+    if(error){
+      const large=typeof error==="object"&&error!==null&&"type" in error&&error.type==="entity.too.large";
+      return next(new PlatformError("Invalid or oversized ACP permission decision.",large?413:400));
+    }
+    try{
+      if(!Buffer.isBuffer(req.body))throw new Error();
+      const value=parseStrictJson(new TextDecoder("utf-8",{fatal:true}).decode(req.body));
+      if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==1||
+          !Object.hasOwn(value,"optionId"))throw new Error();
+      const {optionId}=value as Record<string,unknown>;
+      if(optionId!==null&&(typeof optionId!=="string"||!optionId.trim()||optionId.length>128||
+          /[\u0000-\u001f\u007f]/.test(optionId)))throw new Error();
+      req.body={optionId};
+    }catch{return next(new ValidationError("Invalid ACP permission decision."));}
+    next();
+  });
+});
+// Private read accepts neither an implicit HEAD nor any body, including
+// malformed JSON. Reject before the generic JSON parser.
+app.get("/api/rooms/:roomId/local-work-folder",(req:Request,_res:Response,next:NextFunction)=>{
+  if(req.method!=="GET"||req.headers["transfer-encoding"]!==undefined||
+      (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0"))
+    return next(new ValidationError("Local work folder accepts an exact GET with no body."));
+  next();
+});
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
@@ -87,7 +175,12 @@ export const policy =
     ? new SQLiteActionPolicy(store, store.database)
     : new ActionPolicy(store);
 export const registry = new AdapterRegistry();
-export const acpManager = new ACPPlatformSessionManager(store);
+const configuredAcpWorkspaceRoot=process.env.UAP_WORKSPACE_ROOT ?? "./workspaces";
+const defaultAcpWorkspaceRoot=resolve(configuredAcpWorkspaceRoot);
+// A UNC/device-like configuration must never become a printable local hint
+// via platform path normalization. ACP launch semantics stay unchanged.
+const defaultAcpHintRoot=/^(?:\/\/|\\\\)/.test(configuredAcpWorkspaceRoot)? "" : defaultAcpWorkspaceRoot;
+export const acpManager = new ACPPlatformSessionManager(store,{workspaceRoot:defaultAcpWorkspaceRoot});
 export const mcpManager = new McpPlatformManager(store);
 const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id), Date.now, task => {
   const owner = store.getSessionInternal(task.recipientSessionId)?.ownerUserId;
@@ -114,13 +207,13 @@ if (touchpointDesktopEnabled) registry.register(touchpointDesktopAdapter);
 const DEFAULT_USER = "user_owner";
 const defaultWorkspace =
   store.listWorkspacesForUser(DEFAULT_USER).find((item) => item.workspaceId === "ws_default") ??
-  store.createWorkspace("Default Workspace", DEFAULT_USER, { workspaceId: "ws_default" });
+  store.createWorkspace("Varsayılan Çalışma Alanı", DEFAULT_USER, { workspaceId: "ws_default" });
 const defaultRoom =
   store.listRooms(defaultWorkspace.workspaceId, DEFAULT_USER).find((item) => item.roomId === "room_default") ??
   store.createRoom(
     defaultWorkspace.workspaceId,
     DEFAULT_USER,
-    "General Collaboration Room",
+    "Genel İş Birliği Odası",
     { roomId: "room_default" }
   );
 
@@ -194,6 +287,7 @@ app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), 
 app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
 app.get("/ui/mcp-room-register.js", (_req, res) => res.sendFile(uiFile("mcp-room-register.js"), { cacheControl: false }));
 app.get("/ui/room-repositories.js", (_req, res) => res.sendFile(uiFile("room-repositories.js"), { cacheControl: false }));
+app.get("/ui/room-references.js", (_req, res) => res.sendFile(uiFile("room-references.js"), { cacheControl: false }));
 
 // Standalone message-only peer prototype. The runtime serves only this exact
 // browser-safe module closure, never a directory or arbitrary dist path.
@@ -208,6 +302,7 @@ const peerAssets: Readonly<Record<string, Readonly<{ file: string; mime: string;
   "/messages": { file: uiFile("messages.html"), mime: "text/html", page: true },
   "/messages.css": { file: uiFile("messages.css"), mime: "text/css" },
   "/messages.js": { file: uiFile("messages.js"), mime: "text/javascript" },
+  "/internal-navigation-guard.js": { file: uiFile("internal-navigation-guard.js"), mime: "text/javascript" },
   "/peer-room": { file: uiFile("peer-room.html"), mime: "text/html", page: true },
   "/peer-room.css": { file: uiFile("peer-room.css"), mime: "text/css" },
   "/peer-room-ui.js": { file: uiFile("peer-room-ui.js"), mime: "text/javascript" },
@@ -279,6 +374,7 @@ app.get("/", (req: Request, res: Response) => {
     defaultRoomId: defaultRoom.roomId,
     endpoints: [
       "GET /api/health",
+      "GET /api/local-process/resources",
       "GET /api/identity",
       "GET /api/workspaces",
       "POST /api/workspaces",
@@ -291,8 +387,17 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/clone-empty",
       "GET /api/workspaces/:workspaceId/members",
       "GET /api/rooms/:roomId/profile",
+      "GET /api/rooms/:roomId/tasks",
+      "POST /api/rooms/:roomId/tasks",
+      "PATCH /api/rooms/:roomId/tasks/:taskId",
+      "GET /api/rooms/:roomId/note",
+      "PATCH /api/rooms/:roomId/note",
       "PATCH /api/rooms/:roomId/profile",
+      "GET /api/rooms/:roomId/references",
+      "POST /api/rooms/:roomId/references",
+      "DELETE /api/rooms/:roomId/references/:linkId",
       "GET /api/rooms/:roomId/repositories",
+      "GET /api/rooms/:roomId/local-work-folder",
       "POST /api/rooms/:roomId/repositories",
       "DELETE /api/rooms/:roomId/repositories/:linkId",
       "GET /api/rooms/:roomId/members",
@@ -303,6 +408,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/sessions",
       "POST /api/sessions/:sessionId/move",
       "GET /api/sessions/:sessionId/configuration",
+      "GET /api/rooms/:roomId/sessions/:sessionId/label",
+      "PATCH /api/rooms/:roomId/sessions/:sessionId/label",
       "PATCH /api/sessions/:sessionId/status",
       "PATCH /api/sessions/:sessionId/messaging",
       "POST /api/messages",
@@ -337,6 +444,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/acp/sessions/:sessionId/prompt",
       "POST /api/acp/sessions/:sessionId/stop",
       "GET /api/acp/sessions/:sessionId/active-prompt",
+      "GET /api/acp/sessions/:sessionId/model",
+      "GET /api/acp/sessions/:sessionId/plan-counts",
       "POST /api/acp/sessions/:sessionId/cancel-prompt",
       "GET /api/acp/sessions/:sessionId/events",
       "GET /api/acp/sessions/:sessionId/permissions",
@@ -563,10 +672,14 @@ app.get("/api/workspaces/:workspaceId/room-overview", (req: Request, res: Respon
     rooms: page.map(({ roomId, name, templateId }) => {
       const selfRole = store.requireRoomRole(roomId, actor, roles);
       const sessions = store.listRoomSessions(roomId, actor);
+      // Only aggregate the explicit room checklist, never task titles, notes,
+      // agent handoffs, provider output or an invented project percentage.
+      const checklist=store.roomTaskCounts(roomId,actor);
       return {
         roomId,
         name,
         selfRole,
+        ...checklist,
         templateId,
         templateInCatalog: templateId === null ? null : catalog.has(templateId),
         sessionCount: sessions.length,
@@ -630,6 +743,62 @@ app.patch("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store").json(store.updateRoomProfile(param(req, "roomId"), actorFrom(req), req.body));
 });
 
+// Explicit human-managed checklist; no ACP, agent handoff or peer messages.
+// Only the authenticated actor's private local note is projected. An actor
+// selector, shared-list route, automatic save or provider operation is absent.
+// Optional compare-only precondition: the authenticated actor remains the sole
+// owner selector. Check raw headers before touching any note record.
+function assertRoomNoteActor(req:Request,actor:string):void {
+  const values:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2){
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")values.push(req.rawHeaders[i+1]);
+  }
+  if(values.length===0)return;
+  if(values.length!==1||!LOCAL_MEMBER_ID.test(values[0])||values[0]!==actor)
+    throw new AccessDeniedError("Private room note identity precondition failed.");
+}
+function assertRoomNoteCredentialFree(req:Request,value:unknown):void {
+  if(!localIdentity)return;
+  const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!token)throw new AccessDeniedError("Private room note credential unavailable.");
+  const text=JSON.stringify(value).toLowerCase();
+  if(text.includes(token.toLowerCase())||text.includes(localBearerFingerprint(token)))
+    throw new ValidationError("Private room note must not contain the local credential.");
+}
+app.get("/api/rooms/:roomId/note",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Private room note accepts no query parameters.");
+  const actor=actorFrom(req),roomId=param(req,"roomId");
+  assertRoomNoteActor(req,actor);
+  assertRoomNoteCredentialFree(req,{roomId});
+  const note=store.getRoomNote(roomId,actor);
+  assertRoomNoteCredentialFree(req,note);
+  res.set("Cache-Control","no-store").json(note);
+});
+app.patch("/api/rooms/:roomId/note",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Private room note accepts no query parameters.");
+  const actor=actorFrom(req),roomId=param(req,"roomId");
+  assertRoomNoteActor(req,actor);
+  assertRoomNoteCredentialFree(req,{roomId,input:req.body});
+  const note=store.updateRoomNote(roomId,actor,req.body);
+  assertRoomNoteCredentialFree(req,note);
+  res.set("Cache-Control","no-store").json(note);
+});
+
+app.get("/api/rooms/:roomId/tasks", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length)throw new ValidationError("Room tasks accept no query parameters.");
+  res.set("Cache-Control","no-store").json(store.listRoomTasks(param(req,"roomId"),actorFrom(req)));
+});
+app.post("/api/rooms/:roomId/tasks", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length)throw new ValidationError("Room tasks accept no query parameters.");
+  const task=store.createRoomTask(param(req,"roomId"),actorFrom(req),req.body);
+  res.set("Cache-Control","no-store").status(201).json({task});
+});
+app.patch("/api/rooms/:roomId/tasks/:taskId", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length)throw new ValidationError("Room tasks accept no query parameters.");
+  const task=store.updateRoomTask(param(req,"roomId"),actorFrom(req),param(req,"taskId"),req.body);
+  res.set("Cache-Control","no-store").json({task});
+});
+
 // Explicit room-shared repository metadata only. No GitHub access or grants.
 app.get("/api/rooms/:roomId/repositories", (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
@@ -648,6 +817,85 @@ app.delete("/api/rooms/:roomId/repositories/:linkId", (req: Request, res: Respon
       (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length)))
     throw new ValidationError("Repository removal accepts only the exact link id.");
   res.json(store.removeRoomRepository(param(req,"roomId"),actorFrom(req),param(req,"linkId")));
+});
+
+// Private local default ACP folder hint, never a shared resource or active cwd.
+app.get("/api/rooms/:roomId/local-work-folder",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Local work folder accepts no query parameters.");
+  if(!localIdentity)throw new AccessDeniedError("Local work folder requires a secure local Bearer identity.");
+  const roomId=param(req,"roomId");
+  const expected:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")expected.push(req.rawHeaders[i+1]);
+  const actor=platformOwnerFrom(req);
+  if(expected.length!==1||!LOCAL_MEMBER_ID.test(expected[0])||expected[0]!==actor)
+    throw new AccessDeniedError("Local work folder identity precondition failed.");
+  const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!token)throw new AccessDeniedError("Local work folder identity unavailable.");
+  const credentialFree=(value:unknown)=>{
+    const text=JSON.stringify(value).toLowerCase();
+    return !text.includes(token.toLowerCase())&&!text.includes(localBearerFingerprint(token));
+  };
+  if(!LOCAL_MEMBER_ID.test(roomId)||!credentialFree({roomId}))throw new ValidationError("Invalid local work folder scope.");
+  const authorize=()=>{
+    if(platformOwnerFrom(req)!==actor)throw new AccessDeniedError("Local work folder authority changed.");
+    const room=store.getRoom(roomId,actor);
+    store.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER]));
+    if(room.ownerUserId!==actor)throw new AccessDeniedError("Local work folder requires the room owner.");
+    store.requireWorkspaceRole(room.workspaceId,actor,new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]));
+  };
+  authorize();
+  let hint=inspectDefaultRoomFolder(defaultAcpHintRoot,roomId);
+  authorize();
+  if(!credentialFree(hint))hint={...hint,status:"unverified",absolutePath:null};
+  if(!credentialFree(hint))throw new ValidationError("Invalid local work folder scope.");
+  res.set("Cache-Control","no-store").json(hint);
+});
+
+// Public-intended URL metadata only. Never visit, resolve, fetch or grant
+// access. Current identity comparison is mandatory for all catalog operations.
+function referenceActor(req:Request):string{
+  const actor=actorFrom(req),values:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")values.push(req.rawHeaders[i+1]);
+  if(values.length!==1||!LOCAL_MEMBER_ID.test(values[0])||values[0]!==actor)
+    throw new AccessDeniedError("Room reference identity precondition failed.");
+  return actor;
+}
+function assertReferenceCredentialFree(req:Request,value:unknown):void{
+  if(!localIdentity)return;
+  const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!token)throw new AccessDeniedError("Room reference credential unavailable.");
+  const text=JSON.stringify(value).toLowerCase();
+  if(text.includes(token.toLowerCase())||text.includes(localBearerFingerprint(token)))
+    throw new ValidationError("Room reference must not contain the local credential.");
+}
+app.get("/api/rooms/:roomId/references",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  const actor=referenceActor(req),roomId=param(req,"roomId");
+  if(Object.keys(req.query).length)throw new ValidationError("Room references accept no query parameters.");
+  assertReferenceCredentialFree(req,{roomId});
+  const result={links:store.listRoomReferences(roomId,actor)};
+  assertReferenceCredentialFree(req,result);
+  res.json(result);
+});
+app.post("/api/rooms/:roomId/references",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  const actor=referenceActor(req),roomId=param(req,"roomId");
+  if(Object.keys(req.query).length)throw new ValidationError("Room references accept no query parameters.");
+  assertReferenceCredentialFree(req,{roomId,input:req.body});
+  const result=store.addRoomReference(roomId,actor,req.body);
+  assertReferenceCredentialFree(req,result);
+  res.status(result.created?201:200).json(result);
+});
+app.delete("/api/rooms/:roomId/references/:linkId",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  const actor=referenceActor(req),roomId=param(req,"roomId"),linkId=param(req,"linkId");
+  if(Object.keys(req.query).length||(req.body!==undefined&&
+     (!req.body||typeof req.body!=="object"||Array.isArray(req.body)||Object.keys(req.body).length)))
+    throw new ValidationError("Room reference removal accepts only the exact link id.");
+  assertReferenceCredentialFree(req,{roomId,linkId});
+  res.json(store.removeRoomReference(roomId,actor,linkId));
 });
 
 app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {
@@ -802,6 +1050,34 @@ app.get("/api/sessions/:sessionId/configuration", (req: Request, res: Response) 
   store.requireRoomRole(room.roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
   store.requireWorkspaceRole(room.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
   res.set("Cache-Control", "no-store").json({ session });
+});
+
+// Narrow metadata-only editor; only the owner of an unstarted session can use it.
+// Prevent accidental storage or echo of this authenticated local bearer or its
+// fingerprint. This is not a generic secret detector for arbitrary labels.
+function assertSessionLabelCredentialFree(req: Request, value: unknown): void {
+  if (!localIdentity) return;
+  const token = /^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization") ?? "")?.[1];
+  if (!token) throw new AccessDeniedError("Session label credential unavailable.");
+  const text = JSON.stringify(value).toLowerCase();
+  if (text.includes(token.toLowerCase()) || text.includes(localBearerFingerprint(token)))
+    throw new ValidationError("Session label metadata must not contain the local credential.");
+}
+
+app.get("/api/rooms/:roomId/sessions/:sessionId/label", (req: Request, res: Response) => {
+  if (Object.keys(req.query).length !== 0) throw new ValidationError("Session label accepts no query parameters.");
+  const actor = actorFrom(req), roomId = param(req,"roomId"), sessionId = param(req,"sessionId");
+  assertSessionLabelCredentialFree(req,{roomId,sessionId});
+  const label = store.getSessionLabel(roomId,actor,sessionId);
+  assertSessionLabelCredentialFree(req,label);
+  res.set("Cache-Control","no-store").json(label);
+});
+app.patch("/api/rooms/:roomId/sessions/:sessionId/label", (req: Request, res: Response) => {
+  if (Object.keys(req.query).length !== 0) throw new ValidationError("Session label accepts no query parameters.");
+  const actor = actorFrom(req), roomId = param(req,"roomId"), sessionId = param(req,"sessionId");
+  assertSessionLabelCredentialFree(req,{roomId,sessionId,input:req.body});
+  const label = store.updateSessionLabel(roomId,actor,sessionId,req.body);
+  res.set("Cache-Control","no-store").json(label);
 });
 
 app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {
@@ -1425,10 +1701,42 @@ app.post("/api/coordinates/convert", (req: Request, res: Response) => {
   res.json(result);
 });
 
+// One explicit owner-only observation of this Node process. No host totals,
+// child processes, provider accounts, rates, or room attribution.
+app.get("/api/local-process/resources",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  if(req.method!=="GET")throw new PlatformError("Resource snapshot supports GET only.",405);
+  if(Object.keys(req.query).length!==0||req.headers["transfer-encoding"]!==undefined||
+    (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0")||
+    (req.body!==undefined&&(!req.body||typeof req.body!=="object"||Array.isArray(req.body)||Object.keys(req.body).length!==0)))
+    throw new ValidationError("Resource snapshot accepts no query or body.");
+  if(!localIdentity)throw new AccessDeniedError("Resource snapshot requires a secure local Bearer identity.");
+  const actor=platformOwnerFrom(req),expected:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")expected.push(req.rawHeaders[i+1]);
+  if(expected.length!==1||!LOCAL_MEMBER_ID.test(expected[0])||expected[0]!==actor)
+    throw new AccessDeniedError("Resource snapshot identity precondition failed.");
+  const cpu=process.cpuUsage();
+  const observation:LocalProcessResources={
+    source:"uap-local-node-process",rssBytes:process.memoryUsage.rss(),
+    uptimeSeconds:process.uptime(),cpuTotalSeconds:(cpu.user+cpu.system)/1_000_000,
+  };
+  if(!isLocalProcessResources(observation))throw new PlatformError("Local process resource snapshot unavailable.",503);
+  res.json(observation);
+});
+
 // --- ACP Adapter Routes ---
 
 app.get("/api/acp/providers", (_req: Request, res: Response) => {
   res.json({ providers: listProviderCommands() });
+});
+
+// Runtime occupancy is host-wide metadata. Never expose it to a mere
+// room owner, editor, or viewer on another local identity.
+app.get("/api/rooms/:roomId/acp-capacity", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Capacity read accepts no query parameters.");
+  const actor=platformOwnerFrom(req);
+  res.set("Cache-Control","no-store").json(acpManager.localCapacityForRoom(param(req,"roomId"),actor));
 });
 
 app.post("/api/acp/sessions", async (req: Request, res: Response) => {
@@ -1476,6 +1784,61 @@ app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Respon
   res.json(outcome);
 });
 
+// Private, read-only provider model-selector observation. It is not a
+// provider invocation, account check, or proof of the backend model.
+app.get("/api/acp/sessions/:sessionId/model",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0||req.headers["transfer-encoding"]!==undefined||
+    (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0")||
+    (req.body!==undefined&&(!req.body||typeof req.body!=="object"||Array.isArray(req.body)||Object.keys(req.body).length!==0)))
+    throw new ValidationError("Model selector accepts no query or body.");
+  if(!localIdentity)throw new AccessDeniedError("Model selector requires a secure local Bearer identity.");
+  const actor=platformOwnerFrom(req),expected:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")expected.push(req.rawHeaders[i+1]);
+  if(expected.length!==1||!LOCAL_MEMBER_ID.test(expected[0])||expected[0]!==actor)
+    throw new AccessDeniedError("Model selector identity precondition failed.");
+  const bearer=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!bearer)throw new AccessDeniedError("Model selector identity unavailable.");
+  const credentialFree=(value:string)=>!value.toLowerCase().includes(bearer.toLowerCase())&&!value.toLowerCase().includes(localBearerFingerprint(bearer));
+  const sessionId=param(req,"sessionId");
+  if(!LOCAL_MEMBER_ID.test(sessionId)||!credentialFree(sessionId))throw new ValidationError("Invalid model selector scope.");
+  const session=store.getAgentSession(sessionId,actor);
+  const room=store.getRoom(session.roomId,actor);
+  store.requireWorkspaceRole(room.workspaceId,actor,new Set([WorkspaceRole.OWNER]));
+  store.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER,RoomRole.EDITOR]));
+  if(!credentialFree(room.roomId))throw new ValidationError("Invalid model selector scope.");
+  const model=acpManager.modelSelector(sessionId,actor);
+  res.set("Cache-Control","no-store").json({source:"provider-reported-session-selector",sessionId,roomId:room.roomId,
+    modelId:model!==null&&credentialFree(model)?model:null});
+});
+
+app.get("/api/acp/sessions/:sessionId/plan-counts",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0||req.headers["transfer-encoding"]!==undefined||
+    (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0")||
+    (req.body!==undefined&&(!req.body||typeof req.body!=="object"||Array.isArray(req.body)||Object.keys(req.body).length!==0)))
+    throw new ValidationError("Plan counts accepts no query or body.");
+  if(!localIdentity)throw new AccessDeniedError("Plan counts requires a secure local Bearer identity.");
+  const actor=platformOwnerFrom(req),expected:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")expected.push(req.rawHeaders[i+1]);
+  if(expected.length!==1||!LOCAL_MEMBER_ID.test(expected[0])||expected[0]!==actor)
+    throw new AccessDeniedError("Plan counts identity precondition failed.");
+  const bearer=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!bearer)throw new AccessDeniedError("Plan counts identity unavailable.");
+  const credentialFree=(value:string)=>!value.toLowerCase().includes(bearer.toLowerCase())&&!value.toLowerCase().includes(localBearerFingerprint(bearer));
+  const sessionId=param(req,"sessionId");
+  if(!LOCAL_MEMBER_ID.test(sessionId)||!credentialFree(sessionId))throw new ValidationError("Invalid plan counts scope.");
+  const session=store.getAgentSession(sessionId,actor);
+  if(session.ownerUserId!==actor)throw new AccessDeniedError("Plan counts are private to the session owner.");
+  const room=store.getRoom(session.roomId,actor);
+  store.requireWorkspaceRole(room.workspaceId,actor,new Set([WorkspaceRole.OWNER]));
+  store.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER,RoomRole.EDITOR]));
+  if(!credentialFree(room.roomId))throw new ValidationError("Invalid plan counts scope.");
+  const counts=acpManager.planCounts(sessionId,actor);
+  res.set("Cache-Control","no-store").json({source:"provider-reported-session-checklist",sessionId,roomId:room.roomId,
+    counts:isAcpPlanCounts(counts)?counts:null});
+});
+
 app.get("/api/acp/sessions/:sessionId/active-prompt", (req: Request, res: Response) => {
   res.json({ activePrompt: acpManager.activePrompt(param(req, "sessionId"), actorFrom(req)) });
 });
@@ -1516,8 +1879,7 @@ app.post(
   "/api/acp/sessions/:sessionId/permissions/:permissionId",
   (req: Request, res: Response) => {
     const actor = actorFrom(req);
-    const optionId =
-      typeof req.body?.optionId === "string" ? req.body.optionId : null;
+    const {optionId} = req.body as {optionId:string|null};
     const result = acpManager.resolvePermissionRequest(
       param(req, "sessionId"),
       actor,

@@ -3,7 +3,12 @@ import { createHash } from "node:crypto";
 import { ActionStatus, type ActionPolicy, type ActionRecord, type BeginActionInput } from "../platform/security.js";
 import { PlatformError, ValidationError } from "../platform/models.js";
 import { EnvironmentActionStatus, EvidenceSource, type EnvironmentObservation, type ObservationRequest } from "./models.js";
-import { verifyStructuralAction, validWorldGeometry, validWorldIdentity, worldApiEvidenceAt, worldGeometry2D, applicationApiReferenceAt, applicationIdentityMatches, applicationFrameMatches, type StructuralExpectation } from "./action-verification.js";
+import { verifyStructuralAction, validWorldGeometry, validWorldIdentity, worldApiEvidenceAt, worldGeometry2D, applicationApiReferenceAt, applicationIdentityMatches, applicationFrameMatches, browserCheckedState, type StructuralExpectation } from "./action-verification.js";
+
+import { gameDestinationPrecondition, validGameWorldDestinationExpectation, verifyGameWorldDestination, type GameWorldDestinationExpectation } from "./game-destination-verification.js";
+import { projectStructuralGameState } from "./context-game-state.js";
+
+export type HostStructuralExpectation = StructuralExpectation | ({readonly kind:"game_world_destination"} & GameWorldDestinationExpectation);
 
 export const STRUCTURAL_ACTION_RESOURCE_TYPE = "structural_action";
 const MAX_TIMEOUT_MS = 30_000;
@@ -12,7 +17,7 @@ const MAX_TIMEOUT_MS = 30_000;
 export interface HostStructuralTarget {
   readonly adapterId: string;
   readonly environmentId: string;
-  readonly expectation: StructuralExpectation;
+  readonly expectation: HostStructuralExpectation;
   /** A host-defined, specifically permissioned operation identifier. */
   readonly operation: string;
 }
@@ -39,8 +44,15 @@ function normalizeTarget(target: HostStructuralTarget): Readonly<HostStructuralT
   if (!validId(target.adapterId, 512) || !validId(target.environmentId, 512) ||
     !validId(target.operation, 128) || !/^[a-z][a-z0-9_.:-]*$/.test(target.operation) ||
     !e || !validId(e.elementId, 512)) throw new ValidationError("Invalid structural action target.");
-  let expectation: StructuralExpectation;
-  if ((e.kind === "visibility" || e.kind === "enabled" || e.kind === "application_visibility" || e.kind === "application_enabled") && typeof e.expected === "boolean") {
+  let expectation: HostStructuralExpectation;
+  if(e.kind==="game_world_destination"){
+    const {kind,...destination}=e;
+    if(!validGameWorldDestinationExpectation(destination)||
+       target.adapterId!==(destination.dimension==="2d"?"game-state-2d":"game-state-3d"))
+      throw new ValidationError("Invalid game destination expectation.");
+    expectation={kind,...destination};
+  } else if ((e.kind === "visibility" || e.kind === "enabled" || e.kind === "browser_checked" || e.kind === "application_visibility" || e.kind === "application_enabled") && typeof e.expected === "boolean") {
+    if (e.kind === "browser_checked" && target.adapterId !== "chromium-cdp-browser") throw new ValidationError("Browser checked state requires Chromium observation.");
     expectation = { kind: e.kind, elementId: e.elementId, expected: e.expected };
   } else if ((e.kind === "position_changed" || e.kind === "world_position_changed" || e.kind === "world_position_changed_2d" || e.kind === "application_position_changed") && Number.isFinite(e.minDistance) && e.minDistance > 0) {
     expectation = { kind: e.kind, elementId: e.elementId, minDistance: e.minDistance };
@@ -53,6 +65,12 @@ function normalizeTarget(target: HostStructuralTarget): Readonly<HostStructuralT
 export function structuralActionResourceId(target: HostStructuralTarget): string {
   const t = normalizeTarget(target);
   const e = t.expectation;
+  if(e.kind==="game_world_destination"){
+    return "structural:v1:"+createHash("sha256").update(JSON.stringify([
+      t.adapterId,t.environmentId,e.elementId,e.kind,e.dimension,e.anchor,e.x,e.y,
+      e.dimension==="3d"?e.z:null,e.tolerance,
+    ])).digest("hex");
+  }
   return "structural:v1:" + createHash("sha256").update(JSON.stringify([
     t.adapterId, t.environmentId, e.elementId, e.kind,
     "minDistance" in e ? e.minDistance : e.expected,
@@ -80,10 +98,14 @@ async function bounded<T>(signal: AbortSignal, begin: () => Promise<T>): Promise
 }
 
 /** Copy only fields the verifier needs; host adapters may recycle mutable objects. */
-function captureProjection(o: EnvironmentObservation, expectation: StructuralExpectation): EnvironmentObservation {
+function captureProjection(o: EnvironmentObservation, expectation: HostStructuralExpectation): EnvironmentObservation {
   if (!o || !Array.isArray(o.elements) || o.elements.length > 5000 ||
     !Array.isArray(o.frames) || o.frames.length > 5000 ||
     !Array.isArray(o.evidence) || o.evidence.length > 5000) throw new ValidationError("Invalid structural snapshot.");
+  // Validate the complete trusted game sample before trimming it. Otherwise
+  // a duplicate or mixed frame in an unselected entity could disappear.
+  if(expectation.kind==="game_world_destination"&&!projectStructuralGameState(o))
+    throw new ValidationError("Invalid destination game observation.");
   if(o.adapterId==="game-state-2d"&&o.elements.some(e=>e.worldGeometry3D!=null))throw new ValidationError("Mixed game geometry is not supported.");
   // Check the selected local-position target before projecting. An invalid
   // world geometry would otherwise be erased by the bounded projection and
@@ -104,18 +126,28 @@ function captureProjection(o: EnvironmentObservation, expectation: StructuralExp
     frames: o.frames.filter(f=>f && frameIds.has(f.frameId)).map(f => ({ frameId: f.frameId, space: f.space, width: f.width, height: f.height,
       unit: f.unit, origin: f.origin, xAxis: f.xAxis, yAxis: f.yAxis, scaleFactor: f.scaleFactor,
       screenOffsetX: f.screenOffsetX, screenOffsetY: f.screenOffsetY }) as typeof f),
-    elements: selected.map(e => ({ elementId: e.elementId, role: e.role,
+    elements: selected.map(e => {
+      const checked = expectation.kind === "browser_checked" ? browserCheckedState(o, e) : null;
+      return { elementId: e.elementId, role: e.role,
       bounds: e.bounds ? { x: e.bounds.x, y: e.bounds.y, width: e.bounds.width, height: e.bounds.height } : null,
       worldGeometry3D: validWorldGeometry(e.worldGeometry3D) ? {
         frameId:e.worldGeometry3D.frameId,basis:e.worldGeometry3D.basis,unit:e.worldGeometry3D.unit,
         bounds:{x:e.worldGeometry3D.bounds.x,y:e.worldGeometry3D.bounds.y,z:e.worldGeometry3D.bounds.z,
           width:e.worldGeometry3D.bounds.width,height:e.worldGeometry3D.bounds.height,depth:e.worldGeometry3D.bounds.depth},
       } : null,
-      frameId: e.frameId, visible: e.visible, enabled: e.enabled })),
+      frameId: e.frameId, visible: e.visible, enabled: e.enabled,
+      ...(checked !== null ? { attributes: { checked: String(checked) } } : {}) };
+    }),
     evidence: o.evidence.filter(e=>e && (e.source===EvidenceSource.STRUCTURAL || e.source===EvidenceSource.API) &&
       Date.parse(e.capturedAt)===captured).map(e => ({ source: e.source, capturedAt: e.capturedAt, description: "",
-      ...(typeof e.reference==="string"&&/^app-sample:[a-f0-9]{64}$/.test(e.reference)?{reference:e.reference}:{}) })),
-    events: [], metadata: { pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity, worldIdentity: o.metadata?.worldIdentity, gameDimension: o.metadata?.gameDimension, gameTick: o.metadata?.gameTick },
+      ...(typeof e.reference==="string"&&(/^app-sample:[a-f0-9]{64}$/.test(e.reference)||
+        (expectation.kind==="browser_checked"&&e.source===EvidenceSource.STRUCTURAL&&e.reference===o.environmentId)||
+        (expectation.kind==="game_world_destination"&&e.source===EvidenceSource.API&&/^game-sample:[a-f0-9]{64}$/.test(e.reference)))?{reference:e.reference}:{}) })),
+    events: [], metadata: { ...(expectation.kind==="browser_checked"?{source:o.metadata?.source}:{}), pageOrigin: o.metadata?.pageOrigin, documentIdentity: o.metadata?.documentIdentity, worldIdentity: o.metadata?.worldIdentity, gameDimension: o.metadata?.gameDimension, gameTick: o.metadata?.gameTick,
+      ...(expectation.kind==="game_world_destination"?{sourceIdentity:o.metadata?.sourceIdentity,
+        sourceRevision:o.metadata?.sourceRevision,sourceRevisionSemantics:o.metadata?.sourceRevisionSemantics,
+        gamePaused:o.metadata?.gamePaused,elementsTruncated:o.metadata?.elementsTruncated,
+        screenProjectionAvailable:o.metadata?.screenProjectionAvailable,sourceGameUnit:o.metadata?.sourceGameUnit}:{}) },
   };
 }
 
@@ -125,6 +157,11 @@ function validateBefore(observation: EnvironmentObservation, target: HostStructu
     !validId(observation.observationId, 512) || !Array.isArray(observation.elements) || observation.elements.length > 5000 ||
     !Array.isArray(observation.evidence) || observation.evidence.length > 5000) return "invalid";
   const captured = Date.parse(observation.capturedAt);
+  if(target.expectation.kind==="game_world_destination"){
+    if(!Number.isFinite(captured)||captured>now||now-captured>60_000)return "invalid";
+    const {kind,...destination}=target.expectation;
+    return gameDestinationPrecondition(observation,destination);
+  }
   const world2D=target.expectation.kind==="world_position_changed_2d";
   const appCondition=target.expectation.kind==="application_visibility"||target.expectation.kind==="application_enabled"||target.expectation.kind==="application_position_changed";
   if (!Number.isFinite(captured) || captured > now || now - captured > 60_000 ||
@@ -141,6 +178,11 @@ function validateBefore(observation: EnvironmentObservation, target: HostStructu
   }
   if (target.expectation.kind === "world_position_changed") {
     return validWorldIdentity(observation.metadata?.worldIdentity) && validWorldGeometry(e.worldGeometry3D) ? "ready" : "invalid";
+  }
+  if (target.expectation.kind === "browser_checked") {
+    const v = browserCheckedState(observation, e);
+    if (v === null) return "invalid";
+    return v === target.expectation.expected ? "already_satisfied" : "ready";
   }
   if (target.expectation.kind !== "position_changed" && target.expectation.kind !== "application_position_changed") {
     const v = target.expectation.kind === "visibility" || target.expectation.kind === "application_visibility" ? e.visible : e.enabled;
@@ -205,7 +247,8 @@ export async function runVerifiedStructuralAction(
   const request: ObservationRequest = Object.freeze({
     environmentId: target.environmentId, requestedBy: action.requestedByUserId,
     includeLabels: false, includePageTitle: false, includeVisualEvidence: false,
-    ...(target.expectation.kind === "position_changed" ? { geometryTargetIds: Object.freeze([target.expectation.elementId]) } : {}),
+    ...(target.expectation.kind === "position_changed" ? { geometryTargetIds: Object.freeze([target.expectation.elementId]) } :
+      target.expectation.kind === "browser_checked" ? { geometryTargetIds: Object.freeze([]) } : {}),
   });
   try {
     ensureActive();
@@ -253,9 +296,10 @@ export async function runVerifiedStructuralAction(
             errorCode = "structural_verification_denied";
           } else {
             ensureActive();
-            const verification = verifyStructuralAction(before, after, target.expectation, {
-              actionId: action.actionId, startedAtMs, completedAtMs, verifiedAtMs: Date.now(),
-            });
+            const window={actionId:action.actionId,startedAtMs,completedAtMs,verifiedAtMs:Date.now()};
+            const verification=target.expectation.kind==="game_world_destination"
+              ? (()=>{const {kind,...destination}=target.expectation;return verifyGameWorldDestination(before,after,destination,window);})()
+              : verifyStructuralAction(before,after,target.expectation,window);
             status = verification.status === EnvironmentActionStatus.SUCCEEDED ? ActionStatus.SUCCEEDED :
               verification.status === EnvironmentActionStatus.FAILED ? ActionStatus.FAILED : ActionStatus.UNVERIFIED;
             errorCode = status === ActionStatus.SUCCEEDED ? null : "structural_" + verification.reason;

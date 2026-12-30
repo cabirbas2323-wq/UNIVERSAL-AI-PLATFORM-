@@ -1,3 +1,4 @@
+import type { AcpPlanCounts } from "../adapters/acp-plan-counts.js";
 import type { AgentSession, Room, RoomRole, SessionStatus } from "../platform/models.js";
 import type { McpCapabilityDeclaration, McpRoomCapabilityCandidate } from "../platform/mcp-room-classification.js";
 import type { RoomRecommendations } from "../platform/room-recommendations.js";
@@ -6,6 +7,21 @@ import type { HANDOFF_STATES } from "./local-room-validation.js";
 
 export interface LocalAcpProvider {
   providerId: string;
+}
+
+/** Provider-reported selector observation, not actual inference model. */
+export interface LocalAcpModelSelector {
+  source:"provider-reported-session-selector";
+  sessionId:string;
+  roomId:string;
+  modelId:string|null;
+}
+
+export interface LocalAcpPlanCounts {
+  source:"provider-reported-session-checklist";
+  sessionId:string;
+  roomId:string;
+  counts:AcpPlanCounts|null;
 }
 
 export interface LocalAcpSession {
@@ -265,6 +281,9 @@ export interface RoomOverviewPage {
     selfRole: RoomRole;
     templateId: string | null;
     templateInCatalog: boolean | null;
+    /** Explicit human checklist metadata; not AI/project progress. */
+    taskCount: number;
+    completedTaskCount: number;
     sessionCount: number;
     sessions: Pick<AgentSession, "sessionId" | "provider" | "status">[];
     sessionsTruncated: boolean;
@@ -401,3 +420,28 @@ export type LocalRoomRepositoryAddReceipt =
 export type LocalRoomRepositoryRemoveReceipt =
   | { readonly roomId:string; readonly linkId:string; readonly status:"verified"; readonly removed:boolean }
   | { readonly roomId:string; readonly linkId:string; readonly status:"unknown"; readonly removed:null };
+
+/** Local reference metadata readback only; never public reachability verification. */
+export type LocalRoomReferenceAddReceipt =
+  | {readonly roomId:string;readonly status:"verified";readonly link:import("../platform/room-reference-contract.js").RoomReferenceLink;readonly created:boolean}
+  | {readonly roomId:string;readonly status:"unknown";readonly link:null;readonly created:null};
+export type LocalRoomReferenceRemoveReceipt =
+  | {readonly roomId:string;readonly linkId:string;readonly status:"verified";readonly removed:boolean}
+  | {readonly roomId:string;readonly linkId:string;readonly status:"unknown";readonly removed:null};
+
+/** Verified is an immediate local catalog readback, not AI execution or remote sync.
+ * Unknown means the explicit mutation may have committed: list before any new write. */
+export type LocalRoomTaskMutationReceipt =
+  | { readonly roomId: string; readonly status: "verified"; readonly task: import("../platform/room-task-contract.js").RoomTask }
+  | { readonly roomId: string; readonly status: "unknown"; readonly task: null };
+
+/** Exact immediate readback of local unstarted-session metadata, not provider work. */
+export type LocalSessionLabelUpdateReceipt =
+  | { readonly roomId: string; readonly sessionId: string; readonly status: "verified"; readonly record: import("../platform/session-label-contract.js").SessionLabel }
+  | { readonly roomId: string; readonly sessionId: string; readonly status: "unknown"; readonly record: null };
+
+/** Verified is immediate exact local readback under the confirmed actor, not sharing or remote sync.
+ * Unknown deliberately withholds private note text because write/readback may be uncertain. */
+export type LocalPrivateRoomNoteUpdateReceipt =
+  | { readonly roomId: string; readonly status: "verified"; readonly note: import("../platform/room-note-contract.js").RoomNote }
+  | { readonly roomId: string; readonly status: "unknown"; readonly note: null };

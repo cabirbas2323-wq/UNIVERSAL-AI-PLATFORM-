@@ -335,3 +335,36 @@ test("guest outage fences in-flight sends and terminal owner closure cannot revi
   assert.deepEqual(p.controller.view.transcript,[]);
   assert.equal(p.controller.view.sending,false);
 });
+
+test("selected path completed null retries only on same ready generation; valid result is surfaced",async()=>{
+ let room!:FakeRoom,reads=0;
+ const p=setup({createOwner:async options=>{
+  room=Object.assign(new FakeRoom("owner"),{getSelectedIcePath:async()=>++reads===1?null:{kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"}});
+  await options.signaling.create();return room as BrowserOwnerPeerRoom;
+ }});
+ const pending=p.controller.create(url,token);await delay(0);room.markReady();await pending;
+ assert.equal(p.controller.view.state,"ready");assert.equal(await p.controller.send("ready independently of ICE stats"),true);
+ await delay(250);assert.equal(reads,2);assert.match(selectedIcePathSummary(p.controller.view.icePath),/TURN rölesi doğrulandı/);
+ p.controller.close();
+});
+test("closing during selected path retry keeps old generation unknown and never reads again",async()=>{
+ let room!:FakeRoom,reads=0;
+ const p=setup({createOwner:async options=>{
+  room=Object.assign(new FakeRoom("owner"),{getSelectedIcePath:async()=>{reads++;return null;}});
+  await options.signaling.create();return room as BrowserOwnerPeerRoom;
+ }});
+ const pending=p.controller.create(url,token);await delay(0);room.markReady();await pending;await delay(0);
+ p.controller.close();await delay(500);
+ assert.equal(reads,1);assert.equal(p.controller.view.state,"closed");assert.equal(p.controller.view.icePath,null);
+});
+
+test("pair controller deadline clears history and refuses pending local acknowledgment or late guest view",async t=>{
+ const p=setup(),expiry=Date.now()+30_000;let clock=Date.now();t.mock.method(Date,"now",()=>clock);
+ const pending=p.controller.create(url,token,{mode:"direct-preferred",relays:[{url:"turns:relay.example:5349?transport=tcp",username:"fixture",credential:"temporary",expiresAt:expiry}]});
+ await delay(0);p.ownerRoom.markReady();await pending;
+ assert.equal(await p.controller.send("before"),true);
+ p.ownerRoom.pending=deferred<void>();const sending=p.controller.send("pending");
+ clock=expiry;p.ownerOptions.onMessage({sender:"guest",text:"late"});p.ownerRoom.pending.resolve();
+ assert.equal(await sending,false);assert.equal(await p.controller.send("late"),false);
+ assert.equal(p.controller.view.state,"closed");assert.deepEqual(p.controller.view.transcript,[]);assert.match(p.controller.view.error,/TURN süresi doldu/);
+});

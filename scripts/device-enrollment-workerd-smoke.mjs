@@ -10,7 +10,7 @@ const modulePath=process.env.MINIFLARE_MODULE;
 if(!modulePath||!isAbsolute(modulePath)||process.env.UAP_DEVICE_WORKER_FIXTURE!=="1")throw Error("Explicit isolated local workerd fixture and trusted module required.");
 const mod=await import(pathToFileURL(modulePath).href),Miniflare=mod.Miniflare??mod.default?.Miniflare;
 const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","device-enrollment.js","device-provisioning-proof.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
+const modules=Object.fromEntries(await Promise.all(["cloudflare-signaling.js","device-enrollment.js","device-enrollment-invite.js","device-provisioning-proof.js","http-signaling-protocol.js","peer-sdp.js"].map(async file=>[file,{type:"esm",contents:await readFile(resolve(root,file),"utf8")}])));
 const origin="https://uap-device-fixture.invalid",operator=randomBytes(32).toString("base64url");
 export async function createDeviceWorkerFixture(enabled,rate,allowedOrigin="http://127.0.0.1:3000"){
  if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(allowedOrigin))throw Error("Only synthetic local UI origin");

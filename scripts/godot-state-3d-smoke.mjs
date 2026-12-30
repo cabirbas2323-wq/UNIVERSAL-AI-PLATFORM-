@@ -11,6 +11,8 @@ import {GameStateAdapter} from "../dist/adapters/game-state.js";
 import {GODOT_STATE_3D_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-state-line.js";
 import {StructuralContextSession} from "../dist/environment/context.js";
 import {verifyStructuralAction} from "../dist/environment/action-verification.js";
+import {verifyGamePauseState} from "../dist/environment/game-pause-verification.js";
+import {verifyGameWorldDestination} from "../dist/environment/game-destination-verification.js";
 
 const executable=process.env.GODOT_EXECUTABLE??"godot";
 if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
@@ -34,8 +36,39 @@ try{
    const sample=await adapter.observe({environmentId:"godot-3d-demo",requestedBy:"fixture-owner"});
    const target=sample.elements.find(e=>e.role==="player");
    assert.ok(target);
-   samples.push({sample,update:context.accept(sample,[],[target.elementId])});
+   samples.push({sample,update:context.accept(sample,[],[target.elementId],undefined,undefined,undefined,undefined,{includeGameState:true})});
  }
+ // Host-only current game state from the very same authorized API sample.
+ for(const {sample,update} of samples){
+   const game=update.gameState;assert.ok(game);
+   assert.deepEqual(game.observation,update.observation);
+   assert.equal(game.tick,sample.metadata.gameTick);
+   assert.equal(game.paused,sample.metadata.gamePaused);
+   assert.equal(game.worldIdentity,sample.metadata.worldIdentity);
+   assert.equal(game.sampleEvidenceRef,sample.evidence[0].reference);
+   assert.equal(game.screenProjectionAvailable,false);
+   assert.equal(game.observedEntityCount,sample.elements.length);
+   assert.equal(game.entitiesTruncated,sample.metadata.elementsTruncated);
+   assert.equal(game.world.unit,"world");assert.equal(game.world.sourceUnit,null);
+   assert.equal(game.dimension,"3d");assert.equal(game.world.basis,"right_handed_y_up");
+   assert.equal(game.world.frameId,sample.elements[0]?.worldGeometry3D?.frameId??null);
+   assert.ok(!("width" in game.world)&&!("height" in game.world));
+ }
+ assert.equal(samples[3].update.gameState.paused,true);
+ assert.equal(samples[4].update.gameState.paused,true);
+ assert.equal(samples[5].update.gameState.paused,false);
+ console.log("PASS host-only game target state: seven evidence-bound tick/dimension/pause samples, no screen projection");
+ // Actual fixture SceneTree pause and resume timing, not a generic executor.
+ for(const [label,beforeIndex,afterIndex,expected] of [["PAUSE",2,3,true],["RESUME",4,5,false]]){
+   const timing=stdout.split(/\r?\n/).find(line=>line.startsWith("UAP_FIXTURE_"+label+"_WINDOW "));
+   assert.ok(timing);
+   const [,startText,endText]=timing.split(" ");
+   const actionWindow={actionId:"synthetic-godot-"+label,startedAtMs:Number(startText),completedAtMs:Number(endText),verifiedAtMs:Date.now()};
+   const result=verifyGamePauseState(samples[beforeIndex].sample,samples[afterIndex].sample,expected,actionWindow);
+   assert.equal(result.status,"succeeded");assert.match(result.evidenceRef,/^structural:v1:sha256:[a-f0-9]{64}$/);
+   assert.equal(verifyGamePauseState(samples[beforeIndex].sample,samples[afterIndex].sample,!expected,actionWindow).status,"failed");
+ }
+ console.log("PASS real fixture SceneTree pause/resume before-after postconditions; opposite expected states fail");
  const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
  const obj=samples[0].sample.elements.find(e=>e.role==="object");
  const counts=(i)=>samples[i].update.eventSummary.counts;
@@ -61,6 +94,13 @@ try{
  const expectation={kind:"world_position_changed",elementId:player(0).elementId,minDistance:5};
  assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,expectation,window).status,"succeeded");
  assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,{...expectation,minDistance:7},window).status,"failed");
+ const destination={dimension:"3d",elementId:player(0).elementId,anchor:"aabb_min",x:-2,y:0,z:14,tolerance:0.001};
+ const arrived=verifyGameWorldDestination(samples[0].sample,samples[1].sample,destination,window);
+ assert.equal(arrived.status,"succeeded");assert.match(arrived.evidenceRef,/^structural:v1:sha256:[a-f0-9]{64}$/);
+ assert.equal(verifyGameWorldDestination(samples[0].sample,samples[1].sample,{...destination,anchor:"aabb_center",x:0,y:2,z:16},window).status,"succeeded");
+ assert.equal(verifyGameWorldDestination(samples[0].sample,samples[1].sample,{...destination,z:2},window).status,"failed"); // wrong direction
+ assert.equal(verifyGameWorldDestination(samples[0].sample,samples[1].sample,{...destination,z:11},window).status,"failed"); // overshoot
+ console.log("PASS real 3D destination readback: explicit AABB min/center anchors, wrong-direction and overshoot rejected");
  assert.ok(player(2).worldGeometry3D.bounds.z>player(1).worldGeometry3D.bounds.z&&player(2).worldGeometry3D.bounds.z+player(2).worldGeometry3D.bounds.depth<=28);
  assert.deepEqual(counts(2),[{kind:"collision_reported",count:1}]);
  assert.equal(samples[3].sample.metadata.gamePaused,true);

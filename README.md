@@ -6,7 +6,7 @@
 
 The platform is not another foundation model and has no platform-owned planner or visual interpretation model. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early local prototype / not production-ready (29–30 Dec development checkpoints).** Substantial local implementation and real synthetic-runtime evidence exist. The project owner reported manually deploying the Cloudflare signaling pilot and obtaining HTTP 403 on an unauthorized create request; this branch does not independently verify that live deployment or its current configuration. General-purpose cross-device production use, physical WAN/NAT tests, real AI account acceptance, production authentication and OS process isolation remain unverified. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for the difference between passing fixtures and finished product features.
+> **Status: early local prototype / not production-ready (29–30 Dec development checkpoints).** Substantial local implementation and real synthetic-runtime evidence exist. The project owner reported manually deploying the Cloudflare signaling pilot and obtaining HTTP 403 on an unauthorized create request; this branch does not independently verify that live deployment or its current configuration. General-purpose cross-device production use, physical WAN/NAT tests, real AI account acceptance, production authentication and OS process isolation remain unverified. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for the difference between passing fixtures and finished product features. The [real-user acceptance plan](docs/UAP_KULLANICI_KABUL_PLANI_TR.md) separates future physical-device/account checks from synthetic verification; the [weighted progress rubric](docs/PROJECT_PROGRESS_RUBRIC_TR.md) is an explicitly subjective feature-coverage estimate, not production readiness.
 
 ## Current source layout
 
@@ -33,6 +33,17 @@ The platform is not another foundation model and has no platform-owned planner o
 ~~~
 
 ## What works today
+
+- Human-edited [manual room tasks](docs/ROOM_TASKS_TR.md) with SQLite persistence, scope permissions, revision checks and [typed local SDK](docs/ROOM_TASK_SDK_TR.md). Tasks can be created, edited, completed and reopened **without starting an AI**; there is no platform-owned planner or automatic AI dispatch.
+- Own, unstarted [AI session label editing](docs/SESSION_LABEL_TR.md) and [typed local SDK](docs/SESSION_LABEL_SDK_TR.md). The visible label may change; provider configuration, runtime, other users, historical grants and messages do not.
+- [Actor-private room notes](docs/ROOM_NOTES_TR.md), SQLite v7, explicit read/save with a [typed local SDK](docs/ROOM_NOTES_SDK_TR.md) if the caller explicitly confirms and verifies the same authenticated local actor. Other room members (including owner) cannot read the note; no automatic share to AI, peer or signaling service. Local database/backups are unencrypted and are not an OS security boundary.
+- The owner-only [structural Context API/SDK](docs/STRUCTURAL_CONTEXT_API_TR.md) can explicitly project the current browser CSS viewport / backend window state, monitor an empty target on consumer demand, and read selected checkbox/radio/switch AX check state (true/false/mixed/unknown). The dashboard single-observation controls use the same restricted scope. Chromium fixture verification is not a physical screen, native desktop, or general external-game guarantee.
+- [Multi-evidence structural explanations](docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md) separately report observed/derived findings, possible context contributions and explicitly unknown causes. Browser viewport resize may contribute to an absent/clipped target; the SDK does not invent percentages, network/loader/CSS causality or new probes.
+- The [trusted local game state SDK](docs/GAME_STATE_SDK_TR.md) explicitly projects same-sample current pause state, tick, dimension and world-coordinate frame from authorized game observations. Existing disposable Godot 2D and 3D runtime fixtures cover pause/resume and destination readback; [host permission-bound destination verification](docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md) binds the exact anchor, coordinates, tolerance and expected scope without providing a game executor. This is host-only and does not enable games through the owner HTTP browser/desktop Context allowlist or control an external game.
+- An explicitly authorized AI host can invoke the [local game context function-tool bridge](docs/GAME_ENVIRONMENT_STREAM_TR.md) for a fixed configured adapter/actor/environment and bounded fresh snapshot. It has no provider listener, no arbitrary file or target selection, no persistent baseline and no game control.
+- The optional local browser handoff opens only the verified bound loopback address in the normal OS browser after an explicit choice; default launcher behavior remains unchanged. It does not create a native desktop executable or transfer an auth token in a URL.
+- The [trusted local peer text function-tool](docs/PEER_OWNER_GROUP_TR.md) optionally lets a user's own AI host request one explicitly authorized outbound text to one fixed, already-selected encrypted peer incarnation. It has no dynamic recipient, relay, history access, automatic fanout or public endpoint; local transport acceptance never proves delivery. Each new message requires a new one-shot capability and current host authority.
+- The existing default-off device staging experiment supports [one-use, fingerprint-bound device enrollment invitations](docs/DEVICE_ENROLLMENT_INVITES_TR.md). An operator verifies the public identity and issues the short invitation; the user's own device proves possession of its non-exportable private key, then separately requests a one-use room grant. The operator secret is not passed to the user's browser. Actual local Chromium/Workerd/SQLite checks are synthetic; this is not anonymous registration or a live production rollout.
 
 - Explicit room-shared [GitHub repository/fork link metadata](docs/ROOM_REPOSITORIES_TR.md) through owner-authorized local UI, HTTP and typed SDK. Links are user-declared and unverified; this does not clone, fetch, authenticate a GitHub account, read arbitrary files or automatically grant access. SQLite v5 persists bounded room-scoped records.
 - Explicit [dedicated two-device peer file-sharing experiment](docs/DEDICATED_FILE_PAIR_V1_TR.md), separate from the existing messaging path, with explicit one-time receiver consent and digest-verified download. Actual synthetic Chromium/Workerd evidence is local only; no general chat attachment, physical WAN or production claim. The messaging toolbar opens the [separate file experiment in a new tab](docs/MESSAGES_FILE_PAIR_LINK_TR.md) without closing or transferring the current conversation. Optional [temporary TLS TURN mode](docs/FILE_PAIR_TEMPORARY_TURN_TR.md) is independently entered per peer, explicit consent, host-only default, selected ICE path evidence and expiry closure; no automatic public fallback. The [authentication deadline](docs/FILE_PAIR_AUTH_DEADLINE_TR.md) now starts only at channel open, not when creating the invitation; delayed guests and post-open timeout are distinct.
@@ -246,3 +257,46 @@ Bu yerel prototip kanıtları başka kullanıcıların bilgisayarına/hesabına 
 ### Birleşik yerel geliştirme
 
 [Ürün kabul matrisi ve çalışma kılavuzu](docs/FULL_ROADMAP_TR.md), [oyun ortamı SDK’sı](docs/GAME_ENVIRONMENT_STREAM_TR.md) ve [ürün vizyonu](docs/PROJECT_VISION_TR.md).
+
+### Blender yerel 3B sahne SDK (deneysel)
+
+[Blender yapısal sahne adaptörü](docs/BLENDER_SCENE_SDK_TR.md), yalnız güvenilir host tarafından açıkça seçilen mesh nesnelerinin dünya sınırlarını, ayrı yetki ve taze kanıtla okur. Gerçek Blender başsız sentetik fixture ile doğrulanır; gerçek kullanıcı sahnesi, otomatik dosya keşfi, oyun durumunu yorumlama veya Blender komutları yoktur.
+
+### Oda kaynak bağlantıları ve manuel görev özeti
+
+[Oda kaynak bağlantıları](docs/ROOM_REFERENCES_TR.md) yalnız açık onayla yerel odaya eklenen başlık + HTTPS adresidir; ağ erişimi, bağlantıyı açma, dosya aktarımı veya gizli bilgi saklama özelliği değildir. V8 SQLite şemasına güvenli yerel geçiş ve oda/çalışma alanı yetkileri uygulanır. Ana ekranın manuel görev oranı tam doğrulanmış görünür oda kapsamındaki kullanıcı kontrol listesini sayar; AI veya genel proje ilerlemesi olarak sunulmaz.
+
+### Bağlı AI için MCP ve yerel sağlayıcı protokol tanısı
+
+[Mevcut salt okunur MCP host](docs/MCP_HOST_BRIDGE_TR.md) isteğe bağlı sabit çalışma alanı/oda/aktör kapsamı ve yerleşik hazır oda katalog özeti sunar. AI kendisi planlar; araç otomatik etkinleşmez, görev/sağlayıcı başlatılmaz. [Çevrimdışı ACP initialize denemesi](docs/ACP_SETUP.md) yalnız Linux, kullanıcının açıkça güvendiği kurulu komut ve ayrı boş profil ile ağ/PID namespace içinde çalışır. Gerçek hesap, login, model isteği veya filesystem sandbox garantisi değildir.
+
+### Oda ve ilk açılış kullanım akışı
+
+Seçilen odada **Kaynaklar** tek bir girişten repo/fork, oda referans
+bağlantıları ve yalnız yerel dosya önizlemesini ayrı işlemler olarak
+açar. Alt oda adı ve yerel kayıt durumu birlikte filtrelenebilir;
+belirsiz veya kısmi oturum kayıtları yanlış biçimde pasif sayılmaz.
+Filtreleme üyelik, süreç veya geçmişi değiştirmez. Gerçek oda silme
+ve AI kayıt silme güvenli yaşam döngüsü tamamlanana kadar kapalıdır.
+
+Taze önceden derlenmiş ZIP'te [kurulum sihirbazı](docs/LOCAL_SETUP_GUIDE_TR.md)
+isteğe bağlı 4. seçeneği ile, kullanıcının açık onayından sonra mevcut
+güvenilir Bun üzerinden yalnız sabit kilitli bağımlılık kurulumunu
+başlatabilir. Kaynak paketindeki seçenekler değişmez. İndirme test
+fixture'ında yapılmadı; gerçek fiziksel Windows kurulumu açık kalır.
+
+Godot için [ayrı viewport geometri okuyucusu](docs/GAME_STATE_SDK_TR.md) gerçek kamera hareketi/zoom ve viewport boyutu değişimini, fiziksel ekran veya görünürlük iddiası olmadan açıkça seçilmiş 2B nesnelerde doğrular. Ayrıca ayrı atılabilir Godot sahnesinde mevcut izinli host runner tek gerçek hareket komutu, bağımsız önce/sonra okuma, doğru hedef, yanlış hedef, tekrar ve izin kaybını doğruladı. Genel kullanıcı oyunu kontrolü veya üretim eyleyicisi değildir.
+
+[Geçici TLS TURN](docs/CLOUDFLARE_SIGNALING_TR.md) için artık tahmini 15 dakika yerine sağlayıcıdan alınan gerçek UTC bitiş zamanı gerekir. Yerel gerçek coturn/Chromium testinde relay-only çift, TURN yapılandırılmış fakat doğrudan seçilmiş çift ve iki misafirli grup, belirtilen yerel süre dolduğunda tüm sekiz gerçek RTC bağlantısını kapattı. Gecikmiş mesaj/yeniden gönderim ve güncelliğini yitiren ağ yolu başarı sayılmaz. Gerçek WAN veya sağlayıcı hesabı denemesi değildir.
+
+Godot 3D perspektif kamera için ayrı viewport geometri okuyucusu, açık seçilmiş nesnenin dünya AABB köşelerinin gerçek Godot kamera projeksiyonunu kullanır. Kamera/viewport/world kapsamı ve near/far derinlik sınırı doğrulanır; dünya kimliği, fiziksel ekran, görünürlük veya mesh silueti iddia edilmez.
+
+[Oda yerel çalışma klasörü](docs/ROOM_REPOSITORIES_TR.md) yalnız doğrulanmış yerel Bearer oda sahibine beklenen varsayılan ACP klasörünü salt okunur metadata ile gösterir; dosya okumaz, klasör oluşturmaz, GitHub klonlamaz veya mevcut oturumun gerçek dizinini kanıtlamaz.
+
+Resmi Gemini CLI 0.74.1 ile de ayrı boş profilde, ağ/PID namespace altında gerçek ACP protocol v1 initialize Node 22 ve 24 üzerinde geçti; gerçek oturum, istem veya hesap kullanılmadı. Bireysel Gemini CLI hesap hizmetinin sağlayıcıdaki geçişi ve Claude bağımlılığı lisans/başlangıç sınırları [ACP rehberinde](docs/ACP_SETUP.md) belirtilir.
+
+[ACP oturum model seçicisi](docs/ACP_MODEL_SELECTOR_TR.md), sağlayıcının bildirdiği seçenekleri ayrı gösterir; gerçek çıkarım modelini veya hesabı doğrulamaz. [Yapısal bağlam](docs/STRUCTURAL_CONTEXT_TR.md) aynı örnekte seçilen iki elemanın göreli geometrisini hesaplayabilir; kesin görsel görünürlük veya fiziksel ekran konumu değildir.
+
+[ACP sağlayıcısının son oturum kontrol listesi](docs/ACP_PLAN_COUNTS_TR.md) özel yerel SDK veya kendi panelinden başlatılmış etkin istemde açık bir arayüz okumasıyla toplam/durum sayıları verir; proje veya istem ilerlemesini doğrulamaz, plan metnini saklamaz veya plan yürütmez.
+
+[Yerel UAP süreç kaynakları](docs/LOCAL_PROCESS_RESOURCES_TR.md) açık sahip okumasıyla yalnız UAP Node sürecinin RAM RSS, çalışma süresi ve birikimli CPU zamanını verir. Diğer süreç, oda, sağlayıcı, GPU, disk veya sistem toplamı ölçülmez.

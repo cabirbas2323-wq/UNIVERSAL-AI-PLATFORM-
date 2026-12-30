@@ -36,6 +36,40 @@ The ACP runtime launches it as `gemini --acp`.
 
 Official project: https://github.com/google-gemini/gemini-cli
 
+**30 Aralık 2026 doğrulaması (TR):** Resmi npm paketinin belirli
+`@google/gemini-cli@0.74.1` tarball'ı kayıt defterindeki SHA-512
+integrity ile doğrulandı; yalnız public paket ayrı geçici dizinde
+açıldı, kurulum/lifecycle betiği çalıştırılmadı. Mevcut
+`gemini --acp` profili, Linux Node 22.13 ve 24.24 üzerinde boş kimlik
+profili ve ağ/PID namespace içinde gerçek ACP protocol v1 initialize
+başarısı döndürdü. **Session/new, prompt, OAuth veya gerçek model
+isteği gönderilmedi.** Bu gerçek Gemini hesap erişimi değildir.
+Paket UAP ile birlikte dağıtılmaz; namespace dosya sistemi sandbox'ı
+değildir, yalnız güvenilir yerel yürütülebilir kullanılmalıdır.
+
+Google'ın [18 Haziran 2026 geçiş duyurusuna](https://github.com/google-gemini/gemini-cli/discussions/28017)
+göre ücretsiz bireysel, Google AI Pro/Ultra hesapları için eski Gemini
+CLI hizmeti sona erdi; kurumsal Code Assist ve API anahtarı yolu ayrı
+kaldı. Kullanıcı kendi uygun hesabını ve desteklenen CLI yolunu resmi
+sağlayıcıdan doğrulamalıdır.
+
+### Antigravity CLI (isteğe bağlı)
+
+Ayrı `antigravity` profili Google'ın [ACP belgelerinde](https://antigravity.google/docs/ide/extensions/acp/)
+belirttiği yerel stdio ACP v1 komutu `agy acp` ile tasarlanmıştır. Gemini
+profilinin yerine geçmez; otomatik kurulum/göç, kimlik doğrulama, yeni izin veya
+başka komut seçimi yapmaz. Yerel kullanıcı Antigravity'yi kendisi güvenilen
+resmi dağıtımdan kurmalı; hesabının ve sağlayıcı kullanım koşullarının bu
+üçüncü taraf entegrasyonuna izin verdiğini sağlayıcıdan doğrulamalıdır.
+Belge ACP uyumunu açıklar ama UAP'nin bireysel tüketici planlarıyla
+kullanımının onaylandığını kanıtlamaz.
+
+Profil yalnız sahte `agy` stdio süreci ile sınanmıştır; gerçek Antigravity
+CLI kurulmadı/başlatılmadı, giriş veya model isteği gönderilmedi.
+Mevcut isteğe bağlı initialize-only probe komutu Antigravity'yi desteklemez.
+Metadata doctor aday `agy` komutunu raporlayabilir; bu başlatma veya hesap
+uygunluğu kanıtı değildir.
+
 ### Codex ACP bridge
 
 ~~~powershell
@@ -57,6 +91,91 @@ claude-agent-acp --help
 The ACP runtime launches `claude-agent-acp`. Complete the Claude authentication/configuration required by the installed bridge before starting a session.
 
 Official bridge: https://github.com/agentclientprotocol/claude-agent-acp
+
+Claude köprüsü haricen kullanıcı tarafından sağlanır. Köprünün bir
+bağımlılığı olan Anthropic Agent SDK kendi
+[Commercial Terms lisansına](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/LICENSE.md)
+tabidir; SDK veya native companion UAP paketine dahil edilmez.
+İncelenen resmi köprü sürümünde initialize sırasında ayrıca otomatik
+auth-status kontrolü başlatılabildiğinden, bu turda mevcut Linux
+network/PID namespace'i tek başına yeterli dosya sistemi izolasyonu
+değilken gerçek Claude yürütülmedi. Gerçek Claude hesabı ve model
+oturumu doğrulanmadı.
+
+### Gerçek Codex köprüsü tanı sınırı (TR)
+
+30 Aralık yerel Linux denemesinde resmi `@agentclientprotocol/codex-acp`
+2.18.0 ve Codex CLI 0.180.0 kullanıldı. Ayrı ve boş bir HOME/CODEX_HOME ile
+(açık bir profil dizini mevcut, hesap bilgisi yok) ACP `initialize`
+yanıtının protokol 1 ile alınabildiği görüldü. `session/new` ise sağlayıcı
+yetkilendirmesi reddi döndürdü; UAP kaydı failed kaldı, canlı süreç
+rezervasyonu kalmadı. Hiçbir model istemi gönderilmedi. Bu sonuç gerçek
+hesapla AI kullanımının doğrulandığı anlamına gelmez.
+
+Özel CODEX_HOME kullanıyorsanız güvenilir yerel dizinin varlığını ve
+yazılabilirliğini kendi terminalinizde kontrol edin. Hesap girişini resmi
+Codex CLI'da kendi hesabınızla tamamlayın; CLI/ACP komutları UAP'nin
+çalıştığı ortamın PATH'inde bulunmalıdır. Parola, token veya gizli oturum
+dosyasını UAP sohbet ekranına ya da model sohbetine yapıştırmayın.
+Başlatma tanıları bilinen protokol uyumsuzluğu, zaman aşımı, erken kapanma,
+ilk bağlantı reddi ve yetkilendirme reddini yalnız doğrulanabilen kanıt
+olduğunda ayırır. İlk bağlantı reddi, her zaman giriş hatası değildir.
+
+### İsteğe bağlı offline ACP initialize tanısı (yalnız Linux)
+
+PATH metadata doctor'ından farklı olarak bu açık komut yalnız zaten
+kurulu, **güvendiğiniz** tek ACP komutuna protokol v1 `initialize` isteği
+gönderir. Oturum açmaz, `session/new` / `session/load` / prompt,
+MCP/FS izni veya model çağrısı göndermez. Yeni paket indirme/kurulum yok.
+
+```sh
+npm run build
+node scripts/acp-initialize-probe.mjs --trusted-local-executable --offline-namespace \
+  --provider codex --executable /trusted/codex-acp \
+  --codex-path /trusted/codex --timeout-ms 5000
+```
+
+İki absolute path'i kendi güvenilir mevcut komutlarınıza göre değiştirin.
+Codex bridge'in altındaki Codex executable da açıkça belirtilir.
+`claude` veya `gemini` için yalnız bridge executable verilebilir
+(`--codex-path` kullanılmaz); bu iki gerçek sağlayıcı bu fixture'da
+doğrulanmamıştır. Sabit launcher argümanları runtime profilinden alınır;
+kullanıcı komut string'i/shell veya key girmez.
+
+Linux util-linux `unshare` ile user (mevcut UID eşlemesi), network ve PID
+namespace zorunludur; ön kontrol başarısızsa sağlayıcı çalıştırılmaz,
+unsafe fallback yoktur. Boş atılabilir HOME, config/cache/temp ve çalışma
+dizini; inherited credential, proxy, orijinal HOME ve PATH aktarılmaz.
+**Namespace dosya sistemi sandbox'ı değildir:** yalnız güvendiğiniz
+yerel exe, link hedefi ve bağımlılıklarla kullanın. Başka hesap
+dosyalarını elle bağlamayın. Windows/macOS için bu offline probe
+desteklenmez; PATH doctor ve normal kurulum rehberi ayrı kalır.
+
+Sabit JSON durumları: `protocol_v1`, `initialize_rejected`,
+`protocol_invalid`, `timeout`, `launch_failed`,
+`isolation_unavailable`, `cleanup_unconfirmed`. Raw provider hata,
+path, token, agent metadata veya stderr çıktı verilmez. Protocol v1
+yalnız el sıkışmasıdır; hesap doğrulandı, oturum oluşturuldu veya
+model hazır anlamına gelmez. Başarı yalnız child cleanup sonrası
+raporlanır; zaman aşımı ve normal SIGINT/SIGTERM ile namespace
+sonlandırılır. İşletim sisteminin sert/ani süreç ölümünde cleanup
+garantisi yoktur, doğrulanamayan durum başarı sayılmaz.
+
+30 Aralık Linux fixture: resmi Codex ACP 2.18.0, mevcut yerel Codex
+CLI ile ayrı ağ/PID namespace ve boş profile gerçek initialize v1
+başarıyla döndü; **session/prompt gönderilmedi, hesap doğrulanmadı**.
+Ayrı sentetik fixture aynı namespace'te host loopback erişiminin
+olmadığını, default route bulunmadığını, boş HOME/credential
+dışlamasını, timeout/SIGTERM'de detached descendant'ın durmasını
+ve unsolicited provider RPC reddini doğruladı. Windows veya dış
+kullanıcı hesabı testi değildir.
+
+Sentetik offline fixture, Linux namespace destekleyen atılabilir
+test ortamında açık opt-in ile çalıştırılabilir:
+
+```sh
+UAP_ACP_INIT_PROBE_FIXTURE=1 node scripts/acp-initialize-probe-smoke.mjs
+```
 
 ## 3. Check which providers are installed
 
@@ -88,6 +207,24 @@ The provider catalog endpoint describes supported launch profiles; it does not g
 ~~~powershell
 Invoke-RestMethod http://127.0.0.1:3000/api/acp/providers
 ~~~
+
+### Yerel işlem kapasitesini kontrol et (TR)
+
+Ana ekran > Bağlı Yapay Zekâlar > Yönet menüsünde bir alt oda seçip
+**Yerel kapasiteyi kontrol et** düğmesine açıkça basabilirsiniz. Bu işlem
+yeni süreç başlatmaz. Yalnız yerel platform sahibine, erişebildiği oda için
+`GET /api/rooms/:roomId/acp-capacity` üzerinden toplam ve odaya özel
+yapılandırılmış sınırı, rezervasyonları ve kullanılabilir slotları gösterir.
+Başlatılmakta veya kapanmakta olan süreç de rezervasyon tutabilir; bunlar
+“çalışan doğrulanmış AI hesabı” sayısı değildir.
+
+Varsayılan toplam sınır 12, oda başına en fazla 6'dır. Host operatörü
+`UAP_ACP_MAX_SESSIONS` (1–50) ve `UAP_ACP_MAX_SESSIONS_PER_ROOM`
+(1–toplam sınır) ile başlatmadan önce değiştirebilir. Limit 50 olduğunda
+her cihazın veya model hesabının 50 gerçek eşzamanlı oturumu kaldıracağı
+anlamına gelmez. Donanım, sağlayıcı kotası ve yerel kullanıcı yetkileri
+ayrı sınırlar olmaya devam eder. Kapasite sonucu bir izin/rezervasyon
+garantisi değildir; başlatma anında sınır yeniden denetlenir.
 
 ## 4. Start one real provider session
 
@@ -218,7 +355,7 @@ A room session created as configuration (including the new destination ID return
 - Event history retains at most 200 updates per live session; updates exceeding 16 KiB are replaced by a small `truncated: true` marker. A bounded text response is retained separately. This is not a complete provider audit log.
 - On Windows, explicit stop attempts `taskkill /T` against a live root before closing stdin, avoiding an EOF-before-tree-enumeration race. The separate native Windows `scripts/acp-mcp-windows-tree-smoke.mjs` exercises a synthetic live parent and background helper with PID-existence and heartbeat checks. This is best-effort local cleanup, not a job-object sandbox or a guarantee for detached/already-orphaned processes.
 - The native Windows npm-shim smoke (`node scripts/acp-windows-shim-smoke.mjs`, after build, Windows only) is separate from the portable loopback test. It uses isolated PATH and synthetic .cmd, no provider override or credentials. It reports bounded command-resolution, shim invocation, Node invocation, ACP prompt/stop and cleanup flags only. The earlier Windows SDK PATH fixture failed; a Windows run of this standalone check is required before claiming built-in npm shim launch works.
-- CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini account smoke tests must be performed on the machine where those CLIs are installed.
+- CI uses a fake ACP agent so the protocol path is testable without provider accounts. Live Codex/Claude/Gemini and optional Antigravity account smoke tests, only when separately authorized by the user and permitted by provider terms, must be performed on the machine where those CLIs are installed.
 
 Generic PATCH /api/sessions/:sessionId/status cannot change the state of an ACP session managed by this running runtime, except requesting stopped (which delegates to real process shutdown). Both the session owner and room owner may stop a session; private prompts, events and permission approvals remain restricted to the session owner. A stopped request waits for local process closure. A manual session record is not a live provider process.
 

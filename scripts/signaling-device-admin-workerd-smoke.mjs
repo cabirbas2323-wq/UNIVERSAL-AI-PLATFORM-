@@ -5,7 +5,7 @@
 import assert from "node:assert/strict";
 import { administerDevice } from "./signaling-device-admin.mjs";
 import { createDeviceWorkerFixture } from "./device-enrollment-workerd-smoke.mjs";
-import { generateDeviceProofIdentity,signDeviceChallengeRequest } from "../dist/collaboration/device-provisioning-proof.js";
+import { generateDeviceProofIdentity,signDeviceChallengeRequest,signDeviceEnrollmentInvite } from "../dist/collaboration/device-provisioning-proof.js";
 
 let fixture;
 try{
@@ -13,10 +13,10 @@ try{
   const {origin,operator,worker}=fixture;
   const requests=[];
   const fetcher=async(url,options)=>{
-    assert.ok(url===origin+"/v1/signaling/enroll-device"||url===origin+"/v1/signaling/revoke-device","fixed local fixture route");
+    assert.ok(["enroll-device","revoke-device","issue-device-invite","revoke-device-invite"].some(route=>url===origin+"/v1/signaling/"+route),"fixed local fixture route");
     assert.equal(options.redirect,"error","redirect disabled");
     assert.equal(new Headers(options.headers).get("authorization"),"Bearer "+operator,"exact operator authorization");
-    requests.push(url.endsWith("enroll-device")?"enroll":"revoke");
+    requests.push(url.split("/").at(-1));
     return worker.dispatchFetch(url,options);
   };
   const baseEnv={SIGNALING_ORIGIN:origin,SIGNALING_OPERATOR_TOKEN:operator};
@@ -44,8 +44,20 @@ try{
   };
   assert.equal((await challenge(first,a.deviceId)).status,403);
   assert.equal((await challenge(second,b.deviceId)).status,201);
-  assert.deepEqual(requests,["enroll","enroll","enroll","revoke"]);
-  console.log("PASS local Workerd + SQLite DO operator CLI helper: no-network check, origin-bound P-256 enrollment, duplicate rejected without retry, exact device revoke, other device remains approved.");
+  assert.deepEqual(requests,["enroll-device","enroll-device","enroll-device","revoke-device"]);
+  const third=await generateDeviceProofIdentity(),fourth=await generateDeviceProofIdentity();
+  const invite=await administerDevice({mode:"issue-invite",env:envFor(third.identity),confirmOrigin:origin,fetcher});
+  const signed={...third.identity,signature:await signDeviceEnrollmentInvite(third.privateKey,origin,invite.invitation,third.identity.fingerprint)};
+  const redeemed=await fixture.call("redeem-device-invite",invite.invitation,signed);
+  assert.equal(redeemed.status,201);const enrolled=await redeemed.json();
+  assert.equal((await challenge(third,enrolled.deviceId)).status,201);
+  const canceled=await administerDevice({mode:"issue-invite",env:envFor(fourth.identity),confirmOrigin:origin,fetcher});
+  const canceledEnv={...baseEnv,SIGNALING_ENROLLMENT_INVITE:canceled.invitation};
+  assert.deepEqual(await administerDevice({mode:"check-revoke-invite",env:canceledEnv,confirmOrigin:origin,fetcher}),{configured:true,networkChecked:false});
+  assert.deepEqual(await administerDevice({mode:"revoke-invite",env:canceledEnv,confirmOrigin:origin,fetcher}),{revoked:true});
+  assert.equal((await fixture.call("redeem-device-invite",canceled.invitation,{...fourth.identity,signature:await signDeviceEnrollmentInvite(fourth.privateKey,origin,canceled.invitation,fourth.identity.fingerprint)})).status,403);
+  assert.deepEqual(requests.slice(4),["issue-device-invite","issue-device-invite","revoke-device-invite"]);
+  console.log("PASS local Workerd + SQLite DO operator CLI helper: no-network check, origin-bound P-256 enrollment, duplicate rejected without retry, exact device revoke, other device remains approved; fingerprint-only issue/redeem and revoke verified.");
 }catch{
   // Do not print fixture errors; may include request or credentials.
   console.error("Local signaling device admin Workerd fixture failed.");process.exitCode=1;
