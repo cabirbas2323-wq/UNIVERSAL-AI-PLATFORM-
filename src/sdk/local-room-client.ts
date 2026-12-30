@@ -16,6 +16,7 @@ import type {
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
   LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt,
+  LocalAgentMessage, LocalAgentMessageInput, LocalAgentMessagePage, LocalAgentMessagePageQuery,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
@@ -24,6 +25,7 @@ export type {
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery, LocalEmptyRoomCloneReceipt,
   HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
+  LocalAgentMessage, LocalAgentMessageInput, LocalAgentMessagePage, LocalAgentMessagePageQuery,
 } from "./local-room-types.js";
 export type { LocalPluginManifestPreview } from "./local-room-types.js";
 import { LocalRoomClientError } from "./local-room-errors.js";
@@ -51,6 +53,19 @@ import { createPluginDescriptorRegistry, MAX_PLUGIN_MANIFEST_BYTES, parsePluginD
 const TYPED_ARRAY_PROTOTYPE = Object.getPrototypeOf(Uint8Array.prototype);
 const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "byteLength")!.get!;
 const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE, "buffer")!.get!;
+
+function canonicalMessageId(value: unknown): value is string {
+  if (typeof value !== "string" || value.trim() !== value) return false;
+  try { localId(value); return true; } catch { return false; }
+}
+function isAgentMessage(value: unknown): value is LocalAgentMessage {
+  return only(value, "messageId", "roomId", "senderSessionId", "recipientSessionId", "body", "createdAt") &&
+    canonicalMessageId(value.messageId) && canonicalMessageId(value.roomId) &&
+    canonicalMessageId(value.senderSessionId) && canonicalMessageId(value.recipientSessionId) &&
+    value.senderSessionId !== value.recipientSessionId && boundedText(value.body, 4000) && value.body.trim() === value.body &&
+    typeof value.createdAt === "string" && Number.isFinite(Date.parse(value.createdAt)) &&
+    new Date(value.createdAt).toISOString() === value.createdAt;
+}
 
 function snapshotPluginManifestBytes(input: unknown): Uint8Array | undefined {
   try {
@@ -836,6 +851,56 @@ export class LocalRoomClient {
         value.session.messagingEnabled === enabled,
       { enabled }, "PATCH");
     return reply.session;
+  }
+
+  /** One explicit scoped write; no automatic retry or legacy fallback.
+   * The selected room is checked by the server before storing anything. */
+  async sendMessage(input: LocalAgentMessageInput): Promise<LocalAgentMessage> {
+    if (!only(input, "roomId", "senderSessionId", "recipientSessionId", "body")) {
+      throw new LocalRoomClientError("input");
+    }
+    const { roomId, senderSessionId, recipientSessionId, body: rawBody } = input;
+    if (!canonicalMessageId(roomId) || !canonicalMessageId(senderSessionId) || !canonicalMessageId(recipientSessionId) ||
+        senderSessionId === recipientSessionId || !boundedText(rawBody, 4000) || rawBody.length > 4000 ||
+        [roomId,senderSessionId,recipientSessionId,rawBody].some(value=>this.#transport.containsCredential(value))) {
+      throw new LocalRoomClientError("input");
+    }
+    const body = rawBody.trim();
+    const reply = await this.#transport.call(`/api/rooms/${localId(roomId)}/messages`,
+      (value): value is { message: LocalAgentMessage } => only(value, "message") && isAgentMessage(value.message) &&
+        value.message.roomId === roomId && value.message.senderSessionId === senderSessionId &&
+        value.message.recipientSessionId === recipientSessionId && value.message.body === body &&
+        !this.#transport.containsCredential(JSON.stringify(value.message)),
+      { senderSessionId, recipientSessionId, body }, "POST", undefined, 201, parseStrictJson);
+    return reply.message;
+  }
+
+  async listMessages(sessionId: string, query: LocalAgentMessagePageQuery = {}): Promise<LocalAgentMessagePage> {
+    if (!canonicalMessageId(sessionId) || !only(query, "limit", "before", "expectedRoomId", "peerSessionId")) {
+      throw new LocalRoomClientError("input");
+    }
+    const { limit = 100, before, expectedRoomId, peerSessionId } = query;
+    if (!integer(limit, 1, 100) || (before !== undefined && !canonicalMessageId(before)) ||
+        (expectedRoomId !== undefined && !canonicalMessageId(expectedRoomId)) ||
+        (peerSessionId !== undefined && (!canonicalMessageId(peerSessionId) || peerSessionId === sessionId)) ||
+        [sessionId,before,expectedRoomId,peerSessionId].some(value=>value!==undefined && this.#transport.containsCredential(value))) {
+      throw new LocalRoomClientError("input");
+    }
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (before !== undefined) params.set("before", before);
+    return this.#transport.call(`/api/sessions/${localId(sessionId)}/messages?${params}`,
+      (value): value is LocalAgentMessagePage => only(value, "messages", "nextBefore") && Array.isArray(value.messages) &&
+        value.messages.length <= limit && value.messages.every(isAgentMessage) &&
+        value.messages.every(message => message.messageId !== before &&
+          (message.senderSessionId === sessionId || message.recipientSessionId === sessionId)) &&
+        (expectedRoomId === undefined || value.messages.every(message => message.roomId === expectedRoomId)) &&
+        (peerSessionId === undefined || value.messages.every(message =>
+          (message.senderSessionId === sessionId ? message.recipientSessionId : message.senderSessionId) === peerSessionId)) &&
+        new Set(value.messages.map(message => message.messageId)).size === value.messages.length &&
+        (value.nextBefore === null || (canonicalMessageId(value.nextBefore) && value.messages.length === limit &&
+          value.nextBefore === value.messages[0].messageId && value.nextBefore !== before)) &&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson);
   }
 
   async offerHandoff(sessionId: string, input: HandoffOffer): Promise<HandoffTask> {

@@ -854,12 +854,22 @@ app.patch("/api/sessions/:sessionId/messaging", (req: Request, res: Response) =>
   res.json({ session: store.setAgentMessaging(sessionId, actor, enabled) });
 });
 
-app.post("/api/messages", (req: Request, res: Response) => {
+function sendAgentMessage(req: Request, res: Response, expectedRoomId?: string) {
   const actor = actorFrom(req);
+  if (expectedRoomId !== undefined && (!req.body || typeof req.body !== "object" || Array.isArray(req.body) ||
+      Object.keys(req.body).length !== 3 || !["senderSessionId", "recipientSessionId", "body"].every(key => Object.hasOwn(req.body,key)))) {
+    throw new ValidationError("The scoped send requires only senderSessionId, recipientSessionId and body.");
+  }
   const { senderSessionId, recipientSessionId, body } = req.body ?? {};
   // Owner-authenticated store checks below remain authoritative; this barrier
   // also prevents new messages entering a managed process being retired.
   const allowed = store.validateAgentMessage(senderSessionId, recipientSessionId, actor, body);
+  // The selected room must be verified BEFORE any message is stored. A
+  // post-response mismatch cannot undo a write. The store checks stay
+  // authoritative; this synchronous handler does not yield between checks.
+  if (expectedRoomId !== undefined && allowed.roomId !== expectedRoomId) {
+    throw new AccessDeniedError("Selected room does not match the agent sessions.");
+  }
   acpManager.assertNotStopping(allowed.senderSessionId);
   acpManager.assertNotStopping(allowed.recipientSessionId);
   const message = store.sendAgentMessage(
@@ -869,7 +879,12 @@ app.post("/api/messages", (req: Request, res: Response) => {
     body
   );
   res.status(201).json({ message });
-});
+}
+// Legacy endpoint remains for existing clients. The scoped SDK route fails
+// closed on older servers (404 rather than silently ignoring a room fence).
+app.post("/api/messages", (req, res) => sendAgentMessage(req, res));
+app.post("/api/rooms/:roomId/messages", (req, res) =>
+  sendAgentMessage(req, res, requiredText("room_id", param(req, "roomId"), 128)));
 
 app.get("/api/sessions/:sessionId/handoffs", (req: Request, res: Response) => {
   const sessionId = param(req, "sessionId").trim();

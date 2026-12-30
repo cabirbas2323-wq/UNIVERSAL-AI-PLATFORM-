@@ -189,6 +189,38 @@ export interface LocalRoomClientOptions {
   timeoutMs?: number;
 }
 
+export interface LocalAgentMessage {
+  messageId: string;
+  roomId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  body: string;
+  createdAt: string;
+}
+
+/** One explicit, owner-authenticated local send. The caller supplies the
+ * exact room; the server checks it before writing and the client checks the receipt. */
+export interface LocalAgentMessageInput {
+  roomId: string;
+  senderSessionId: string;
+  recipientSessionId: string;
+  body: string;
+}
+
+export interface LocalAgentMessagePageQuery {
+  limit?: number;
+  before?: string;
+  /** Optional local response fence using a room ID already known to the caller. */
+  expectedRoomId?: string;
+  /** Optional local response fence when this history is expected to involve one peer. */
+  peerSessionId?: string;
+}
+
+export interface LocalAgentMessagePage {
+  messages: LocalAgentMessage[];
+  nextBefore: string | null;
+}
+
 export interface InstantiateRoomsInput {
   roomKeys?: readonly string[];
   idempotencyKey?: string;

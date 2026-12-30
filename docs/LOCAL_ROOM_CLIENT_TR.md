@@ -37,6 +37,29 @@ if (page.nextOffset !== null) {
 }
 ```
 
+## Açık yerel mesaj gönderimi ve geçmişi
+
+`sendMessage` yalnız doğrudan çağrıldığında tek bir `POST /api/rooms/:roomId/messages` isteği gönderir. Gönderen oturum, alıcı oturum ve beklenen oda kimliği çağrıda açıkça belirtilir; sunucu seçilen oda kimliğini mesaj kaydedilmeden önce kesin olarak eşleştirir ve mevcut oturum sahipliği, aynı oda, iki oturumun mesajlaşma izni ve etkin durum kurallarını uygulamaya devam eder. Eski sunucularda kapsamlı uç yoktur; SDK eski, kapsamı belirsiz uca geri dönmez. Mesaj API'sinde idempotency anahtarı yoktur. İstemci otomatik tekrar denemez; yalnız tam olarak `201` ve istenen oda/oturum/peer/gövde ile eşleşen yanıtı başarı sayar. Zaman aşımı veya başka belirsiz sonuç sonrası yeniden gönderim yapmayın.
+
+```ts
+const message = await rooms.sendMessage({
+  roomId: "room_from_authorized_overview",
+  senderSessionId: "my_owned_session",
+  recipientSessionId: "peer_session_in_same_room",
+  body: "Kullanıcının açıkça seçtiği mesaj",
+});
+
+const latest = await rooms.listMessages("my_owned_session", { limit: 50 });
+if (latest.nextBefore !== null) {
+  const older = await rooms.listMessages("my_owned_session", {
+    limit: 50,
+    before: latest.nextBefore,
+  });
+}
+```
+
+Geçmiş yalnız belirtilen oturum sahibine açıktır. Sayfa boyutu 1–100 arasındadır; `before` imleci aynı oturumun geçmişinden alınmalıdır. Gelen sayfalarda her mesajın belirtilen oturuma ait olduğu, önceki imlecin dahil edilmediği ve kimliklerin yinelenmediği doğrulanır. Çakışan JSON alanları, beklenmedik HTTP durumları ve istemcinin kimlik anahtarı/özetiyle eşleşen içerik reddedilir. Çağıran taraf yetkili kaynaktan biliyorsa `expectedRoomId` ve `peerSessionId` de vererek sayfa yanıtını bu odaya ve eşe karşı sınırlandırabilir. Bu işlemler UAP içindeki yerel oturumlar arasındadır; insan kullanıcılarının P2P mesajlaşma özelliği ve Cloudflare aktarımıyla bağlantılı değildir. Mesaj gövdesini, alıcıyı ve göndereni uygulama/planner seçmez; çağıran taraf kullanıcı tarafından açıkça seçilmiş değerleri iletmelidir.
+
 Örneği kendi oda ve oturum kimliklerinizle uyarlayın. İlk iki okuma yeni oda veya oturum oluşturmaz. Oda oluşturma yetki vermez, ajan başlatmaz ve kaynak bağlamaz. Taşıma, kaynak CREATED oturumunu kapatıp yeni kimlikle hedefte başlatılmamış bir oturum kaydı oluşturur. Önce yetkili özette sonucu kontrol edin, özellikle POST zaman aşımına uğradıysa ilk isteğin sunucuda tamamlanmış olması mümkündür. İstemci otomatik tekrar deneme yapmaz.
 
 Yanıt gövdesi en fazla 2 MiB olabilir. Bağlantı ve gövde okuması aynı zaman aşımına tabidir. Yönlendirmeler ve geçersiz yanıtlar reddedilir. `LocalRoomClientError` sabit bir `code` ve varsa HTTP `status` değeri sunar. Kimlik bilgisi, sunucu hata gövdesi ve yönlendirme adresi hata metnine eklenmez. Özet yerel oturum durumunu gösterir. Canlı sağlayıcı sağlığı ayrıca doğrulanmalıdır.
