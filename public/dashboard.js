@@ -5223,5 +5223,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
 })();
 
   new MutationObserver(() => render()).observe($("identity-detail"), { childList: true });
+  $("messages-link").addEventListener("click", event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const activeSession = sessions.some(item => ["ready", "busy"].includes(item.status));
+    if (!(token || actor || busy || pending || pendingPrompt || pendingHandoff || activeSession)) return;
+    if (!window.confirm("Bu sayfadan çıkarsanız geçici yerel kimlik ve form alanları silinir. Çalışan AI veya oda süreçleri sunucuda sürebilir. Devam etmek için Tamam, bu sayfada kalmak için İptal'i seçin.")) event.preventDefault();
+  });
   render();
 }

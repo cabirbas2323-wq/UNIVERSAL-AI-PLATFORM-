@@ -75,6 +75,8 @@ test("peer preview is an explicit local navigation link, not automatic connectio
   assert.doesNotMatch(js,/["']\/peer-room["']|RTCPeerConnection/);
   assert.match(js,/link\.target = "_blank"/);
   assert.match(js,/noopener noreferrer/);
+  assert.match(js,/\$\("messages-link"\)\.addEventListener\("click"/);
+  assert.match(js,/Çalışan AI veya oda süreçleri sunucuda sürebilir/);
   const css=await(await fetch(base+"/ui/dashboard.css")).text();
   assert.match(css,/\.peer-preview\s*\{[^}]*background:\s*#e0e7ff;[^}]*color:\s*#1e3a8a/);
   assert.match(css,/pre:focus-visible\s*\{[^}]*#93c5fd/);
