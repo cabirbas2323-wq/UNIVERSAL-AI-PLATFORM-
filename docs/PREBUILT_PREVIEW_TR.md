@@ -1,5 +1,11 @@
 # Universal AI Platform — önceden derlenmiş yerel önizleme
 
+Bu belge genel staged preview paketine aittir. Windows'ta Node/Bun kurmadan
+başlamak için ayrı `UAP-Windows-x64-Portable.zip` paketini kullanın; o pakette
+Node çalışma zamanı ve kilitli üretim bağımlılıkları
+bulunur, `Start-UAP-Portable.cmd` ile açılır. Portable ZIP kullanıcıları
+aşağıdaki `bun install` ve `Start-UAP-Setup.cmd` adımlarını uygulamaz.
+
 Bu klasör kaynak kodu dağıtımı veya Windows .exe kurucusu değildir.
 Derlenmiş uygulama, yerel arayüz, başlatıcılar, kilitli paket manifestleri
 ve sınırlı yerel kurulum belgeleri içerir. Kök README-ONIZLEME.md kısa başlangıçtır; aşağıdaki entegrasyon bağlantıları belge referansıdır, motor entegrasyon kaynakları bu pakete kurulmuş değildir. Node.js **22.13+** ve güvenilir,

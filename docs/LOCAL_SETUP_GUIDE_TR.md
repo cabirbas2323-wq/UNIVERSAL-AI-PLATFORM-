@@ -1,6 +1,12 @@
 # Yerel kurulum sihirbazı
 
-Windows'ta ZIP'i çıkardıktan sonra `Start-UAP-Setup.cmd` dosyasını açın. macOS/Linux'ta `sh Start-UAP-Setup.sh` çalıştırın. Başlatıcı Node.js 22.13+ kullanır; eksikse resmi indirme sayfası: <https://nodejs.org/en/download>. Temiz önizleme için ilk bağımlılık hazırlığında ayrıca PATH içindeki mevcut Bun gerekir; resmi Bun kurulum yönergeleri: <https://bun.sh/docs/installation>. Sihirbaz otomatik runtime indirmez veya yönetici yetkisi istemez. Yalnız temiz önceden derlenmiş önizleme için, kullanıcı açıkça onaylarsa kilitli bağımlılık kurulumu yapar. Bağımlılık klasörü zaten varsa kurulum seçeneğini gizler; normal açılışta yeniden kurulum denemez. Sihirbaz yalnız etkileşimli terminalde çalışır; yönlendirilmiş/TTY olmayan çağrıda child başlatmaz.
+Bu rehber kaynak klasörü ve Node gerektiren staged preview içindir. Windows
+kullanıcısına Node/Bun kurdurmayan daha kolay yol, workflow artifact'indeki
+`UAP-Windows-x64-Portable.zip` dosyasını çıkarıp
+`Start-UAP-Portable.cmd` dosyasını açmaktır; paketin adımları ve doğrulama
+bilgileri kaynak depodaki Windows portable kurulum rehberinde yer alır.
+
+Windows'ta kaynak/staged-preview ZIP'ini çıkardıktan sonra `Start-UAP-Setup.cmd` dosyasını açın. macOS/Linux'ta `sh Start-UAP-Setup.sh` çalıştırın. Başlatıcı Node.js 22.13+ kullanır; eksikse [resmi Node.js indirme sayfasını](https://nodejs.org/en/download) kullanarak kendiniz kurun. Temiz staged preview için ilk bağımlılık hazırlığında ayrıca PATH içindeki mevcut Bun gerekir; resmi adımlar [Bun kurulum belgesindedir](https://bun.sh/docs/installation). Sihirbaz otomatik runtime indirmez veya yönetici yetkisi istemez. Yalnız temiz staged preview için, kullanıcı açıkça onaylarsa kilitli bağımlılık kurulumu yapar. Bağımlılık klasörü zaten varsa kurulum seçeneğini gizler; normal açılışta yeniden kurulum denemez. Sihirbaz yalnız etkileşimli terminalde çalışır; yönlendirilmiş/TTY olmayan çağrıda child başlatmaz.
 
 Kaynak ve önizleme paketinde üç temel seçenek sunulur:
 

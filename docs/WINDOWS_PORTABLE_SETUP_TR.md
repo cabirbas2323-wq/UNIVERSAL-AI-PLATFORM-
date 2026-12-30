@@ -1,8 +1,8 @@
-# Windows x64 taşınabilir paket değerlendirmesi
+# Windows x64 taşınabilir paket
 
 ## Seçim
 
-İlk kurulumda en az kullanıcı adımı için doğru hedef **tek, taşınabilir ZIP**:
+İlk kurulumda en az kullanıcı adımı için doğrulanan yol **tek, taşınabilir ZIP**:
 resmi Node.js x64 `node.exe`, uygulama dosyaları ve yalnız kilitli üretim
 bağımlılıkları paketin içinde. Kullanıcı Node, Bun, PATH veya yönetici
 kurmaz. ZIP'i indirip çıkarır, kökteki `Start-UAP-Portable.cmd` dosyasına
@@ -12,15 +12,14 @@ kontrolü korunur.
 
 | Yol | İlk kullanım adımları | Boyut ve güven | Bakım |
 | --- | --- | --- | --- |
-| Taşınabilir ZIP (hedef) | Tek ZIP indir, çıkar, başlatıcıya çift tıkla, menüde modu seç | Node resmi indirme arşivi 37,858,374 bayt; yalnız `node.exe` yeniden ZIP'lendiğinde 34 MiB. Production bağımlılık ağacı açılmış halde 6.9 MiB. Tam ZIP yaklaşık 35–38 MiB beklenir. Node resmi imzalı checksum ile sabit SHA üzerinden doğrulanır. UAP ZIP'in kendi imzası manifestten ayrıdır. | Orta: Node yaması, Windows bağımlılık kurulumu, hash ve CI |
+| Taşınabilir ZIP | Tek ZIP indir, çıkar, başlatıcıya çift tıkla, menüde modu seç | Windows x64 ZIP yaklaşık 38 MB; Node resmi imzalı checksum ile doğrulanır. UAP ZIP'in kendi imzası manifestten ayrıdır. | Orta: Node yaması, Windows bağımlılık kurulumu, hash ve CI |
 | Mevcut CMD sihirbazı | UAP ZIP indir/çıkar, Node.js 22.13+ kur, terminal yenile, başlatıcıyı aç; temiz preview'de ayrıca Bun kur/onayla | Küçük UAP ZIP'i; runtime ayrı kurulur. Mevcut güvenlik kontrolleri olgun. | En düşük |
 | Kullanıcı seviyeli `.exe` kurucusu | İndir, çalıştır | Node/uygulama boyutu benzer; imzalı kurucu ve SmartScreen güveni için kod imzalama gerekir. Bu repoda imzalı kurulum veya gerçek Windows testi yok. | Yüksek: installer, uninstall/update, imza, test |
 | Tarayıcı/PWA | Sayfayı aç; yine de yerel backend/runtime kurup çalıştır | Tarayıcı yerel SQLite ve sahip tokenı için backend ihtiyacını kaldırmaz. | Yüksek: web packaging ve bridge |
 
 Portable ZIP seçildi; tek `.exe` ek imza, kurulum ve bakım maliyeti getirir.
-35–38 MiB beklenen ZIP, mevcut ~1 MB preview'dan belirgin biçimde büyük olur,
-ancak normal kullanıcıdan Node/Bun kurulumu ve PATH ayarı istemez.
-Tam ZIP boyutu sadece Windows CI oluşturduğunda ölçülür.
+38 MB civarındaki ZIP, küçük staged preview'dan büyüktür; normal kullanıcıdan
+Node/Bun kurulumu veya PATH ayarı istemez. CI artifact'i 30 gün saklanır.
 
 ## Runtime doğrulaması
 
@@ -88,10 +87,19 @@ Node Release Team imzasıyla doğrulanmıştır.
   doğrulandı.
 - Frozen lock'tan Express-only üretim kurulumu, 65 paket ve lisans dosyaları
   Linux sandbox'ında kontrol edildi.
-- Windows PowerShell assembler, native `cmd.exe` wrapper fixture'ı ve portable
-  build workflow'u önceki taşınabilir commit üzerinde Windows hosted runner'da
-  geçti. Navigation-fix dalı Playwright Chromium browser testini ekleyip yeni
-  ZIP'i yeniden üretecek.
+- [Windows portable build run](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52799727392)
+  native Windows hosted runner'da paketi, `cmd.exe` fixture'ını ve gerçek
+  Chromium yerel gezinme fixture'ını geçti. Artifact adı
+  `UAP-Windows-x64-Portable.zip`; indirmek için workflow run sayfasındaki
+  Artifacts bölümünü kullanın.
+- Ana CI [run 52801087974](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52801087974)
+  Node 22/24 Linux/Windows matrisinde 4/4 geçti; ana test paketi Node 22 ve
+  24 üzerinde 905/905 sonuç verdi. Otomatik mock ve sentetik fixture'lar gerçek
+  hesap, WAN veya canlı Cloudflare kabulü değildir.
+- Gerçek yerel Chromium'da Ana ekran → Mesajlaşma → Odalar → Ayarlar → Ana
+  ekran akışında istemsiz popup sayısı 0 oldu. Etkin oda/davet/taslak için
+  iptal-devam uyarısı ve bilerek ayrı sekmede açılan bağımsız akışlar test
+  edildi. Test gerçek P2P oturumu değildir.
 - Fiziksel kullanıcı Windows cihazında Defender/SmartScreen, P2P, profile
-  lifecycle veya gerçek internette ilk açılış doğrulanmadı; UAP arşivi de
-  imzalı değil.
+  lifecycle veya gerçek internette ilk açılış doğrulanmadı; canlı Cloudflare,
+  gerçek hesap ve native imzalı `.exe` de doğrulanmadı. UAP ZIP'i imzalı değil.

@@ -50,6 +50,7 @@ Universal AI Platform · Windows x64 taşınabilir yerel sürüm
 4. İsterseniz başlatma öncesi varsayılan tarayıcıyı açmayı seçin.
 
 Node.js uygulamayla gelir; Node, Bun veya yönetici kurulumu gerekmez. Uygulama yalnız loopback arayüzünü açar. PORTABLE-MANIFEST.json paket dosyalarının SHA-256 değerlerini listeler; yayıncı imzası değildir.
+Ana ekran, Odalar, Ayarlar ve Mesajlaşma aynı sekmede gezinir; etkin oda/davet/taslak varken ayrılma onay ister. Bağımsız dosya, grup oturumu ve cihaz akışları açıkça ayrı sekmede açılabilir. Ayrıntılar app/docs/UI_NAVIGATION_TR.md içindedir.
 '@ | Set-Content -LiteralPath (Join-Path $Out 'README-PORTABLE-TR.txt') -Encoding utf8
 
   $env:PATH = "$Runtime;$env:PATH"

@@ -1,12 +1,36 @@
 # UNIVERSAL AI PLATFORM
 
+## Windows: easiest local start
+
+Download the **`UAP-Windows-x64-Portable.zip`** artifact from the
+[verified Windows portable build](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52799727392)
+and extract it to a new local folder. Open **`Start-UAP-Portable.cmd`**.
+The ZIP includes its Node.js runtime and locked production dependencies, so
+you do not need to install Node or Bun or change PATH. In the menu, choose a
+temporary demo or an existing/new local profile; the normal browser is an
+optional, explicit choice. Keep the terminal open while using UAP. See the
+[Turkish portable guide](docs/WINDOWS_PORTABLE_SETUP_TR.md) for artifact,
+integrity and first-run details. GitHub workflow artifacts expire after
+30 days; use the latest successful portable-build run when this artifact is
+no longer available.
+
+For source checkout/build instructions, see
+[local development quickstart](docs/QUICKSTART_LOCAL_TR.md). Source installs
+still need Node.js and Bun. The CMD setup wizard is the alternate route for a
+source or staged preview, not the shortest Windows setup.
+
+Internal UAP pages such as Home, Rooms, Settings and Messages use the same
+browser tab. Leaving a live room or temporary draft asks first; the separate
+file, group-session and device flows can still open a clearly identified
+separate tab. See [navigation behavior](docs/UI_NAVIGATION_TR.md).
+
 **Project vision / Nihai proje hedefi:** [Kullanıcının tam Türkçe proje tanımı](docs/PROJECT_VISION_TR.md). Each user works on their own computer and AI account. The platform provides room, agent, tool and environment infrastructure; the user's connected AI makes planning, coordination and visual interpretation decisions. Across devices the intended product shares only explicitly sent room messages (and, when separately implemented and approved, explicitly selected attachments), never arbitrary local files, private chats, credentials, AI processes or a central results database. This is the product target, not a claim of production network support.
 
 **Open-source, modular infrastructure for connecting existing AI agents to shared workspaces, reusable rooms, tools, and structured environment information.**
 
 The platform is not another foundation model and has no platform-owned planner or visual interpretation model. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: early local prototype / not production-ready (29–30 Dec development checkpoints).** Substantial local implementation and real synthetic-runtime evidence exist. The project owner reported manually deploying the Cloudflare signaling pilot and obtaining HTTP 403 on an unauthorized create request; this branch does not independently verify that live deployment or its current configuration. General-purpose cross-device production use, physical WAN/NAT tests, real AI account acceptance, production authentication and OS process isolation remain unverified. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for the difference between passing fixtures and finished product features. The [real-user acceptance plan](docs/UAP_KULLANICI_KABUL_PLANI_TR.md) separates future physical-device/account checks from synthetic verification; the [weighted progress rubric](docs/PROJECT_PROGRESS_RUBRIC_TR.md) is an explicitly subjective feature-coverage estimate, not production readiness.
+> **Status: local prototype; not production-ready.** The main branch has 905/905 automated tests passing on Node 22 and 24, and the current main CI run [52801087974](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52801087974) passed all four Linux/Windows matrix jobs. Synthetic fixtures are not real AI accounts or WAN acceptance. Physical Windows first-run, real-account/WAN behavior, live Cloudflare state, and a signed native installer have not been verified. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for scope and limits.
 
 ## Current source layout
 
@@ -133,7 +157,7 @@ See [local verification](docs/LOCAL_VERIFICATION_TR.md), [real game-engine evide
 [local membership SDK](docs/LOCAL_MEMBERSHIP_SDK_TR.md), [browser peer SDK](docs/PEER_BROWSER_SDK_TR.md)
 and [roadmap](docs/ROADMAP.md). Fixtures deliberately exclude personal accounts and private user environments.
 
-## Requirements
+## Source development requirements
 
 - Node.js 22.13 or newer (Node.js 24 recommended for evaluation)
 - Bun (used to install from the committed bun.lock)
@@ -147,7 +171,7 @@ npm test
 npm run build
 ~~~
 
-The included GitHub Actions matrix targets Node.js 22 and 24 on Linux and Windows. The 29 December integration branch is verified locally on Linux Node 22/24; do not infer a new Windows CI run from it. A historical 28 December checkpoint passed the four jobs, including separate native Windows synthetic npm shim and tracked live-process-tree cleanup smokes; the branch-scoped optional native UIA diagnostic has also recorded a successful own-window test. The Windows suite retains one existing POSIX-signal-specific skip and the Linux-only local MVP smoke is not a Windows acceptance test. Check the exact commit and run before relying on CI, process-tree cleanup, real provider accounts or desktop support.
+The current main CI matrix targets Node.js 22 and 24 on Linux and Windows; run 52801087974 passed all four jobs. These results cover automated checks and fixtures, not physical Windows desktop use, real provider accounts, WAN or live Cloudflare deployment.
 
 ## Offline smoke test (Linux or WSL)
 
@@ -234,7 +258,7 @@ and [Cloudflare signaling](docs/CLOUDFLARE_SIGNALING_TR.md).
 
 An independent experimental [v4 file-wire proof](docs/EXPERIMENTAL_FILE_WIRE_V4_TR.md) transfers synthetic bytes over a dedicated unused local RTC pair, separate from current text UI. It does not enable attachment sending in the product. The signaling service still never stores file contents.
 
-## Yerel geliştirme rehberleri (Türkçe, 29 Aralık durumuyla)
+## Yerel geliştirme rehberleri (Türkçe)
 
 - [Hazır oda kataloğu](docs/ROOM_CATALOG_TR.md) ve [yerel panel](docs/ROOM_CATALOG_UI_TR.md): yazılım, sorun giderme, araştırma, video düzenleme, tasarım, test ve yönetim için yedi sürümlü şablon. Öneriler yalnız metadata ve beyanlara dayanır; otomatik oda/ajan/izin/araç yürütme yoktur.
 - [MCP katalog sınıflandırması](docs/MCP_ROOM_CLASSIFICATION_TR.md) ve [MCP öneri API'si](docs/MCP_ROOM_API_TR.md): yalnız yetkili kayıtlı MCP sunucusunun sınırlı kataloğunu kullanır, araç çağırmaz. [MCP dışı eklenti bildirim kataloğu](docs/PLUGIN_DESCRIPTORS_TR.md) açık host beyanı ve ayrı izin incelemesi sunar; eklentiyi kurmaz, taramaz veya çalıştırmaz.
@@ -279,7 +303,7 @@ belirsiz veya kısmi oturum kayıtları yanlış biçimde pasif sayılmaz.
 Filtreleme üyelik, süreç veya geçmişi değiştirmez. Gerçek oda silme
 ve AI kayıt silme güvenli yaşam döngüsü tamamlanana kadar kapalıdır.
 
-Taze önceden derlenmiş ZIP'te [kurulum sihirbazı](docs/LOCAL_SETUP_GUIDE_TR.md)
+Kaynak kurulumunda veya eski staged-preview paketinde [kurulum sihirbazı](docs/LOCAL_SETUP_GUIDE_TR.md)
 isteğe bağlı 4. seçeneği ile, kullanıcının açık onayından sonra mevcut
 güvenilir Bun üzerinden yalnız sabit kilitli bağımlılık kurulumunu
 başlatabilir. Kaynak paketindeki seçenekler değişmez. İndirme test
