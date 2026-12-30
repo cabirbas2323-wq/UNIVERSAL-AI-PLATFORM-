@@ -184,6 +184,11 @@ function promptFailureMessage(error: unknown): string {
   return "ACP prompt failed: provider execution or response could not be verified.";
 }
 
+type StartupDiagnosticKind = "protocol" | "timeout" | "early_exit";
+class AcpStartupDiagnosticError extends Error {
+  constructor(readonly kind: StartupDiagnosticKind, message: string) { super(message); }
+}
+
 function startupFailureMessage(providerId: string, error: unknown): string {
   const provider = ({ codex: "Codex", claude: "Claude", gemini: "Gemini" } as const)[providerId as "codex" | "claude" | "gemini"] ?? "ACP";
   const code = error && typeof error === "object" && "code" in error &&
@@ -198,6 +203,11 @@ function startupFailureMessage(providerId: string, error: unknown): string {
   if (error instanceof Error && error.message === "ACP provider authorization was rejected.") {
     return `${provider} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`;
   }
+  if (error instanceof AcpStartupDiagnosticError) {
+    if (error.kind === "protocol") return `${provider} ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin; bağlantı hazır olarak işaretlenmedi.`;
+    if (error.kind === "timeout") return `${provider} ACP başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin; bağlantı hazır olarak işaretlenmedi.`;
+    if (error.kind === "early_exit") return `${provider} ACP işlemi bağlantı kurulmadan kapandı. CLI/ACP köprüsünü ve yerel hesap durumunu kendi terminalinizde kontrol edin; kapanma nedeni doğrulanmadı.`;
+  }
   return `${provider} ACP başlatması doğrulanmadı. CLI/ACP kurulumunu, sürüm uyumunu, yerel oturum açma durumunu ve izinleri kontrol edin. Bağlantı hazır olarak işaretlenmedi.`;
 }
 
@@ -209,6 +219,9 @@ export function publicExistingAcpStartupDiagnostic(error: unknown): string | und
     for (const classified of [
       { code: "UAP_MISSING_PROVIDER_COMMAND" }, { code: "EACCES" },
       new Error("ACP provider authorization was rejected."),
+      new AcpStartupDiagnosticError("protocol", ""),
+      new AcpStartupDiagnosticError("timeout", ""),
+      new AcpStartupDiagnosticError("early_exit", ""),
     ]) {
       const fixed = startupFailureMessage(providerId, classified);
       if (error.message === fixed) return fixed;
@@ -375,7 +388,7 @@ class AcpStdioClient {
         newlineIndex = this.stdoutBuffer.indexOf("\n");
       }
       if (Buffer.byteLength(this.stdoutBuffer, "utf8") > 1_000_000) {
-        this.failPending(new Error("ACP agent exceeded the 1MB newline-free output limit."));
+        this.failPending(new AcpStartupDiagnosticError("protocol", "ACP agent exceeded the 1MB newline-free output limit."));
         this.terminationPromise ??= this.stop().catch(() => undefined);
       }
     });
@@ -390,14 +403,10 @@ class AcpStdioClient {
       this.closeWaiters.clear();
     });
     this.exitPromise = new Promise((resolveExit) => {
-      child.once("exit", (code, signal) => {
+      child.once("exit", () => {
         this.closed = true;
         this.stdoutBuffer = "";
-        this.failPending(
-          new Error(
-            `ACP process exited (code=${String(code)}, signal=${String(signal)}).`
-          )
-        );
+        this.failPending(new AcpStartupDiagnosticError("early_exit", "ACP process exited."));
         this.handlers.onExit();
         resolveExit();
       });
@@ -423,7 +432,7 @@ class AcpStdioClient {
     );
 
     if (!isRecord(initialized) || initialized.protocolVersion !== 1) {
-      throw new Error("ACP agent did not negotiate protocol version 1.");
+      throw new AcpStartupDiagnosticError("protocol", "ACP agent did not negotiate protocol version 1.");
     }
 
     // The handshake may await a provider for seconds. Revalidate before
@@ -432,9 +441,9 @@ class AcpStdioClient {
     const capabilities = initialized.agentCapabilities;
     const canLoadSession = isRecord(capabilities) && capabilities.loadSession === true;
     if (resumeId !== undefined) {
-      if (!canLoadSession) throw new Error("ACP agent did not negotiate session loading.");
+      if (!canLoadSession) throw new AcpStartupDiagnosticError("protocol", "ACP agent did not negotiate session loading.");
       const loaded = await this.request("session/load", { cwd, mcpServers: [], sessionId: resumeId }, timeoutMs);
-      if (!isRecord(loaded)) throw new Error("ACP agent returned an invalid session/load response.");
+      if (!isRecord(loaded)) throw new AcpStartupDiagnosticError("protocol", "ACP agent returned an invalid session/load response.");
       return { sessionId: resumeId, canLoadSession };
     }
 
@@ -444,7 +453,7 @@ class AcpStdioClient {
       timeoutMs
     );
     if (!isRecord(created) || typeof created.sessionId !== "string" || !created.sessionId) {
-      throw new Error("ACP agent returned an invalid session/new response.");
+      throw new AcpStartupDiagnosticError("protocol", "ACP agent returned an invalid session/new response.");
     }
     return { sessionId: created.sessionId, canLoadSession };
   }
@@ -596,7 +605,9 @@ class AcpStdioClient {
     return new Promise((resolveResult, rejectResult) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        rejectResult(new Error(`ACP request '${method}' timed out.`));
+        const message = `ACP request '${method}' timed out.`;
+        rejectResult(["initialize", "session/new", "session/load"].includes(method)
+          ? new AcpStartupDiagnosticError("timeout", message) : new Error(message));
       }, timeoutMs);
       this.pending.set(id, {
         method,
@@ -672,7 +683,7 @@ class AcpStdioClient {
   private handleLine(line: string): void {
     if (!line.trim() || this.stopping) return;
     const terminate = () => {
-      this.failPending(new Error("ACP agent emitted an invalid or oversized JSON-RPC message."));
+      this.failPending(new AcpStartupDiagnosticError("protocol", "ACP agent emitted an invalid or oversized JSON-RPC message."));
       this.terminationPromise ??= this.stop().catch(() => undefined);
     };
     if (Buffer.byteLength(line, "utf8") > 1_000_000) { terminate(); return; }
