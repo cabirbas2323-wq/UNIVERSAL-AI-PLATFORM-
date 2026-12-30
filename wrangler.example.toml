@@ -1,11 +1,11 @@
-# INACTIVE EXAMPLE ONLY. Not auto-discovered as wrangler.toml.
-# This example was NOT launched or deployed.
-# No account ID, route, custom domain, secret value, or remote binding.
-# Explicit authorization, privacy review and real local/runtime testing required.
+# Pilot configuration explicitly selected by Cloudflare Git builds.
+# Not auto-discovered as wrangler.toml. Production workers.dev enabled for the approved pilot.
+# No account ID, custom domain or secret value in source.
+# Preview URLs remain disabled; operator authorization remains required.
 name = "uap-signaling-pilot"
 main = "src/collaboration/cloudflare-signaling.ts"
 compatibility_date = "2026-12-26"
-workers_dev = false
+workers_dev = true
 preview_urls = false
 send_metrics = false
 
