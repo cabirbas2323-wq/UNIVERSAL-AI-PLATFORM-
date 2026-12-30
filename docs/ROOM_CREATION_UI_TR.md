@@ -22,3 +22,15 @@ node scripts/dashboard-room-create-smoke.mjs
 ```
 
 Test gerçek yerel HTTP, sentetik kimlikler ve geçici bellek depolaması kullanır. Odalar ekranı üzerinden ana oda/alt oda, şablon alt kümesi ve sürümü, oyun paketi tekrar koruması, boş ad ve ESC, duplicate submit, kaybedilen POST cevabı ve görüntüleyici kontrolü, dar ekran kontrolü doğrulanır. Gerçek sağlayıcı, dış ağ veya üretim kimliği doğrulaması yoktur.
+
+
+### Oda içinden ayarlar
+
+Alt oda yönetim ekranındaki **Oda Ayarları** artık genel oda seçicisine
+gitmek yerine üç nokta menüsündeki **Odayı düzenle** işlemiyle aynı gerçek
+oda profili penceresini açar. Sadece yetkili oda sahibi adı ve açıklamayı
+düzenleyebilir. Açıklamayı oda üyeleri okuyabilir; özel bilgi yazmayın.
+Kaydetmeden önce güncel kayıt sürümü kontrol edilir; sonuç bağımsız
+okumayla doğrulanır. Sonucu belirsiz kalan işlem otomatik tekrarlanmaz.
+Escape ile kapatmak taslağı atar, klavye oda ayarları düğmesine döner.
+Odayı silme ve tür değiştirme bu sürümde desteklenmez.

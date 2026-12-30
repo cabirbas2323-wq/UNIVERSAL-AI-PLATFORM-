@@ -1181,13 +1181,15 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     selected().status === "created" &&
     mayWrite(roomRole()) &&
     rooms.some((r) => r.roomId !== $("room").value && mayWrite(r.selfRole));
+  const canEditRoomProfile = () => roomRole() === "owner" && mayWrite(workspaceRole()) &&
+    rooms.find(item => item.roomId === $("room").value)?.ownerUserId === actor;
   function adminButton(mode, label, iconKey) {
     const permitted =
       mode === "workspace"
         ? workspaceRole() === "owner"
         : mode === "move"
           ? canMove()
-          : roomRole() === "owner" && (mode !== "edit" || mayWrite(workspaceRole()));
+          : mode === "edit" ? canEditRoomProfile() : roomRole() === "owner";
     return btn(
       marked(iconKey, label),
       !busy && !pending && !dirtyIdentity() && permitted ? () => admin(mode) : null,
@@ -1198,7 +1200,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const scope = scopeStamp(),
       source = selected(),
       workspace = mode === "workspace";
-    const editMenuTrigger = mode === "edit" ? document.activeElement?.closest("details.menu")?.querySelector("summary") : null;
+    const editOpener = mode === "edit" ? document.activeElement : null;
+    const editMenuTrigger = editOpener?.closest("details.menu")?.querySelector("summary");
+    const directEdit = editOpener?.classList.contains("room-settings-edit");
     const openedView = view;
     const root = workspace ? workspacePath() : roomPath();
     const subject = workspace ? $("workspace") : $("room");
@@ -1237,8 +1241,10 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       if (changed && scope === scopeStamp() && !dirtyIdentity()) {
         $("refresh-scope").click();
         $("screen").focus({ preventScroll: true });
-      } else if (editMenuTrigger && view === openedView && scope === scopeStamp() && !dirtyIdentity()) {
-        restoreRoomFocus(editMenuTrigger.isConnected ? editMenuTrigger : $("screen").querySelector("details.menu summary"));
+      } else if (mode === "edit" && view === openedView && scope === scopeStamp() && !dirtyIdentity()) {
+        const fallback = directEdit ? $("screen").querySelector(".room-settings-edit") : $("screen").querySelector("details.menu summary");
+        const opener = editMenuTrigger || editOpener;
+        restoreRoomFocus(opener?.isConnected ? opener : fallback);
       }
       syncShellStatus();
     });
@@ -1254,7 +1260,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         ? workspaceRole() === "owner"
         : mode === "move"
           ? source === selected() && canMove()
-          : roomRole() === "owner" && (mode !== "edit" || mayWrite(workspaceRole())));
+          : mode === "edit" ? canEditRoomProfile() : roomRole() === "owner");
     // Bounded administrative metadata operations; ACP prompt lifecycles are separate.
     const adminApi = (method, url, data) => api(method, url, data, requestOptions || roomDialogDeadline());
     const field = (label, id, choices) => {
@@ -1271,7 +1277,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         feedback.textContent =
           error === STALE
             ? "Kapsam değişti. Pencereyi kapatın."
-            : "İşlem doğrulanamadı. " + error.message;
+            : mode === "edit" ? "Oda bilgileri doğrulanamadı. Pencereyi kapatıp yeniden açın."
+              : "İşlem doğrulanamadı. " + error.message;
     }
     async function submit(description, mutate) {
       if (writing || uncertain || !current() || !window.confirm(caption + "\n" + description)) return;
@@ -1304,12 +1311,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }
     }
     const idPattern = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+    const validRoomProfile = (profile, id) => profile && typeof profile === "object" && !Array.isArray(profile) &&
+      Object.keys(profile).length === 4 && ["roomId","name","description","revision"].every(k=>Object.hasOwn(profile,k)) &&
+      profile.roomId === id && typeof profile.name === "string" && profile.name.trim() === profile.name &&
+      profile.name.length > 0 && profile.name.length <= 120 && typeof profile.description === "string" &&
+      profile.description.length <= 1000 && Number.isSafeInteger(profile.revision) && profile.revision >= 0;
     async function load(offset) {
       if (!current() || uncertain) throw STALE;
       body.replaceChildren();
       if (mode === "edit") {
         const profile = await adminApi("GET", root + "/profile");
-        if (!current() || profile.roomId !== $("room").value) throw STALE;
+        if (!current()) throw STALE;
+        if (!validRoomProfile(profile, $("room").value)) throw new Error("Oda bilgileri doğrulanamadı.");
         const name = field("Oda adı", "name");
         name.maxLength = 120;
         name.required = true;
@@ -1320,20 +1333,26 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         description.maxLength = 1000;
         description.value = profile.description;
         const save = btn("Değişiklikleri kaydet", () => {
+          validate();
+          if (save.disabled) return;
           const change = { name: name.value.trim(), description: description.value.trim(), expectedRevision: profile.revision };
           return submit("Oda bilgileri güncellensin mi? Yeni ad: " + change.name, async () => {
             const updated = await adminApi("PATCH", root + "/profile", change);
-            if (!current() || updated.roomId !== profile.roomId || updated.name !== change.name ||
+            if (!current() || !validRoomProfile(updated, profile.roomId) || updated.name !== change.name ||
                 updated.description !== change.description || updated.revision !== profile.revision + 1)
               throw new Error("Sunucudan gelen kayıt sürümü doğrulanamadı.");
             const observed = await adminApi("GET", root + "/profile");
-            if (!current() || observed.roomId !== profile.roomId || observed.name !== change.name ||
+            if (!current() || !validRoomProfile(observed, profile.roomId) || observed.name !== change.name ||
                 observed.description !== change.description || observed.revision !== updated.revision)
               throw new Error("Güncel oda bilgileri doğrulanamadı.");
           });
         }, "primary");
         const validate = () => {
-          save.disabled = !name.value.trim() ||
+          const newName = name.value.trim(), newDescription = description.value.trim();
+          save.disabled = !current() || profile.revision >= Number.MAX_SAFE_INTEGER || !newName ||
+            newName.length > 120 || newDescription.length > 1000 ||
+            /[\p{Cc}\p{Cs}\u2028\u2029]/u.test(newName) ||
+            /[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(newName + " " + newDescription.replace(/[\r\n\t]/g,"")) ||
             (name.value.trim() === profile.name && description.value.trim() === profile.description);
         };
         name.addEventListener("input", validate);
@@ -3028,9 +3047,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           mcpRegistrationAction(marked("add", "Eklenti Ekle")),
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
           btn(marked("folder", "Diğer kaynak (desteklenmiyor)")),
-          btn(marked("rooms", "Oda Türünü Değiştir")),
+          btn(marked("rooms", "Oda türünü değiştir (desteklenmiyor)")),
           ...(canClone ? [btn(marked("copy", "Boş oda şablonu olarak kopyala"), () => cloneRoomDialog(room))] : []),
-          btn(marked("trash", "Odayı Sil"), null, "danger"),
+          btn(marked("trash", "Odayı sil (desteklenmiyor)"), null, "danger"),
           box("small", "Soluk işlemler kullanılamıyor."),
         ),
       );
@@ -3375,7 +3394,12 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               mcpRegistrationAction(marked("add", "Yerel MCP ekle / kaldır")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler ve erişim", "shield"),
-              btn(marked("settings", "Oda Ayarları"), open("room")),
+              (() => {
+                const control = adminButton("edit", "Oda Ayarları", "settings");
+                control.classList.add("room-settings-edit");
+                if (control.disabled) control.title = "Oda adını ve açıklamasını yalnız yetkili oda sahibi değiştirebilir.";
+                return control;
+              })(),
               pluginPreviewAction(marked("plugin", "Manifest önizle")),
             ),
           ),
