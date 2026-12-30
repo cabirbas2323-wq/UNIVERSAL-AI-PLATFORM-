@@ -2547,6 +2547,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       [`503: ${name} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`, `${name}: Sağlayıcı yerel oturum açma veya erişim yetkisini doğrulamadı. Kendi CLI'ınızda giriş ve yetkiyi kontrol edin.`],
       [`503: ${name} ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin; bağlantı hazır olarak işaretlenmedi.`, `${name}: ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin.`],
       [`503: ${name} ACP başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin; bağlantı hazır olarak işaretlenmedi.`, `${name}: Başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin.`],
+      [`503: ${name} ACP ilk bağlantı isteğini reddetti. CLI/ACP köprüsünün kurulumunu ve yerel sağlayıcı durumunu kontrol edin; ret nedeni doğrulanmadı.`, `${name}: Sağlayıcı ilk bağlantı isteğini reddetti. Köprü ve yerel sağlayıcı durumunu kontrol edin; ret nedeni doğrulanmadı.`],
       [`503: ${name} ACP işlemi bağlantı kurulmadan kapandı. CLI/ACP köprüsünü ve yerel hesap durumunu kendi terminalinizde kontrol edin; kapanma nedeni doğrulanmadı.`, `${name}: Sağlayıcı bağlantı kurulmadan kapandı. Kendi terminalinizde köprü ve hesap durumunu kontrol edin; neden doğrulanmadı.`],
     ]);
     return known.get(error.message) || "";
