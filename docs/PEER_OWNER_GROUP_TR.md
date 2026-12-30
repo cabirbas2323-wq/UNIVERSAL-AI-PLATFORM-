@@ -164,3 +164,31 @@ ve taslağın yönünü onaylar. Başarısız/belirsiz gönderim otomatik tekrar
 Terminal kaldırma/kapatma ilgili geçmişi ve korunan taslağı temizler.
 Bu yerel gerçek Chromium/WebRTC ve Workerd fixture'ında sentetik tarayıcı
 durum olayı ile sınanır; fiziksel WAN/NAT yeniden bağlantısı değildir.
+
+### Onaylı cihazdan her misafir için ayrı davet kodu
+
+Normal grup mesajlaşmasında önce **Sinyal adresi ayarla** üzerinden güvenilir
+origin'i ayrı doğrulayın. Aynı tarayıcı daha önce deneysel staging operatörü
+tarafından onaylanmışsa, **Onaylı cihazdan kısa kod al** yalnız bir kısa
+create grant ister. Sonra ayrı **Davet oluştur** eylemiyle o misafir için
+bağımsız bağlantı kurarsınız. Yeni misafir için yeni grant gerekir; hiçbir
+grant kendiliğinden alınmaz, paylaşılmaz veya tekrar kullanılmaz. Aktif grup
+origin'i ve ICE ayarı sabittir; tarayıcının güvenilir origin tercihi başka
+sekmede değiştirilirse açık kod/istek temizlenir, aktif grubun adresi
+değişmez ve farklı origin'e onaylı kod isteği açılmaz. Belirsiz grant
+yanıtında tekrar engeli; belirsiz create yanıtında olası tüketim/sona erme
+süresi sonuna kadar cihaz kodu tekrar istenmez. Manuel operatör tarafından
+verilmiş ayrı tek kullanımlık kod hâlâ açık seçenek olarak kalır.
+
+Gerçek yerel Workerd/SQLite ve Chromium, iki bağımsız sentetik misafirin
+ayrı grant+create ve kayıp yanıt davranışını doğrular. Operatör anahtarı ve
+mesaj içeriği browser signaling gövdelerine gitmez; canlı Worker veya
+gerçek internet bağlantısı doğrulanmadı.
+
+Gerçek izole Chromium renderer çökme fixture'ı, normal kapatma düğmesi
+ve pagehide çalışmadan sahibi sonlandırdı. Bir çift oda ve iki misafirli
+grupta native bağlantı kaybı olayından yaklaşık 10 saniye sonra misafirler
+terminal kapandı; çökmeden toplam gözlenen süre yaklaşık 15,6–17,7 saniye.
+Misafir taslak, davet, pin ve geçmiş alanı temizlendi ve gönderim kapanmıştı.
+Bu yerel test koşulunda başarılı olan mevcut davranıştır; gerçek ağda
+native kayıp algılama süresi değişebilir. Canlı Worker/WAN kanıtı değildir.

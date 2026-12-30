@@ -12,6 +12,7 @@ import {GODOT_STATE_3D_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-
 import {StructuralContextSession} from "../dist/environment/context.js";
 import {verifyStructuralAction} from "../dist/environment/action-verification.js";
 import {verifyGamePauseState} from "../dist/environment/game-pause-verification.js";
+import {verifyGameWorldDestination} from "../dist/environment/game-destination-verification.js";
 
 const executable=process.env.GODOT_EXECUTABLE??"godot";
 if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
@@ -93,6 +94,13 @@ try{
  const expectation={kind:"world_position_changed",elementId:player(0).elementId,minDistance:5};
  assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,expectation,window).status,"succeeded");
  assert.equal(verifyStructuralAction(samples[0].sample,samples[1].sample,{...expectation,minDistance:7},window).status,"failed");
+ const destination={dimension:"3d",elementId:player(0).elementId,anchor:"aabb_min",x:-2,y:0,z:14,tolerance:0.001};
+ const arrived=verifyGameWorldDestination(samples[0].sample,samples[1].sample,destination,window);
+ assert.equal(arrived.status,"succeeded");assert.match(arrived.evidenceRef,/^structural:v1:sha256:[a-f0-9]{64}$/);
+ assert.equal(verifyGameWorldDestination(samples[0].sample,samples[1].sample,{...destination,anchor:"aabb_center",x:0,y:2,z:16},window).status,"succeeded");
+ assert.equal(verifyGameWorldDestination(samples[0].sample,samples[1].sample,{...destination,z:2},window).status,"failed"); // wrong direction
+ assert.equal(verifyGameWorldDestination(samples[0].sample,samples[1].sample,{...destination,z:11},window).status,"failed"); // overshoot
+ console.log("PASS real 3D destination readback: explicit AABB min/center anchors, wrong-direction and overshoot rejected");
  assert.ok(player(2).worldGeometry3D.bounds.z>player(1).worldGeometry3D.bounds.z&&player(2).worldGeometry3D.bounds.z+player(2).worldGeometry3D.bounds.depth<=28);
  assert.deepEqual(counts(2),[{kind:"collision_reported",count:1}]);
  assert.equal(samples[3].sample.metadata.gamePaused,true);

@@ -35,6 +35,8 @@ Bu dosya, 29–30 Aralık 2026 geliştirme sırasında doğrulanmış yerel prot
 
 ## Sıradaki güvenli adım
 
+Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı kabul planı](docs/UAP_KULLANICI_KABUL_PLANI_TR.md) kullanılır. Aşağıdaki eksikler canlı yapılandırma değişikliği için izin değildir.
+
 1. Hosted CI'yi commit bazında incele; eski platforma özgü skip ve aktif hataları sakla.
 2. Gerçek kullanıcı makinesi/iki bağımsız cihaz ve ayrı izinli Cloudflare/TURN pilotu için güvenlik ön koşullarını ve ölçülebilir kabul senaryolarını belirle.
 3. Gerçek sağlayıcıların bağımsız oturum/izin, hata ve iptal davranışlarını kullanıcı açıkça yetkilendirdiğinde sınayarak üretim hazırlığını artır.

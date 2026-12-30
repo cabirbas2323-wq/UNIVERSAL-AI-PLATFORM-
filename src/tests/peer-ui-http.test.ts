@@ -235,7 +235,13 @@ test("messaging page uses isolated peer headers and the existing controller in s
     const groupCode=await groupScript.text();
     const groupController=await (await fetch(base+"/peer-sdk/peer-group-controller.js")).text();
     assert.match(html,/id="ice-mode"[\s\S]*<option value="host-only" selected>/);
-    assert.match(groupCode,/controller\.add\(\$\("origin"\)\.value, token, ice\)/);
+    // The group must use the same validated explicit grant boundary as the
+    // pair dialog, then make exactly one deliberate controller add call.
+    assert.match(groupCode,/const grant=groupDeviceGrant\.take\(\);\s*if\(!grant\)return;/);
+    assert.match(groupCode,/controller\.add\(grant\.origin,grant\.token,ice\)/);
+    assert.equal((groupCode.match(/controller\.add\(/g)??[]).length,1);
+    assert.match(groupCode,/groupDeviceGrant\.finish\(grant\.attempted,id\)/);
+    assert.match(code,/startGroup\(\{[^}]*groupDeviceGrant[^}]*\}\)/);
     assert.match(groupController,/httpSignalingGuidance\(error\)/);
     assert.match(groupCode,/icePath\(m\.icePath\)/);
     assert.match(groupController,/Promise\.race/);

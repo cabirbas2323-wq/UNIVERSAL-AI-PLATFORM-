@@ -41,3 +41,5 @@ onaylanan cihaza güvenli biçimde iletin. Kullanıcı aynı yerel tarayıcıda
 davet kodunu girer ve kaydı başlatır. Ağ sonucu belirsizse tekrar basılmaz:
 operatör güvenli ayrı kontrol yapar, cihaz ID'si tahmin edilmez. Ayrıntılar
 [SIGNALING_DEVICE_ADMIN_TR.md](SIGNALING_DEVICE_ADMIN_TR.md).
+
+Onaylı cihaz ile grup odasındaki her bağımsız misafir için ayrı kısa kod ve açık davet oluşturma akışı: [PEER_OWNER_GROUP_TR.md](PEER_OWNER_GROUP_TR.md).

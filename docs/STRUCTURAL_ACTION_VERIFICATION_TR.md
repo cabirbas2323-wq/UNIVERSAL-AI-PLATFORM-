@@ -148,3 +148,17 @@ durum geçişidir, fiziksel doğrulama/eylemin neden olduğu geçiş imzası
 değildir. Host-only saf helper; yeni game action control veya HTTP yok.
 Kullanım ve gerçek disposable SceneTree fixture kanıtı:
 [GAME_STATE_SDK_TR.md](GAME_STATE_SDK_TR.md).
+
+## Oyun world destination postcondition'ı
+
+Trusted-host SDK `verifyGameWorldDestination(before,after,expectation,
+hostOwnedActionWindow)` farklı bir kontrol sunar: same-world 2D/3D
+AABB minimum köşesi veya center anchor'ı, açık world coordinates ve
+0–1000 world-unit finite Euclidean tolerance. Yeni ve sıralı game API
+sample revision/kanıtı, aynı world/frame/entity/role/extent,
+before tolerance dışında→after içinde ise başarı. Ters yönde hareket
+veya tolerance dışı overshoot, displacement miktarı yeterli olsa da
+failed. Already-at-target unverified, duplicate/stale tick veya evidence
+unverified. Generic `world_position_changed[_2d]` aynen devam eder.
+Yeni game executor/UI/HTTP yok; tam kullanım ve gerçek disposable
+Godot destination fixture'ı için [GAME_STATE_SDK_TR.md](GAME_STATE_SDK_TR.md).

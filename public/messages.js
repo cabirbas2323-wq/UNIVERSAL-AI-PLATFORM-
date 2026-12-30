@@ -93,7 +93,8 @@ function updateTrustedOriginButton() {
   $("origin-settings").setAttribute("aria-label", trustedOrigin ? "Güvenilir sinyal adresini gözden geçir veya değiştir" : "Güvenilir sinyal adresi ayarla");
   $("origin-settings").replaceChildren(symbol("settings"), trustedOrigin ? "Sinyal adresi · ayarlı" : "Sinyal adresi ayarla");
 }
-let connectOriginSnapshot = "";
+let connectOriginSnapshot = "", groupGrantFixedOrigin = "";
+const groupView=location.pathname==="/messages-group";
 let connectionDialogOwner = false,
   connectionDialogSerial = 0;
 // An approved-device grant is a narrowly scoped, explicit request, not
@@ -176,11 +177,11 @@ $("device-grant-request").addEventListener("click", async () => {
     if (result.expiresAt <= Date.now()) throw new Error("Expired");
     deviceGrant={...result,origin};
     $("token").value=result.grant;
-    $("device-grant-status").textContent="Kısa kod doğrulandı ve güvenli alana yerleştirildi. Oda açmak için ayrıca Oda oluştur düğmesine basın.";
+    $("device-grant-status").textContent=groupView?"Kısa kod doğrulandı ve güvenli alana yerleştirildi. Davet için ayrıca Davet oluştur düğmesine basın.":"Kısa kod doğrulandı ve güvenli alana yerleştirildi. Oda açmak için ayrıca Oda oluştur düğmesine basın.";
     deviceGrantTimer=setTimeout(()=>{
       if (deviceGrant?.grant===result.grant) {
         invalidateDeviceGrant();
-        $("device-grant-status").textContent="Kısa kodun süresi doldu; oda açılmadı.";
+        $("device-grant-status").textContent=groupView?"Kısa kodun süresi doldu; davet oluşturulmadı.":"Kısa kodun süresi doldu; oda açılmadı.";
       }
     },Math.max(0,result.expiresAt-Date.now()));
   } catch(error) {
@@ -255,6 +256,20 @@ function configureConnectDialog(asOwner, currentSerial) {
 function refreshOpenConnectDialog(latest) {
   trustedOrigin = latest;
   updateTrustedOriginButton();
+  if(groupView){
+    // A preference change cannot substitute another origin for an active
+    // group or reset its title/ICE policy/owner mode as a pair dialog.
+    invalidateDeviceGrant();connectionDialogOwner=true;
+    connectOriginSnapshot=latest;connectionDialogSerial++;
+    $("token").value="";$("remember-origin").checked=false;
+    $("origin").value=groupGrantFixedOrigin||latest;
+    $("origin").setCustomValidity("");
+    $("origin-change-notice").textContent=groupGrantFixedOrigin?
+      "Güvenilir adres tercihi değişti. Aktif grup adresi değişmedi; açık kısa kod temizlendi. Onaylı cihaz kodu için aynı adres güvenilir olmalıdır.":
+      "Güvenilir adres tercihi değişti. Açık kısa kod temizlendi; adresi yeniden kontrol edin.";
+    $("origin-change-notice").hidden=false;updateGrantControls();
+    return;
+  }
   configureConnectDialog(connectionDialogOwner, connectionDialogSerial);
   $("origin-change-notice").textContent = "Sinyal adresi tercihi başka bir sekmede değişti. Açık davet kodu veya kurulum anahtarı temizlendi; bilgileri yeniden girin.";
   $("origin-change-notice").hidden = false;
@@ -362,9 +377,52 @@ $("file").onchange = async () => {
     if (generation === previewGeneration) $("metadata").append(" · Görsel açılamadı.");
   }
 };
-if (location.pathname === "/messages-group") {
+// Reuse the exact same explicit, same-origin, bound-device grant fence
+// for the normal group surface; each guest still gets an independent pair.
+const groupDeviceGrant={
+  prepare(lockedOrigin){
+    syncTrustedOrigin();invalidateDeviceGrant();
+    groupGrantFixedOrigin=lockedOrigin||"";connectionDialogOwner=true;connectionDialogSerial++;
+    connectOriginSnapshot=trustedOrigin;
+    $("token").value="";$("remember-origin").checked=false;
+    $("origin-change-notice").hidden=true;$("origin-change-notice").textContent="";
+    $("origin").setCustomValidity("");
+    $("remember-origin").disabled=!!groupGrantFixedOrigin;
+    return groupGrantFixedOrigin||trustedOrigin;
+  },
+  update:updateGrantControls,
+  take(){
+    if(deviceGrantAttempt)return null;
+    const latest=readTrustedOrigin();
+    if(latest!==connectOriginSnapshot){refreshOpenConnectDialog(latest);return null;}
+    trustedOrigin=latest;
+    const origin=normalizeTrustedOrigin($("origin").value),token=$("token").value;
+    if(!origin||(groupGrantFixedOrigin&&origin!==groupGrantFixedOrigin)){
+      $("origin").setCustomValidity("Yalnızca geçerli ve aynı grup HTTPS origin adresini kullanın.");$("origin").reportValidity();return null;
+    }
+    $("origin").setCustomValidity("");
+    if(deviceGrant&&(deviceGrant.origin!==origin||deviceGrant.expiresAt<=Date.now()||deviceGrant.grant!==token||grantOrigin()!==origin)){
+      invalidateDeviceGrant();$("device-grant-status").textContent="Kısa kod artık geçerli değil. Davet oluşturulmadı.";return null;
+    }
+    // Saving an origin is an explicit local preference, not a grant request.
+    if(!groupGrantFixedOrigin&&!trustedOrigin&&$("remember-origin").checked&&writeTrustedOrigin(origin))syncTrustedOrigin();
+    const attempted=deviceGrant?{origin,expiresAt:deviceGrant.expiresAt}:null;
+    invalidateDeviceGrant({consumption:true});
+    return {origin,token,attempted};
+  },
+  finish(attempted,id){
+    if(!id&&attempted&&attempted.expiresAt>Date.now()){
+      rememberUncertainGrant(attempted.origin,attempted.expiresAt-Date.now());updateGrantControls();
+    }
+  },
+  close(){
+    connectionDialogOwner=false;groupGrantFixedOrigin="";connectOriginSnapshot="";
+    invalidateDeviceGrant();$("token").value="";$("remember-origin").checked=false;
+  }
+};
+if (groupView) {
   const { startGroup } = await import("/messages-group.js");
-  startGroup({ $, node, symbol, clearPreview });
+  startGroup({ $, node, symbol, clearPreview, groupDeviceGrant });
 } else startPairs();
 
 function startPairs() {

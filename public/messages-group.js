@@ -2,7 +2,7 @@ import { PeerGroupController } from "/peer-sdk/peer-group-controller.js";
 import { BrowserOwnerPeerGroup } from "/peer-sdk/peer-owner-group.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 
-export function startGroup({ $, node, symbol, clearPreview }) {
+export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) {
   const directory = $("directory"),
     message = $("message"),
     send = $("send"),
@@ -53,6 +53,8 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   $("token").required = true;
   $("setup-title").textContent = "Özel misafir daveti";
   $("start").textContent = "Davet oluştur";
+  $("device-grant-help").textContent="Her davet için ayrı kısa kod gerekir. Önce Sinyal adresi ayarla üzerinden adresi güvenilir olarak kaydedin. Aynı tarayıcı daha önce operatörce onaylandıysa kısa kod isteyebilirsiniz; davet otomatik oluşturulmaz.";
+
   const codeDialog = node("dialog", ""),
     code = $("code"),
     copy = $("copy"),
@@ -279,28 +281,33 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   create.onclick = () => {
     $("label").value = view.active ? title : "Grup odası";
     $("label").readOnly = view.active;
-    $("origin").value = view.origin;
+    $("origin").value = groupDeviceGrant.prepare(view.active ? view.origin : "");
     $("origin").readOnly = view.active;
     if (view.active && groupIcePolicy) $("ice-mode").value = groupIcePolicy.mode;
     else $("ice-mode").value = "host-only";
     updateIceFields();
     $("setup").showModal();
+    groupDeviceGrant.update();
     $(view.active ? "token" : "label").focus();
   };
   $("cancel").onclick = () => $("setup").close();
   $("setup").onclose = () => {
+    groupDeviceGrant.close();
     $("token").value = "";
     for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
   };
   $("connect").onsubmit = async (e) => {
     e.preventDefault();
+    const grant=groupDeviceGrant.take();
+    if(!grant)return;
     if (!view.active) title = $("label").value.trim() || "Grup odası";
-    const token = $("token").value;
     const ice = view.active ? groupIcePolicy : readIcePolicy();
     if (!view.active) groupIcePolicy = ice;
     $("token").value = "";
     $("setup").close();
-    const id = await controller.add($("origin").value, token, ice);
+    let id=null;
+    try{id=await controller.add(grant.origin,grant.token,ice);}
+    finally{groupDeviceGrant.finish(grant.attempted,id);}
     if (id) reveal(id);
   };
   $("ice-mode").addEventListener("change", updateIceFields);
@@ -327,6 +334,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     }
   };
   function close() {
+    groupDeviceGrant.close();
     hideCode();
     $("setup").close();
     $("connect").reset();

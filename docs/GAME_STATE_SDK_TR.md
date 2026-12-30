@@ -191,3 +191,60 @@ SceneTree pause/resume değişimlerinin gerçek zaman pencerelerini
 raporlar. Her iki boyutta da positive before/after postcondition
 başarılı, ters beklenen durum failed. Bu kullanıcı oyunu/cihazı
 üzerinde native kontrol testi değildir.
+
+### Oyun dünya hedef koordinatına ulaşma doğrulaması
+
+Mevcut `world_position_changed_2d` / `world_position_changed` minimum
+hareket miktarını kontrol eder. Hareket etmiş olmak istenen koordinata
+varmak değildir: yanlış yönde ilerleme veya hedefi aşma da mesafe
+koşulunu sağlayabilir. Ayrı, saf trusted-host helper
+`verifyGameWorldDestination` açık hedef koordinatını kontrol eder;
+genel displacement doğrulaması değişmez.
+
+```ts
+const arrived = verifyGameWorldDestination(before, after, {
+  dimension: "2d",
+  elementId: selectedOpaqueGameElementId,
+  anchor: "aabb_min",
+  x: 14,
+  y: 8,
+  tolerance: 0.01,
+}, hostOwnedActionWindow);
+```
+
+3D için `dimension: "3d"` ve açık `z` zorunludur. Dünya AABB anchor
+seçimi zorunludur:
+- `aabb_min`: raporlanan world-axis AABB'nin x/y(/z) minimum köşesi.
+- `aabb_center`: min + her eksendeki extent / 2. Nesne pivotu,
+  sprite'ın merkezi ya da kamera/screen koordinatı değildir.
+
+Hedef koordinatları sonlu ±1e9 world-unit, tolerance açıkça seçilen
+sonlu 0–1000 world-unit Öklid uzaklığıdır. 0 tam eşitliktir; beklenti
+gizli bir epsilon veya per-axis dikdörtgen toleransı eklemez. Bu metre,
+blok/ekran pikseli dönüşümü değildir. Kullanıcı/host anlamlı ve yeterince
+dar toleransı kendi görevi için seçer.
+
+- Aynı yetkili game-adapter environment/world identity/dimension, aynı
+  world basis/unit/source unit ve coordinate frame, aynı opak entity ID
+  ve rol; aynı AABB extents (resize/rotation'ın kutuyu değiştirmesi
+  hareket kanıtı yapılmaz). Yeni world veya eksik/duplicate gözlem
+  başarı sayılmaz.
+- Aynı host eylem penceresini bracketing iki taze observation ve açık
+  API evidence; artan producer tick/revision, ayrı sample evidence
+  gerekir. Aynı tick/aynı evidence tekrar okuma başarı sayılmaz;
+  hedef zaten sağlanmışsa unverified/already_satisfied.
+- Başlangıçta tolerance dışında, sonda tolerance içindeyse succeeded.
+  Son anchor tolerance dışında (wrong direction, overshoot veya
+  hareket yok) ve yeni kanıt açıksa failed/postcondition_not_met.
+  Başlangıç ve son zaten tolerance içindeyse unverified/already_satisfied.
+  Belirsiz evidence/geometry/time/world/frame/identity unverified.
+- Bu observable destination postcondition'dır; nakil yolu, neden,
+  fiziksel engine komutu, screen analizi ya da eylemin gerçekten
+  dispatch edildiğinin kanıtı değildir. Digest bağlanır, raw
+  entity label/data verilmez. Yeni executor, game control, HTTP API
+  veya izin genişletme yok.
+
+Mevcut gerçek disposable Godot 2D/3D movement fixture'ında aynı
+before/after hareket penceresi kullanılır: AABB min ve center gerçek
+hedefler başarılı, ters yön ve hedefi aşan yanlış beklentiler başarısız;
+önceki displacement verification da aynı şekilde geçer.
