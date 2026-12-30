@@ -40,3 +40,18 @@ credential içermeyen anlık kanıt olarak döner. Aday seçimini tarayıcı yap
 Ayrıntı ve gerçek yerel deney için PEER_BROWSER_SDK_TR.md'ye bakın. Doğrudan
 seçim ve karma TLS relay kanıtı fiziksel WAN/NAT veya kesinti sonrası otomatik
 yeniden bağlanma garantisi değildir.
+
+### Yerel oda profili
+
+`LocalRoomClient.getRoomProfile(roomId)` yalnız açıkça seçilen odanın adını,
+açıklamasını ve revision değerini döndürür. Oda üyeleri okuyabilir.
+`updateRoomProfile(roomId, { name, description, expectedRevision })`
+önce güncel profili okur; sürüm değişmişse hiçbir PATCH göndermez
+(`profile_conflict`). Sunucu güncel oda sahipliği ve workspace yazma
+yetkisini tekrar denetler, yarışta HTTP 409 verebilir. Tek PATCH ve
+bağımsız GET okuması aynı değişiklik/sürümle eşleşirse `verified`
+döner. Değişmeyen profil sürümü artmaz. Diğer belirsiz sonuçlarda
+`unknown`; otomatik tekrar veya başka odaya düşme yoktur.
+Hesap anahtarı veya özel metin oda profiline eklenmemelidir; SDK kendi
+Bearer/fingerprint yansımalarını reddeder. Bu yerel metadata yönetimidir,
+AI planlama/oda seçimi ya da kullanıcılar arası paylaşım değildir.

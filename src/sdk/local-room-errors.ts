@@ -1,5 +1,6 @@
 const MESSAGES = {
   input: "Invalid local room client input.",
+  profile_conflict: "Room profile revision changed before update.",
   conflict: "That ACP permission or option is no longer available for this session.",
   http: "Local room server rejected the request.",
   redirect: "Local room server returned a redirect.",

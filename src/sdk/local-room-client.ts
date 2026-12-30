@@ -17,6 +17,7 @@ import type {
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
   LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt,
   LocalAgentMessage, LocalAgentMessageInput, LocalAgentMessagePage, LocalAgentMessagePageQuery,
+  LocalRoomProfile, LocalRoomProfileUpdate, LocalRoomProfileUpdateReceipt,
 } from "./local-room-types.js";
 export type {
   LocalAcpProvider, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
@@ -26,6 +27,7 @@ export type {
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery, LocalEmptyRoomCloneReceipt,
   HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
   LocalAgentMessage, LocalAgentMessageInput, LocalAgentMessagePage, LocalAgentMessagePageQuery,
+  LocalRoomProfile, LocalRoomProfileUpdate, LocalRoomProfileUpdateReceipt,
 } from "./local-room-types.js";
 export type { LocalPluginManifestPreview } from "./local-room-types.js";
 import { LocalRoomClientError } from "./local-room-errors.js";
@@ -57,6 +59,15 @@ const TYPED_ARRAY_BUFFER = Object.getOwnPropertyDescriptor(TYPED_ARRAY_PROTOTYPE
 function canonicalMessageId(value: unknown): value is string {
   if (typeof value !== "string" || value.trim() !== value) return false;
   try { localId(value); return true; } catch { return false; }
+}
+function isRoomProfile(value: unknown): value is LocalRoomProfile {
+  return only(value, "roomId", "name", "description", "revision") &&
+    canonicalMessageId(value.roomId) &&
+    boundedText(value.name, 120) && value.name.trim() === value.name &&
+    !/[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value.name) &&
+    typeof value.description === "string" && value.description.length <= 1000 && value.description.trim() === value.description &&
+    !/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(value.description.replace(/[\r\n\t]/g, "")) &&
+    integer(value.revision, 0, Number.MAX_SAFE_INTEGER);
 }
 function isAgentMessage(value: unknown): value is LocalAgentMessage {
   return only(value, "messageId", "roomId", "senderSessionId", "recipientSessionId", "body", "createdAt") &&
@@ -188,6 +199,53 @@ export class LocalRoomClient {
     }catch{/* No implicit retry of a committed removal. */}
     return {roomId,actorId,observedRole,status:cleanupUnverified?"cleanup_unverified":
       verified&&observedRole===null?"verified":"membership_unverified"};
+  }
+
+  /** Read exactly the selected room with strict wire and credential validation. */
+  async getRoomProfile(roomId: string): Promise<LocalRoomProfile> {
+    if (!canonicalMessageId(roomId) || this.#transport.containsCredential(roomId))
+      throw new LocalRoomClientError("input");
+    const path = `/api/rooms/${localId(roomId)}/profile`;
+    return this.#transport.call(path, (value): value is LocalRoomProfile =>
+      isRoomProfile(value) && value.roomId === roomId &&
+      !this.#transport.containsCredential(value.name) && !this.#transport.containsCredential(value.description),
+      undefined, "GET", undefined, 200, parseStrictJson);
+  }
+
+  /** One revision-guarded PATCH, then exact independent readback. Never replay. */
+  async updateRoomProfile(roomId: string, input: LocalRoomProfileUpdate): Promise<LocalRoomProfileUpdateReceipt> {
+    if (!canonicalMessageId(roomId) || this.#transport.containsCredential(roomId))
+      throw new LocalRoomClientError("input");
+    const path = `/api/rooms/${localId(roomId)}/profile`;
+    if (!input || typeof input !== "object" || Array.isArray(input) || utilTypes.isProxy(input) ||
+        Object.keys(input).sort().join(",") !== "description,expectedRevision,name")
+      throw new LocalRoomClientError("input");
+    const { name, description, expectedRevision } = input;
+    if (!boundedText(name, 120) || /[\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(name) ||
+        typeof description !== "string" || description.length > 1000 ||
+        /[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(description.replace(/[\r\n\t]/g, "")) ||
+        !integer(expectedRevision, 0, Number.MAX_SAFE_INTEGER - 1) ||
+        this.#transport.containsCredential(name) || this.#transport.containsCredential(description))
+      throw new LocalRoomClientError("input");
+    const selected = Object.freeze({ name: name.trim(), description: description.trim(), expectedRevision });
+    const previous = await this.getRoomProfile(roomId);
+    if (previous.revision !== expectedRevision) throw new LocalRoomClientError("profile_conflict");
+    const nextRevision = expectedRevision + Number(previous.name !== selected.name || previous.description !== selected.description);
+    const matches = (value: unknown): value is LocalRoomProfile =>
+      isRoomProfile(value) && value.roomId === roomId && value.name === selected.name &&
+      value.description === selected.description && value.revision === nextRevision;
+    try {
+      await this.#transport.call(path, matches, selected, "PATCH", undefined, 200, parseStrictJson);
+    } catch (error) {
+      if (error instanceof LocalRoomClientError && error.code === "http" && error.status !== undefined &&
+          [400,401,403,404,409,429].includes(error.status)) throw error;
+      return { roomId, status: "unknown", profile: null };
+    }
+    try {
+      const profile = await this.getRoomProfile(roomId);
+      if (matches(profile)) return { roomId, status: "verified", profile };
+    } catch { /* A readback error cannot prove a prior PATCH failed. */ }
+    return { roomId, status: "unknown", profile: null };
   }
 
   #repositoryPath(roomId:string):string {

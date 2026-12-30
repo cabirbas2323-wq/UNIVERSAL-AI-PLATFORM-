@@ -189,6 +189,26 @@ export interface LocalRoomClientOptions {
   timeoutMs?: number;
 }
 
+/** Profile data read from one explicitly selected local room. */
+export interface LocalRoomProfile {
+  roomId: string;
+  name: string;
+  description: string;
+  revision: number;
+}
+
+/** Owner-only profile change guarded by the revision previously read. */
+export interface LocalRoomProfileUpdate {
+  name: string;
+  description: string;
+  expectedRevision: number;
+}
+
+/** A write with no validated exact-room response may have committed. */
+export type LocalRoomProfileUpdateReceipt =
+  | { roomId: string; status: "verified"; profile: LocalRoomProfile }
+  | { roomId: string; status: "unknown"; profile: null };
+
 export interface LocalAgentMessage {
   messageId: string;
   roomId: string;
