@@ -1178,9 +1178,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   // The browser's modal boundary makes the dashboard inert until this scope closes.
   const canMove = () =>
     selected()?.ownerUserId === actor &&
-    selected().status === "created" &&
-    mayWrite(roomRole()) &&
-    rooms.some((r) => r.roomId !== $("room").value && mayWrite(r.selfRole));
+    selected().status === "created" && selected().messagingEnabled === false &&
+    selected().roomId === $("room").value && mayWrite(roomRole()) &&
+    rooms.some((r) => r.roomId !== $("room").value && r.workspaceId === $("workspace").value && mayWrite(r.selfRole));
   const canEditRoomProfile = () => roomRole() === "owner" && mayWrite(workspaceRole()) &&
     rooms.find(item => item.roomId === $("room").value)?.ownerUserId === actor;
   function adminButton(mode, label, iconKey) {
@@ -1201,6 +1201,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       source = selected(),
       workspace = mode === "workspace";
     const editOpener = mode === "edit" ? document.activeElement : null;
+    const moveOpener = mode === "move" ? document.activeElement : null;
+    const moveMenuTrigger = moveOpener?.closest("details.menu")?.querySelector("summary");
     const editMenuTrigger = editOpener?.closest("details.menu")?.querySelector("summary");
     const directEdit = editOpener?.classList.contains("room-settings-edit");
     const openedView = view;
@@ -1245,6 +1247,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         const fallback = directEdit ? $("screen").querySelector(".room-settings-edit") : $("screen").querySelector("details.menu summary");
         const opener = editMenuTrigger || editOpener;
         restoreRoomFocus(opener?.isConnected ? opener : fallback);
+      } else if (mode === "move" && view === openedView && scope === scopeStamp() && !dirtyIdentity()) {
+        restoreRoomFocus(moveMenuTrigger?.isConnected ? moveMenuTrigger : $("screen").querySelector("details.menu summary"));
       }
       syncShellStatus();
     });
@@ -1277,7 +1281,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         feedback.textContent =
           error === STALE
             ? "Kapsam değişti. Pencereyi kapatın."
-            : mode === "edit" ? "Oda bilgileri doğrulanamadı. Pencereyi kapatıp yeniden açın."
+            : mode === "move" ? "Taşıma doğrulanamadı. Güncel kayıtları kontrol edin; bu pencereden yeniden gönderim yapılmayacak."
+              : mode === "edit" ? "Oda bilgileri doğrulanamadı. Pencereyi kapatıp yeniden açın."
               : "İşlem doğrulanamadı. " + error.message;
     }
     async function submit(description, mutate) {
@@ -1301,8 +1306,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         // A failed transport/read-back does not prove that a mutation failed.
         // Freeze this form instead of replaying a write with an unknown outcome.
         uncertain = true;
-        if (modal.open) feedback.textContent =
-          "İşlem doğrulanamadı. Tekrar denemeden önce pencereyi kapatıp güncel kapsamı ve kayıtları kontrol edin.";
+        if (modal.open) feedback.textContent = mode === "move"
+          ? "Taşıma doğrulanamadı. Güncel kayıtları kontrol edin; bu pencereden yeniden gönderim yapılmayacak."
+          : "İşlem doğrulanamadı. Tekrar denemeden önce pencereyi kapatıp güncel kapsamı ve kayıtları kontrol edin.";
       } finally {
         requestOptions = undefined;
         writing = false;
@@ -1365,40 +1371,111 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         return;
       }
       if (mode === "move") {
-        const targets = rooms.filter((r) => r.roomId !== $("room").value && mayWrite(r.selfRole));
+        const sourceRoomId = source.roomId;
+        const workspaceId = $("workspace").value;
+        const targets = rooms.filter((r) => r.roomId !== sourceRoomId && r.workspaceId === workspaceId && mayWrite(r.selfRole));
         const destination = field(
           "Hedef alt oda",
           "target",
-          targets.map((r) => [r.roomId, r.name]),
+          [["", "Hedef oda seçin"], ...targets.map((r) => [r.roomId, r.name])],
         );
-        body.append(
-          box("", source.label + " · " + providerName(source.provider)),
-          box(
-            "small",
-            "Kaynak oturum durdurulur. Yeni kimlik oluşturulur. İzinler ve mesajlaşma onayı taşınmaz.",
-          ),
-          btn(
+        destination.focus();
+        const moveButton = btn(
             "Taşı",
-            () =>
-              submit(
+            () => {
+              if (!targets.some(item => item.roomId === destination.value) || !current()) return;
+              return submit(
                 source.label +
                   " → " +
                   destination.selectedOptions[0].textContent +
                   " yapılandırması taşınsın mı?",
                 async () => {
-                  const result = await adminApi("POST", sessionPath() + "/move", {
-                    destinationRoomId: destination.value,
-                  });
-                  if (
-                    result.session.roomId !== destination.value ||
-                    result.sourceSession.status !== "stopped"
-                  )
-                    throw new Error("Taşıma sonucu beklenenden farklı.");
+                  const sourceId = source.sessionId;
+                  const targetId = destination.value;
+                  const targetAtOpen = targets.find(item => item.roomId === targetId);
+                  const sameRecord = (record, expectedRoom, status, messagingEnabled) =>
+                    record && record.roomId === expectedRoom && record.ownerUserId === actor &&
+                    record.provider === source.provider && record.label === source.label &&
+                    record.status === status && record.messagingEnabled === messagingEnabled;
+                  const validSessions = (records, roomId) => Array.isArray(records) && records.every(item =>
+                    item && typeof item.sessionId === "string" && idPattern.test(item.sessionId) && item.roomId === roomId) &&
+                    new Set(records.map(item => item.sessionId)).size === records.length;
+                  const validateSnapshot = (records, expectedRoom, status) =>
+                    validSessions(records, expectedRoom) && records.filter(item => item.sessionId === sourceId).length === 1 &&
+                    sameRecord(records.find(item => item.sessionId === sourceId), expectedRoom, status, false);
+                  const sourceBefore = await adminApi("GET", "/api/rooms/" + path(sourceRoomId) + "/sessions");
+                  if (!current() || destination.value !== targetId || !targetAtOpen ||
+                      !validateSnapshot(sourceBefore.sessions, sourceRoomId, "created"))
+                    throw new Error("Kayıt veya kapsam güncel değil.");
+                  const roomsNow = await adminApi("GET", "/api/workspaces/" + path(workspaceId) + "/rooms");
+                  const exactRoom = id => {
+                    const matches = Array.isArray(roomsNow?.rooms) ? roomsNow.rooms.filter(item => item?.roomId === id) : [];
+                    return matches.length === 1 && matches[0].workspaceId === workspaceId ? matches[0] : null;
+                  };
+                  const targetNow = exactRoom(targetId), sourceNow = exactRoom(sourceRoomId);
+                  if (!current() || destination.value !== targetId || !sourceNow || !targetNow ||
+                      !mayWrite(sourceNow.selfRole) || !mayWrite(targetNow.selfRole))
+                    throw new Error("Oda erişimi güncel değil.");
+                  const targetBefore = await adminApi("GET", "/api/rooms/" + path(targetId) + "/sessions");
+                  if (!current() || !validSessions(targetBefore?.sessions, targetId) ||
+                      targetBefore.sessions.some(item => item.sessionId === sourceId))
+                    throw new Error("Hedef kayıtları doğrulanamadı.");
+                  const existingTargetIds = new Set(targetBefore.sessions.map(item => item.sessionId));
+                  const validGrants = value => value && Array.isArray(value.grants) && value.grants.every(grant =>
+                    grant && typeof grant.grantId === "string" && typeof grant.principalId === "string" &&
+                    typeof grant.principalType === "string");
+                  const canReadGrants = sourceNow.selfRole === "owner" && targetNow.selfRole === "owner";
+                  const sourceGrantsBefore = canReadGrants
+                    ? await adminApi("GET", "/api/rooms/" + path(sourceRoomId) + "/grants") : null;
+                  const targetGrantsBefore = canReadGrants
+                    ? await adminApi("GET", "/api/rooms/" + path(targetId) + "/grants") : null;
+                  if (!current() || destination.value !== targetId || (canReadGrants &&
+                      (!validGrants(sourceGrantsBefore) || !validGrants(targetGrantsBefore))))
+                    throw new Error("İzin kayıtları doğrulanamadı.");
+                  const result = await adminApi("POST", "/api/sessions/" + path(sourceId) + "/move", { destinationRoomId: targetId });
+                  const moved = result?.session, stopped = result?.sourceSession;
+                  if (!current() || destination.value !== targetId || !moved || !stopped ||
+                      typeof moved.sessionId !== "string" || !idPattern.test(moved.sessionId) || moved.sessionId === sourceId ||
+                      existingTargetIds.has(moved.sessionId) ||
+                      moved.roomId !== targetId || moved.ownerUserId !== actor || moved.provider !== source.provider ||
+                      moved.label !== source.label || moved.status !== "created" || moved.messagingEnabled !== false ||
+                      stopped.sessionId !== sourceId || stopped.roomId !== sourceRoomId || stopped.ownerUserId !== actor ||
+                      stopped.provider !== source.provider || stopped.label !== source.label || stopped.status !== "stopped" ||
+                      stopped.messagingEnabled !== false)
+                    throw new Error("Taşıma yanıtı doğrulanamadı.");
+                  const sourceAfter = await adminApi("GET", "/api/rooms/" + path(sourceRoomId) + "/sessions");
+                  const targetAfter = await adminApi("GET", "/api/rooms/" + path(targetId) + "/sessions");
+                  const sourceGrantsAfter = canReadGrants
+                    ? await adminApi("GET", "/api/rooms/" + path(sourceRoomId) + "/grants") : null;
+                  const targetGrantsAfter = canReadGrants
+                    ? await adminApi("GET", "/api/rooms/" + path(targetId) + "/grants") : null;
+                  const sameGrants = (a, b) => JSON.stringify(a.grants) === JSON.stringify(b.grants);
+                  const destinationRecord = validSessions(targetAfter?.sessions, targetId)
+                    ? targetAfter.sessions.filter(item => item.sessionId === moved.sessionId) : [];
+                  if (!current() || destination.value !== targetId ||
+                      !validateSnapshot(sourceAfter?.sessions, sourceRoomId, "stopped") ||
+                      sourceAfter.sessions.some(item => item.sessionId === moved.sessionId) ||
+                      !Array.isArray(targetAfter?.sessions) || destinationRecord.length !== 1 ||
+                      !sameRecord(destinationRecord[0], targetId, "created", false) ||
+                      targetAfter.sessions.some(item => item.sessionId === sourceId) ||
+                      (canReadGrants && (!validGrants(sourceGrantsAfter) || !validGrants(targetGrantsAfter) ||
+                        !sameGrants(sourceGrantsBefore, sourceGrantsAfter) ||
+                        !sameGrants(targetGrantsBefore, targetGrantsAfter) ||
+                        targetGrantsAfter.grants.some(grant => grant.principalId === moved.sessionId))))
+                    throw new Error("Bağımsız kayıt doğrulaması başarısız oldu.");
                 },
-              ),
+              );
+            },
             "primary",
-          ),
+          );
+        const validateTarget = () => { moveButton.disabled = !current() || !targets.some(item => item.roomId === destination.value); };
+        destination.addEventListener("change", validateTarget);
+        body.append(
+          box("", source.label + " · " + providerName(source.provider)),
+          box("small", "Kaynak yapılandırma durdurulur; yeni kimlik oluşturulur. İzinler ve mesajlaşma onayı taşınmaz. İzin listesini bağımsız okumak için iki odada da sahip yetkisi gerekir."),
+          moveButton,
         );
+        validateTarget();
         return;
       }
       if (mode === "grants") {
