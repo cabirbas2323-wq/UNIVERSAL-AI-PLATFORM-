@@ -3,6 +3,7 @@ import { AxisDirection, CoordinateOrigin, CoordinateSpace, CoordinateUnit } from
 import type { ObservationReference, StructuralContextUpdate } from "./context.js";
 import { ELEMENT_CATALOG_ROLES, MAX_ELEMENT_CATALOG_LIMIT, MAX_ELEMENT_CATALOG_OBSERVED_COUNT, validCatalogElementId, validElementCatalogLimit } from "./context-element-catalog.js";
 import { targetStateDimension, targetStateOffset, targetStateScale, targetStateId, targetStateTimestamp } from "./context-target-state.js";
+import { MAX_CONTROL_STATE_IDS, CONTROL_STATE_ROLES, validControlStateSelection } from "./context-control-states.js";
 
 type JsonRecord = Record<string, unknown>;
 type Check = (value: unknown) => boolean;
@@ -109,6 +110,18 @@ const targetState: Check = value => value === null ||
     unit:oneOf("backend_window_unit"),screenOffsetX:targetStateOffset,screenOffsetY:targetStateOffset,
     windowActive:bool,windowVisible:oneOf(true) });
 
+const controlEntry: Check = value => shape(value, {
+  elementId:validCatalogElementId,presence:oneOf("observed","not_observed"),
+  role:oneOf(null,...CONTROL_STATE_ROLES),checked:oneOf(null,true,false,"mixed"),
+}) && (value.presence === "observed" || (value.role === null && value.checked === null)) &&
+  (value.role !== null || value.checked === null) &&
+  (value.checked !== "mixed" || value.role === "checkbox");
+const controlStates:Check = value=>shape(value,{
+  adapterId:validCatalogElementId,environmentId:validCatalogElementId,
+  observation:item=>shape(item,{observationId:validCatalogElementId,capturedAt:timestamp}),
+  entries:list(MAX_CONTROL_STATE_IDS,controlEntry),
+});
+
 interface RequestScope {
   readonly adapterId: string;
   readonly environmentId: string;
@@ -117,13 +130,14 @@ interface RequestScope {
   readonly deltaElementIds?: readonly string[];
   readonly elementCatalogLimit?: number;
   readonly includeTargetState?: boolean;
+  readonly controlStateElementIds?: readonly string[];
 }
 
 export function contextResponse(value: unknown, scope: RequestScope): StructuralContextUpdate | undefined {
   if (!shape(value, { context: item => shape(item, {
     schemaVersion: oneOf(1), observation: reference, delta, diagnoses: list(64, diagnosis),
     sampleSequence: n => typeof n === "number" && Number.isSafeInteger(n) && n > 0, eventSummary,
-  }, { geometry: list(64, geometry), elementCatalog, targetState }) })) return undefined;
+  }, { geometry: list(64, geometry), elementCatalog, targetState, controlStates }) })) return undefined;
   const result = value.context as StructuralContextUpdate;
   const sameRef = (sample: ObservationReference) => sample.observationId === result.observation.observationId &&
     sample.capturedAt === result.observation.capturedAt;
@@ -154,10 +168,29 @@ export function contextResponse(value: unknown, scope: RequestScope): Structural
     const catalogIds = new Set(catalog.entries.map(item => item.elementId));
     const conflicts = (elementId: string, observed: boolean) =>
       observed ? !catalog.outputTruncated && !catalogIds.has(elementId) : catalogIds.has(elementId);
-    if (result.geometry?.some(item => conflicts(item.elementId, item.presence === "observed")) ||
+    if (result.controlStates?.entries.some(item=>conflicts(item.elementId,item.presence==="observed") ||
+          (item.role!==null && catalog.entries.some(row=>row.elementId===item.elementId && row.role!==item.role))) ||
+        result.geometry?.some(item => conflicts(item.elementId, item.presence === "observed")) ||
         result.diagnoses.some(item => conflicts(item.elementId, !item.findings.some(f => f.code === "not_observed"))) ||
         result.delta?.changes.some(item => item.subject === "element" &&
           conflicts(item.id, item.kind !== "no_longer_observed"))) return undefined;
+  }
+  const controls=result.controlStates;
+  if (scope.controlStateElementIds===undefined) {
+    if (controls!==undefined) return undefined;
+  } else {
+    const ids=scope.controlStateElementIds;
+    if (!validControlStateSelection(ids) || !controls || controls.adapterId!==scope.adapterId ||
+        controls.environmentId!==scope.environmentId || !sameRef(controls.observation) ||
+        controls.entries.length!==ids.length || controls.entries.some((item,index)=>item.elementId!==ids[index])) return undefined;
+    for (const item of controls.entries) {
+      const observed=item.presence==="observed";
+      if (item.role!==null && (scope.adapterId!=="chromium-cdp-browser" || !/^cdp:[a-f0-9]{64}$/.test(item.elementId))) return undefined;
+      if (result.geometry?.some(g=>g.elementId===item.elementId&&(g.presence==="observed")!==observed) ||
+          result.diagnoses.some(d=>d.elementId===item.elementId&&(!d.findings.some(f=>f.code==="not_observed"))!==observed) ||
+          result.delta?.changes.some(change=>change.subject==="element"&&change.id===item.elementId&&
+            (change.kind!=="no_longer_observed")!==observed)) return undefined;
+    }
   }
   const target = result.targetState;
   if (scope.includeTargetState === true) {

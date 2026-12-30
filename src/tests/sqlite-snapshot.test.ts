@@ -47,7 +47,7 @@ test("verified snapshot captures committed live WAL, restores rooms/messages/act
     assert.ok(existsSync(source + "-wal"));
     const oldHash = digest(source);
     const result = createLocalSQLiteSnapshot(source, backup);
-    assert.equal(result.schemaVersion, 6);
+    assert.equal(result.schemaVersion, 7);
     assert.equal(result.integrity, "ok");
     assert.ok(result.bytes > 0);
     assert.equal(digest(source), oldHash, "source main-file bytes changed during read-only snapshot");
@@ -58,7 +58,7 @@ test("verified snapshot captures committed live WAL, restores rooms/messages/act
     assert.equal(policy.beginActionOnce(request).action.status, ActionStatus.RUNNING);
     store.createRoom(ws.workspaceId, "alice", "After backup", { roomId: "later_room" });
     const backupHash = digest(backup);
-    assert.deepEqual(validateLocalSQLiteSnapshot(backup), { schemaVersion: 6, integrity: "ok", foreignKeys: "ok" });
+    assert.deepEqual(validateLocalSQLiteSnapshot(backup), { schemaVersion: 7, integrity: "ok", foreignKeys: "ok" });
     restoreLocalSQLiteSnapshot(backup, restored);
     assert.equal(digest(backup), backupHash);
     const reopened = new SQLitePlatformStore(restored);
@@ -129,7 +129,7 @@ test("reject corrupt, unsupported-version, incomplete and unknown-schema databas
     assert.throws(() => validateLocalSQLiteSnapshot(corrupt), e =>
       e instanceof SQLiteSnapshotError && !e.message.includes("secret fixture"));
     for (const [name, mutation] of [
-      ["version", "UPDATE schema_migrations SET version=7 WHERE version=6"],
+      ["version", "UPDATE schema_migrations SET version=8 WHERE version=7"],
       ["missing", "DROP TABLE audit_events"],
       ["unknown", "CREATE TABLE unrelated_private_table(content TEXT)"],
     ]) {
@@ -164,7 +164,7 @@ test("foreign-key violations fail snapshot validation even when SQLite integrity
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("canonical v6 schema with corrupt room repository metadata is rejected by snapshot before publication",()=>{
+test("canonical v7 schema with corrupt room repository metadata is rejected by snapshot before publication",()=>{
  const dir=mkdtempSync(join(tmpdir(),"uap-snapshot-v5-repo-"));
  const path=join(dir,"source.sqlite"),target=join(dir,"target.sqlite");
  const store=new SQLitePlatformStore(path);
@@ -172,7 +172,7 @@ test("canonical v6 schema with corrupt room repository metadata is rejected by s
   const ws=store.createWorkspace("Synthetic workspace","owner");
   const room=store.createRoom(ws.workspaceId,"owner","Synthetic room");
   const {link}=store.addRoomRepository(room.roomId,"owner",{url:"https://github.com/example/project",kind:"repo"});
-  assert.equal(validateLocalSQLiteSnapshot(path).schemaVersion,6);
+  assert.equal(validateLocalSQLiteSnapshot(path).schemaVersion,7);
   store.database.prepare("UPDATE room_repository_links SET url=? WHERE link_id=?").run("https://github.com/invalid--owner/repo",link.linkId);
   assert.equal(store.database.prepare("PRAGMA integrity_check(1)").get()?.integrity_check,"ok");
   assert.equal(store.database.prepare("PRAGMA foreign_key_check").get(),undefined);

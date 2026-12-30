@@ -53,11 +53,16 @@ try{
   console.log("PASS public typed SDK enumerates actual selected local Chromium target, owner-only, no labels or native auto activation");
   browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:executable});
   const ctx=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:"block"});
-  let holdPost=false, spoofCatalog=false, spoofTarget=false, held, release;
+  let holdPost=false, spoofCatalog=false, spoofTarget=false, spoofControl=false, held, release;
   await ctx.route("**/*",async route=>{
     const req=route.request(),url=req.url();
     if(!url.startsWith(local+"/")){errors.push("unexpected external destination");return route.abort()}
     const path=new URL(url).pathname;calls.push({method:req.method(),path,body:req.method()==="POST"?req.postDataJSON():null});
+    if(spoofControl&&path==="/api/environment/context/observe"){
+      spoofControl=false;const resp=await route.fetch();assert.equal(resp.status(),200);
+      const value=await resp.json();assert.ok(value.context.controlStates.entries.length);value.context.controlStates.entries[0].checked="PRIVATE-CONTROL-FIXTURE";
+      await resp.dispose();return route.fulfill({status:200,contentType:"application/json",body:JSON.stringify(value)});
+    }
     if(spoofTarget&&path==="/api/environment/context/observe"){
       spoofTarget=false;const resp=await route.fetch();assert.equal(resp.status(),200);
       const value=await resp.json();assert.ok(value.context.targetState);value.context.targetState.environmentId="PRIVATE-TARGET-FIXTURE";
@@ -203,10 +208,26 @@ try{
   assert.equal(observationCalls().length,11);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-TARGET-FIXTURE/);
   await cdp.detach();await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
   console.log("PASS real target-only UI on empty page, 800x600 to 900x700 CSS viewport; wrong target response denied, explicit observations only");
+  // Real checkbox state, selected from structural catalog through explicit UI.
+  await observed.setContent('<!doctype html><label><input id="fixture-check" type="checkbox">PRIVATE-CHECKBOX-LABEL</label>');
+  await open();const controlTarget=await chooseBrowser();
+  await discover.click();await status.getByText(/Öğe kataloğu doğrulandı/).waitFor();
+  const checkChoice=(await catalog.locator("option").evaluateAll(items=>items.map(o=>({value:o.value,label:o.textContent})))).find(item=>item.label.includes("Onay kutusu"));
+  assert.ok(checkChoice);await catalog.selectOption(checkChoice.value);await dialog.getByRole("button",{name:"Tanıya ekle"}).click();
+  await dialog.getByLabel("Seçili kontrollerin işaret durumunu da göster").check();assert.equal(observationCalls().length,12);
+  await observe.click();await result.getByText(/işaretsiz\/kapalı/).waitFor();
+  assert.deepEqual(observationCalls()[12].body,{adapterId:"chromium-cdp-browser",environmentId:controlTarget,diagnoseElementIds:[checkChoice.value],deltaElementIds:[checkChoice.value],controlStateElementIds:[checkChoice.value]});
+  await observed.locator("#fixture-check").check();await observe.click();await result.getByText(/işaretli\/açık/).waitFor();
+  assert.equal(observationCalls().length,14);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-CHECKBOX-LABEL/);
+  if(output)await page.screenshot({path:join(output,"direct-context-control-state.png")});
+  spoofControl=true;await observe.click();await status.getByText(/Yerel istek doğrulanamadı/).waitFor();
+  assert.equal(observationCalls().length,15);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-CONTROL-FIXTURE/);
+  await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
+  console.log("PASS real checkbox chosen by opaque catalog ID; false to true AX state, malformed state rejected without leaking label or extra observation");
   await connect("fixture_outsider");await open();await adapter.selectOption("chromium-cdp-browser");await list.click();
   await page.waitForFunction(()=>document.querySelector(".direct-context-status").textContent.includes("yalnız platform sahibi"));
   assert.equal(await observe.isDisabled(),true);assert.equal(await target.inputValue(),"");
-  assert.equal(observationCalls().length,11);
+  assert.equal(observationCalls().length,15);
   assert.deepEqual(errors,[]);
   console.log("PASS separate non-owner is denied before any observation, no raw errors or external requests");
 }finally{

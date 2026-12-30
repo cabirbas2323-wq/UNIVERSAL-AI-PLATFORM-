@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { parseStrictJson } from "../mcp-host/strict-json.js";
 import type { StructuralContextUpdate } from "./context.js";
 import { validElementCatalogLimit } from "./context-element-catalog.js";
+import { validControlStateSelection } from "./context-control-states.js";
 import { projectEnvironmentAdapterDiscovery, type DiscoveredEnvironmentAdapter } from "./adapter-discovery.js";
 import { createContextWatch, type ContextWatchOptions } from "./context-watch.js";
 import { contextId, contextResponse, resetResponse, localTargetResponse, type LocalStructuralAdapterId, type LocalStructuralTarget, type ContextResetResult } from "./context-client-validation.js";
@@ -32,6 +33,8 @@ export interface ContextObserveRequest extends ContextScope {
   readonly elementCatalogLimit?: number;
   /** Read current target-level structural state from the same authorized sample. */
   readonly includeTargetState?: boolean;
+  /** Explicit bounded opaque IDs for AX checked-state projection. */
+  readonly controlStateElementIds?: readonly string[];
 }
 export interface ContextCallOptions {
   readonly signal?: AbortSignal;
@@ -164,6 +167,9 @@ export function createStructuralContextClient(options: ContextClientOptions) {
   }
 
   async function observe(input: ContextObserveRequest, call: ContextCallOptions = {}): Promise<StructuralContextUpdate> {
+    if (input.controlStateElementIds !== undefined && !validControlStateSelection(input.controlStateElementIds)) {
+      throw new StructuralContextClientError("invalid_input");
+    }
     if (input.includeTargetState !== undefined && typeof input.includeTargetState !== "boolean") {
       throw new StructuralContextClientError("invalid_input");
     }
@@ -172,7 +178,8 @@ export function createStructuralContextClient(options: ContextClientOptions) {
     }
     const payload = { ...readScope(input), diagnoseElementIds: selection(input.diagnoseElementIds),
       geometryElementIds: selection(input.geometryElementIds), deltaElementIds: selection(input.deltaElementIds),
-      elementCatalogLimit: input.elementCatalogLimit, includeTargetState: input.includeTargetState };
+      elementCatalogLimit: input.elementCatalogLimit, includeTargetState: input.includeTargetState,
+      controlStateElementIds: input.controlStateElementIds === undefined ? undefined : [...input.controlStateElementIds] };
     const result = contextResponse(await request("observe", payload, call), payload);
     if (!result || containsProtectedCredential(result)) {
       throw new StructuralContextClientError("invalid_response");

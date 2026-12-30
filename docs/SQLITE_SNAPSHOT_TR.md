@@ -19,12 +19,12 @@ mevcut canlı veritabanını değiştirme veya silme yapılmaz. Hedefin SQLite
 yan dosyaları (`-wal/-shm/-journal`) kalmışsa da reddedilir. Restore,
 yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
 
-SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1/v2/v3/v4/v5 veritabanını
-atomik olarak güncel v6'e geçirir. Önce bağımsız yedek almanız önerilir.
-Snapshot/restore işlemleri veritabanını yükseltmez; v1–v6 yedeği kendi özgün
+SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1/v2/v3/v4/v5/v6 veritabanını
+atomik olarak güncel v7'ye geçirir. Önce bağımsız yedek almanız önerilir.
+Snapshot/restore işlemleri veritabanını yükseltmez; v1–v7 yedeği kendi özgün
 şema sürümünde korunur. V2, oda şablonunun tekrar anahtarlarını (30 dakika,
 1024 kayıt); v3, görev yürütme tekrar önleme/terminal metadata'sını; v4 ise
-oda açıklaması ve revision bilgisini; v5, oda bazında sınırlı repo/fork bağlantı metadatasını; v6, kullanıcıların oda içinde açıkça oluşturduğu görev listesini (başlık, tamamlanma, kayıt sürümü) ekler. AI aktarım görevi metni/sağlayıcı sonucu v3
+oda açıklaması ve revision bilgisini; v5, oda bazında sınırlı repo/fork bağlantı metadatasını; v6, kullanıcıların oda içinde açıkça oluşturduğu görev listesini (başlık, tamamlanma, kayıt sürümü) ekler; v7 ise oda ve yerel kullanıcıya özel kişisel notları ekler. AI aktarım görevi metni/sağlayıcı sonucu v3
 ledger'ına yazılmaz.
 
 ## Ayrı yerel sahip profili için kısa yol
@@ -58,7 +58,7 @@ node scripts/launch-local.mjs --profile "$yeniProfil"
 ```
 
 Eski kimliğin tokenı yeni profilde çalışmaz; yeni tokenı güvenli yerel
-parola kasanda sakla. DB içerdiği özel oda/mesaj/izin/audit kayıtlarını
+parola kasanda sakla. DB içerdiği özel oda/mesaj/kişisel oda notu/izin/audit kayıtlarını
 korur, yerel proje dosyalarını/eklenti çalıştırma ortamını taşımaz.
 Var olan DB, writer lease yan dosyası, çalışma dizini veya başka dosya
 bulunan hedef profil reddedilir. Kaynak ve eski profil aynen korunur.
@@ -75,12 +75,12 @@ değildir. Native Windows ACL/physical disk doğrulaması yoktur.
   değişiklikleri alabilir; henüz commit edilmemiş veri, OS süreçleri veya
   MCP/ACP hesap oturumları yedeğe girmez. Read-only WAL açılışında SQLite
   yardımcı SHM/WAL dosyalarına ihtiyaç duyabilir; ana kaynak DB düzenlenmez.
-- Kaynak ve staging snapshot için canonical UAP şema v1–v6 (karşılaştırma
+- Kaynak ve staging snapshot için canonical UAP şema v1–v7 (karşılaştırma
   migration kodundan in-memory elde edilir), migration kaydı, SQLite
   integrity check ve foreign key check doğrulanır. Eksik, farklı, ekstra
   tablo/view/trigger/index içeren veya başka sürüm dosyaları reddedilir;
   uyumlu şema üstüne özel eklemeler varsa uyumlu görünse dahi kabul edilmez.
-  v5 repo katalog ve v6 oda görev kayıtları ayrıca tam domain/limit/FK doğrulamasından geçer.
+  v5 repo katalog, v6 oda görev kayıtları ve v7 kişisel notlar ayrıca tam domain/limit/FK doğrulamasından geçer.
 - Staging hedef klasör içindeki benzersiz özel geçici klasörde hazırlanır,
   POSIX dosya erişimi 0600; file fsync sonrasında doğrulanmış dosya aynı
   dosya sisteminde atomic hard-link ile yayımlanır. Böylece mevcut hedef
@@ -94,7 +94,7 @@ değildir. Native Windows ACL/physical disk doğrulaması yoktur.
 - Sonuç yalnız schemaVersion, integrity, foreignKeys ve backup/restore
   için dosya boyutunu verir. Ham kayıt, credential veya SQLite hata içerikleri
   CLI çıktısına yazılmaz. Yedek, doğal olarak UAP veritabanındaki özel
-  mesajları ve audit kayıtlarını **içerir**; şifrelenmez, harici konuma
+  mesajları, kullanıcıya özel oda notlarını ve audit kayıtlarını **içerir**; şifrelenmez, harici konuma
   aktarmayın ve erişim izinlerini koruyun. Windows ACL'leri bu modül
   değiştirmez; hedef klasörün izinleri kullanıcı sorumluluğundadır.
 - Yeni restore dosyası UAP tarafından daha sonra açıldığında normal

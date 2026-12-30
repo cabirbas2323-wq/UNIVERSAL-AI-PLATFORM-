@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { matchesPlatformSchema, platformSchemaVersion, validateRoomRepositoryCatalog, validateRoomTaskCatalog, type PlatformSchemaVersion } from "./sqlite.js";
+import { matchesPlatformSchema, platformSchemaVersion, validateRoomRepositoryCatalog, validateRoomTaskCatalog, validateRoomNoteCatalog, type PlatformSchemaVersion } from "./sqlite.js";
 
 type SnapshotErrorCode = "source" | "destination" | "schema" | "integrity" | "copy";
 const messages: Record<SnapshotErrorCode, string> = {
@@ -92,6 +92,7 @@ function validateDatabase(database: DatabaseSync): PlatformSchemaVersion {
     if (database.prepare("PRAGMA foreign_key_check").get() !== undefined) fail("integrity");
     if (schemaVersion! >= 5) validateRoomRepositoryCatalog(database);
     if (schemaVersion! >= 6) validateRoomTaskCatalog(database);
+    if (schemaVersion! >= 7) validateRoomNoteCatalog(database);
   } catch { fail("integrity"); }
   return schemaVersion!;
 }

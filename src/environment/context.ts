@@ -9,6 +9,8 @@ import { ValidationError } from "../platform/models.js";
 import { summarizeContextEvents, type ContextEventSummary } from "./context-events.js";
 import { projectStructuralElementCatalog, validElementCatalogLimit, type StructuralElementCatalog } from "./context-element-catalog.js";
 import { projectStructuralTargetState, type StructuralTargetState } from "./context-target-state.js";
+import { projectStructuralControlStates, validControlStateSelection, type StructuralControlStates } from "./context-control-states.js";
+export type { StructuralControlStates, StructuralControlStateEntry, StructuralControlRole } from "./context-control-states.js";
 export type { StructuralTargetState } from "./context-target-state.js";
 export type { StructuralElementCatalog, StructuralElementCatalogEntry, ElementCatalogRole } from "./context-element-catalog.js";
 
@@ -391,6 +393,8 @@ export interface StructuralContextUpdate {
   readonly elementCatalog?: StructuralElementCatalog;
   /** Omitted by default; null means target-level state is not safely available. */
   readonly targetState?: StructuralTargetState | null;
+  /** Absent unless explicit opaque control IDs were selected. */
+  readonly controlStates?: StructuralControlStates;
   /** Monotonic within this sampling session; reset starts a new sequence. */
   readonly sampleSequence: number;
   readonly eventSummary: ContextEventSummary;
@@ -425,7 +429,11 @@ export class StructuralContextSession {
     deltaElementIds?: readonly string[],
     elementCatalogLimit?: number,
     includeTargetState?: boolean,
+    controlStateIds?: readonly string[],
   ): StructuralContextUpdate {
+    if (controlStateIds !== undefined && !validControlStateSelection(controlStateIds)) {
+      throw new ValidationError("Invalid structural control state selection");
+    }
     if (includeTargetState !== undefined && typeof includeTargetState !== "boolean") {
       throw new ValidationError("Invalid structural target state opt-in");
     }
@@ -449,7 +457,7 @@ export class StructuralContextSession {
     for (const id of geometryIds) requireId(id);
     // Validate limits before cloning, and keep inputs detached from later mutations.
     boundedMap(observation.frames, f => f.frameId);
-    boundedMap(observation.elements, e => e.elementId);
+    const currentElements = boundedMap(observation.elements, e => e.elementId);
     const metadata: Record<string, unknown> = {};
     for (const key of ["elementsTruncated", "accessibilityTreeTruncated", "windowActive", "windowVisible"] as const) {
       if (typeof observation.metadata[key] === "boolean") metadata[key] = observation.metadata[key];
@@ -538,10 +546,13 @@ export class StructuralContextSession {
     // Project the trusted current sample, not the minimal baseline from
     // which raw evidence, private origin and source metadata were stripped.
     const targetState = includeTargetState === true ? projectStructuralTargetState(observation) : undefined;
+    const controlStates = controlStateIds === undefined ? undefined :
+      projectStructuralControlStates(observation, currentElements, controlStateIds);
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;
     return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}),
-      ...(elementCatalog ? { elementCatalog } : {}), ...(targetState !== undefined ? { targetState } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
+      ...(elementCatalog ? { elementCatalog } : {}), ...(targetState !== undefined ? { targetState } : {}),
+      ...(controlStates !== undefined ? { controlStates } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

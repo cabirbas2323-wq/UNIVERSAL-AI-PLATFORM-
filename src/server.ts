@@ -85,6 +85,22 @@ app.patch("/api/rooms/:roomId/sessions/:sessionId/label", express.raw({ type: "a
     } catch { throw new ValidationError("Invalid session label JSON."); }
     next();
   });
+// Private note text must never reach parser diagnostics or generic error logs.
+// Keep a separate strict, bounded parser for this exact mutation only.
+const privateRoomNoteParser=express.raw({type:"application/json",limit:"32kb",inflate:false});
+app.patch("/api/rooms/:roomId/note",(req:Request,res:Response,next:NextFunction)=>{
+  privateRoomNoteParser(req,res,(error?:unknown)=>{
+    if(error){
+      const large=typeof error==="object"&&error!==null&&"type" in error&&error.type==="entity.too.large";
+      return next(new PlatformError("Invalid or oversized private room note request.",large?413:400));
+    }
+    try{
+      if(!Buffer.isBuffer(req.body))throw new ValidationError("Private room note requires JSON.");
+      req.body=parseStrictJson(new TextDecoder("utf-8",{fatal:true}).decode(req.body));
+    }catch{return next(new ValidationError("Invalid private room note JSON."));}
+    next();
+  });
+});
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
@@ -302,6 +318,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/clone-empty",
       "GET /api/workspaces/:workspaceId/members",
       "GET /api/rooms/:roomId/profile",
+      "GET /api/rooms/:roomId/note",
+      "PATCH /api/rooms/:roomId/note",
       "PATCH /api/rooms/:roomId/profile",
       "GET /api/rooms/:roomId/repositories",
       "POST /api/rooms/:roomId/repositories",
@@ -644,6 +662,33 @@ app.patch("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
 });
 
 // Explicit human-managed checklist; no ACP, agent handoff or peer messages.
+// Only the authenticated actor's private local note is projected. An actor
+// selector, shared-list route, automatic save or provider operation is absent.
+function assertRoomNoteCredentialFree(req:Request,value:unknown):void {
+  if(!localIdentity)return;
+  const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!token)throw new AccessDeniedError("Private room note credential unavailable.");
+  const text=JSON.stringify(value).toLowerCase();
+  if(text.includes(token.toLowerCase())||text.includes(localBearerFingerprint(token)))
+    throw new ValidationError("Private room note must not contain the local credential.");
+}
+app.get("/api/rooms/:roomId/note",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Private room note accepts no query parameters.");
+  const actor=actorFrom(req),roomId=param(req,"roomId");
+  assertRoomNoteCredentialFree(req,{roomId});
+  const note=store.getRoomNote(roomId,actor);
+  assertRoomNoteCredentialFree(req,note);
+  res.set("Cache-Control","no-store").json(note);
+});
+app.patch("/api/rooms/:roomId/note",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Private room note accepts no query parameters.");
+  const actor=actorFrom(req),roomId=param(req,"roomId");
+  assertRoomNoteCredentialFree(req,{roomId,input:req.body});
+  const note=store.updateRoomNote(roomId,actor,req.body);
+  assertRoomNoteCredentialFree(req,note);
+  res.set("Cache-Control","no-store").json(note);
+});
+
 app.get("/api/rooms/:roomId/tasks", (req: Request, res: Response) => {
   if(Object.keys(req.query).length)throw new ValidationError("Room tasks accept no query parameters.");
   res.set("Cache-Control","no-store").json(store.listRoomTasks(param(req,"roomId"),actorFrom(req)));

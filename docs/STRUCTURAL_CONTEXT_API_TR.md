@@ -494,3 +494,103 @@ pencere durumu** seçeneğini işaretleyin ve **Tek gözlem al** düğmesine bas
 Bu modda öğe kataloğu ve öğe tanısı gönderilmez. Seçenek değiştirmek veya
 hedef seçmek kendi başına hiçbir gözlem başlatmaz. Bilinmeyen durum aynı
 örnekte doğrulanamadı olarak gösterilir; fiziki ekran bilgisi iddia edilmez.
+
+## Seçili checkbox/radio/switch durumunu güvenli okuma
+
+Chromium erişilebilirlik ağacından keşfedilen opak bir öğe kimliğiyle
+AI ajanı kendi kullanıcı görevi için mevcut işaretleme durumunu doğrudan
+sorabilir. Önceden element katalog rol/kimlik gösteriyordu ama explicit
+checked bilgisi Context SDK üzerinden görülmüyordu. Şimdi yalnız açıkça
+seçilen (en çok 64 benzersiz) kimlik için, aynı yetkili gözlemde,
+`controlStateElementIds` isteğe bağlı alanı kullanılır:
+
+```ts
+const catalog = await client.observe({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+  elementCatalogLimit: 128,
+  deltaElementIds: [],
+});
+const checkboxes = catalog.elementCatalog!.entries
+  .filter(item => item.role === "checkbox").map(item => item.elementId);
+const control = await client.observe({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+  controlStateElementIds: checkboxes.slice(0, 64),
+  deltaElementIds: [], // durum için element geometri kutusu gerekmez
+});
+console.log(control.controlStates);
+```
+
+Sonuç, örneğin scope ve observation referansına bağlı, istenen sırada
+`{elementId,presence,role,checked}` kayıtları taşır:
+
+- `presence:` observed veya not_observed. Sonuncusu yok edildi anlamına
+  gelmez; seçili sınırlandırılmış gözlemde görülmedi.
+- `role:` checkbox, radio, switch veya null (diğer/unsupported roller
+  için). Yalnız Chromium'dan normalleştirilmiş AX rolü.
+- `checked:` explicit true, false, checkbox için "mixed" veya null.
+  null bilgisi eksik, belirsiz, desteklenmeyen veya yeterli yapısal
+  source/target/document/origin kanıtı olmayan demektir; false varsayılmaz.
+  Radio/switch için "mixed" kabul edilmez.
+- Sadece bu sonlu state; input value, label, metin, arbitrary attribute,
+  URL, origin veya screenshot yok. Aynı gözlemdeki kaynak referansı
+  bağımsız fiziksel doğrulama/eylemin neden olduğu değişim imzası değildir.
+  SDK isteği işlem yapmaz, yeni izin vermez veya seçerek tıklamaz.
+
+`controlStateElementIds` verilmezse alan yoktur. Açık boş liste için
+boş, scope'a bağlı envelope dönmesi dışında mevcut Context protokolü
+değişmez. Tekrarlı/geçersiz kimlik, yanlış scope/referans, rol-state
+çelişkisi veya aynı örnek katalog/geometri/diagnosis/delta çelişkisi
+reddedilir. Reset ucu bu alanı almaz. Desteklenmeyen diğer adaptörlerde
+role/state null; native desktop durumları doğrulanmış Chromium AX
+değerleri olarak sunulmaz.
+
+Mevcut seçili-element demand-driven watch'a ayrı opt-in verilebilir:
+
+```ts
+const watch = client.watch({
+  adapterId: "chromium-cdp-browser",
+  environmentId: selectedTabId,
+}, {
+  elementIds: checkedIds,
+  includeControlStates: true,
+  maxSamples: 12,
+  maxDurationMs: 20_000,
+});
+for await (const event of watch) {
+  if (event.kind === "initial" || event.kind === "update") {
+    console.log(event.context.controlStates);
+  }
+}
+```
+
+Boş element seçimiyle control izleme başlatılmaz. Var olan watch
+seçiminin geometri/diagnosis davranışı korunur; bu opt-in ek observation
+başlatmaz. Checked/presence/role projeksiyonu değişince
+`control_state_changed` oluşur; yalnız yeni observation referansı
+farklıysa quiet checkpoint korunur. Uygulama kendi kararını verir.
+Yerel trusted-host eylem kontrolü için ayrı `browser_checked` doğrulama
+ve mevcut permission fence akışı kullanılabilir.
+
+Gerçek Chromium fixture'ı yalnız kendi sentetik localhost sayfasında
+gerçek sabit mouse input ile checkbox false→true ve gerçek AX
+mixed/radio/switch okunmasını test eder; tıklama genel uygulama
+eyleyicisi değildir:
+
+```sh
+npm run build
+UAP_CONTROL_STATE_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/context-control-states-chromium.mjs
+```
+
+Sandbox dışı seçenek yalnız atılabilir test bilgisayarında explicit
+`UAP_ISOLATED_CHROMIUM=1` ile. Gerçek harici kullanıcı hesabı veya
+fiziksel Windows masaüstü testi değildir.
+
+Dashboard'da yapısal öğe kataloğundan onay kutusu, tekli seçim veya anahtarı
+seçip **Tanıya ekle** düğmesine basabilirsiniz. İsteğe bağlı eleman tanısında
+**Seçili kontrollerin işaret durumunu da göster** seçeneğini açıp açıkça yeni
+gözlem isteyin. Durum işaretli, işaretsiz, kısmi, bilinmiyor veya gözlenmedi
+olarak gösterilir; form değeri, etiket ve canlı hesap bilgisi gösterilmez.
+Bu yapı otomatik tıklama ya da sürekli izleme başlatmaz.

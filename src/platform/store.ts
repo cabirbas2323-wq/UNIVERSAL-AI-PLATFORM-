@@ -32,6 +32,13 @@ import { parseSessionLabelUpdate, projectSessionLabel, sessionLabelScope, nextSe
 
 interface SessionLabelEdit { readonly previous: AgentSession; readonly session: AgentSession; readonly changed: boolean }
 
+import { GLOBAL_ROOM_NOTE_LIMIT, ROOM_NOTE_PER_ACTOR_LIMIT, ROOM_NOTE_PER_ROOM_LIMIT,
+  parseRoomNoteUpdate, roomNoteRoomId, roomNoteActorId, roomNoteKey, projectRoomNote, validateRoomNoteRecords,
+  type RoomNote, type RoomNoteRecord } from "./room-note-contract.js";
+
+interface RoomNoteEdit { readonly roomId: string; readonly actorId: string; readonly previous?: RoomNoteRecord;
+  readonly record?: RoomNoteRecord; readonly changed: boolean }
+
 interface RoomTaskEdit { readonly previous: RoomTask; readonly task: RoomTask; readonly changed: boolean }
 
 export interface RoomCreationInput {
@@ -101,6 +108,8 @@ export interface PlatformStoreSnapshot {
   roomProfiles?: RoomProfile[];
   roomRepositories?: RoomRepositoryLink[];
   roomTasks?: RoomTask[];
+  /** Private local persistence/rollback only; never project across actors. */
+  roomNotes?: RoomNoteRecord[];
   workspaces: Workspace[];
   workspaceMembers: Array<{ workspaceId: string; userId: string; role: WorkspaceRole }>;
   rooms: Room[];
@@ -169,6 +178,7 @@ export class InMemoryPlatformStore {
   private readonly roomProfiles = new Map<string, RoomProfile>();
   private readonly roomRepositories = new Map<string, RoomRepositoryLink>();
   private readonly roomTasks = new Map<string, RoomTask>();
+  private readonly roomNotes = new Map<string, RoomNoteRecord>();
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
   private readonly sessions = new Map<string, AgentSession>();
   private readonly messages: AgentMessage[] = [];
@@ -222,6 +232,7 @@ export class InMemoryPlatformStore {
       roomProfiles: Array.from(this.roomProfiles.values(), item => ({ ...item })),
       roomRepositories: Array.from(this.roomRepositories.values(), item => ({ ...item })),
       roomTasks: Array.from(this.roomTasks.values(), item => ({ ...item })),
+      roomNotes: Array.from(this.roomNotes.values(), item => ({ ...item })),
       rooms: Array.from(this.rooms.values()).map((item) => ({ ...item })),
       roomMembers: Array.from(this.roomMembers.entries()).flatMap(
         ([roomId, members]) =>
@@ -241,6 +252,7 @@ export class InMemoryPlatformStore {
     const roomIds=new Set(snapshot.rooms.map(room=>room.roomId));
     const repositories = validateRoomRepositoryRecords(snapshot.roomRepositories === undefined ? [] : snapshot.roomRepositories, roomIds);
     const tasks = validateRoomTaskRecords(snapshot.roomTasks === undefined ? [] : snapshot.roomTasks, roomIds);
+    const notes = validateRoomNoteRecords(snapshot.roomNotes === undefined ? [] : snapshot.roomNotes, roomIds);
     this.authorityGeneration = randomUUID();
     this.roomRoleEpochs.clear();
     this.sessionActivityEpochs.clear();
@@ -251,6 +263,7 @@ export class InMemoryPlatformStore {
     this.roomProfiles.clear();
     this.roomRepositories.clear();
     this.roomTasks.clear();
+    this.roomNotes.clear();
     this.roomMembers.clear();
     this.sessions.clear();
     this.messages.splice(0, this.messages.length);
@@ -272,6 +285,7 @@ export class InMemoryPlatformStore {
     }
     for (const link of repositories) this.roomRepositories.set(link.linkId, link);
     for (const task of tasks) this.roomTasks.set(task.taskId, task);
+    for (const note of notes) this.roomNotes.set(roomNoteKey(note.roomId,note.actorId),note);
     for (const item of snapshot.roomMembers) {
       const members = this.roomMembers.get(item.roomId) ?? new Map();
       members.set(item.userId, item.role);
@@ -758,6 +772,49 @@ export class InMemoryPlatformStore {
   updateRoomTask(roomId:string,actorUserId:string,taskId:unknown,input:unknown):RoomTask {
     const result=this.prepareRoomTaskUpdate(roomId,actorUserId,taskId,input);
     return result.changed?this.applyRoomTask(result.task):result.task;
+  }
+
+  /** Private note scope: membership is rechecked on every read/write. Other
+   * members (even the room owner) can only access their own independent note. */
+  private requireRoomNoteScope(roomId:unknown,actorUserId:string,write:boolean):{roomId:string;actorId:string} {
+    const id=roomNoteRoomId(roomId), actor=roomNoteActorId(requiredText("actor_user_id",actorUserId,128));
+    let room:Room;
+    try{room=this.getRoom(id,actor);}catch(error){if(error instanceof NotFoundError)throw new NotFoundError("Room not found.");throw error;}
+    this.requireWorkspaceRole(room.workspaceId,actor,write?new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]):new Set(Object.values(WorkspaceRole)));
+    if(write)this.requireRoomRole(id,actor,ROOM_OPERATORS);
+    return {roomId:id,actorId:actor};
+  }
+  getRoomNote(roomId:unknown,actorUserId:string):RoomNote {
+    const scope=this.requireRoomNoteScope(roomId,actorUserId,false);
+    return projectRoomNote(scope.roomId,this.roomNotes.get(roomNoteKey(scope.roomId,scope.actorId)));
+  }
+  protected prepareRoomNoteUpdate(roomId:unknown,actorUserId:string,input:unknown):RoomNoteEdit {
+    const scope=this.requireRoomNoteScope(roomId,actorUserId,true),edit=parseRoomNoteUpdate(input);
+    const current=this.roomNotes.get(roomNoteKey(scope.roomId,scope.actorId));
+    const previous=current?{...current}:undefined;
+    if(edit.expectedRevision!==(previous?.revision??0))throw new ConflictError("Room note changed; refresh before saving.");
+    if(edit.text===(previous?.text??""))return {...scope,previous,record:previous,changed:false};
+    if(previous?.revision===Number.MAX_SAFE_INTEGER)throw new ConflictError("Room note revision limit reached.");
+    if(!previous){
+      let roomCount=0,actorCount=0;
+      for(const record of this.roomNotes.values()){
+        if(record.roomId===scope.roomId)roomCount++;
+        if(record.actorId===scope.actorId)actorCount++;
+      }
+      if(this.roomNotes.size>=GLOBAL_ROOM_NOTE_LIMIT||roomCount>=ROOM_NOTE_PER_ROOM_LIMIT||actorCount>=ROOM_NOTE_PER_ACTOR_LIMIT)
+        throw new PlatformError("Private room note capacity is full.",429);
+    }
+    const now=nowIso();
+    const record:RoomNoteRecord={...scope,text:edit.text,revision:(previous?.revision??0)+1,
+      updatedAt:previous&&previous.updatedAt>now?previous.updatedAt:now};
+    return {...scope,previous,record,changed:true};
+  }
+  protected applyRoomNoteUpdate(result:RoomNoteEdit):RoomNote {
+    if(result.changed&&result.record)this.roomNotes.set(roomNoteKey(result.roomId,result.actorId),{...result.record});
+    return projectRoomNote(result.roomId,result.record);
+  }
+  updateRoomNote(roomId:unknown,actorUserId:string,input:unknown):RoomNote {
+    return this.applyRoomNoteUpdate(this.prepareRoomNoteUpdate(roomId,actorUserId,input));
   }
 
   getRoom(roomId: string, requestedBy: string): Room {
