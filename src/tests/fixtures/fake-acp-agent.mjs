@@ -21,6 +21,10 @@ function send(message) {
 async function handle(message) {
   if (message.id !== undefined && message.method === "initialize") {
     if (process.argv.includes("--startup-no-response")) return;
+    if (process.argv.includes("--startup-initialize-rejected")) {
+      send({jsonrpc:"2.0",id:message.id,error:{code:1001,message:"synthetic-private-secret /synthetic/private/workspace"}});
+      return;
+    }
     if (process.argv.includes("--startup-early-exit")) {
       process.stderr.write("synthetic-private-secret /synthetic/private/workspace");
       process.exit(42);
