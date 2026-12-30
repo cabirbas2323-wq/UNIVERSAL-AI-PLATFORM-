@@ -594,3 +594,14 @@ seçip **Tanıya ekle** düğmesine basabilirsiniz. İsteğe bağlı eleman tan�
 gözlem isteyin. Durum işaretli, işaretsiz, kısmi, bilinmiyor veya gözlenmedi
 olarak gösterilir; form değeri, etiket ve canlı hesap bilgisi gösterilmez.
 Bu yapı otomatik tıklama ya da sürekli izleme başlatmaz.
+
+## Oyun state'i (yalnız explicit yerel host SDK)
+
+Configured game adapter için `projectStructuralGameState(observation)`
+veya `StructuralContextSession.accept(..., {includeGameState:true})` final
+host-options argümanı erişilebilir (bkz. [GAME_STATE_SDK_TR.md](GAME_STATE_SDK_TR.md)).
+Bu, mevcut browser/desktop Context HTTP body/target-state protokolüne
+oyun adaptörü eklemez. Yerel host, önceden yetkilendirilmiş read-only oyun
+gözlemini kendisi toplar; HTTP istemcisi host-only `gameState` alanını
+reddeder. Herhangi bir oyun yolu, network adresi, game action ya da
+başka kullanıcı cihazına erişim bu işlevle açılmaz.

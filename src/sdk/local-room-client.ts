@@ -37,6 +37,12 @@ import type { RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList, RoomR
   RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";
 import type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
 export type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
+import type { RoomNote, RoomNoteUpdate } from "../platform/room-note-contract.js";
+import type { LocalPrivateRoomNoteUpdateReceipt } from "./local-room-types.js";
+export type { RoomNote, RoomNoteUpdate } from "../platform/room-note-contract.js";
+export type { LocalPrivateRoomNoteUpdateReceipt } from "./local-room-types.js";
+import { privateNotePath, privateNoteActor, privateNoteInput, isPrivateRoomNote, samePrivateRoomNote,
+  matchesPrivateRoomNoteEdit } from "./local-room-private-note-guards.js";
 import type { SessionLabel, SessionLabelUpdate } from "../platform/session-label-contract.js";
 import type { LocalSessionLabelUpdateReceipt } from "./local-room-types.js";
 export type { SessionLabel, SessionLabelUpdate } from "../platform/session-label-contract.js";
@@ -257,6 +263,71 @@ export class LocalRoomClient {
       if (matches(profile)) return { roomId, status: "verified", profile };
     } catch { /* A readback error cannot prove a prior PATCH failed. */ }
     return { roomId, status: "unknown", profile: null };
+  }
+
+  #privateNoteScope(roomId:string,expectedActorId:string):string {
+    const path=privateNotePath(roomId);
+    privateNoteActor(expectedActorId);
+    if(this.#transport.containsCredential(roomId)||this.#transport.containsCredential(expectedActorId))
+      throw new LocalRoomClientError("input");
+    if(!this.#transport.matchesDevelopmentActor(expectedActorId))
+      throw new LocalRoomClientError("private_note_actor_mismatch");
+    return path;
+  }
+
+  /** Actor confirmation is local verification, not a selector sent to note API. */
+  async #assertPrivateNoteActor(expectedActorId:string):Promise<void> {
+    const identity=await this.#transport.call("/api/identity",
+      (value):value is {actorId:string;mode:"development-header"|"local-bearer"}=>
+        only(value,"actorId","mode")&&typeof value.actorId==="string"&&LOCAL_MEMBER_ID.test(value.actorId)&&
+        (value.mode==="development-header"||value.mode==="local-bearer")&&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson);
+    if(identity.actorId!==expectedActorId||!this.#transport.matchesIdentity(identity.actorId,identity.mode))
+      throw new LocalRoomClientError("private_note_actor_mismatch");
+  }
+
+  async #readPrivateRoomNote(roomId:string,path:string,expectedActorId:string):Promise<RoomNote> {
+    await this.#assertPrivateNoteActor(expectedActorId);
+    const note=await this.#transport.call(path,
+      (value):value is RoomNote=>isPrivateRoomNote(value,roomId)&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson);
+    await this.#assertPrivateNoteActor(expectedActorId);
+    return note;
+  }
+
+  /** Explicit access to the authenticated actor's own local private note only.
+   * Verify the selected actor before reading and again before returning text. */
+  async getPrivateRoomNote(roomId:string,expectedActorId:string):Promise<RoomNote> {
+    return this.#readPrivateRoomNote(roomId,this.#privateNoteScope(roomId,expectedActorId),expectedActorId);
+  }
+
+  /** One explicit revision-guarded PATCH and independent local readback.
+   * No identity/actor override, retry, autosave, AI execution or sharing. */
+  async updatePrivateRoomNote(roomId:string,expectedActorId:string,input:RoomNoteUpdate):Promise<LocalPrivateRoomNoteUpdateReceipt> {
+    const path=this.#privateNoteScope(roomId,expectedActorId),selected=privateNoteInput(input);
+    if(this.#transport.containsCredential(selected.text))throw new LocalRoomClientError("input");
+    const previous=await this.#readPrivateRoomNote(roomId,path,expectedActorId);
+    if(previous.revision!==selected.expectedRevision||
+        (previous.revision===Number.MAX_SAFE_INTEGER&&previous.text!==selected.text))
+      throw new LocalRoomClientError("private_note_conflict");
+    const unknown:LocalPrivateRoomNoteUpdateReceipt={roomId,status:"unknown",note:null};
+    let reply:RoomNote;
+    try{
+      reply=await this.#transport.call(path,
+        (value):value is RoomNote=>isPrivateRoomNote(value,roomId)&&matchesPrivateRoomNoteEdit(value,previous,selected)&&
+          !this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"PATCH",undefined,200,parseStrictJson);
+    }catch(error){
+      if(error instanceof LocalRoomClientError&&error.code==="http"&&error.status!==undefined&&
+          [400,401,403,404,409,413,429].includes(error.status))throw error;
+      return unknown;
+    }
+    try{
+      const current=await this.#readPrivateRoomNote(roomId,path,expectedActorId);
+      if(samePrivateRoomNote(current,reply))return {roomId,status:"verified",note:{...reply}};
+    }catch{/* No private text in uncertain outcome; never repeat the write. */}
+    return unknown;
   }
 
   #sessionLabelPath(roomId: string, sessionId: string): string {

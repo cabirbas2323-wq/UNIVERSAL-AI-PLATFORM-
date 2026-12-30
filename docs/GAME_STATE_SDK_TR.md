@@ -72,3 +72,76 @@ node scripts/godot-state-3d-smoke.mjs
 ```
 
 Bağımsız örnek 27 Aralık 2026 Linux Godot 4.8 headless ile yedi gerçek örnekte ebeveyn/dönüş/ölçek kaynaklı AABB, sadece Z ekseninde hareket, gerçek physics collision, pause/resume ve silinmiş node kapsamı denetlendi. Platform yalnız programatik gözlem ve kanıt sağlar; görüntüyü yorumlama kullanıcının kendi AI'sına aittir. Bu örnek gerçek kullanıcı oyunu, başka motorlar, Windows, genel 3B ekran projeksiyonu veya input kontrolü değildir.
+
+## Yerel host: mevcut pause/tick/dimension durumu
+
+Yetkili kullanıcının AI'sı için, doğrudan host tarafından yapılandırılan
+`GameStateAdapter` veya `createLocalGameStream` gözlemi artık aynı
+snapshot'tan sınırlı hedef düzeyinde oyun durumuna dönüştürülebilir.
+Bu helper engine discovery, yeni game reader, eylem, ağ veya uzaktaki
+oyun erişimi açmaz; mevcut yerel host SDK'dan dışa aktarılır.
+
+```ts
+const observation = await configuredGameAdapter.observe({
+  environmentId: configuredEnvironmentId,
+  requestedBy: authorizedActor,
+});
+const state = projectStructuralGameState(observation);
+```
+
+Alternatif olarak aynı gözlemin var olan context çıktısında explicit
+yerel host seçeneği:
+
+```ts
+const update = context.accept(
+  observation, [], [], [], undefined, undefined, undefined,
+  { includeGameState: true },
+);
+console.log(update.gameState);
+```
+
+Varsayılan context örneğinde `gameState` alanı yoktur; host opt-in varsa
+desteklenmeyen veya belirsiz kanıt için explicit `null` döner.
+
+- Aynı yetkili snapshot referansı, seçili ortam, adapter kimliği,
+  opak world identity ve mevcut `game-sample:` digest referansı.
+- Açık `paused` boolean, nonnegative safe integer `tick`, boyut
+  `2d` veya `3d`, yalnız bu örnekte gözlenen entity adedi ve
+  adapter'in truncation bayrağı. Eşit tick tekrar okuma olabilir;
+  daha yeni durum veya eksiksiz event history garantisi değildir.
+- 2D `world`: game_world, sağ X / aşağı Y basis, world unit, gerçek
+  raporlanan width/height ve opak frame. Ekran ofseti, DPI veya piksel
+  karşılığı uydurulmaz.
+- 3D `world`: right-handed Y-up AABB basis, world unit, tek gözlenen
+  world frame kimliği (örnekte entity yoksa null). 2D ekran dikdörtgeni,
+  width/height veya camera projection uydurulmaz.
+- Stream adapter kaynağı için açıkça raporlanan `sourceUnit`
+  (world/block/node) korunur, doğrudan host reader kaynağı bilinmiyorsa
+  null; bu fiziksel metre/piksel dönüştürmesi değildir. Raw producer
+  frame/instance adları, entity adları ve event payload paylaşılmaz.
+- Scope/dimension/tick/world-source revision ve kimliği, taze aynı
+  observation API evidence reference, world frame ve AABB geometrisi
+  tutarlı olmalıdır. Eksik/kötü metadata, contradictory/mixed geometry,
+  bilinmeyen unit, duplicate entity/API evidence fail closed.
+- Bu host tarafından doğrulanmış bounded API raporudur, bağımsız engine
+  imzası veya fiziksel kullanıcı oyununun kanıtı değildir. Bu projeksiyon
+  kendiliğinden gözlem, izin, oyun hareketi, ekran algısı veya AI
+  planlama gerçekleştirmez.
+
+Yerel Context HTTP route ve istemcisi hâlâ yalnız izin verilen Chromium/
+Touchpoint adaptörlerini kapsar. Host oyun opt-in'i HTTP request alanına
+eklenmedi; host `gameState` response'u HTTP istemcisinde kabul edilmez.
+Bu sınır uygulamaya arbitrary game reader/network/path erişimi kazandırmaz.
+
+Mevcut disposable Godot 2D/3D fixture'larındaki yedi gerçek engine state
+örneği üzerinden tick, pause/resume, dimension, world units ve frame
+scope'u da doğrulanır:
+
+```sh
+npm run build
+GODOT_EXECUTABLE=/trusted/path/godot node scripts/godot-state-smoke.mjs
+GODOT_EXECUTABLE=/trusted/path/godot node scripts/godot-state-3d-smoke.mjs
+```
+
+Bunlar geliştiricinin sahip olduğu yerel headless fixture'lardır; fiziksel
+oyuncu cihazı veya gerçek harici oyun hesabı testi değildir.

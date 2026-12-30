@@ -34,8 +34,28 @@ try{
    const sample=await adapter.observe({environmentId:"godot-3d-demo",requestedBy:"fixture-owner"});
    const target=sample.elements.find(e=>e.role==="player");
    assert.ok(target);
-   samples.push({sample,update:context.accept(sample,[],[target.elementId])});
+   samples.push({sample,update:context.accept(sample,[],[target.elementId],undefined,undefined,undefined,undefined,{includeGameState:true})});
  }
+ // Host-only current game state from the very same authorized API sample.
+ for(const {sample,update} of samples){
+   const game=update.gameState;assert.ok(game);
+   assert.deepEqual(game.observation,update.observation);
+   assert.equal(game.tick,sample.metadata.gameTick);
+   assert.equal(game.paused,sample.metadata.gamePaused);
+   assert.equal(game.worldIdentity,sample.metadata.worldIdentity);
+   assert.equal(game.sampleEvidenceRef,sample.evidence[0].reference);
+   assert.equal(game.screenProjectionAvailable,false);
+   assert.equal(game.observedEntityCount,sample.elements.length);
+   assert.equal(game.entitiesTruncated,sample.metadata.elementsTruncated);
+   assert.equal(game.world.unit,"world");assert.equal(game.world.sourceUnit,null);
+   assert.equal(game.dimension,"3d");assert.equal(game.world.basis,"right_handed_y_up");
+   assert.equal(game.world.frameId,sample.elements[0]?.worldGeometry3D?.frameId??null);
+   assert.ok(!("width" in game.world)&&!("height" in game.world));
+ }
+ assert.equal(samples[3].update.gameState.paused,true);
+ assert.equal(samples[4].update.gameState.paused,true);
+ assert.equal(samples[5].update.gameState.paused,false);
+ console.log("PASS host-only game target state: seven evidence-bound tick/dimension/pause samples, no screen projection");
  const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
  const obj=samples[0].sample.elements.find(e=>e.role==="object");
  const counts=(i)=>samples[i].update.eventSummary.counts;

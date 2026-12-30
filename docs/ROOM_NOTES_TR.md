@@ -37,3 +37,5 @@ Aynı kimliğin yetkili yerel API istemcisi kendi notunu okuyabilir; AI'lara vey
 diğer kullanıcılara otomatik paylaşım yoktur.
 
 Gerçek dış hesap, uzak cihaz veya canlı Cloudflare kullanılmadı.
+
+Aynı yerel aktörün açık yetkilendirmesiyle programatik kullanım için [oda notu SDK kılavuzu](ROOM_NOTES_SDK_TR.md).

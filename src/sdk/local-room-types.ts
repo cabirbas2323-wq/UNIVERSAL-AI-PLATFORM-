@@ -412,3 +412,9 @@ export type LocalRoomTaskMutationReceipt =
 export type LocalSessionLabelUpdateReceipt =
   | { readonly roomId: string; readonly sessionId: string; readonly status: "verified"; readonly record: import("../platform/session-label-contract.js").SessionLabel }
   | { readonly roomId: string; readonly sessionId: string; readonly status: "unknown"; readonly record: null };
+
+/** Verified is immediate exact local readback under the confirmed actor, not sharing or remote sync.
+ * Unknown deliberately withholds private note text because write/readback may be uncertain. */
+export type LocalPrivateRoomNoteUpdateReceipt =
+  | { readonly roomId: string; readonly status: "verified"; readonly note: import("../platform/room-note-contract.js").RoomNote }
+  | { readonly roomId: string; readonly status: "unknown"; readonly note: null };

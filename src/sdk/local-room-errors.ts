@@ -1,5 +1,7 @@
 const MESSAGES = {
   input: "Invalid local room client input.",
+  private_note_actor_mismatch: "Confirmed local actor does not match the authenticated note identity.",
+  private_note_conflict: "Private room note revision changed or reached its limit; refresh before saving.",
   session_label_conflict: "Session label metadata changed before editing; refresh it.",
   task_conflict: "Room task revision changed or reached its limit; refresh the checklist.",
   task_missing: "Room task was not found in the selected room checklist.",

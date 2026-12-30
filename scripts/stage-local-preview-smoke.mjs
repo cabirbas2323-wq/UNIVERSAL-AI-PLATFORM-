@@ -47,9 +47,9 @@ try{
  assert.match(invoke(guide,["--help"],0),/etkileşimli terminalde/);
  invoke(guide,[],1);
  console.log("PASS staged local setup guide, wrappers and documentation included; non-TTY refuses to start");
- for(const path of ["docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
+ for(const path of ["docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
    "docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md","scripts/signaling-device-admin.mjs",
-   "dist/platform/session-label-contract.js","dist/platform/room-note-contract.js","dist/collaboration/device-enrollment-invite.js","dist/environment/browser-viewport-verification.js","dist/environment/context-control-states.js","public/device-setup.html"])
+   "dist/platform/session-label-contract.js","dist/platform/room-note-contract.js","dist/collaboration/device-enrollment-invite.js","dist/environment/browser-viewport-verification.js","dist/environment/context-control-states.js","dist/environment/context-game-state.js","public/device-setup.html"])
    assert.ok(manifest.files.some(f=>f.path===path)&&existsSync(join(release,path)),"required current functionality/guide not staged");
  console.log("PASS release includes current local task/label, device invite and environment runtime and guides; no operator credential or user profile included");
 
@@ -104,7 +104,7 @@ try{
   "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
   "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/signaling-device-admin.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
   "docs/SQLITE_SNAPSHOT_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md",
-  "docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
+  "docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
   "docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md"]){
   const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,...path.split("/")),target);
  }

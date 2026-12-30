@@ -1,6 +1,13 @@
 # Güncel açık engeller — Universal AI Platform
 
-Bu dosya, 29 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipin **henüz tamamlanmamış** ürün alanlarını izler. Eski başlangıç engelleri ayrı [tarihsel kayıtta](docs/HISTORICAL_BLOCKERS_DEC29_EARLY_TR.md) korunmuştur; o kayıttaki eski araç eksiklikleri güncel durum değildir.
+Bu dosya, 29–30 Aralık 2026 geliştirme sırasında doğrulanmış yerel prototipin **henüz tamamlanmamış** ürün alanlarını izler. Eski başlangıç engelleri ayrı [tarihsel kayıtta](docs/HISTORICAL_BLOCKERS_DEC29_EARLY_TR.md) korunmuştur; o kayıttaki eski araç eksiklikleri güncel durum değildir.
+
+## 30 Aralık ek doğrulama kapsamı
+
+- AI olmadan manuel oda görevleri, başlatılmamış kişisel AI etiketi ve kişisel yerel oda notu (SQLite v7) gerçek yerel arayüzde doğrulandı. Bunlar paylaşılan proje dosyası/sunucu depo alanı veya otomatik planlayıcı değildir. Notlar yerel veritabanında ve yedeklerde şifresizdir; erişim sınırı OS izolasyonu değildir.
+- Yerel Chromium gerçek CSS viewport emülasyonu ve seçili checkbox/radio/switch AX durum gözlemi doğrulandı; fiziksel ekran veya başka kullanıcının uygulamasında canlı kontrol anlamına gelmez. Touchpoint çelişkili aktiflik/görünürlük sinyalini reddeder; gerçek kullanıcı Windows testi ayrı.
+- Mevcut staging cihaz daveti, kullanıcı tarayıcısındaki private anahtarı ve operatör onayını kullanır; normal kullanıcının operatör anahtarını görmesi gerekmez. Anonim kullanıcı kaydı, canlı Worker değişikliği veya WAN doğrulaması yapılmadı.
+- Temiz hesap ortamında gerçek Codex ACP ilk protokol bağlantısı doğrulandı; session/new için kimlik doğrulaması gerekti. Gerçek model hesabı, prompt sonucu ve ödeme doğrulanmadı. Yerel sahte sağlayıcı testleri bunların yerine geçmez.
 
 ## P0 — Gerçek kullanıcı kurulumu ve güvenlik
 

@@ -32,8 +32,28 @@ try{
  for(const line of lines){
    payload=parseGodotStateLine(line);
    const sample=await adapter.observe({environmentId:"godot-demo",requestedBy:"fixture-owner"});
-   samples.push({sample,update:context.accept(sample)});
+   samples.push({sample,update:context.accept(sample,[],[],undefined,undefined,undefined,undefined,{includeGameState:true})});
  }
+ // Host-only current game state from the very same authorized API sample.
+ for(const {sample,update} of samples){
+   const game=update.gameState;assert.ok(game);
+   assert.deepEqual(game.observation,update.observation);
+   assert.equal(game.tick,sample.metadata.gameTick);
+   assert.equal(game.paused,sample.metadata.gamePaused);
+   assert.equal(game.worldIdentity,sample.metadata.worldIdentity);
+   assert.equal(game.sampleEvidenceRef,sample.evidence[0].reference);
+   assert.equal(game.screenProjectionAvailable,false);
+   assert.equal(game.observedEntityCount,sample.elements.length);
+   assert.equal(game.entitiesTruncated,sample.metadata.elementsTruncated);
+   assert.equal(game.world.unit,"world");assert.equal(game.world.sourceUnit,null);
+   assert.equal(game.dimension,"2d");assert.equal(game.world.basis,"x_right_y_down");
+   assert.equal(game.world.frameId,sample.frames[0].frameId);
+   assert.deepEqual([game.world.width,game.world.height],[sample.frames[0].width,sample.frames[0].height]);
+ }
+ assert.equal(samples[3].update.gameState.paused,true);
+ assert.equal(samples[4].update.gameState.paused,true);
+ assert.equal(samples[5].update.gameState.paused,false);
+ console.log("PASS host-only game target state: seven evidence-bound tick/dimension/pause samples, no screen projection");
  const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
  const obj=samples[0].sample.elements.find(e=>e.role==="object");
  const counts=(i)=>samples[i].update.eventSummary.counts;

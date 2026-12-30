@@ -10,6 +10,8 @@ import { summarizeContextEvents, type ContextEventSummary } from "./context-even
 import { projectStructuralElementCatalog, validElementCatalogLimit, type StructuralElementCatalog } from "./context-element-catalog.js";
 import { projectStructuralTargetState, type StructuralTargetState } from "./context-target-state.js";
 import { projectStructuralControlStates, validControlStateSelection, type StructuralControlStates } from "./context-control-states.js";
+import { projectStructuralGameState, type StructuralGameState } from "./context-game-state.js";
+export type { StructuralGameState } from "./context-game-state.js";
 export type { StructuralControlStates, StructuralControlStateEntry, StructuralControlRole } from "./context-control-states.js";
 export type { StructuralTargetState } from "./context-target-state.js";
 export type { StructuralElementCatalog, StructuralElementCatalogEntry, ElementCatalogRole } from "./context-element-catalog.js";
@@ -395,9 +397,16 @@ export interface StructuralContextUpdate {
   readonly targetState?: StructuralTargetState | null;
   /** Absent unless explicit opaque control IDs were selected. */
   readonly controlStates?: StructuralControlStates;
+  /** Trusted host SDK only, never requested or returned by local Context HTTP. */
+  readonly gameState?: StructuralGameState | null;
   /** Monotonic within this sampling session; reset starts a new sequence. */
   readonly sampleSequence: number;
   readonly eventSummary: ContextEventSummary;
+}
+
+export interface HostStructuralContextOptions {
+  /** Explicit local host opt-in for the already authorized game API sample. */
+  readonly includeGameState?: boolean;
 }
 
 /**
@@ -430,7 +439,14 @@ export class StructuralContextSession {
     elementCatalogLimit?: number,
     includeTargetState?: boolean,
     controlStateIds?: readonly string[],
+    hostOptions?: HostStructuralContextOptions,
   ): StructuralContextUpdate {
+    if (hostOptions !== undefined && (!hostOptions || typeof hostOptions !== "object" || Array.isArray(hostOptions) ||
+      Object.keys(hostOptions).some(key=>key!=="includeGameState") ||
+      (hostOptions.includeGameState!==undefined &&
+        (!Object.hasOwn(hostOptions,"includeGameState") || typeof hostOptions.includeGameState!=="boolean")))) {
+      throw new ValidationError("Invalid host structural context options");
+    }
     if (controlStateIds !== undefined && !validControlStateSelection(controlStateIds)) {
       throw new ValidationError("Invalid structural control state selection");
     }
@@ -548,11 +564,12 @@ export class StructuralContextSession {
     const targetState = includeTargetState === true ? projectStructuralTargetState(observation) : undefined;
     const controlStates = controlStateIds === undefined ? undefined :
       projectStructuralControlStates(observation, currentElements, controlStateIds);
+    const gameState = hostOptions?.includeGameState === true ? projectStructuralGameState(observation) : undefined;
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;
     return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}),
       ...(elementCatalog ? { elementCatalog } : {}), ...(targetState !== undefined ? { targetState } : {}),
-      ...(controlStates !== undefined ? { controlStates } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
+      ...(controlStates !== undefined ? { controlStates } : {}), ...(gameState !== undefined ? { gameState } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

@@ -8,6 +8,7 @@ export * from "./context-client.js";
 export * from "./context-guidance.js";
 export * from "./action-verification.js";
 export * from "./browser-viewport-verification.js";
+export * from "./context-game-state.js";
 export * from "./verified-action-runner.js";
 export * from "../adapters/host-application.js";
 export * from "../adapters/game-state.js";
