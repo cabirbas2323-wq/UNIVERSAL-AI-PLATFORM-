@@ -9,7 +9,7 @@ import {
   joinGuestNegotiation,
 } from "/peer-sdk/peer-negotiation.js";
 import { HttpSignalingProvider, httpSignalingGuidance } from "/peer-sdk/http-signaling.js";
-import { peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
+import { peerRtcConfig, capturePeerIcePolicy, capturePeerRtcConfig, relayDeadlineExpired } from "/peer-sdk/peer-ice-config.js";
 import { readSelectedPeerIcePath } from "/peer-sdk/peer-sdk.js";
 import { validDistinctCreateGrants } from "/peer-sdk/http-signaling-protocol.js";
 const $ = (id) => document.getElementById(id);
@@ -41,11 +41,12 @@ let origin,
   timer,
   active = false,
   started = false,
-  rtcConfig = peerRtcConfig(),
+  rtcConfig = peerRtcConfig(), relayExpiresAt,
   sending = false;
 let chain = Promise.resolve(),
   queued = 0;
 function live() {
+  if (relayDeadlineExpired(relayExpiresAt)) close("Geçici TURN süresi doldu; oda kapandı.");
   check(!lifetime.signal.aborted && Date.now() < expires);
 }
 function close(reason = "Oda kapandı") {
@@ -59,9 +60,9 @@ function close(reason = "Oda kapandı") {
     l.channel?.close();
   }
   links.clear();
-  for (const id of ["message", "token1", "token2", "join-code", "stun-url", "turn-url", "turn-user", "turn-secret", ...slots])
+  for (const id of ["message", "token1", "token2", "join-code", "stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry", ...slots])
     $(id).value = "";
-  rtcConfig = peerRtcConfig();
+  rtcConfig = peerRtcConfig(); relayExpiresAt=undefined;
   for (const id of ["confirm", "accept", "stop", "codes", "setup"])
     $(id).hidden = true;
   $("retry").hidden = false;
@@ -260,7 +261,7 @@ async function receive(l, raw) {
 function options(signaling, l) {
   return {
     signaling,
-    rtcConfig,
+    rtcConfig, relayExpiresAt,
     signal: lifetime.signal,
     onClosed: fail,
     onTransportAvailability: (available) => {
@@ -302,7 +303,8 @@ function begin(id) {
   role = id;
   $("setup").hidden = true;
   $("stop").hidden = false;
-  timer = setTimeout(() => close("Oturum süresi doldu"), expires - Date.now());
+  const deadline = Math.min(expires, relayExpiresAt ?? expires);
+  timer = setTimeout(() => close(relayDeadlineExpired(relayExpiresAt)?"Geçici TURN süresi doldu; oda kapandı.":"Oturum süresi doldu"), Math.max(0,deadline-Date.now()));
   draw();
 }
 function address() {
@@ -315,18 +317,25 @@ function address() {
   return url.origin;
 }
 function readIcePolicy() {
-  const mode = $("ice-mode").value;
-  if (mode === "host-only") return undefined;
-  const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
-  const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
-  const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
-  return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
+  return capturePeerIcePolicy($("ice-mode").value, {
+    url: $("turn-url").value.trim(), username: $("turn-user").value.trim(),
+    credential: $("turn-secret").value, expiryUtc: $("turn-expiry").value,
+    stun: $("stun-url").value.trim()
+  });
 }
+function reportIceError() {
+  const field = $("turn-expiry");
+  const target = field.disabled || field.closest("[hidden]") ? $("ice-mode") : field;
+  target.setCustomValidity("Ağ bilgisi geçersiz. TURN için sağlayıcının gerçek UTC bitiş zamanını girin (en çok 1 saat).");
+  target.reportValidity();
+  target.setCustomValidity("");
+}
+
 function updateIceFields() {
   const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
   $("ice-server-fields").hidden = !enabled;
   $("stun-url").hidden = relayOnly;
-  for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+  for (const id of ["turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).required = relayOnly;
 }
 $("ice-mode").addEventListener("change", updateIceFields);
 updateIceFields();
@@ -381,12 +390,13 @@ function invalid(error) {
 }
 $("create").onclick = async () => {
   try {
+    let ice;
+    try { ice = readIcePolicy(); peerRtcConfig(ice); } catch { reportIceError(); return; }
     origin = address();
     const tokens = [$("token1").value, $("token2").value];
     $("token1").value = $("token2").value = $("join-code").value = "";
     check(validDistinctCreateGrants(tokens));
-    rtcConfig = peerRtcConfig(readIcePolicy());
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).value = "";
     if (
       !confirm(
         "İki bağlantı oluşturulsun mu? Her iki misafir de kabul edip siz onayladığınızda ortak mesajlar cihazınızdan dağıtılır. Sinyal adresi " +
@@ -397,6 +407,7 @@ $("create").onclick = async () => {
     group = crypto.randomUUID();
     epoch = Date.now();
     expires = epoch + 240000;
+    ({rtcConfig,relayExpiresAt} = capturePeerRtcConfig(ice));
     begin("owner");
     const work = slots.map((id, index) => provision(id, tokens[index]));
     tokens.fill("");
@@ -409,11 +420,12 @@ $("create").onclick = async () => {
 };
 $("join").onclick = async () => {
   try {
+    let ice;
+    try { ice = readIcePolicy(); peerRtcConfig(ice); } catch { reportIceError(); return; }
     origin = address();
     const raw = $("join-code").value.trim();
     $("token1").value = $("token2").value = $("join-code").value = "";
-    rtcConfig = peerRtcConfig(readIcePolicy());
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).value = "";
     check(raw.length <= 2048);
     const data = JSON.parse(raw);
     ({ group, epoch, expires } = data);
@@ -446,6 +458,7 @@ $("join").onclick = async () => {
         typeof invitation === "string" &&
         matchesBrowserPeerInvitationRoom(invitation, pair, Date.now()),
     );
+    ({rtcConfig,relayExpiresAt} = capturePeerRtcConfig(ice));
     begin(member);
     const l = { member, pair, secret: invitation, status: "connecting" };
     links.set(member, l);

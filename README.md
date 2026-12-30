@@ -284,3 +284,7 @@ isteğe bağlı 4. seçeneği ile, kullanıcının açık onayından sonra mevcu
 güvenilir Bun üzerinden yalnız sabit kilitli bağımlılık kurulumunu
 başlatabilir. Kaynak paketindeki seçenekler değişmez. İndirme test
 fixture'ında yapılmadı; gerçek fiziksel Windows kurulumu açık kalır.
+
+Godot için [ayrı viewport geometri okuyucusu](docs/GAME_STATE_SDK_TR.md) gerçek kamera hareketi/zoom ve viewport boyutu değişimini, fiziksel ekran veya görünürlük iddiası olmadan açıkça seçilmiş 2B nesnelerde doğrular. Ayrıca ayrı atılabilir Godot sahnesinde mevcut izinli host runner tek gerçek hareket komutu, bağımsız önce/sonra okuma, doğru hedef, yanlış hedef, tekrar ve izin kaybını doğruladı. Genel kullanıcı oyunu kontrolü veya üretim eyleyicisi değildir.
+
+[Geçici TLS TURN](docs/CLOUDFLARE_SIGNALING_TR.md) için artık tahmini 15 dakika yerine sağlayıcıdan alınan gerçek UTC bitiş zamanı gerekir. Yerel gerçek coturn/Chromium testinde relay-only çift, TURN yapılandırılmış fakat doğrudan seçilmiş çift ve iki misafirli grup, belirtilen yerel süre dolduğunda tüm sekiz gerçek RTC bağlantısını kapattı. Gecikmiş mesaj/yeniden gönderim ve güncelliğini yitiren ağ yolu başarı sayılmaz. Gerçek WAN veya sağlayıcı hesabı denemesi değildir.

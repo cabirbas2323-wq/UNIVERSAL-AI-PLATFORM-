@@ -28,8 +28,8 @@ const FIXED=new Map([
  "docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md","docs/SQLITE_SNAPSHOT_TR.md",
  "docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/MCP_HOST_BRIDGE_TR.md","docs/MCP_HOST_REPOSITORIES_TR.md","docs/LOCAL_BEARER_IDENTITY_TR.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md",
  "docs/BLENDER_SCENE_SDK_TR.md","docs/ROOM_REFERENCES_TR.md","docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
- "docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md",...PUBLIC].map(path=>[path,path]),
- ["README-ONIZLEME.md","docs/PREBUILT_PREVIEW_TR.md"],
+ "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md",...PUBLIC].map(path=>[path,path]),
+ ["README-ONIZLEME.md","README-ONIZLEME.md"],
 ]);
 const REQUIRED_DIST=["dist/server.js","dist/server.d.ts","dist/platform/local-identity.js","dist/platform/sqlite-snapshot.js","dist/collaboration/peer-sdk.js","dist/sdk/index.js","dist/environment/sdk.js","dist/mcp-host/stdio.js"];
 class StageError extends Error {constructor(code){super("UAP-PREVIEW:"+code);}}

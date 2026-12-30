@@ -5,6 +5,7 @@
 import { createBrowserPeerInvitation, matchesBrowserPeerInvitationRoom } from "./peer-webcrypto.js";
 import { BrowserPeerDataSession } from "./peer-browser-session.js";
 import { prepareOwnerNegotiation, joinGuestNegotiation, type NegotiationOptions } from "./peer-negotiation.js";
+import { relayDeadlineExpired } from "./peer-ice-config.js";
 import type { PeerRole } from "./peer-messages.js";
 import type { PeerSessionState, PeerCloseReason } from "./peer-data-channel.js";
 import type { PrivateRoomInvite } from "./peer-room.js";
@@ -43,7 +44,7 @@ function validate(value: unknown, now: number): PrivateRoomInvite {
 }
 class BrowserRoomLifecycle {
   readonly role: PeerRole;
-  readonly #options: Pick<BrowserRoomOptions, "crypto" | "now" | "handshakeTimeoutMs" | "onMessage" | "onState">;
+  readonly #options: Pick<BrowserRoomOptions, "crypto" | "now" | "handshakeTimeoutMs" | "onMessage" | "onState" | "relayExpiresAt">;
   readonly #ready: Promise<void>;
   #resolved!: () => void;
   #rejected!: () => void;
@@ -54,19 +55,25 @@ class BrowserRoomLifecycle {
   #transportAvailable = true;
   constructor(role: PeerRole, options: BrowserRoomOptions) {
     this.role = role;
-    const { crypto, now, handshakeTimeoutMs, onMessage, onState } = options;
-    this.#options = { crypto, now, handshakeTimeoutMs, onMessage, onState };
+    const { crypto, now, handshakeTimeoutMs, onMessage, onState, relayExpiresAt } = options;
+    this.#options = { crypto, now, handshakeTimeoutMs, onMessage, onState, relayExpiresAt };
     this.#ready = new Promise((resolve, reject) => {
       this.#resolved = resolve;
       this.#rejected = () => reject(new Error("Peer room unavailable, expired or unauthorized."));
     });
     void this.#ready.catch(() => {});
   }
-  get state(): PeerSessionState { return this.#closed ? "closed" : this.#session?.state ?? "connecting"; }
+  get state(): PeerSessionState {
+    if(!this.#closed && relayDeadlineExpired(this.#options.relayExpiresAt)){
+      void this.transportClosed(); void this.#transportClose?.().catch(()=>{});
+      return "closed";
+    }
+    return this.#closed ? "closed" : this.#session?.state ?? "connecting";
+  }
   attach(channel: RTCDataChannel, invitation: string): void {
-    if (this.#closed || this.#session) fail();
+    if (this.state==="closed" || this.#session) fail();
     this.#session = new BrowserPeerDataSession({ invitation, role: this.role, transport: channel,
-      crypto: this.#options.crypto, now: this.#options.now, handshakeTimeoutMs: this.#options.handshakeTimeoutMs,
+      crypto: this.#options.crypto, now: this.#options.now, handshakeTimeoutMs: this.#options.handshakeTimeoutMs, relayExpiresAt: this.#options.relayExpiresAt,
       onMessage: this.#options.onMessage, canSend: () => this.#transportAvailable,
       onState: (state, reason) => {
         if (state === "ready") this.#resolved();
@@ -82,9 +89,9 @@ class BrowserRoomLifecycle {
   setConnection(connection: RTCPeerConnection): void { this.#connection = connection; }
   async getSelectedIcePath(): Promise<SelectedPeerIcePath | null> {
     const connection = this.#connection;
-    if (!connection || this.#closed) return null;
+    if (!connection || this.state==="closed") return null;
     const path = await readConnectedPeerIcePath(connection);
-    return !this.#closed && this.#connection === connection ? path : null;
+    return (this.state as PeerSessionState)!=="closed" && this.#connection === connection ? path : null;
   }
   setTransportClose(close: () => Promise<void>): void {
     this.#transportClose = close;
@@ -101,6 +108,7 @@ class BrowserRoomLifecycle {
   async send(text: string): Promise<void> {
     if (this.state !== "ready" || !this.#session || !this.#transportAvailable) fail();
     await this.#session.send(text);
+    if((this.state as PeerSessionState)!=="ready")fail();
   }
   async close(): Promise<void> {
     await this.transportClosed();

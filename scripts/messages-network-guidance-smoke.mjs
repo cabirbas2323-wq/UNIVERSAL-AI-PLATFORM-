@@ -33,10 +33,10 @@ try{
   await mode.selectOption("relay-only");
   assert.match(await help.textContent(),/zorunludur/);assert.ok(await dialog.locator("#stun-url-label").isHidden());
   assert.ok(await dialog.locator("#stun-url").isHidden());
-  for(const id of ["turn-url","turn-user","turn-secret"])assert.equal(await dialog.locator("#"+id).evaluate(n=>n.required),true);
+  for(const id of ["turn-url","turn-user","turn-secret","turn-expiry"])assert.equal(await dialog.locator("#"+id).evaluate(n=>n.required),true);
   if(out)await page.screenshot({path:join(out,name+"-relay-only.png")});
   await mode.selectOption("host-only");assert.ok(await fields.isHidden());
-  for(const id of ["turn-url","turn-user","turn-secret"])assert.equal(await dialog.locator("#"+id).evaluate(n=>n.required),false);
+  for(const id of ["turn-url","turn-user","turn-secret","turn-expiry"])assert.equal(await dialog.locator("#"+id).evaluate(n=>n.required),false);
   assert.match(await help.textContent(),/Farklı ağlarda bağlantı garanti değildir/);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await dialog.locator("#cancel").click();await dialog.waitFor({state:"hidden"});

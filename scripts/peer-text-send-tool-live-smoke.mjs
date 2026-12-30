@@ -10,7 +10,7 @@ const mod=process.env.PLAYWRIGHT_MODULE,exe=process.env.CHROMIUM_EXECUTABLE_PATH
 if(!mod||!exe||!isAbsolute(mod)||!isAbsolute(exe)||process.env.UAP_RTC_LOOPBACK!=="1")throw Error("Explicit isolated loopback fixture required.");
 const {chromium}=await import(pathToFileURL(mod).href);
 const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-const assets=new Set(["peer-text-send-tool.js","peer-owner-group.js","peer-browser-room.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-ice-path.js","peer-sdp.js"]);
+const assets=new Set(["peer-text-send-tool.js","peer-owner-group.js","peer-browser-room.js","peer-ice-config.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-ice-path.js","peer-sdp.js"]);
 const server=createServer(async(req,res)=>{
   try{
     if(req.method!=="GET")return res.writeHead(405).end();

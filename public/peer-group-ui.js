@@ -1,3 +1,4 @@
+import { capturePeerIcePolicy, peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
 // Owner-local interface. Never persists, forwards guest text or executes messages.
 import {PeerGroupController} from "/peer-sdk/peer-group-controller.js";
 import {BrowserOwnerPeerGroup} from "/peer-sdk/peer-owner-group.js";
@@ -9,11 +10,22 @@ const iceMode=byId("ice-mode"),iceFields=byId("ice-fields");
 const selected=new Set();
 let current,groupIcePolicy,recoveryDraftMembers=null,partialDraft=false,pendingAttempt=null;
 function updateIceFields(){const enabled=iceMode.value!=="host-only",relayOnly=iceMode.value==="relay-only";iceFields.hidden=!enabled;
- byId("stun-url").hidden=relayOnly;byId("turn-url").required=relayOnly;byId("turn-user").required=relayOnly;byId("turn-secret").required=relayOnly;}
-function readIcePolicy(){if(iceMode.value==="host-only")return undefined;
- const url=byId("turn-url").value.trim(),username=byId("turn-user").value.trim(),credential=byId("turn-secret").value;
- const relays=(url||username||credential)?[{url,username,credential,expiresAt:Date.now()+15*60_000}]:[],stun=iceMode.value==="direct-preferred"?byId("stun-url").value.trim():"";
- return {mode:iceMode.value,relays,...(stun?{stunUrls:[stun]}:{})};}
+ byId("stun-url").hidden=relayOnly;byId("turn-url").required=relayOnly;byId("turn-user").required=relayOnly;byId("turn-secret").required=byId("turn-expiry").required=relayOnly;}
+function readIcePolicy() {
+  return capturePeerIcePolicy(byId("ice-mode").value, {
+    url: byId("turn-url").value.trim(), username: byId("turn-user").value.trim(),
+    credential: byId("turn-secret").value, expiryUtc: byId("turn-expiry").value,
+    stun: byId("stun-url").value.trim()
+  });
+}
+function reportIceError() {
+  const field = byId("turn-expiry");
+  const target = field.disabled || field.closest("[hidden]") ? byId("ice-mode") : field;
+  target.setCustomValidity("Ağ bilgisi geçersiz. TURN için sağlayıcının gerçek UTC bitiş zamanını girin (en çok 1 saat).");
+  target.reportValidity();
+  target.setCustomValidity("");
+}
+
 const label=(id)=>"Misafir "+id.replace(/^misafir-/,"");
 const text=(tag,value)=>{const node=document.createElement(tag);node.textContent=value;return node;};
 function sendState(){const disabled=!current?.active||current.adding||current.sending||!!pendingAttempt||!selected.size;message.disabled=disabled;send.disabled=disabled||!message.value.trim();}
@@ -34,7 +46,7 @@ function render(view){
   }
   origin.disabled=view.active;provision.disabled=view.adding||view.sending||!!pendingAttempt;
   iceMode.disabled=view.active||view.adding;
-  for(const id of ["stun-url","turn-url","turn-user","turn-secret"])byId(id).disabled=view.active||view.adding;
+  for(const id of ["stun-url","turn-url","turn-user","turn-secret","turn-expiry"])byId(id).disabled=view.active||view.adding;
   invite.disabled=view.adding||view.sending||!!pendingAttempt||view.members.length>=8;close.disabled=!view.active;
   byId("status").textContent=view.active?view.members.length+" bağlantı · "+ready.size+" şifreli hazır"+(recoveryDraftMembers?(partialDraft?" · Taslak korundu; kısmi/belirsiz sonucu inceleyip alıcıları yeniden seçin. Mesaj tekrar ulaşabilir.":" · Taslak korundu; alıcıları yeniden seçin"):""):"Oda hazır değil";
   byId("error").hidden=!view.error;byId("error").textContent=view.error;
@@ -78,8 +90,8 @@ const controller=new PeerGroupController({provider:(endpoint,provisionToken)=>ne
   createGroup:options=>new BrowserOwnerPeerGroup(options),render});
 iceMode.addEventListener("change",updateIceFields);updateIceFields();
 byId("setup").addEventListener("submit",event=>{event.preventDefault();const endpoint=origin.value,token=provision.value;
-  const ice=current?.active?groupIcePolicy:readIcePolicy();if(!current?.active)groupIcePolicy=ice;
-  provision.value="";for(const id of ["stun-url","turn-url","turn-user","turn-secret"])byId(id).value="";
+  let ice;try{ice=current?.active?groupIcePolicy:readIcePolicy();peerRtcConfig(ice);}catch{reportIceError();return;}if(!current?.active)groupIcePolicy=ice;
+  provision.value="";for(const id of ["stun-url","turn-url","turn-user","turn-secret","turn-expiry"])byId(id).value="";
   void controller.add(endpoint,token,ice);});
 message.addEventListener("input",()=>{if(!message.value){recoveryDraftMembers=null;partialDraft=false;}sendState();});
 byId("message-form").addEventListener("submit",async event=>{event.preventDefault();if(send.disabled)return;

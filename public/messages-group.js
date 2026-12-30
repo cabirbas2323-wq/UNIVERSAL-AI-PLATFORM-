@@ -1,3 +1,4 @@
+import { capturePeerIcePolicy, peerRtcConfig } from "/peer-sdk/peer-ice-config.js";
 import { PeerGroupController } from "/peer-sdk/peer-group-controller.js";
 import { BrowserOwnerPeerGroup } from "/peer-sdk/peer-owner-group.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
@@ -110,17 +111,24 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, re
     leave.disabled = !view.active;
   }
   function readIcePolicy() {
-    const mode = $("ice-mode").value;
-    if (mode === "host-only") return undefined;
-    const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
-    const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
-    const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
-    return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
-  }
+  return capturePeerIcePolicy($("ice-mode").value, {
+    url: $("turn-url").value.trim(), username: $("turn-user").value.trim(),
+    credential: $("turn-secret").value, expiryUtc: $("turn-expiry").value,
+    stun: $("stun-url").value.trim()
+  });
+}
+function reportIceError() {
+  const field = $("turn-expiry");
+  const target = field.disabled || field.closest("[hidden]") ? $("ice-mode") : field;
+  target.setCustomValidity("Ağ bilgisi geçersiz. TURN için sağlayıcının gerçek UTC bitiş zamanını girin (en çok 1 saat).");
+  target.reportValidity();
+  target.setCustomValidity("");
+}
+
   function updateIceFields() {
     renderIceChoice();
     $("ice-mode").disabled = !!view?.active || !!view?.adding;
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).disabled = !!view?.active || !!view?.adding;
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).disabled = !!view?.active || !!view?.adding;
   }
   function render(next) {
     view = next;
@@ -295,14 +303,16 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, re
   $("setup").onclose = () => {
     groupDeviceGrant.close();
     $("token").value = "";
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) $(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).value = "";
   };
   $("connect").onsubmit = async (e) => {
     e.preventDefault();
+    let ice;
+    try { ice = view.active ? groupIcePolicy : readIcePolicy(); peerRtcConfig(ice); }
+    catch { reportIceError(); return; }
     const grant=groupDeviceGrant.take();
     if(!grant)return;
     if (!view.active) title = $("label").value.trim() || "Grup odası";
-    const ice = view.active ? groupIcePolicy : readIcePolicy();
     if (!view.active) groupIcePolicy = ice;
     $("token").value = "";
     $("setup").close();

@@ -43,3 +43,5 @@ Herhangi bir ön kontrolde hata olursa runtime açılmaz. Yeni profil ilk ön ko
 Sarmalayıcı ve 1/2/3 hazırlık seçenekleri paket kurmaz. Yalnız temiz önizlemedeki 4. seçenekte, ayrı açık onaydan sonra yukarıdaki kilitli Bun kurulumu ağ/disk kullanabilir. Sihirbaz tarayıcı açmaz veya Cloudflare/AI hesabı oluşturmaz. Mevcut `Start-UAP-Preview` geçici demo davranışı aynı kalır.
 
 > Windows davranışı fiziksel Windows makinesinde sınanmadı. Güvenlik kontrolleri mevcut Windows uyumlu profil/launcher araçlarına devredilir; burada Linux PTY/CLI ve portable staging kontrolü çalıştırılmıştır.
+
+**Ağ kısıtlaması:** 30 Aralık izole Linux denemesinde gerçek Bun 1.5.0 ve doğrulanmış taze önizleme, kilitli paket indirmesine başladı; ağ ortamının DNS kısıtlaması nedeniyle kurulum tamamlanmadı. Sihirbaz güvenli biçimde durdu, profil/token/sunucu oluşturmadı. Sihirbaz kullanıcıya ait proxy/registry veya AI anahtarlarını otomatik devralmaz. Kendi güvendiğiniz terminalde ağ ayarlarını doğrulayıp temiz ZIP üzerinde belgelenen manuel `bun install --frozen-lockfile` yolunu seçebilirsiniz. Fiziksel Windows ağ/kurulum doğrulanmamıştır.

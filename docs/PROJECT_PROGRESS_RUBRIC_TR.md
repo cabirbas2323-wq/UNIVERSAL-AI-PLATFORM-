@@ -12,10 +12,10 @@ mevcut kaynak ve doğrulama kanıtlarına dayalı mühendislik değerlendirmesid
 | Odalar, organizasyon, insan yönetimi ve izinler | 17 | 14 | Hazır odalar, alt oda, yerel üyelik, görevler, kişisel not, AI etiketi ve izinli repo/referans metadata; tüm yaşam döngüsü ve oda arşivi/işbirliği tamamlanmadı. |
 | İnsanlar arası P2P ve güvenli bağlantı | 14 | 11 | Ayrı P2P grupları, yerel şifreli mesaj, staging cihaz kodu, yeniden alıcı seçimi ve ani çökme fixture'ı; gerçek WAN ve genel paylaşım açık. |
 | Eklenti keşfi, araç yönetimi ve MCP | 10 | 7 | Yerel stdio katalog, yetki, manifest ve öneri; genel dış eklenti, uzaktan OAuth ve otomatik hazırlama kapsamı sınırlı. |
-| Yapısal/olay tabanlı ortam ve koordinat | 18 | 14 | Gerçek yerel Chromium, hedef/öğe/olay, Godot, Blender ve diğer seçili engine fixture'ları; fiziksel OS ve geniş oyun/uygulama adaptörleri açık. |
-| Kanıta dayalı durum, bağlam ve eylem doğrulama | 14 | 10 | Taze örnek ve fail-closed doğrulama, izin sınırları ve oyun dünya hedefi; genel eyleyici, neden sonuç ve kapsamlı çevre tahmini eksik. |
+| Yapısal/olay tabanlı ortam ve koordinat | 18 | 14 | Gerçek yerel Chromium, hedef/öğe/olay, Godot world ve 2D viewport, Blender ve diğer seçili engine fixture'ları; fiziksel OS ve geniş oyun/uygulama adaptörleri açık. |
+| Kanıta dayalı durum, bağlam ve eylem doğrulama | 14 | 11 | Taze örnek, izin sınırları, kanıt açıklaması ve gerçek disposable Godot dispatch/readback; genel eyleyici, neden sonuç ve kapsamlı çevre tahmini eksik. |
 | Arayüz, API/SDK, kurulum, belgeler ve test | 12 | 9 | Yerel Türkçe UI, SDK, prebuilt/kurulum, hosted CI; gerçek kullanıcı tasarım kabulü, native EXE ve tüm cihazlardaki kurulum açık. |
-| **Toplam** | **100** | **77** | Yaklaşık %75–79 aralığında işlev kapsamı değerlendirmesi. |
+| **Toplam** | **100** | **78** | Yaklaşık %76–80 aralığında işlev kapsamı değerlendirmesi. |
 
 Bu değerlendirme 30 Aralık geliştirme akışındaki kanıtlara dayanır. Yeni
 commit'ler geldikçe kalemler ayrıca gözden geçirilir; aynı özellikte daha

@@ -13,6 +13,32 @@ export type PeerIcePolicy =
 
 function invalid(): never { throw new Error("Invalid or expired temporary TURN relay configuration."); }
 
+/** Parse the actual credential expiry supplied by its issuer, not an estimated TTL. */
+export function parseTemporaryTurnExpiryUtc(value: unknown, now = Date.now()): number {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/.test(value)) invalid();
+  const time = Date.parse(value), canonical = value.length === 20 ? value.slice(0,-1) + ".000Z" : value;
+  if (!Number.isFinite(now) || !Number.isSafeInteger(time) || new Date(time).toISOString() !== canonical ||
+      time <= now || time > now + 60 * 60_000) invalid();
+  return time;
+}
+
+/** Validate one explicitly entered network policy before consuming an invite or grant. */
+export function capturePeerIcePolicy(mode: string, fields: {
+  url: string; username: string; credential: string; expiryUtc: string; stun: string;
+}, now = Date.now()): PeerIcePolicy | undefined {
+  if (mode === "host-only") return undefined;
+  if (mode !== "direct-preferred" && mode !== "relay-only") invalid();
+  const {url, username, credential, expiryUtc, stun} = fields;
+  const hasTurn = mode === "relay-only" || !!(url || username || credential || expiryUtc);
+  const uapCredential = /^(?:uapg1_)?[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+  if (hasTurn && [username, credential].some(v => uapCredential.test(v) || v.startsWith("uapg1_") || v.startsWith("uapd1_"))) invalid();
+  const relays = hasTurn ? [{url, username, credential, expiresAt: parseTemporaryTurnExpiryUtc(expiryUtc, now)}] : [];
+  const policy: PeerIcePolicy = mode === "relay-only" ? {mode, relays} :
+    {mode, relays, ...(stun ? {stunUrls: [stun]} : {})};
+  peerRtcConfig(policy, now);
+  return policy;
+}
+
 function printableCredential(value: unknown, max: number): value is string {
   return typeof value === "string" && value.length >= 1 && value.length <= max && !/[^\x21-\x7e]/.test(value);
 }
@@ -72,4 +98,22 @@ export function peerRtcConfig(policy: PeerIcePolicy = { mode: "host-only" }, now
     case "relay-only": return relayOnlyRtcConfig(policy.relays, now);
     default: return invalid();
   }
+}
+
+/** Keep the earliest actual local relay expiry alongside the detached native
+ * ICE configuration. The deadline is local-only, not signaling metadata. */
+export function capturePeerRtcConfig(policy: PeerIcePolicy = {mode:"host-only"}, now = Date.now()):
+  {rtcConfig: RTCConfiguration; relayExpiresAt?: number} {
+  const rtcConfig = peerRtcConfig(policy,now);
+  const relays = policy.mode === "host-only" ? [] : policy.relays ?? [];
+  return {rtcConfig, ...(relays.length ? {relayExpiresAt: Math.min(...relays.map(r=>r.expiresAt))} : {})};
+}
+/** Raw trusted hosts must also supply the known expiry for configured TURN. */
+export function validateRelayDeadline(config: RTCConfiguration | undefined, expiresAt: number | undefined, now = Date.now()): void {
+  const hasTurn = config?.iceServers?.some(server => [server.urls].flat().some(url => typeof url==="string" && /^turns?:/i.test(url.trim()))) ?? false;
+  if (expiresAt===undefined) { if(hasTurn) invalid(); return; }
+  if (!Number.isFinite(now)||!Number.isSafeInteger(expiresAt)||expiresAt<=now||expiresAt>now+3600000) invalid();
+}
+export function relayDeadlineExpired(expiresAt: number | undefined, now = Date.now()): boolean {
+  return expiresAt!==undefined && (!Number.isFinite(now)||now>=expiresAt);
 }

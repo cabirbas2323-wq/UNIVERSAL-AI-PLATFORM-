@@ -292,3 +292,17 @@ test("a refused new group attempt clears old receipt rows and never writes or re
     assert.deepEqual(f.entries[0].sent,["previous accepted"]);
   }finally{c.close();}
 });
+
+test("group controller expiry retires view and refuses to consume another invite or expose late guest message",async t=>{
+ const f=fixture(),c=f.controller,expiry=Date.now()+30_000;let clock=Date.now();
+ t.mock.method(Date,"now",()=>clock);
+ const ice={mode:"relay-only" as const,relays:[{url:"turns:relay.example:5349?transport=tcp",username:"fixture",credential:"temporary",expiresAt:expiry}]};
+ await c.add(origin,token,ice);await c.add(origin,token,ice);f.entries.forEach(e=>e.ready());await Promise.resolve();
+ assert.equal(await c.send(["misafir-1"],"before"),true);
+ clock=expiry;
+ const provisions=f.provision.length;
+ assert.equal(await c.add(origin,token,ice),null);assert.equal(f.provision.length,provisions);
+ assert.equal(await c.send(["misafir-1"],"late"),false);f.entries[0].opts.onMessage({sender:"guest",text:"late"});
+ assert.equal(c.view.active,false);assert.deepEqual(c.view.members,[]);assert.deepEqual(c.view.transcript,[]);
+ assert.match(c.view.error,/TURN süresi doldu/);await Promise.resolve();c.close();
+});

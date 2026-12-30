@@ -160,3 +160,36 @@ test("connectivity gate throwing after encryption retires session rather than le
     await assert.rejects(owner.send("never reuse the sequence"));
   } finally { await owner.close(); guest.close(); }
 });
+
+test("TURN deadline fences queued inbound and pending outbound even before delayed timer runs",async t=>{
+  const wire=wires(),now=Date.now(),expiry=now+30_000,invitation=createBrowserPeerInvitation("relay-expiry",now,crypto);
+  let clock=now;
+  t.mock.method(Date,"now",()=>clock);
+  const received:string[]=[];
+  const owner=new BrowserPeerDataSession({invitation,role:"owner",transport:wire.owner,crypto,relayExpiresAt:expiry,onMessage:m=>received.push(m.text)});
+  const guest=new PeerDataSession({invitation,role:"guest",transport:wire.guest,onMessage:m=>received.push(m.text)});
+  try{
+    owner.start();guest.start();wire.owner.open();wire.guest.open();
+    await until(()=>owner.state==="ready"&&guest.state==="ready");
+    const before=wire.owner.sent.length;
+    guest.send("queued inbound");
+    const outbound=owner.send("pending outbound");
+    clock=expiry;
+    await assert.rejects(outbound);
+    assert.equal(owner.state,"closed");assert.equal(wire.owner.sent.length,before);assert.deepEqual(received,[]);
+    await assert.rejects(owner.send("late"));await owner.close();assert.equal(wire.owner.sent.length,before);
+  }finally{await owner.close();guest.close();}
+});
+test("TURN timer terminates idle established browser session without requiring another operation",async()=>{
+  const wire=wires(),expiry=Date.now()+250,invitation=createBrowserPeerInvitation("relay-timer",Date.now(),crypto);
+  const states:string[]=[];
+  const owner=new BrowserPeerDataSession({invitation,role:"owner",transport:wire.owner,crypto,relayExpiresAt:expiry,onMessage:()=>{},onState:s=>states.push(s)});
+  const guest=new PeerDataSession({invitation,role:"guest",transport:wire.guest,onMessage:()=>{}});
+  try{
+    owner.start();guest.start();wire.owner.open();wire.guest.open();
+    await until(()=>states.includes("ready"));
+    const before=wire.owner.sent.length;
+    await until(()=>states.includes("closed"));
+    assert.equal(wire.owner.readyState,"closed");assert.equal(wire.owner.sent.length,before);
+  }finally{await owner.close();guest.close();}
+});

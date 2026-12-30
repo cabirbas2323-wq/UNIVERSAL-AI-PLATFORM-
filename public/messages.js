@@ -1,3 +1,4 @@
+import { capturePeerIcePolicy } from "/peer-sdk/peer-ice-config.js";
 import { PeerRoomController, selectedIcePathSummary } from "/peer-sdk/peer-room-controller.js";
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-sdk.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
@@ -212,18 +213,25 @@ $("token").addEventListener("input",()=>{
 });
 
 function readIcePolicy() {
-  const mode = $("ice-mode").value;
-  if (mode === "host-only") return undefined;
-  const url = $("turn-url").value.trim(), username = $("turn-user").value.trim(), credential = $("turn-secret").value;
-  const relays = (url || username || credential) ? [{ url, username, credential, expiresAt: Date.now() + 15 * 60_000 }] : [];
-  const stun = mode === "direct-preferred" ? $("stun-url").value.trim() : "";
-  return { mode, relays, ...(stun ? { stunUrls: [stun] } : {}) };
+  return capturePeerIcePolicy($("ice-mode").value, {
+    url: $("turn-url").value.trim(), username: $("turn-user").value.trim(),
+    credential: $("turn-secret").value, expiryUtc: $("turn-expiry").value,
+    stun: $("stun-url").value.trim()
+  });
 }
+function reportIceError() {
+  const field = $("turn-expiry");
+  const target = field.disabled || field.closest("[hidden]") ? $("ice-mode") : field;
+  target.setCustomValidity("Ağ bilgisi geçersiz. TURN için sağlayıcının gerçek UTC bitiş zamanını girin (en çok 1 saat).");
+  target.reportValidity();
+  target.setCustomValidity("");
+}
+
 function updateIceFields() {
   const mode = $("ice-mode").value, enabled = mode !== "host-only", relayOnly = mode === "relay-only";
   $("ice-server-fields").hidden = !enabled;
   $("stun-url").hidden = $("stun-url-label").hidden = relayOnly;
-  for (const id of ["turn-url", "turn-user", "turn-secret"]) $(id).required = relayOnly;
+  for (const id of ["turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).required = relayOnly;
   // Describe the requested policy, never claim the actual selected network
   // path before the peer connection's verified ICE statistics.
   const description = mode === "host-only"
@@ -651,6 +659,8 @@ $("connect").onsubmit = (e) => {
     return;
   }
   $("origin").setCustomValidity("");
+  let ice;
+  try { ice = readIcePolicy(); } catch { reportIceError(); return; }
   let preferenceNotice = "";
   if (saveOrigin) {
     if (writeTrustedOrigin(normalizedOrigin)) syncTrustedOrigin();
@@ -663,7 +673,6 @@ $("connect").onsubmit = (e) => {
     return;
   }
   invalidateDeviceGrant({consumption:true});
-  const ice = readIcePolicy();
   $("connect").reset();
   $("setup").close();
   const room = { id: "pair-" + ++serial, name, unread: 0, draft: "", pin: "", times: [], sequence: 0,

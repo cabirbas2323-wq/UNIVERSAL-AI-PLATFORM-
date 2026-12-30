@@ -3,6 +3,7 @@
  */
 import { BrowserPeerHandshake, type BrowserPeerMessageChannel } from "./peer-webcrypto.js";
 import type { PeerDataTransport, PeerSessionState, PeerCloseReason } from "./peer-data-channel.js";
+import { relayDeadlineExpired, validateRelayDeadline } from "./peer-ice-config.js";
 import type { PeerRole } from "./peer-messages.js";
 
 const LABEL = "uap-peer-v1";
@@ -24,6 +25,8 @@ export interface BrowserPeerSessionOptions {
   handshakeTimeoutMs?: number;
   /** Host connectivity gate; checked before and after async encryption. */
   canSend?: () => boolean;
+  /** Local absolute TURN expiry; closes even if direct path was selected. */
+  relayExpiresAt?: number;
 }
 function fail(): never { throw new Error("Peer transport unavailable or invalid."); }
 function exact(value: unknown, keys: string[]): value is Record<string, unknown> {
@@ -38,6 +41,7 @@ export class BrowserPeerDataSession {
   readonly #handshakeTimeout: number;
   #channel?: BrowserPeerMessageChannel;
   #timer?: ReturnType<typeof setTimeout>;
+  #relayTimer?: ReturnType<typeof setTimeout>;
   #state: PeerSessionState = "connecting";
   #started = false;
   #closing = false;
@@ -52,6 +56,7 @@ export class BrowserPeerDataSession {
   readonly #onClose: EventListener = () => this.#finish("transport");
   readonly #onError: EventListener = () => this.#finish("transport");
   constructor(options: BrowserPeerSessionOptions) {
+    validateRelayDeadline(undefined,options.relayExpiresAt);
     const { transport: t } = options;
     const connectionTimeout = options.connectionTimeoutMs ?? MAX_CONNECTION_TIMEOUT;
     const handshakeTimeout = options.handshakeTimeoutMs ?? 10_000;
@@ -63,7 +68,8 @@ export class BrowserPeerDataSession {
     this.#connectionTimeout = connectionTimeout; this.#handshakeTimeout = handshakeTimeout;
     this.#handshake = new BrowserPeerHandshake(options.invitation, options.role, this.#now(), options.crypto ?? globalThis.crypto);
   }
-  get state(): PeerSessionState { return this.#closing ? "closed" : this.#state; }
+  get state(): PeerSessionState { this.#expireIfNeeded(); return this.#closing ? "closed" : this.#state; }
+  #expireIfNeeded():void { if (this.#state!=="closed" && relayDeadlineExpired(this.#options.relayExpiresAt)) this.#finish("timeout"); }
   #isClosed(): boolean { return this.state === "closed"; }
   #now(): number { return (this.#options.now ?? Date.now)(); }
   #notify(state: PeerSessionState, reason?: PeerCloseReason): void {
@@ -72,6 +78,7 @@ export class BrowserPeerDataSession {
   start(): void {
     if (this.#started || this.state === "closed") fail();
     this.#started = true;
+    if(this.#options.relayExpiresAt!==undefined) this.#relayTimer=setTimeout(()=>this.#finish("timeout"),Math.max(0,this.#options.relayExpiresAt-Date.now()));
     const t = this.#options.transport;
     t.addEventListener("open", this.#onOpen);
     t.addEventListener("message", this.#onMessage);
@@ -82,7 +89,7 @@ export class BrowserPeerDataSession {
     else if (t.readyState !== "connecting") this.#finish("transport");
   }
   #opened(): void {
-    if (this.#state !== "connecting" || this.#closing) return;
+    if (this.state !== "connecting" || this.#closing) return;
     this.#state = "negotiating";
     clearTimeout(this.#timer);
     this.#timer = setTimeout(() => this.#finish("timeout"), this.#handshakeTimeout);
@@ -101,10 +108,13 @@ export class BrowserPeerDataSession {
       t.bufferedAmount < 0 || t.bufferedAmount > MAX_QUEUE_BYTES - MAX_FRAME) fail();
   }
   #write(envelope: unknown): void {
+    this.#expireIfNeeded();
     if (this.#state === "closed") fail();
     this.#capacity();
     const text = JSON.stringify(envelope);
     if (encoder.encode(text).byteLength > MAX_FRAME) fail();
+    this.#expireIfNeeded();
+    if ((this.#state as PeerSessionState) === "closed") fail();
     this.#options.transport.send(text);
   }
   #enqueue(raw: unknown): void {
@@ -126,12 +136,13 @@ export class BrowserPeerDataSession {
     });
   }
   async #receive(raw: string): Promise<void> {
+    if (this.state === "closed") return;
     const envelope: unknown = JSON.parse(raw);
     if (!exact(envelope, ["type", "value"])) fail();
     if (!this.#channel) {
       if (this.#state !== "negotiating" || envelope.type !== "hello") fail();
       const channel = await this.#handshake.complete(envelope.value, this.#now());
-      if (this.state === "closed") { channel.close(); return; }
+      if (this.#isClosed()) { channel.close(); return; }
       this.#channel = channel;
       const frame = await channel.sealControl("confirm");
       if (!this.#isClosed()) this.#write({ type: "frame", value: frame });
@@ -139,7 +150,7 @@ export class BrowserPeerDataSession {
     }
     if (envelope.type !== "frame") fail();
     const packet = await this.#channel.openPacket(envelope.value);
-    if (this.state === "closed") return;
+    if (this.#isClosed()) return;
     if (packet.kind === "control" && packet.operation === "close") {
       this.#finish("remote"); return;
     }
@@ -151,6 +162,7 @@ export class BrowserPeerDataSession {
       return;
     }
     if (packet.kind !== "message") fail();
+    if(this.#isClosed())return;
     this.#options.onMessage({ text: packet.text, sender: this.#options.role === "owner" ? "guest" : "owner" });
   }
   async send(text: string): Promise<void> {
@@ -201,6 +213,7 @@ export class BrowserPeerDataSession {
     if (this.#state === "closed") return;
     this.#state = "closed";
     clearTimeout(this.#timer);
+    clearTimeout(this.#relayTimer); this.#relayTimer=undefined;
     this.#handshake.abort();
     this.#channel?.close();
     this.#channel = undefined;

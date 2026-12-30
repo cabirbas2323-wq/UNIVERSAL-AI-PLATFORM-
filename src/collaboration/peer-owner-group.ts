@@ -3,6 +3,7 @@
  * sent to the signaling provider; guests' messages remain private to owner.
  * Host explicitly creates a fresh signaling provider/invite for each guest. */
 import { createBrowserOwnerPeerRoom, type BrowserOwnerPeerRoom, type BrowserRoomOptions } from "./peer-browser-room.js";
+import { validateRelayDeadline,relayDeadlineExpired } from "./peer-ice-config.js";
 import type { PrivateRoomInvite } from "./peer-room.js";
 import type { SignalingProvider } from "./signaling.js";
 import type { SelectedPeerIcePath } from "./peer-ice-path.js";
@@ -43,17 +44,22 @@ export class BrowserOwnerPeerGroup {
   // Its capacity remains reserved until pending provisioning/cleanup settles.
   // Repeated invite/remove cannot create unbounded underlying connections.
   readonly #reservations=new Set<string>();
-  readonly #options:OwnerGroupOptions;
+  #options:OwnerGroupOptions;
+  readonly #relayExpiresAt?:number;
+  #relayTimer?:ReturnType<typeof setTimeout>;
   readonly #cap:number;
   #closed=false;
   #closePromise?:Promise<void>;
   constructor(options:OwnerGroupOptions){
     const cap=options.maxMembers??MAX_MEMBERS;
     if(!Number.isInteger(cap)||cap<1||cap>MAX_MEMBERS)throw new Error("Owner group peer capacity must be 1–8.");
+    validateRelayDeadline(options.roomOptions?.rtcConfig, options.roomOptions?.relayExpiresAt);
     this.#cap=cap;this.#options={...options};
+    this.#relayExpiresAt=options.roomOptions?.relayExpiresAt;
+    if(this.#relayExpiresAt!==undefined)this.#relayTimer=setTimeout(()=>{void this.close().catch(()=>{});},Math.max(0,this.#relayExpiresAt-Date.now()));
   }
-  get closed():boolean{return this.#closed;}
-  list():readonly OwnerGroupMember[]{return [...this.#members.values()].map(e=>({memberId:e.memberId,state:e.state}));}
+  get closed():boolean{if(!this.#closed&&relayDeadlineExpired(this.#relayExpiresAt))void this.close().catch(()=>{});return this.#closed;}
+  list():readonly OwnerGroupMember[]{if(this.closed)return [];return [...this.#members.values()].map(e=>({memberId:e.memberId,state:e.state}));}
   /** Reads only the current selected path for one ready member. */
   async getSelectedIcePath(memberId:string):Promise<SelectedPeerIcePath|null>{
     const entry=this.#members.get(memberId);
@@ -62,7 +68,7 @@ export class BrowserOwnerPeerGroup {
     return this.#live(entry)&&entry.room===room&&entry.state==="ready"&&entry.transportAvailable&&
       room.state==="ready"&&entry.availabilityRevision===revision?path:null;
   }
-  #live(entry:Entry):boolean{return !this.#closed&&!entry.controller.signal.aborted&&this.#members.get(entry.memberId)===entry;}
+  #live(entry:Entry):boolean{return !this.closed&&!entry.controller.signal.aborted&&this.#members.get(entry.memberId)===entry;}
   #emit(entry:Entry,state:OwnerGroupMemberState):void{
     entry.state=state;try{this.#options.onMemberState?.({memberId:entry.memberId,state});}catch{}
   }
@@ -82,7 +88,7 @@ export class BrowserOwnerPeerGroup {
   /** Each member has a separate secret/ticket/RTC session. Returned invitation
    * must only be given to that guest; it is never included in list()/events. */
   async invite(memberId:string,signaling:SignalingProvider):Promise<OwnerGroupInvitation>{
-    if(this.#closed||!validId(memberId)||this.#reservations.has(memberId)||this.#reservations.size>=this.#cap)fail();
+    if(this.closed||!validId(memberId)||this.#reservations.has(memberId)||this.#reservations.size>=this.#cap)fail();
     const entry:Entry={memberId,controller:new AbortController(),state:"connecting",busy:false,provisioning:true,
       authenticated:false,transportAvailable:true,availabilityRevision:0};
     this.#reservations.add(memberId);
@@ -121,7 +127,7 @@ export class BrowserOwnerPeerGroup {
   /** Revokes exactly this peer, destroys the mailbox/transport via room.close.
    * Unknown or already retired members are no-op; no other peer is affected. */
   async remove(memberId:string):Promise<boolean>{
-    const entry=this.#members.get(memberId);if(!entry)return false;
+    const entry=this.#members.get(memberId);if(this.closed||!entry)return false;
     await this.#retire(entry);return true;
   }
   /** Explicit targeted owner fanout; no guest relay. Each result reports only
@@ -136,7 +142,7 @@ export class BrowserOwnerPeerGroup {
   }
   async #sendEntry(memberId:string,entry:Entry|undefined,text:string):Promise<GroupSendResult>{
     const result=(status:GroupSendStatus):GroupSendResult=>({memberId,status});
-    if(this.#closed)return result("closed");
+    if(this.closed)return result("closed");
     if(!this.#ready(entry))return result("not_ready");
     if(entry.busy)return result("busy");
     entry.busy=true;
@@ -165,6 +171,9 @@ export class BrowserOwnerPeerGroup {
   close():Promise<void>{
     if(this.#closePromise)return this.#closePromise;
     this.#closed=true;
+    clearTimeout(this.#relayTimer);this.#relayTimer=undefined;
+    // Drop private relay configuration and any SDK factory closure once closed.
+    this.#options={onGuestMessage:this.#options.onGuestMessage,onMemberState:this.#options.onMemberState};
     const entries=[...this.#members.values()];
     // Install the promise before invoking callbacks (which could reenter).
     this.#closePromise=Promise.resolve().then(async()=>{

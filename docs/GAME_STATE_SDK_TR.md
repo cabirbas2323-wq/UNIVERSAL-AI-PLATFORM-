@@ -261,3 +261,104 @@ Generic tool definition'ı kendi güvenilir local function-tool host'unuza
 eşleyin; yeni MCP/HTTP listener yok ve sağlayıcı hesabını kendisi
 çağırmaz. Runnable synthetic tutorial ve gerçek disposable Godot stream
 kanıtı: [GAME_ENVIRONMENT_STREAM_TR.md](GAME_ENVIRONMENT_STREAM_TR.md).
+
+### Godot 2D: ayrı, açık izinli viewport geometri okuyucusu
+
+Godot V1/V2 oyun-dünyası sözleşmeleri kamera projeksiyonu eklemez ve değiştirilmemiştir.
+Yeni **bağımsız host SDK** yalnızca Godot 2D seçilmiş düğümlerin gerçek kamera/canvas
+dönüşümünü kullanarak **mantıksal viewport pikselleri** cinsinden geometrik AABB verir.
+Tam ekranın fiziksel pikselleri, ekran ofseti, pencere konumu, örtülme, görünürlük,
+tıklanabilirlik, oyun durumu veya dünya adaptöründeki ID ile eşleştirme değildir.
+Ekran ofsetleri `null` ve görünürlük/etkinlik bilinmiyor olarak döner. Dikdörtgen
+viewport dışında bile olabilir; bu yalnızca geometrik konumdur.
+
+Kaynak entegrasyonunda `integrations/godot/uap_viewport_projection_2d.gd` yardımcı
+sınıfını host tarafından kendi izniyle yükleyin. Bir kere sabit Viewport ile en çok 64
+benzersiz, açıkça seçilmiş Node2D referansını, opak ID ve **yerel** Rect2 ile bağlayın.
+Örn. `helper.bind(viewport,[{"id":"selected-a","node":selected_node,"rect":Rect2(1,2,10,4)}])`.
+Ref'ler aynı viewport ve canvas içinde olmalı. Helper hiçbir sahne ağacını taramaz,
+isim/yol görüntülemez, motoru veya kamerayı değiştirmez. Host kamera/canvas
+güncellemelerinden sonra motor ana thread'inde `capture()` çağırır. Gerçek
+`get_global_transform_with_canvas()` ile dört köşe dönüştürülüp en küçük/büyük X/Y
+değerlerinden AABB oluşturulur. Bir referans silinmiş, taşınmış, farklı canvas'a
+alınmış veya geometri geçersizse tüm örnek reddedilir (boş Dictionary).
+
+UAP TypeScript host köprüsü açıkça oluşturur; otomatik ağ, oyun protokolü, MCP
+aracı, adapter kaydı veya UI başlatılmaz. Köprü kendi güvenilir yerel engine bağını,
+aynı sabit seçim ve instance ile korumalıdır. Örneğin:
+
+```ts
+import { GodotViewport2DReader, StructuralContextSession } from "universal-ai-platform/environment-sdk";
+
+const binding = {actorId: "local-owner", environmentId: "my-viewport", instanceId: "viewport-epoch-1"};
+const reader = new GodotViewport2DReader({
+  ...binding, adapterId: "my-projection", selectedIds: ["selected-a"],
+  permissionRevision: bound => /* host izin görevi: geçerli revizyon veya null */ currentRevision(bound),
+  readSample: async request => {
+    // Host tarafından uygulanan güvenilir yerel çağrı; bu örnek bir takip/ağ köprüsü kurmaz.
+    const geometry = await readExplicitBoundGodotCapture();
+    return {...geometry, schemaVersion: 1, request};
+  },
+});
+const observation = await reader.readProjection({...binding, sequence: 1, permissionRevision: 7});
+const context = new StructuralContextSession({adapterId: "my-projection", environmentId: binding.environmentId});
+const ids = observation.elements.map(element => element.elementId);
+const result = context.accept(observation, ids, ids);
+```
+
+`currentRevision` ve `readExplicitBoundGodotCapture` geliştirici tarafından
+uygulanacak host işlevleridir; yukarıdaki kod tek başına Godot bağlantısı kurmaz.
+Her geçerli okumaya yeni, artan sequence verilir; izin değişikliklerinde
+revizyon monoton artmalıdır. Yanlış actor/environment/instance/permission veya
+stale sequence host okumasından önce reddedilir. Okuma sırasında izin değişirse
+veri çıkmaz, otomatik tekrar yoktur. Host politikası ve yerel çağrı güvenilir
+olmalıdır; bu SDK kendi başına OS izolasyonu veya motor güvenlik sınırı değildir.
+Örnek zaman damgası en fazla 5 saniye yaşlı olabilir. Aynı reader/izin revizyonunda
+ID'ler kararlıdır; yeni izin revizyonu yeni opak ID kapsamı verir. Gerçek
+viewport/canvas/seçim değişiminde yeni instance ve reader gerekir; host izin
+iptalinde context'i resetlemeli ve tuttuğu eski verileri bırakmalıdır.
+
+Merkez referansı istenirse aynı frame'in pozitif-sağ/pozitif-aşağı AABB merkezi
+için `x + width/2 - viewportWidth/2`, `y + height/2 - viewportHeight/2`
+hesaplanabilir. Olası içeri/dışarı taşma yalnızca bu frame'in geometrik sınırlarına
+göredir, görünürlük veya ekran üzerindeki fiziksel konum değildir.
+
+Gerçek motor testi (yalnızca kendi disposable sentetik fixture'ımız; Godot
+4.8 headless Linux'ta doğrulandı):
+
+```sh
+npm run build
+UAP_GODOT_VIEWPORT_FIXTURE=1 GODOT_EXECUTABLE=/absolute/path/to/godot node scripts/godot-viewport-2d-smoke.mjs
+```
+
+Test gerçek Camera2D hareketi/yakınlaştırması, döndürülmüş ve orantısız
+ölçeklenmiş düğüm, viewport yeniden boyutlandırma, viewport dışındaki nesne,
+yabancı viewport/canvas ve izin/sequence sınırlarını kontrol eder. Windows,
+fiziksel ekran, gerçek kullanıcı oyunu ve Godot 3D kamera projeksiyonu bu
+özelliğin doğrulama kapsamına girmez.
+
+### Gerçek Godot 2D fixture: izinli eylem sonrası bağımsız hedef doğrulama
+
+Aşağıdaki kabul testi, gerçek headless Godot sürecinde tek bir sentetik
+Node2D'yi kaynak koddaki sabit işlemle hareket ettirir. Önce bağımsız gerçek
+V1 world-AABB gözlemi, ardından `runVerifiedStructuralAction` ile mevcut
+izin/idempotency denetimi, tek host callback ve tekrar gerçek V1 gözlemi alınır.
+Hedef `aabb_min` dünya koordinatıdır, düğümün yerel origin'i veya ekran koordinatı
+değildir. Bu **yalnızca disposable fixture** ve test kanıtıdır; genel oyun motoru
+executor'ı, gerçek kullanıcı oyununa erişim, MCP/ağ servisi veya üretim
+entegrasyonu sağlamaz. Test süreci yalnızca sınırlı sabit komutları alır;
+genel sahne, dosya, kod veya input komutu yoktur. Kullanıcı sahnelerine uygulanmaz.
+
+```sh
+npm run build
+UAP_GODOT_ACTION_FIXTURE=1 GODOT_EXECUTABLE=/absolute/path/to/godot node scripts/verified-action-godot-smoke.mjs
+```
+
+Godot 4.8 headless Linux'ta gerçek sürecin ilk AABB minimumu (10,10),
+başarılı hedefi (20,30) olarak doğrulandı. İzin reddi, yabancı environment,
+seçilmemiş ID, işlem ve hedef değişikliği, idempotent replay ek okumaya
+veya dispatch'e neden olmadı. (30,40) beklenirken gerçek konumun (24,34)
+olması başarısız sonuç döndürdü; dispatch'ten sonra yetki iptalinde ikinci
+gözlem yapılmadı ve sonuç `unverified` kaldı (başarılı iddiası yok).
+Süreç test sonunda temiz kapatılır; zaman aşımında yalnız disposable çocuk
+süreç durdurulur. Windows veya gerçek kullanıcı oyunu test edilmedi.

@@ -19,7 +19,7 @@
 <div id="ice-fields" hidden><label for="stun-url">İsteğe bağlı STUN adresi (yalnız doğrudan modda)</label><input id="stun-url" type="text" maxlength="320" placeholder="stun:stun.example:3478" autocomplete="off" spellcheck="false">
 <label for="turn-url">Geçici TLS TURN adresi</label><input id="turn-url" type="text" maxlength="320" placeholder="turns:relay.example:5349?transport=tcp" autocomplete="off" spellcheck="false">
 <label for="turn-user">Geçici TURN kullanıcı adı</label><input id="turn-user" type="text" maxlength="256" autocomplete="off" spellcheck="false">
-<label for="turn-secret">Geçici TURN parolası</label><input id="turn-secret" type="password" maxlength="512" autocomplete="new-password"></div>
+<label for="turn-secret">Geçici TURN parolası</label><input id="turn-secret" type="password" maxlength="512" autocomplete="new-password"><label for="turn-expiry">Geçici TURN bitiş zamanı (gerçek UTC, en çok 1 saat ileri; süre dolunca oda kapanır)</label><input id="turn-expiry" type="text" maxlength="24" placeholder="2026-12-30T15:00:00Z" autocomplete="off" spellcheck="false"></div>
 <p id="ice-help" class="subtle">STUN açıksa dış servis IP adayınızı görebilir. İlk davette seçilen ayar grup kapanana kadar bellekte kalır. Her misafir kendi cihazında kendi TURN bilgisini yapılandırır; ayarlar davet veya sinyalleşmeye eklenmez. Konuklar birbirine doğrudan bağlı değildir.</p></fieldset>
 <div class="actions"><button id="invite" type="submit">Yeni misafir daveti</button><button id="close" type="button" class="secondary" disabled>Tüm odayı kapat / temizle</button></div></form>
 <p id="status" role="status" aria-live="polite">Oda hazır değil</p><p id="error" role="alert" hidden></p>

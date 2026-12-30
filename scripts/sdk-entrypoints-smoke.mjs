@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { LocalRoomClient, createStructuralContextClient, guideStructuralContext, createPluginDescriptorRegistry, createAcpProviderPreflight } from "universal-ai-platform/sdk";
 import { HostApplicationAdapter, GameStateAdapter, StructuralContextSession, AdapterRegistry, CoordinateFrame, CoordinateSpace,
   verifyStructuralAction, runVerifiedStructuralAction, createLocalGameStream, createGamePublisher } from "universal-ai-platform/environment-sdk";
-import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom, createBrowserOwnerPeerGroup, peerRtcConfig, readSelectedPeerIcePath }
+import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom, createBrowserOwnerPeerGroup, peerRtcConfig, capturePeerRtcConfig, parseTemporaryTurnExpiryUtc, readSelectedPeerIcePath }
   from "universal-ai-platform/peer-sdk";
 assert.equal(typeof LocalRoomClient,"function");
 const plugins=createPluginDescriptorRegistry();
@@ -24,8 +24,9 @@ assert.equal(candidate.candidateStatus, "candidate_present");
 assert.equal(candidate.verified, false);
 assert.equal(candidate.launchChecked, false);
 assert.equal(candidate.authenticationChecked, false);
-for (const api of [createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom, createBrowserOwnerPeerGroup, peerRtcConfig, readSelectedPeerIcePath]) assert.equal(typeof api,"function");
+for (const api of [createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom, createBrowserOwnerPeerGroup, peerRtcConfig, capturePeerRtcConfig, parseTemporaryTurnExpiryUtc, readSelectedPeerIcePath]) assert.equal(typeof api,"function");
 assert.deepEqual(peerRtcConfig(),{iceServers:[],iceCandidatePoolSize:0});
+assert.deepEqual(capturePeerRtcConfig(),{rtcConfig:{iceServers:[],iceCandidatePoolSize:0}});
 for(const api of [createStructuralContextClient,guideStructuralContext,HostApplicationAdapter,GameStateAdapter,
   StructuralContextSession,AdapterRegistry,CoordinateFrame,verifyStructuralAction,runVerifiedStructuralAction,
   createLocalGameStream,createGamePublisher])assert.equal(typeof api,"function");

@@ -2,7 +2,7 @@
  * access or command execution. One explicit provision request per invitation. */
 import type {BrowserOwnerPeerGroup,OwnerGroupOptions,OwnerGroupMember,GroupSendStatus} from "./peer-owner-group.js";
 import type {SignalingProvider} from "./signaling.js";
-import {peerRtcConfig,type PeerIcePolicy} from "./peer-ice-config.js";
+import {peerRtcConfig,capturePeerRtcConfig,relayDeadlineExpired,type PeerIcePolicy} from "./peer-ice-config.js";
 import {validCreateGrantToken} from "./http-signaling-protocol.js";
 import {httpSignalingGuidance} from "./http-signaling.js";
 import type {SelectedPeerIcePath} from "./peer-ice-path.js";
@@ -58,15 +58,19 @@ export class PeerGroupController {
   #group?:Group; #origin=""; #generation=0; #counter=0;
   #pendingId:string|null=null; #clearToken?:()=>void; #sending=false;
   #iceKey="";
+  #relayExpiresAt?:number;
+  #relayTimer?:ReturnType<typeof setTimeout>;
   #invites=new Map<string,string>(); #icePaths=new Map<string,IcePathSummary>(); #iceRevisions=new Map<string,number>(); #transcript:Row[]=[]; #results:GroupViewResult[]=[]; #error="";
   constructor(deps:GroupDependencies){this.#deps=deps;this.#render();}
   get view():GroupView{
+    this.#expiry();
     return {active:!!this.#group,origin:this.#origin,adding:!!this.#pendingId,sending:this.#sending,
       members:(this.#group?.list()??[]).map(m=>({...m,invite:this.#invites.get(m.memberId)??"",icePath:this.#icePaths.get(m.memberId)??"unknown"})),
       transcript:this.#transcript.map(m=>({...m})),results:this.#results.map(r=>({...r})),error:this.#error};
   }
   #render(){try{this.#deps.render(this.view);}catch{}}
-  #live(generation:number,group?:Group){return this.#generation===generation&&!!this.#group&&(!group||group===this.#group);}
+  #expiry(){if(this.#group&&relayDeadlineExpired(this.#relayExpiresAt))this.close("Geçici TURN süresi doldu; yeni oda ve güncel bilgiler gerekir.");}
+  #live(generation:number,group?:Group){this.#expiry();return this.#generation===generation&&!!this.#group&&(!group||group===this.#group);}
   #append(row:Row){
     if(!validText(row.text))return;
     this.#transcript.push({...row});
@@ -113,7 +117,9 @@ export class PeerGroupController {
   #start(origin:string,ice?:PeerIcePolicy){
     const generation=++this.#generation;this.#origin=origin;this.#counter=0;
     this.#iceKey=JSON.stringify(ice??{mode:"host-only"});
-    this.#group=this.#deps.createGroup({maxMembers:MAX,roomOptions:{rtcConfig:peerRtcConfig(ice)},
+    const captured=capturePeerRtcConfig(ice);
+    this.#relayExpiresAt=captured.relayExpiresAt;
+    this.#group=this.#deps.createGroup({maxMembers:MAX,roomOptions:captured,
       onGuestMessage:m=>{
         if(this.#live(generation)&&this.#group!.list().some(p=>p.memberId===m.memberId&&(p.state==="ready"||p.state==="reconnecting"))){
           this.#append({memberId:m.memberId,sender:"guest",text:m.text});this.#render();
@@ -126,9 +132,12 @@ export class PeerGroupController {
         if(m.state==="closed"){this.#forget(m.memberId);}
         this.#render();
       }});
+    if(this.#relayExpiresAt!==undefined)this.#relayTimer=setTimeout(()=>{if(generation===this.#generation)this.close("Geçici TURN süresi doldu; yeni oda ve güncel bilgiler gerekir.");},Math.max(0,this.#relayExpiresAt-Date.now()));
   }
   /** Origin is fixed for the group's lifetime; token only survives one create request. */
   async add(rawOrigin:string,token:string,ice?:PeerIcePolicy):Promise<string|null>{
+    const hadGroup=!!this.#group;this.#expiry();
+    if(hadGroup&&!this.#group)return null;
     if(this.#pendingId||this.#sending)return null;
     let origin:string;
     try{origin=endpoint(rawOrigin);}catch{this.#error="Yalnızca güvenilir HTTPS origin girin; adres grup boyunca değişmez.";this.#render();return null;}
@@ -137,7 +146,7 @@ export class PeerGroupController {
     if(this.#group&&(origin!==this.#origin||JSON.stringify(ice??{mode:"host-only"})!==this.#iceKey)){
       this.#error="Grup başladıktan sonra origin veya ICE ayarı değiştirilemez; odayı kapatıp yeniden açın.";this.#render();return null;
     }
-    if(!this.#group){try{this.#start(origin,ice);}catch{this.#origin="";this.#error=ERROR;this.#render();return null;}}
+    if(!this.#group){try{this.#start(origin,ice);}catch{this.#origin="";this.#iceKey="";this.#relayExpiresAt=undefined;this.#error=ERROR;this.#render();return null;}}
     const group=this.#group!,generation=this.#generation;
     if(group.list().length>=MAX){this.#error="En fazla 8 bağımsız misafir bağlantısı.";this.#render();return null;}
     const memberId="misafir-"+(++this.#counter);
@@ -161,7 +170,7 @@ export class PeerGroupController {
   }
   /** Never infer recipients from message content; the owner must select them. */
   async send(memberIds:readonly string[],text:string):Promise<boolean>{
-    const group=this.#group,generation=this.#generation;
+    this.#expiry();const group=this.#group,generation=this.#generation;
     if(!group||this.#sending||this.#pendingId)return false;
     if(!validText(text)||!Array.isArray(memberIds)||!memberIds.length||memberIds.length>MAX||
       new Set(memberIds).size!==memberIds.length||memberIds.some(id=>!group.list().some(m=>m.memberId===id&&m.state==="ready"))){
@@ -191,16 +200,16 @@ export class PeerGroupController {
     finally{if(this.#live(generation,group)){this.#sending=false;this.#render();}}
   }
   async remove(memberId:string):Promise<boolean>{
-    const group=this.#group,generation=this.#generation;
+    this.#expiry();const group=this.#group,generation=this.#generation;
     if(!group||!group.list().some(m=>m.memberId===memberId))return false;
     this.#forget(memberId);this.#render();
     try{return await group.remove(memberId);}
     catch{if(this.#live(generation,group)){this.#error="Yerel üyelik kaldırıldı; bağlantı temizliği doğrulanamadı.";this.#render();}return false;}
   }
-  close():void{
+  close(reason=""):void{
     const group=this.#group,generation=++this.#generation;
-    this.#group=undefined;this.#origin="";this.#clearToken?.();this.#clearToken=undefined;this.#pendingId=null;
-    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#icePaths.clear();this.#iceRevisions.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
+    this.#group=undefined;clearTimeout(this.#relayTimer);this.#relayTimer=undefined;this.#relayExpiresAt=undefined;this.#origin="";this.#clearToken?.();this.#clearToken=undefined;this.#pendingId=null;
+    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#icePaths.clear();this.#iceRevisions.clear();this.#transcript=[];this.#results=[];this.#error=reason;this.#render();
     if(group)void group.close().catch(()=>{if(this.#generation===generation&&!this.#group){this.#error="Yerel oda kapandı; uzak bağlantı temizliği doğrulanamadı.";this.#render();}});
   }
 }

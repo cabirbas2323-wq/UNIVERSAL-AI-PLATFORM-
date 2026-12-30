@@ -1,3 +1,4 @@
+import { capturePeerIcePolicy } from "/peer-sdk/peer-ice-config.js";
 // Root server must expose only the documented module allowlist at /peer-sdk/.
 // No fallback endpoint, token, remote script, AI action or persistence.
 import { PeerRoomController } from "/peer-sdk/peer-room-controller.js";
@@ -19,15 +20,23 @@ function updateIceFields() {
   byId("stun-url").hidden = relayOnly;
   byId("turn-url").required = relayOnly;
   byId("turn-user").required = relayOnly;
-  byId("turn-secret").required = relayOnly;
+  byId("turn-secret").required = byId("turn-expiry").required = relayOnly;
 }
 function readIcePolicy() {
-  if (iceMode.value === "host-only") return undefined;
-  const url=byId("turn-url").value.trim(), username=byId("turn-user").value.trim(), credential=byId("turn-secret").value;
-  const hasTurn=!!(url||username||credential), relays=hasTurn?[{url,username,credential,expiresAt:Date.now()+15*60_000}]:[];
-  const stun=iceMode.value==="direct-preferred"?byId("stun-url").value.trim():"";
-  return { mode: iceMode.value, relays, ...(stun?{stunUrls:[stun]}:{}) };
+  return capturePeerIcePolicy(byId("ice-mode").value, {
+    url: byId("turn-url").value.trim(), username: byId("turn-user").value.trim(),
+    credential: byId("turn-secret").value, expiryUtc: byId("turn-expiry").value,
+    stun: byId("stun-url").value.trim()
+  });
 }
+function reportIceError() {
+  const field = byId("turn-expiry");
+  const target = field.disabled || field.closest("[hidden]") ? byId("ice-mode") : field;
+  target.setCustomValidity("Ağ bilgisi geçersiz. TURN için sağlayıcının gerçek UTC bitiş zamanını girin (en çok 1 saat).");
+  target.reportValidity();
+  target.setCustomValidity("");
+}
+
 function role() { return roleInputs.find(input => input.checked)?.value || "owner"; }
 function updateRole() {
   const owner = role() === "owner";
@@ -45,7 +54,7 @@ function render(view) {
   roleInputs.forEach(input => { input.disabled = working; });
   provision.disabled = working; guestInvite.disabled = working;
   iceMode.disabled = working;
-  for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).disabled = working;
+  for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) byId(id).disabled = working;
   connect.disabled = working; disconnect.disabled = !working;
   message.disabled = view.state !== "ready" || view.sending;
   send.disabled = message.disabled;
@@ -86,19 +95,19 @@ updateIceFields();
 setup.addEventListener("submit", event => {
   event.preventDefault();
   const endpoint = origin.value;
+  let ice;
+  try { ice = readIcePolicy(); } catch { reportIceError(); return; }
   if (role() === "owner") {
     const secret = provision.value;
-    const ice = readIcePolicy();
     provision.value = "";
     guestInvite.value = "";
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) byId(id).value = "";
     void controller.create(endpoint, secret, ice);
   } else {
     const invite = guestInvite.value;
-    const ice = readIcePolicy();
     guestInvite.value = "";
     provision.value = "";
-    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret"]) byId(id).value = "";
+    for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) byId(id).value = "";
     void controller.join(endpoint, invite, ice);
   }
 });

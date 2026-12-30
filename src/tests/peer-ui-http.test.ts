@@ -161,12 +161,12 @@ test("served browser module graph is self-contained and initializes without any 
     assert.deepEqual([...fetched.keys()].sort(), ["/peer-room-ui.js", ...modulePaths].sort());
     assert.ok(experimentalModules.every(name=>!fetched.has("/peer-sdk/"+name)));
     const roomUi=fetched.get("/peer-room-ui.js")!;
-    assert.match(roomUi,/stun-url/);assert.match(roomUi,/stunUrls/);
+    assert.match(roomUi,/stun-url/);assert.match(roomUi,/capturePeerIcePolicy/);assert.match(fetched.get("/peer-sdk/peer-ice-config.js")!,/stunUrls/);
     assert.doesNotMatch(roomUi,/localStorage|sessionStorage|indexedDB|sendBeacon/);
     const groupPage=await fetch(base+"/peer-group"),groupUi=await fetch(base+"/peer-group-ui.js");
     const groupCode=await groupUi.text();
     checkHeaders(groupPage,/text\/html/);checkHeaders(groupUi,/javascript/);
-    assert.match(groupCode,/stunUrls/);assert.match(groupCode,/groupIcePolicy/);
+    assert.match(groupCode,/capturePeerIcePolicy/);assert.match(groupCode,/groupIcePolicy/);
     assert.doesNotMatch(groupCode,/localStorage|sessionStorage|indexedDB|sendBeacon/);
     class Element {
       value = ""; checked = false; textContent = ""; hidden = false; disabled = false; required = false;
@@ -296,7 +296,7 @@ test("trio entry is isolated, opt-in and uses only the SDK in source and build",
     assert.match(code,/TURN rölesi \(TLS\)/);
     assert.match(code,/Bağlantı yolu doğrulanamadı/);
     assert.match(code,/from "\/peer-sdk\/http-signaling-protocol\.js"/);
-    assert.match(code,/rtcConfig = peerRtcConfig\(readIcePolicy\(\)\)/);
+    assert.match(code,/ice = readIcePolicy\(\); peerRtcConfig\(ice\)/);assert.match(code,/capturePeerRtcConfig\(ice\)/);
     assert.match(code,/provision\(id, tokens\[index\]\)/);
     assert.match(code,/validDistinctCreateGrants\(tokens\)/);
     assert.match(code,/peers\[0\]\?\.transportReady !== true/);

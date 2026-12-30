@@ -2,7 +2,7 @@
 
 Bu klasör kaynak kodu dağıtımı veya Windows .exe kurucusu değildir.
 Derlenmiş uygulama, yerel arayüz, başlatıcılar, kilitli paket manifestleri
-ve sınırlı yerel kurulum belgeleri içerir. Node.js **22.13+** ve güvenilir,
+ve sınırlı yerel kurulum belgeleri içerir. Kök README-ONIZLEME.md kısa başlangıçtır; aşağıdaki entegrasyon bağlantıları belge referansıdır, motor entegrasyon kaynakları bu pakete kurulmuş değildir. Node.js **22.13+** ve güvenilir,
 kilit dosyasıyla uyumlu Bun sürümü kendi işletim sisteminizde gerekli.
 Linux'ta kurulmuş node_modules başka bir işletim sistemine paketlenmez.
 Projenin LICENSE dosyası içerilir; ayrı kurulan üçüncü taraf paketlerin

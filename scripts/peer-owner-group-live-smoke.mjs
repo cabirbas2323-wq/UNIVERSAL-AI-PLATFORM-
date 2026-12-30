@@ -11,7 +11,7 @@ const modulePath=process.env.PLAYWRIGHT_MODULE;
 if(!modulePath||!isAbsolute(modulePath)||executablePath&&!isAbsolute(executablePath)||process.env.UAP_RTC_LOOPBACK!=="1")throw new Error("Isolated loopback opt-in and trusted absolute paths required");
 const {chromium}=await import(pathToFileURL(modulePath).href);
 const root=fileURLToPath(new URL("../dist/collaboration/",import.meta.url));
-const files=new Set(["peer-owner-group.js","peer-browser-room.js","peer-ice-path.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-sdp.js"]);
+const files=new Set(["peer-owner-group.js","peer-browser-room.js","peer-ice-config.js","peer-ice-path.js","peer-browser-session.js","peer-webcrypto.js","peer-negotiation.js","peer-sdp.js"]);
 const server=createServer(async(req,res)=>{
  try{
   if(req.method!=="GET"){res.writeHead(405).end();return;}
@@ -59,7 +59,7 @@ try{
   const page=await context.newPage();pages.push(page);
   await page.exposeFunction("localSignal",(method,...args)=>signal(i!==0,method,...args));
   await page.goto("http://127.0.0.1:"+port+"/");
-  await page.evaluate(async ({rtcConfig,outageRegression})=>{
+  await page.evaluate(async ({rtcConfig,relayExpiresAt,outageRegression})=>{
    globalThis.sdk=await import("/lib/peer-browser-room.js");
    globalThis.messages=[];
    const call=method=>(...args)=>globalThis.localSignal(method,...args);
@@ -76,9 +76,9 @@ try{
      if(active)forced.add(peer);else forced.delete(peer);
      peer.dispatchEvent(new Event("connectionstatechange"));
    };
-   globalThis.roomOptions={rtcConfig,rtcFactory:config=>{const peer=new Peer(config);peers.push(peer);return peer;},
+   globalThis.roomOptions={rtcConfig,relayExpiresAt,rtcFactory:config=>{const peer=new Peer(config);peers.push(peer);return peer;},
     timeoutMs:15000,disconnectGraceMs:outageRegression?5000:2000};
-  },{rtcConfig:turnFixture?.rtcConfig??{iceServers:[]},outageRegression:process.env.UAP_GROUP_OUTAGE_REGRESSION==="1"});
+  },{rtcConfig:turnFixture?.rtcConfig??{iceServers:[]},relayExpiresAt:turnFixture?.relay.expiresAt,outageRegression:process.env.UAP_GROUP_OUTAGE_REGRESSION==="1"});
  }
  const [owner,...guests]=pages;
  await owner.evaluate(async()=>{

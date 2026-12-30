@@ -160,3 +160,24 @@ test("outage invalidates in-flight selected path even after rapid same-member re
  assert.deepEqual(f.group.list(),[]);a.opts.onTransportAvailability?.(true);assert.deepEqual(f.group.list(),[]);
  assert.equal(await f.group.getSelectedIcePath("a"),null);await f.group.close();
 });
+
+test("configured TURN group closes all members at local expiry; pending send/invite cannot claim success",async t=>{
+ const expiry=Date.now()+30_000;let clock=Date.now(),closed=0,created=0,releaseSend!:()=>void,releaseInvite!:(room:BrowserOwnerPeerRoom)=>void;
+ t.mock.method(Date,"now",()=>clock);
+ const messages:string[]=[];
+ const makeRoom=(opts:BrowserRoomOptions):BrowserOwnerPeerRoom=>({role:"owner",state:"ready",ready:Promise.resolve(),invite:{v:1,connectionId:"id",ticket:"ticket",invitation:"fixture"},signalingExpiresAt:1,send:async()=>new Promise<void>(r=>releaseSend=r),close:async()=>{closed++;opts.onState?.("closed");}});
+ const options:BrowserRoomOptions[]=[];
+ const group=new BrowserOwnerPeerGroup({roomOptions:{rtcConfig:{iceServers:[{urls:"turns:local.invalid:5349?transport=tcp"}]},relayExpiresAt:expiry},
+ onGuestMessage:m=>messages.push(m.text),createOwner:opts=>{options.push(opts);return ++created===3?new Promise(r=>releaseInvite=r):Promise.resolve(makeRoom(opts));}});
+ try{
+  await group.invite("a",fakeSignaling);await group.invite("b",fakeSignaling);await Promise.resolve();
+  const pending=group.send(["a"],"pending");const invite=group.invite("c",fakeSignaling);
+  clock=expiry;
+  assert.equal(group.closed,true);assert.deepEqual(group.list(),[]);
+  options[0].onMessage({sender:"guest",text:"late"});
+  releaseSend();releaseInvite(makeRoom(options[2]));
+  assert.deepEqual(await pending,[{memberId:"a",status:"closed"}]);await assert.rejects(invite);
+  await group.close();assert.equal(closed,3);assert.deepEqual(messages,[]);
+  await assert.rejects(group.invite("d",fakeSignaling));assert.equal(created,3);
+ }finally{await group.close();}
+});

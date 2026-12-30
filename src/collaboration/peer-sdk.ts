@@ -3,19 +3,19 @@ import {
   createBrowserOwnerPeerRoom as createOwnerRoom, joinBrowserGuestPeerRoom as joinGuestRoom,
   type BrowserOwnerPeerRoom, type BrowserPeerRoom, type BrowserRoomOptions,
 } from "./peer-browser-room.js";
-import { peerRtcConfig, type PeerIcePolicy } from "./peer-ice-config.js";
+import { capturePeerRtcConfig, type PeerIcePolicy } from "./peer-ice-config.js";
 import { BrowserOwnerPeerGroup, type OwnerGroupOptions } from "./peer-owner-group.js";
 import { readConnectedPeerIcePath, type SelectedPeerIcePath } from "./peer-ice-path.js";
 export { readSelectedPeerIcePath, type SelectedPeerIcePath } from "./peer-ice-path.js";
 
 export { HttpSignalingProvider, type HttpSignalingOptions } from "./http-signaling.js";
-export { directPreferredRtcConfig, relayOnlyRtcConfig, peerRtcConfig,
+export { directPreferredRtcConfig, relayOnlyRtcConfig, peerRtcConfig, capturePeerRtcConfig, parseTemporaryTurnExpiryUtc,
   type PeerIcePolicy, type TemporaryTurnRelay } from "./peer-ice-config.js";
 export type { SignalingProvider } from "./signaling.js";
 export type { PrivateRoomInvite } from "./peer-room.js";
 export type { BrowserOwnerPeerGroup, OwnerGroupInvitation, OwnerGroupMember, OwnerGroupMemberState, GroupSendResult } from "./peer-owner-group.js";
 
-export interface BrowserPeerSdkOptions extends Omit<BrowserRoomOptions, "rtcConfig" | "rtcFactory" | "now"> {
+export interface BrowserPeerSdkOptions extends Omit<BrowserRoomOptions, "rtcConfig" | "rtcFactory" | "now" | "relayExpiresAt"> {
   /** Host-only is the default. Relay credentials must be explicitly supplied by the host. */
   readonly ice?: PeerIcePolicy;
 }
@@ -48,19 +48,21 @@ export type BrowserSdkOwnerPeerRoom = Omit<BrowserOwnerPeerRoom, "getSelectedIce
 function optionsForRoom(options: BrowserPeerSdkOptions) {
   const { ice, ...roomOptions } = options;
   let peer: RTCPeerConnection | undefined;
-  // Validate at the point where the browser actually consumes the credential.
-  // These final properties also prevent untyped JS callers from injecting RTCConfiguration.
-  let pendingIce = ice;
+  // Capture actual host-supplied expiry with the native config. The final
+  // properties prevent untyped JS callers injecting a raw config/deadline.
+  const {rtcConfig,relayExpiresAt} = capturePeerRtcConfig(ice);
   const supplied: BrowserRoomOptions = {
-    ...roomOptions, rtcConfig: undefined,
-    rtcFactory() {
-      const config = peerRtcConfig(pendingIce);
-      pendingIce = undefined;
+    ...roomOptions, rtcConfig, relayExpiresAt,
+    rtcFactory(config) {
       try {
         peer = new RTCPeerConnection(config);
         return peer;
       } catch {
         throw new Error("Browser WebRTC transport unavailable.");
+      } finally {
+        // The native connection has copied its configuration. Drop password
+        // references from this detached local object, not caller's policy.
+        rtcConfig.iceServers=[];
       }
     },
   };
@@ -123,8 +125,10 @@ export interface BrowserPeerSdkGroupOptions extends Omit<OwnerGroupOptions, "cre
 
 export function createBrowserOwnerPeerGroup(options: BrowserPeerSdkGroupOptions): BrowserOwnerPeerGroup {
   const { roomOptions, maxMembers, onGuestMessage, onMemberState } = options;
-  return new BrowserOwnerPeerGroup({ maxMembers, onGuestMessage, onMemberState,
+  const captured = capturePeerRtcConfig(roomOptions?.ice);
+  const fixedOptions = {...roomOptions,ice: roomOptions?.ice ? structuredClone(roomOptions.ice):undefined};
+  return new BrowserOwnerPeerGroup({ maxMembers, onGuestMessage, onMemberState, roomOptions:captured,
     createOwner: ({ signaling, signal, onMessage, onState }) =>
-      createBrowserOwnerPeerRoom({ ...roomOptions, signaling, signal, onMessage, onState }),
+      createBrowserOwnerPeerRoom({ ...fixedOptions, signaling, signal, onMessage, onState }),
   });
 }
