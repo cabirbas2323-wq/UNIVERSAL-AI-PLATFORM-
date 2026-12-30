@@ -277,6 +277,13 @@ export interface SessionMove {
   session: AgentSession & { status: SessionStatus.CREATED; messagingEnabled: false };
 }
 
+/** Immediate local readback result; unknown means the write may have committed. */
+export type VerifiedSessionMove =
+  | { readonly status: "verified"; readonly sourceSession: AgentSession & { status: SessionStatus.STOPPED; messagingEnabled: false };
+      readonly session: AgentSession & { status: SessionStatus.CREATED; messagingEnabled: false } }
+  | { readonly status: "unknown"; readonly sourceSessionId: string; readonly workspaceId: string;
+      readonly sourceRoomId: string; readonly destinationRoomId: string };
+
 export type HandoffState = (typeof HANDOFF_STATES)[number];
 export interface HandoffQuery {
   state?: HandoffState;

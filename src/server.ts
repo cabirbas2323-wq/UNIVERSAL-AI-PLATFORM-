@@ -301,6 +301,7 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/rooms/:roomId/session-summaries",
       "POST /api/rooms/:roomId/sessions",
       "POST /api/sessions/:sessionId/move",
+      "GET /api/sessions/:sessionId/configuration",
       "PATCH /api/sessions/:sessionId/status",
       "PATCH /api/sessions/:sessionId/messaging",
       "POST /api/messages",
@@ -788,6 +789,18 @@ app.get("/api/rooms/:roomId/session-summaries", (req: Request, res: Response) =>
     sessionId, roomId, provider, status, ownedBySelf: ownerUserId === actor,
     ...(ownerUserId === actor ? { label } : {}),
   })) });
+});
+
+// Owner-only single-record projection for exact configuration verification.
+// This avoids returning every room member's private session details.
+app.get("/api/sessions/:sessionId/configuration", (req: Request, res: Response) => {
+  if (Object.keys(req.query).length !== 0) throw new ValidationError("Session configuration readback accepts no query parameters.");
+  const actor = actorFrom(req);
+  const session = store.getAgentSession(param(req, "sessionId"), actor);
+  const room = store.getRoom(session.roomId, actor);
+  store.requireRoomRole(room.roomId, actor, new Set([RoomRole.OWNER, RoomRole.EDITOR]));
+  store.requireWorkspaceRole(room.workspaceId, actor, new Set([WorkspaceRole.OWNER, WorkspaceRole.EDITOR]));
+  res.set("Cache-Control", "no-store").json({ session });
 });
 
 app.post("/api/rooms/:roomId/sessions", (req: Request, res: Response) => {

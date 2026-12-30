@@ -5,7 +5,7 @@ import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipScope, type Local
   type LocalRoleChangeReceipt, type LocalRoomRemovalReceipt } from "../platform/membership-contract.js";
 export type { LocalMembershipScope, LocalMembershipQuery, LocalMembershipPage, LocalMembership,
   LocalMembershipRole, LocalAssignableRole, LocalRoleChangeReceipt, LocalRoomRemovalReceipt } from "../platform/membership-contract.js";
-import { RoomRole, WorkspaceRole, type AgentSession, type Workspace, type Room } from "../platform/models.js";
+import { RoomRole, WorkspaceRole, SessionStatus, type AgentSession, type Workspace, type Room } from "../platform/models.js";
 import type { RoomTemplate } from "../platform/room-templates.js";
 import type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
 
@@ -15,7 +15,7 @@ import type {
   LocalAcpProvider, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
-  LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt,
+  LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt, VerifiedSessionMove,
   LocalAgentMessage, LocalAgentMessageInput, LocalAgentMessagePage, LocalAgentMessagePageQuery,
   LocalRoomProfile, LocalRoomProfileUpdate, LocalRoomProfileUpdateReceipt,
 } from "./local-room-types.js";
@@ -25,7 +25,7 @@ export type {
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
   InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffState, HandoffQuery, LocalEmptyRoomCloneReceipt,
-  HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary,
+  HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt, LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalRoomSessionSummary, VerifiedSessionMove,
   LocalAgentMessage, LocalAgentMessageInput, LocalAgentMessagePage, LocalAgentMessagePageQuery,
   LocalRoomProfile, LocalRoomProfileUpdate, LocalRoomProfileUpdateReceipt,
 } from "./local-room-types.js";
@@ -568,6 +568,108 @@ export class LocalRoomClient {
       this.#matchesDevelopmentActor(value.session.ownerUserId) &&
       value.sourceSession.provider === value.session.provider && value.sourceSession.label === value.session.label,
     { destinationRoomId });
+  }
+
+  /** Move exact local configuration; one POST and exact independent readback. */
+  async moveCreatedSessionVerified(input: {
+    workspaceId: string; sourceRoomId: string; destinationRoomId: string; sessionId: string;
+  }): Promise<VerifiedSessionMove> {
+    if (!input || typeof input !== "object" || Array.isArray(input) || utilTypes.isProxy(input) ||
+        Object.keys(input).sort().join(",") !== "destinationRoomId,sessionId,sourceRoomId,workspaceId")
+      throw new LocalRoomClientError("input");
+    const {workspaceId,sourceRoomId,destinationRoomId,sessionId} = input;
+    if (![workspaceId,sourceRoomId,destinationRoomId,sessionId].every(value =>
+      canonicalMessageId(value) && !this.#transport.containsCredential(value)) ||
+        sourceRoomId === destinationRoomId) throw new LocalRoomClientError("input");
+
+    const actorId = await this.#strictMoveActor();
+    const before = await this.#strictMoveScope(workspaceId,sourceRoomId,destinationRoomId,actorId);
+    const [sourceRows,targetRows,original] = await Promise.all([
+      this.#strictMoveSummaries(sourceRoomId),this.#strictMoveSummaries(destinationRoomId),
+      this.#readOwnedSession(sessionId,actorId),
+    ]);
+    const source = sourceRows.find(row=>row.sessionId===sessionId);
+    if (!source || !source.ownedBySelf || source.status!=="created" || !source.label ||
+        original.roomId!==sourceRoomId || original.status!=="created" || original.messagingEnabled ||
+        original.provider!==source.provider || original.label!==source.label ||
+        targetRows.some(row=>row.sessionId===sessionId)) throw new LocalRoomClientError("http",409);
+    if (await this.#strictMoveActor()!==actorId) throw new LocalRoomClientError("response");
+    const unknown: VerifiedSessionMove = {status:"unknown",sourceSessionId:sessionId,workspaceId,sourceRoomId,destinationRoomId};
+    const exactRecord = (record:AgentSession,roomId:string,id:string,status:SessionStatus) =>
+      record.sessionId===id && record.roomId===roomId && record.ownerUserId===actorId &&
+      record.provider===original.provider && record.label===original.label &&
+      record.status===status && record.messagingEnabled===false;
+    let postMove: SessionMove;
+    try {
+      postMove = await this.#transport.call(`/api/sessions/${localId(sessionId)}/move`,
+        (value):value is SessionMove => isMove(value) && isSetupSession(value.sourceSession) &&
+          isSetupSession(value.session) && !this.#transport.containsCredential(JSON.stringify(value)) &&
+          exactRecord(value.sourceSession,sourceRoomId,sessionId,SessionStatus.STOPPED) &&
+          exactRecord(value.session,destinationRoomId,value.session.sessionId,SessionStatus.CREATED) &&
+          value.session.sessionId!==sessionId && !targetRows.some(row=>row.sessionId===value.session.sessionId),
+        {destinationRoomId},"POST",undefined,201,parseStrictJson);
+    } catch(error) {
+      if(error instanceof LocalRoomClientError && error.code==="http" && error.status!==undefined &&
+        [400,401,403,404,409,429].includes(error.status)) throw error;
+      // Without a valid response binding a fresh target ID, concurrent creates
+      // with the same label are not evidence of which move happened.
+      return unknown;
+    }
+    try {
+      const targetId=postMove.session.sessionId;
+      const [oldRows,newRows,oldRecord,newRecord] = await Promise.all([
+        this.#strictMoveSummaries(sourceRoomId),this.#strictMoveSummaries(destinationRoomId),
+        this.#readOwnedSession(sessionId,actorId),this.#readOwnedSession(targetId,actorId),
+      ]);
+      const old=oldRows.find(row=>row.sessionId===sessionId),fresh=newRows.find(row=>row.sessionId===targetId);
+      const after=await this.#strictMoveScope(workspaceId,sourceRoomId,destinationRoomId,actorId);
+      if(await this.#strictMoveActor()!==actorId || before.some((role,i)=>role!==after[i]) ||
+         !old?.ownedBySelf || old.status!=="stopped" || old.provider!==original.provider || old.label!==original.label ||
+         !fresh?.ownedBySelf || fresh.status!=="created" || fresh.provider!==original.provider || fresh.label!==original.label ||
+         oldRows.some(row=>row.sessionId===targetId) || newRows.some(row=>row.sessionId===sessionId) ||
+         !exactRecord(oldRecord,sourceRoomId,sessionId,SessionStatus.STOPPED) ||
+         !exactRecord(newRecord,destinationRoomId,targetId,SessionStatus.CREATED)) return unknown;
+      return {status:"verified",sourceSession:oldRecord as SessionMove["sourceSession"],session:newRecord as SessionMove["session"]};
+    } catch { return unknown; }
+  }
+
+  async #strictMoveActor():Promise<string>{
+    const value=await this.#transport.call("/api/identity",
+      (v):v is {actorId:string;mode:string} => only(v,"actorId","mode") &&
+        setupText(v.actorId,128) && typeof v.mode==="string" && this.#transport.matchesIdentity(v.actorId,v.mode) &&
+        !this.#transport.containsCredential(v.actorId),undefined,"GET",undefined,200,parseStrictJson);
+    return value.actorId;
+  }
+  async #strictMoveScope(workspaceId:string,sourceId:string,targetId:string,actorId:string):Promise<readonly string[]>{
+    const [{workspaces},{rooms}]=await Promise.all([
+      this.#transport.call("/api/workspaces",(v):v is {workspaces:ListedWorkspace[]} =>
+        only(v,"workspaces") && setupList(v.workspaces,isListedWorkspace,e=>e.workspaceId) &&
+        v.workspaces.every(e=>(e.selfRole==="owner")===(e.ownerUserId===actorId)) &&
+        !this.#transport.containsCredential(JSON.stringify(v)),undefined,"GET",undefined,200,parseStrictJson),
+      this.#transport.call(`/api/workspaces/${localId(workspaceId)}/rooms`,(v):v is {rooms:ListedRoom[]} =>
+        only(v,"rooms") && setupList(v.rooms,isListedRoom,e=>e.roomId) &&
+        v.rooms.every(e=>e.workspaceId===workspaceId && (e.selfRole==="owner")===(e.ownerUserId===actorId)) &&
+        !this.#transport.containsCredential(JSON.stringify(v)),undefined,"GET",undefined,200,parseStrictJson),
+    ]);
+    const ws=workspaces.find(e=>e.workspaceId===workspaceId),source=rooms.find(e=>e.roomId===sourceId),target=rooms.find(e=>e.roomId===targetId);
+    if(!ws || !source || !target || ws.selfRole==="viewer" || source.selfRole==="viewer" || target.selfRole==="viewer")
+      throw new LocalRoomClientError("http",403);
+    return [ws.selfRole,source.selfRole,target.selfRole];
+  }
+  async #strictMoveSummaries(roomId:string):Promise<LocalRoomSessionSummary[]>{
+    const {sessions}=await this.#transport.call(`/api/rooms/${localId(roomId)}/session-summaries`,
+      (v):v is {sessions:LocalRoomSessionSummary[]} => only(v,"sessions") &&
+        setupList(v.sessions,isSessionSummary,e=>e.sessionId) && v.sessions.every(e=>e.roomId===roomId) &&
+        !this.#transport.containsCredential(JSON.stringify(v)),undefined,"GET",undefined,200,parseStrictJson);
+    return sessions;
+  }
+
+  async #readOwnedSession(sessionId:string,actorId:string):Promise<AgentSession>{
+    const {session}=await this.#transport.call(`/api/sessions/${localId(sessionId)}/configuration`,
+      (v):v is {session:AgentSession} => only(v,"session") && isSetupSession(v.session) &&
+        v.session.sessionId===sessionId && v.session.ownerUserId===actorId &&
+        !this.#transport.containsCredential(JSON.stringify(v)),undefined,"GET",undefined,200,parseStrictJson);
+    return session;
   }
 
   async listHandoffs(sessionId: string, { state, direction, limit = 50, offset = 0 }: HandoffQuery = {}): Promise<HandoffPage> {
