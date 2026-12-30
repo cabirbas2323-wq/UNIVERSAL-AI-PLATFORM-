@@ -92,3 +92,44 @@ bağlama, otomatik disk taraması, dosya yürütme, AI'ya/p2p'ye otomatik
 gönderim ve kalıcı depolama yoktur. Gerçek yerel Chromium testinde
 sentetik dosyalar kullanılır: `scripts/dashboard-local-file-preview-smoke.mjs`
 (`UAP_RTC_LOOPBACK=1`, mutlak Playwright ve Chromium yolları).
+
+### Yerel çalışma klasörü: repo kodunu kendi cihazınızda hazırlama
+
+Oda yönetiminde **Kaynaklar → Yerel çalışma klasörü** yalnız doğrulanmış yerel
+Bearer operatörüne, seçilen odanın gerçek sahibiyse ve çalışma alanında yazma
+yetkisi varsa açıktır. Önce **Klasörü kontrol et** düğmesini kullanın. Yol
+doğrulanabilirse kendi cihazınızda kopyalayıp dosya yöneticinizde açabilirsiniz.
+Klasör henüz yoksa kontrol onu oluşturmaz. İsterseniz doğrulanmış yolu kendiniz
+oluşturup izinli repo dosyalarını elle yerleştirin. Repo/Fork kaydı bunu otomatik
+yapmaz; link ekleme klonlama, GitHub erişimi, kimlik doğrulaması veya kod
+çalıştırma değildir.
+
+Yeni ve varsayılan ACP oturumu için beklenen klasör,
+yapılandırılmış `UAP_WORKSPACE_ROOT` altındaki
+`room-` + oda kimliği SHA-256 özetinin ilk 24 onaltılık karakteridir. Yerel
+kalıcı profilde kök, seçtiğiniz profilin `workspaces` klasörüdür. O kök henüz
+mevcut değilse/güvenli kanonik yol doğrulanamıyorsa mutlak yol gösterilmez.
+Var olan farklı ve özel çalışma dizinleri, devam ettirilen oturumlar veya
+eski symlink davranışı hakkında bilgi verilmez. Bu kontrol **mevcut çalışan
+AI sürecinin cwd'si, izin eylemi, Git checkout'u veya oda/OS izolasyonu
+kanıtı değildir**.
+
+Yerel API: `GET /api/rooms/:roomId/local-work-folder` (sorgu/body yok,
+tam yerel Bearer ve tek `x-uap-expected-actor` başlığı). Salt okunur
+metadata yanıtı `{roomId,relativeDirectory,status,absolutePath}`. Durum
+`directory_present`, `directory_missing` veya `unverified`. Mutlak yol
+yalnız doğrulanmış kanonik kök altındaki normal hedef ya da henüz mevcut olmayan
+hedef için döner; diğer durumlarda null. İzinler dosya sistemi kontrolünden
+önce ve sonra kontrol edilir. Sembolik bağlantılar/junction, UNC/device ve
+belirsiz yol reddedilir. Kök ve tek hedef üzerinde lstat/realpath dışında
+dosya taraması yapılmaz; Git metadata, dizin içeriği, dosya veya hesap
+bilgileri okunmaz. Sonuç özel sekmede kalır, log/oda kaydı/MCP/P2P'ye aktarılmaz,
+`no-store`; kullanıcı açıkça kopyalamadan pano değiştirilmez. Kopyalama
+öncesi güncel bilgi tekrar okunur. Oda/kimlik/oturum değişiminde gösterim
+temizlenir; yetki reddinde kopyalanmaz. Arka plan izleme yoktur.
+
+Yol denetimi kısa süreli metadata kanıtıdır, dosya sisteminin daha sonra
+değişmesini veya tüm Windows filesystem türlerini garanti etmez.
+Linux'ta geçici sentetik klasör ve gerçek yerel HTTP/Chromium ile, yeni
+varsayılan sahte ACP sürecinin cwd'si dahil test edilmiştir. Gerçek Windows
+bilgisayarı, kullanıcı reposu veya GitHub hesabı test edilmemiştir.

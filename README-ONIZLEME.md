@@ -29,7 +29,7 @@ kurulumu ve gerçek hesap kullanımı henüz tam kabul testinden geçmedi.
 
 ## Ne kullanabilirim?
 
-- [Oda, görev, kişisel not](docs/ROOM_TASKS_TR.md), [kaynak bağlantıları](docs/ROOM_REFERENCES_TR.md).
+- [Oda, görev, kişisel not](docs/ROOM_TASKS_TR.md), [kaynak bağlantıları](docs/ROOM_REFERENCES_TR.md), [yerel çalışma klasörü](docs/ROOM_REPOSITORIES_TR.md).
 - [Codex / Claude / Gemini bağlantısı](docs/ACP_SETUP.md): ayrı kurulu
   sağlayıcı ve kendi hesabınız gerekir; bu ZIP giriş yapmaz.
 - [MCP ile kendi AI'nıza oda bilgisi](docs/MCP_HOST_BRIDGE_TR.md).

@@ -362,3 +362,52 @@ olması başarısız sonuç döndürdü; dispatch'ten sonra yetki iptalinde ikin
 gözlem yapılmadı ve sonuç `unverified` kaldı (başarılı iddiası yok).
 Süreç test sonunda temiz kapatılır; zaman aşımında yalnız disposable çocuk
 süreç durdurulur. Windows veya gerçek kullanıcı oyunu test edilmedi.
+
+### Godot 3D: bağımsız açık izinli perspektif kamera viewport okuyucusu
+
+Kaynak entegrasyonunda `integrations/godot/uap_viewport_projection_3d.gd`
+ve SDK'daki `GodotViewport3DReader` aynı sabit izin/sequence sınırlarını kullanır.
+Mevcut 2D okuyucu ve V1/V2 dünya sözleşmeleri değişmez. Bu **perspektif Camera3D**
+için ayrı geometri kaynağıdır; ortografik/frustum kamera, fiziksel ekran, 3D dünya
+konumu, örtülme, mesh geometrisi, görünürlük veya oyun durumu iddiası yoktur.
+
+Güvenilir host tek bir geçerli Viewport, **aktif** Camera3D, World3D ve en çok 64
+benzersiz seçilmiş Node3D referansını yerel AABB'leri ile bağlar. Örneğin
+`helper.bind(viewport,camera,[{"id":"selected-a","node":node,"aabb":AABB(Vector3.ZERO,Vector3.ONE)}])`.
+Helper motor ana thread'inde seçilen yerel AABB'nin sekiz köşesini node'un gerçek
+dünya dönüşümüyle (rotasyon/orantısız ölçek dahil) dönüştürür, tüm köşelerin kamera
+near/far derinlikleri içinde olduğunu denetler ve gerçek Camera3D
+`unproject_position()` ile mantıksal viewport'a projekte eder. Sonuç sekiz
+köşenin ekran eksenine paralel **geometrik AABB**'sidir; görüntüdeki nesne
+silueti veya kırpılmış/örtülmüş bölge değildir. Bir köşe kamera arkasında,
+near/far düzlemi üzerinde veya dışında, geçersiz/nonfinite ise tüm örnek
+reddedilir; kesişim kırpması uydurulmaz. Yatay/dikey viewport dışında kalan
+sonlu AABB'ler geometrik veri olarak korunur.
+
+Kamera/viewport/world veya seçilmiş referans bağında gözlenen geçersizlik
+helper'ı emekli eder. Yeni gerçek bağ için host yeni instance, reader ve helper
+oluşturmalıdır. Host, örnekler arasında gözlemlenmemiş değişiklikleri de kendi
+güvenilir izin/instance politikası ile yönetir; SDK bir OS/motor izolasyon
+sınırı değildir. Dünya adaptöründeki ID ile viewport okuyucu ID'sinin
+otomatik ilişkisi yoktur.
+
+TypeScript kullanımı yukarıdaki 2D örneği ile aynıdır, yalnız
+`new GodotViewport3DReader(...)` kullanılır. 3D örnek, helper'ın verdiği zorunlu
+`projection: "godot_3d_viewport_aabb"` işaretini ve geçerli zaman damgasını
+koruyarak exact request ile host callback'ten döner. Yanlış 2D/3D örnek değişimi
+reddedilir. Geometri `CoordinateSpace.VIEWPORT`, mantıksal piksel, top-left,
+screenOffsetX/Y=null olarak döner, dünya 3D veya visibility alanı doldurulmaz.
+
+Gerçek disposable Godot 4.8 headless Linux testi:
+
+```sh
+npm run build
+UAP_GODOT_VIEWPORT_3D_FIXTURE=1 GODOT_EXECUTABLE=/absolute/path/to/godot node scripts/godot-viewport-3d-smoke.mjs
+```
+
+Test bağımsız sayısal perspektif hesabı ile gerçek Godot sekiz-köşe çıktısını
+karşılaştırır: döndürülmüş ve orantısız ölçeklenmiş nesne, kamera hareketi ve
+FOV değişimi, viewport yeniden boyutlandırma, viewport dışı nesne, near/behind/far,
+yabancı kamera/dünya/viewport ve emekli bağ. Dünya dönüşümünün sabit kaldığı
+doğrulanır. Gerçek kullanıcı oyunu, Windows, GPU ekran veya görünürlük testi
+yapılmadı.

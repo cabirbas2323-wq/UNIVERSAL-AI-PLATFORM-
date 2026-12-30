@@ -36,6 +36,24 @@ The ACP runtime launches it as `gemini --acp`.
 
 Official project: https://github.com/google-gemini/gemini-cli
 
+**30 Aralık 2026 doğrulaması (TR):** Resmi npm paketinin belirli
+`@google/gemini-cli@0.74.1` tarball'ı kayıt defterindeki SHA-512
+integrity ile doğrulandı; yalnız public paket ayrı geçici dizinde
+açıldı, kurulum/lifecycle betiği çalıştırılmadı. Mevcut
+`gemini --acp` profili, Linux Node 22.13 ve 24.24 üzerinde boş kimlik
+profili ve ağ/PID namespace içinde gerçek ACP protocol v1 initialize
+başarısı döndürdü. **Session/new, prompt, OAuth veya gerçek model
+isteği gönderilmedi.** Bu gerçek Gemini hesap erişimi değildir.
+Paket UAP ile birlikte dağıtılmaz; namespace dosya sistemi sandbox'ı
+değildir, yalnız güvenilir yerel yürütülebilir kullanılmalıdır.
+
+Google'ın [18 Haziran 2026 geçiş duyurusuna](https://github.com/google-gemini/gemini-cli/discussions/28017)
+göre ücretsiz bireysel, Google AI Pro/Ultra hesapları için eski Gemini
+CLI hizmeti sona erdi; kurumsal Code Assist ve API anahtarı yolu ayrı
+kaldı. Antigravity CLI yeni ayrı entegrasyon yerine geçmez ve UAP
+tarafında henüz doğrulanmış değildir. Kullanıcı kendi uygun hesabını
+ve desteklenen CLI yolunu resmi sağlayıcıdan doğrulamalıdır.
+
 ### Codex ACP bridge
 
 ~~~powershell
@@ -57,6 +75,16 @@ claude-agent-acp --help
 The ACP runtime launches `claude-agent-acp`. Complete the Claude authentication/configuration required by the installed bridge before starting a session.
 
 Official bridge: https://github.com/agentclientprotocol/claude-agent-acp
+
+Claude köprüsü haricen kullanıcı tarafından sağlanır. Köprünün bir
+bağımlılığı olan Anthropic Agent SDK kendi
+[Commercial Terms lisansına](https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/LICENSE.md)
+tabidir; SDK veya native companion UAP paketine dahil edilmez.
+İncelenen resmi köprü sürümünde initialize sırasında ayrıca otomatik
+auth-status kontrolü başlatılabildiğinden, bu turda mevcut Linux
+network/PID namespace'i tek başına yeterli dosya sistemi izolasyonu
+değilken gerçek Claude yürütülmedi. Gerçek Claude hesabı ve model
+oturumu doğrulanmadı.
 
 ### Gerçek Codex köprüsü tanı sınırı (TR)
 

@@ -2,6 +2,8 @@ import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membershi
 import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { fileURLToPath } from "node:url";
+import { resolve } from "node:path";
+import { inspectDefaultRoomFolder } from "./platform/default-room-folder.js";
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands, publicExistingAcpStartupDiagnostic } from "./adapters/acp.js";
 import { ChromiumCdpBrowserAdapter } from "./adapters/chromium-cdp.js";
@@ -150,6 +152,14 @@ app.post("/api/acp/sessions/:sessionId/permissions/:permissionId",(req:Request,r
     next();
   });
 });
+// Private read accepts neither an implicit HEAD nor any body, including
+// malformed JSON. Reject before the generic JSON parser.
+app.get("/api/rooms/:roomId/local-work-folder",(req:Request,_res:Response,next:NextFunction)=>{
+  if(req.method!=="GET"||req.headers["transfer-encoding"]!==undefined||
+      (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0"))
+    return next(new ValidationError("Local work folder accepts an exact GET with no body."));
+  next();
+});
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
@@ -163,7 +173,12 @@ export const policy =
     ? new SQLiteActionPolicy(store, store.database)
     : new ActionPolicy(store);
 export const registry = new AdapterRegistry();
-export const acpManager = new ACPPlatformSessionManager(store);
+const configuredAcpWorkspaceRoot=process.env.UAP_WORKSPACE_ROOT ?? "./workspaces";
+const defaultAcpWorkspaceRoot=resolve(configuredAcpWorkspaceRoot);
+// A UNC/device-like configuration must never become a printable local hint
+// via platform path normalization. ACP launch semantics stay unchanged.
+const defaultAcpHintRoot=/^(?:\/\/|\\\\)/.test(configuredAcpWorkspaceRoot)? "" : defaultAcpWorkspaceRoot;
+export const acpManager = new ACPPlatformSessionManager(store,{workspaceRoot:defaultAcpWorkspaceRoot});
 export const mcpManager = new McpPlatformManager(store);
 const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id), Date.now, task => {
   const owner = store.getSessionInternal(task.recipientSessionId)?.ownerUserId;
@@ -375,6 +390,7 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/rooms/:roomId/references",
       "DELETE /api/rooms/:roomId/references/:linkId",
       "GET /api/rooms/:roomId/repositories",
+      "GET /api/rooms/:roomId/local-work-folder",
       "POST /api/rooms/:roomId/repositories",
       "DELETE /api/rooms/:roomId/repositories/:linkId",
       "GET /api/rooms/:roomId/members",
@@ -792,6 +808,39 @@ app.delete("/api/rooms/:roomId/repositories/:linkId", (req: Request, res: Respon
       (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length)))
     throw new ValidationError("Repository removal accepts only the exact link id.");
   res.json(store.removeRoomRepository(param(req,"roomId"),actorFrom(req),param(req,"linkId")));
+});
+
+// Private local default ACP folder hint, never a shared resource or active cwd.
+app.get("/api/rooms/:roomId/local-work-folder",(req:Request,res:Response)=>{
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Local work folder accepts no query parameters.");
+  if(!localIdentity)throw new AccessDeniedError("Local work folder requires a secure local Bearer identity.");
+  const roomId=param(req,"roomId");
+  const expected:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")expected.push(req.rawHeaders[i+1]);
+  const actor=platformOwnerFrom(req);
+  if(expected.length!==1||!LOCAL_MEMBER_ID.test(expected[0])||expected[0]!==actor)
+    throw new AccessDeniedError("Local work folder identity precondition failed.");
+  const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!token)throw new AccessDeniedError("Local work folder identity unavailable.");
+  const credentialFree=(value:unknown)=>{
+    const text=JSON.stringify(value).toLowerCase();
+    return !text.includes(token.toLowerCase())&&!text.includes(localBearerFingerprint(token));
+  };
+  if(!LOCAL_MEMBER_ID.test(roomId)||!credentialFree({roomId}))throw new ValidationError("Invalid local work folder scope.");
+  const authorize=()=>{
+    if(platformOwnerFrom(req)!==actor)throw new AccessDeniedError("Local work folder authority changed.");
+    const room=store.getRoom(roomId,actor);
+    store.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER]));
+    if(room.ownerUserId!==actor)throw new AccessDeniedError("Local work folder requires the room owner.");
+    store.requireWorkspaceRole(room.workspaceId,actor,new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]));
+  };
+  authorize();
+  let hint=inspectDefaultRoomFolder(defaultAcpHintRoot,roomId);
+  authorize();
+  if(!credentialFree(hint))hint={...hint,status:"unverified",absolutePath:null};
+  if(!credentialFree(hint))throw new ValidationError("Invalid local work folder scope.");
+  res.set("Cache-Control","no-store").json(hint);
 });
 
 // Public-intended URL metadata only. Never visit, resolve, fetch or grant

@@ -1,4 +1,5 @@
 import { mkdirInside } from "../platform/safe-dir.js";
+import { defaultRoomDirectoryName } from "../platform/default-room-folder.js";
 /**
  * Real ACP stdio subprocess manager.
  *
@@ -9,7 +10,7 @@ import { mkdirInside } from "../platform/safe-dir.js";
  * ever interpolated into that command line.
  */
 
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdir, realpath, stat } from "node:fs/promises";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -1548,8 +1549,7 @@ export class ACPPlatformSessionManager {
 
     let target: string;
     if (requestedPath === undefined || requestedPath === "") {
-      const roomKey = createHash("sha256").update(roomId).digest("hex").slice(0, 24);
-      target = join(root, `room-${roomKey}`);
+      target = join(root, defaultRoomDirectoryName(roomId));
     } else {
       if (
         typeof requestedPath !== "string" ||

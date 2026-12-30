@@ -288,3 +288,9 @@ fixture'ında yapılmadı; gerçek fiziksel Windows kurulumu açık kalır.
 Godot için [ayrı viewport geometri okuyucusu](docs/GAME_STATE_SDK_TR.md) gerçek kamera hareketi/zoom ve viewport boyutu değişimini, fiziksel ekran veya görünürlük iddiası olmadan açıkça seçilmiş 2B nesnelerde doğrular. Ayrıca ayrı atılabilir Godot sahnesinde mevcut izinli host runner tek gerçek hareket komutu, bağımsız önce/sonra okuma, doğru hedef, yanlış hedef, tekrar ve izin kaybını doğruladı. Genel kullanıcı oyunu kontrolü veya üretim eyleyicisi değildir.
 
 [Geçici TLS TURN](docs/CLOUDFLARE_SIGNALING_TR.md) için artık tahmini 15 dakika yerine sağlayıcıdan alınan gerçek UTC bitiş zamanı gerekir. Yerel gerçek coturn/Chromium testinde relay-only çift, TURN yapılandırılmış fakat doğrudan seçilmiş çift ve iki misafirli grup, belirtilen yerel süre dolduğunda tüm sekiz gerçek RTC bağlantısını kapattı. Gecikmiş mesaj/yeniden gönderim ve güncelliğini yitiren ağ yolu başarı sayılmaz. Gerçek WAN veya sağlayıcı hesabı denemesi değildir.
+
+Godot 3D perspektif kamera için ayrı viewport geometri okuyucusu, açık seçilmiş nesnenin dünya AABB köşelerinin gerçek Godot kamera projeksiyonunu kullanır. Kamera/viewport/world kapsamı ve near/far derinlik sınırı doğrulanır; dünya kimliği, fiziksel ekran, görünürlük veya mesh silueti iddia edilmez.
+
+[Oda yerel çalışma klasörü](docs/ROOM_REPOSITORIES_TR.md) yalnız doğrulanmış yerel Bearer oda sahibine beklenen varsayılan ACP klasörünü salt okunur metadata ile gösterir; dosya okumaz, klasör oluşturmaz, GitHub klonlamaz veya mevcut oturumun gerçek dizinini kanıtlamaz.
+
+Resmi Gemini CLI 0.74.1 ile de ayrı boş profilde, ağ/PID namespace altında gerçek ACP protocol v1 initialize Node 22 ve 24 üzerinde geçti; gerçek oturum, istem veya hesap kullanılmadı. Bireysel Gemini CLI hesap hizmetinin sağlayıcıdaki geçişi ve Claude bağımlılığı lisans/başlangıç sınırları [ACP rehberinde](docs/ACP_SETUP.md) belirtilir.

@@ -2199,6 +2199,109 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   const referenceAction = label => btn(label, repositoryScope() && globalThis.UapRoomReferences
     ? () => globalThis.UapRoomReferences.open({api,scope:repositoryScope,
         containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))}) : null);
+  const defaultRoomFolderScope=()=>{
+    const scope=repositoryScope();
+    return scope&&mode()==="bearer"&&scope.role==="owner"&&mayWrite(scope.workspaceRole)&&
+      workspaces.some(item=>item.workspaceId==="ws_default"&&item.selfRole==="owner")?scope:null;
+  };
+  // Private fixed-path metadata only. Never share with a room or invoke the OS.
+  function defaultRoomFolderDialog(){
+    const captured=defaultRoomFolderScope();
+    if(!captured||document.querySelector("dialog[open]"))return;
+    const opener=document.activeElement,dialog=make("dialog","admin room-local-folder");
+    dialog.setAttribute("aria-label","Yerel çalışma klasörü");
+    const feedback=make("p","notice","Klasör henüz kontrol edilmedi.");
+    feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
+    const relative=make("p","small"),field=make("input","");field.type="text";field.readOnly=true;field.autocomplete="off";field.spellcheck=false;
+    field.setAttribute("aria-label","Beklenen yerel klasör yolu");field.hidden=true;
+    let reading=false,retired=false,closed=false,controller=null,loaded=null;
+    const current=()=>{
+      const next=defaultRoomFolderScope();
+      return !retired&&!closed&&next&&next.stamp===captured.stamp&&next.actorId===captured.actorId&&
+        next.workspaceId===captured.workspaceId&&next.roomId===captured.roomId&&next.sessionId===captured.sessionId&&
+        next.role===captured.role&&next.workspaceRole===captured.workspaceRole;
+    };
+    const clear=()=>{loaded=null;field.value="";field.hidden=true;relative.textContent="";};
+    const update=()=>{checkBtn.disabled=!current()||reading;copyBtn.disabled=!current()||reading||!loaded?.absolutePath;};
+    function retire(){
+      if(retired||closed)return;
+      retired=true;controller?.abort();clear();
+      feedback.textContent="Oda, oturum, kimlik veya yetki değişti. Yerel yol temizlendi; yeniden açın.";
+      update();
+    }
+    const valid=()=>{if(current())return true;retire();return false;};
+    function decode(value){
+      const keys=["roomId","relativeDirectory","status","absolutePath"];
+      if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==keys.length||
+         !keys.every(key=>Object.hasOwn(value,key))||value.roomId!==captured.roomId||
+         typeof value.relativeDirectory!=="string"||!/^room-[a-f0-9]{24}(?![\s\S])/.test(value.relativeDirectory)||
+         !["directory_present","directory_missing","unverified"].includes(value.status))throw Error("invalid");
+      if(value.status==="unverified"){if(value.absolutePath!==null)throw Error("invalid");}
+      else{
+        const pathname=value.absolutePath;
+        const windows=typeof pathname==="string"&&/^[A-Za-z]:\\/.test(pathname);
+        const posix=typeof pathname==="string"&&/^\/[^/]/.test(pathname);
+        if((!windows&&!posix)||pathname.length>4096||/[\p{Cc}\p{Cf}\p{Cs}]/u.test(pathname)||
+          !pathname.endsWith((windows?"\\":"/")+value.relativeDirectory)||
+          (token&&pathname.toLowerCase().includes(token.toLowerCase())))throw Error("invalid");
+        const components=(windows?pathname.slice(3):pathname.slice(1)).split(windows?"\\":"/");
+        if(components.some(part=>!part||part==="."||part===".."||
+          (windows?/[<>:"/\\|?*]|[ .]$/.test(part):part.includes("\\")||part.includes(":"))))throw Error("invalid");
+      }
+      return value;
+    }
+    function show(value){
+      loaded=value;relative.textContent="Varsayılan klasör adı: "+value.relativeDirectory;
+      field.value=value.absolutePath??"";field.hidden=!value.absolutePath;
+      feedback.textContent=value.status==="directory_present"?"Beklenen klasör şu anda mevcut. Dosya içeriği kontrol edilmedi.":
+        value.status==="directory_missing"?"Beklenen klasör henüz mevcut değil. Bu kontrol klasör oluşturmadı.":
+        "Güvenli yerel yol doğrulanamadı. Özel yol gösterilmedi. Seçtiğiniz yerel profilin workspaces klasörünü kendi dosya yöneticinizden kontrol edin.";
+    }
+    async function read(copy=false){
+      if(!valid()||reading)return;
+      const prior=loaded;clear();reading=true;feedback.textContent="Yerel klasör bilgisi kontrol ediliyor…";update();
+      const c=new AbortController();controller=c;const timer=setTimeout(()=>c.abort(),8000);
+      try{
+        const value=decode(await api("GET","/api/rooms/"+path(captured.roomId)+"/local-work-folder",undefined,
+          {signal:c.signal,expectedStatus:200,expectedActorId:captured.actorId}));
+        if(!valid())return;
+        show(value);
+        if(copy&&value.absolutePath){
+          if(!prior||prior.absolutePath!==value.absolutePath||prior.status!==value.status){
+            feedback.textContent="Klasör bilgisi değişti. Yeni yolu inceleyin; otomatik kopyalanmadı.";
+          }else{
+            try{
+              if(!navigator.clipboard?.writeText)throw Error("clipboard unavailable");
+              await navigator.clipboard.writeText(value.absolutePath);
+              if(valid())feedback.textContent="Yerel yol panoya kopyalandı.";
+            }catch{
+              if(valid()){field.focus();field.select();feedback.textContent="Yol seçildi. Ctrl+C ile kopyalayabilirsiniz.";}
+            }
+          }
+        }
+      }catch{
+        if(valid()){clear();feedback.textContent="Güncel yerel klasör veya yetki doğrulanamadı. Özel yol gösterilmedi.";}
+      }finally{clearTimeout(timer);if(controller===c)controller=null;reading=false;if(valid())update();}
+    }
+    const checkBtn=btn("Klasörü kontrol et",()=>void read()),copyBtn=btn("Yolu kopyala",()=>void read(true));
+    const close=btn("Kapat",()=>dialog.close(),"dismiss");
+    dialog.append(title("Yerel çalışma klasörü"),make("p","small",
+      "Yalnız bu cihazdaki doğrulanmış yerel oda sahibi için. Bu, yeni varsayılan AI oturumunun beklenen yolu; mevcut/özel veya devam eden oturumun gerçek çalışma dizini ve oda izolasyonu kanıtı değildir."),
+      make("p","small","Repo / Fork yalnızca bağlantı kaydıdır; kod indirmez. Kontrol dosya okumaz veya klasör oluşturmaz."),
+      feedback,relative,field,box("line",checkBtn,copyBtn,close),make("p","small",
+        "Yol doğrulanırsa kendi dosya yöneticinizde açın. Klasör yoksa kendiniz oluşturup izinli repo dosyalarını elle yerleştirebilirsiniz. Başka üyelerin veya AI hesaplarının dosyaları paylaşılmaz."));
+    const monitor=new MutationObserver(()=>{if(!current())retire();});
+    for(const node of [$("identity-detail"),$("screen")])monitor.observe(node,{childList:true,subtree:true});
+    const selectors=[$("workspace"),$("room"),$("session"),$("auth-mode")];
+    const scopeChanged=()=>{if(!current())retire();};
+    selectors.forEach(node=>node.addEventListener("change",scopeChanged));
+    dialog.addEventListener("close",()=>{
+      closed=true;controller?.abort();clear();monitor.disconnect();
+      selectors.forEach(node=>node.removeEventListener("change",scopeChanged));
+      dialog.remove();restoreRoomFocus(opener);
+    },{once:true});
+    document.body.append(dialog);dialog.showModal();update();checkBtn.focus();
+  }
   // One resource navigation entry instead of two competing toolbar tabs.
   // Each underlying feature retains its own explicit action and permission checks.
   function roomResourcesDialog(){
@@ -2227,6 +2330,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       item("folder","Kaynak bağlantıları","Herkese açık olması amaçlanan adresleri odaya ekleyin veya kopyalayın; içerik indirilmez.",
         Boolean(globalThis.UapRoomReferences),()=>globalThis.UapRoomReferences.open({api,scope:repositoryScope,
           containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))})),
+      item("folder","Yerel çalışma klasörü","Yeni varsayılan AI oturumunun beklenen yerel klasörünü özel olarak kontrol edin (yalnız doğrulanmış yerel oda sahibi).",
+        Boolean(defaultRoomFolderScope()),()=>defaultRoomFolderDialog()),
       item("code","Yerel dosya önizleme","Yalnız açıkça seçtiğiniz bu cihazdaki metin/kod dosyasını görüntüleyin; paylaşılmaz.",
         Boolean(localPreviewScope()),()=>localFilePreviewDialog()),
       close);

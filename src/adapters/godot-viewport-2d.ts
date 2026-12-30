@@ -72,7 +72,8 @@ function rect(value: unknown): Rect | undefined {
   return {x,y,width,height};
 }
 
-export class GodotViewport2DReader {
+class GodotViewportReader {
+  readonly #dimension: "2d" | "3d";
   readonly #binding: Readonly<GodotViewport2DBinding>;
   readonly #adapterId: string;
   readonly #selected: readonly string[];
@@ -84,7 +85,8 @@ export class GodotViewport2DReader {
   #lastPermission = -1;
   #lastTime = -Infinity;
   #busy = false;
-  constructor(options: GodotViewport2DOptions) {
+  constructor(options: GodotViewport2DOptions, dimension: "2d" | "3d") {
+    this.#dimension = dimension;
     if (!id(options.adapterId) || !id(options.actorId) || !id(options.environmentId) || !id(options.instanceId) ||
         typeof options.permissionRevision !== "function" || typeof options.readSample !== "function" ||
         !Array.isArray(options.selectedIds) || options.selectedIds.length < 1 || options.selectedIds.length > MAX_SELECTED ||
@@ -128,7 +130,10 @@ export class GodotViewport2DReader {
       try { raw = await this.#read(request); }
       catch { throw new PlatformError("Godot viewport reader failed",502); }
       this.#requirePermission(request.permissionRevision);
-      if (!shape(raw,["schemaVersion","request","capturedAt","viewport","bounds"]) || raw.schemaVersion !== 1 ||
+      const keys = ["schemaVersion","request","capturedAt","viewport","bounds"];
+      if (this.#dimension === "3d") keys.push("projection");
+      if (!shape(raw,keys) || raw.schemaVersion !== 1 ||
+          (this.#dimension === "3d" && raw.projection !== "godot_3d_viewport_aabb") ||
           !requestMatches(raw.request,request) || !shape(raw.viewport,["width","height"]) ||
           !numeric(raw.viewport.width,1,MAX_VIEWPORT) || !numeric(raw.viewport.height,1,MAX_VIEWPORT) ||
           !Array.isArray(raw.bounds) || raw.bounds.length !== this.#selected.length) {
@@ -140,7 +145,7 @@ export class GodotViewport2DReader {
       if (!Number.isFinite(time) || !Number.isFinite(now) || time < now - 5000 || time > now + 1000 || time < this.#lastTime) {
         throw new ValidationError("Godot viewport sample is stale or unordered");
       }
-      const view = this.#digest([request.permissionRevision]);
+      const view = this.#digest(this.#dimension === "2d" ? [request.permissionRevision] : [this.#dimension,request.permissionRevision]);
       const frameId = "godot-viewport:"+view;
       const frame = new CoordinateFrame({frameId,space:CoordinateSpace.VIEWPORT,unit:CoordinateUnit.PIXEL,
         width:raw.viewport.width,height:raw.viewport.height,screenOffsetX:null,screenOffsetY:null});
@@ -163,12 +168,47 @@ export class GodotViewport2DReader {
       return {
         observationId:randomUUID(),adapterId:this.#adapterId,environmentId:this.#binding.environmentId,capturedAt,
         frames:[frame],elements,events:[],
-        evidence:[{source:EvidenceSource.STRUCTURAL,description:"Bounded host-projected Godot 2D viewport geometry.",
+        evidence:[{source:EvidenceSource.STRUCTURAL,description:this.#dimension === "2d" ? "Bounded host-projected Godot 2D viewport geometry." : "Bounded host-projected Godot 3D camera viewport geometry.",
           reference:"godot-projection:"+this.#digest([view,request.sequence]),capturedAt}],
         metadata:{sourceIdentity:view,documentIdentity:view,sourceRevision:request.sequence,
           sourceRevisionSemantics:"monotonic_revision",elementsTruncated:true,eventCoverage:"unknown",
-          projection:"godot_2d_viewport_aabb"},
+          projection:this.#dimension === "2d" ? "godot_2d_viewport_aabb" : "godot_3d_viewport_aabb"},
       };
     } finally { this.#busy = false; }
+  }
+}
+
+/** Existing fixed-scope 2D contract and metadata remain unchanged. */
+export class GodotViewport2DReader {
+  readonly #reader: GodotViewportReader;
+  constructor(options: GodotViewport2DOptions) {
+    this.#reader = new GodotViewportReader(options, "2d");
+  }
+  readProjection(input: GodotViewport2DRequest): Promise<EnvironmentObservation> {
+    return this.#reader.readProjection(input);
+  }
+}
+
+/** Separate trusted 3D host sample; viewport geometry is NOT world geometry. */
+export type GodotViewport3DBinding = GodotViewport2DBinding;
+export type GodotViewport3DRequest = GodotViewport2DRequest;
+export interface GodotViewport3DSample extends GodotViewport2DSample {
+  readonly projection: "godot_3d_viewport_aabb";
+}
+export interface GodotViewport3DOptions extends GodotViewport3DBinding {
+  readonly adapterId: string;
+  readonly selectedIds: readonly string[];
+  readonly permissionRevision: (binding: Readonly<GodotViewport3DBinding>) => number | null;
+  /** Trusted Godot host callback bound to the fixed current Camera3D, Viewport, World3D and selected local AABBs. */
+  readonly readSample: (request: Readonly<GodotViewport3DRequest>) => unknown | Promise<unknown>;
+  readonly now?: () => number;
+}
+export class GodotViewport3DReader {
+  readonly #reader: GodotViewportReader;
+  constructor(options: GodotViewport3DOptions) {
+    this.#reader = new GodotViewportReader(options, "3d");
+  }
+  readProjection(input: GodotViewport3DRequest): Promise<EnvironmentObservation> {
+    return this.#reader.readProjection(input);
   }
 }
