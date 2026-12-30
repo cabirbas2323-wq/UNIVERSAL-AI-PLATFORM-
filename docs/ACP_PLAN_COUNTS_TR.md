@@ -27,7 +27,7 @@ sahibi olan oda sahibi/editörü, SDK ile açıkça isteyebilir:
 Bu çağrı sağlayıcıya RPC yollamaz, AI başlatmaz, istem oluşturmaz. Yerel
 Bearer kimliği ve beklenen aktör karşılaştırmasıyla yalnız kendi oturumunun
 özel uç noktasından okur; sorgu/gövde, genel oda kartı, veri tabanı veya geçmiş
-yoktur. Şu an SDK kullanılabilir, dashboard otomatik ilerleme sunmaz.
+yoktur. Oda yönetiminin AI ile Canlı İletişim bölümünde yalnız bu panelden gönderilmiş kendi etkin isteminiz sırasında “Oturum kontrol listesini oku” düğmesi çıkar. Her tıklama tek yerel okuma yapar; otomatik ilerleme sorgusu yoktur. Sonuç yalnız anlık görüntüdür; başka panelden başlatılmış istemlerde bu düğme gösterilmez. İptal, istemin tamamlanması veya kapsam değişikliği sonucunda görünüm temizlenir.
 Kullanıcı tarafından zaten çalıştırılan oturumu gözlemlemek dışında hiçbir
 plan eylemi yapılmaz. Gerçek hesap veya gerçek model testi yapılmadı.
 

@@ -3341,6 +3341,66 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     document.body.append(modal);modal.showModal();read.focus();
   }
 
+  // Explicit read of a provider's session-scoped checklist, only while
+  // this panel owns the outstanding prompt. No changes to prompt controls,
+  // cancellation, background refresh, provider RPCs or shared summaries.
+  function agentPlanReadControl(){
+    const submission=pendingPrompt,record=selected(),owner=actor,stamp=scopeStamp(),revision=scopeRefreshRevision;
+    const role=roomRole(),workspaceAuthority=workspaceRole();
+    const allowed=()=>!busy&&pending&&submission&&pendingPrompt===submission&&submission.cancelState==="idle"&&
+      submission.generation===generation&&owner===actor&&scopeStamp()===stamp&&scopeRefreshRevision===revision&&
+      !dirtyIdentity()&&mode()==="bearer"&&workspaceRole()==="owner"&&workspaceRole()===workspaceAuthority&&
+      mayWrite(roomRole())&&roomRole()===role&&record?.ownerUserId===owner&&record.roomId===$("room").value&&
+      submission.sessionId===record.sessionId&&selected()?.sessionId===record.sessionId&&selected()?.roomId===record.roomId&&selected()?.ownerUserId===owner&&
+      ["ready","busy"].includes(selected()?.status);
+    if(!allowed())return null;
+    let controller=null,monitor=null,retired=false;
+    const output=box("small","");output.id="agent-plan-counts-status";output.setAttribute("role","status");
+    const read=btn("Oturum kontrol listesini oku",()=>void observe());read.id="agent-plan-counts-read";
+    const element=box("stack",read,box("small","Sağlayıcının son bildirdiği oturum listesi; bu istemle eşleşmesi doğrulanmadı. Proje ilerlemesi değildir."),output);
+    const current=()=>!retired&&element.isConnected&&allowed();
+    const guard=()=>{if(!current())retire();};
+    function retire(){
+      if(retired)return;retired=true;controller?.abort();monitor?.disconnect();
+      document.removeEventListener("change",guard);document.removeEventListener("input",guard);
+      output.textContent="";read.disabled=true;
+    }
+    async function observe(){
+      if(controller||!current())return;
+      if(!monitor){
+        monitor=new MutationObserver(guard);
+        for(const id of ["screen","identity-detail","prompt-status","cancel-status"])
+          monitor.observe($(id),{childList:true,subtree:true});
+        document.addEventListener("change",guard);document.addEventListener("input",guard);
+      }
+      controller=new AbortController();read.disabled=true;output.textContent="Yerel bildirim okunuyor…";
+      const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      try{
+        const data=await api("GET","/api/acp/sessions/"+path(record.sessionId)+"/plan-counts",undefined,
+          {signal,expectedStatus:200,expectedActorId:owner});
+        if(!current())return retire();
+        if(!data||Object.keys(data).sort().join(",")!=="counts,roomId,sessionId,source"||
+           data.source!=="provider-reported-session-checklist"||data.sessionId!==record.sessionId||data.roomId!==record.roomId)
+          throw Error("invalid");
+        const c=data.counts;
+        if(c===null)output.textContent="Sağlayıcının oturum listesi bilinmiyor.";
+        else{
+          if(!c||Object.keys(c).sort().join(",")!=="completed,inProgress,pending,total"||
+             ![c.total,c.pending,c.inProgress,c.completed].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=256)||
+             c.total!==c.pending+c.inProgress+c.completed)throw Error("invalid");
+          output.textContent="Son anlık okuma: Toplam "+c.total+" · Tamamlanan "+c.completed+
+            " · Devam eden "+c.inProgress+" · Bekleyen "+c.pending+".";
+        }
+      }catch{
+        if(current())output.textContent="Oturum listesi doğrulanamadı; değer gösterilmedi.";
+      }finally{
+        controller=null;
+        if(current())read.disabled=false;else retire();
+      }
+    }
+    return element;
+  }
+
   // Rename only a selected, own, never-started local AI configuration.
   // No provider lifecycle action, grant or message is performed here.
   const uncertainAgentLabels = new Map();
@@ -4569,6 +4629,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }
       const offerTaskButton=btn(marked("add","Ajan görevi öner"),canOfferTask()?taskOfferDialog:null);
       if(taskHelp&&offerTaskButton.disabled)offerTaskButton.setAttribute("aria-describedby",taskHelp.id);
+      const planReadControl=agentPlanReadControl();
       const result = make("pre", "", $("response").textContent || "Yanıt beklenmiyor.");
       result.tabIndex = 0;
       const preview = make("pre", "", $("context-output").textContent);
@@ -4665,6 +4726,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 btn("Model seçeneğini oku", !locked&&mayReadAgentModel()?agentModelDialog:null),
                 action("AI yönetimi", "provider"),
               ),
+              ...(planReadControl?[planReadControl]:[]),
             ),
           ),
           box(

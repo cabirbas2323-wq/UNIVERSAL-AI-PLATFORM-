@@ -135,7 +135,7 @@ jobs:
         run: node scripts/sdk-entrypoints-smoke.mjs
 
       - name: Verify public SDK TypeScript consumer declarations
-        run: npm exec --offline -- tsc --ignoreConfig --noEmit --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck scripts/sdk-public-contract.ts
+        run: npm run check -- --ignoreConfig --target ES2022 --module NodeNext --moduleResolution NodeNext --strict --skipLibCheck scripts/sdk-public-contract.ts
 
       - name: Offline game SDK and Bedrock fixtures
         env:

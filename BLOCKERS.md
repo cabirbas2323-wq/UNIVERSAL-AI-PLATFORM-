@@ -70,7 +70,12 @@ Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı ka
   karakterli geçici dizinde doğru giriş/argümanlarla yalnız fixture
   çalıştırmıştır. Fiziksel Windows kurulumu, çift tıklama veya gerçek
   tarayıcı/AI açılışının doğrulandığı anlamına gelmez.
-- ACP v1 plan bildiriminde istem kimliği yoktur. Özel yerel SDK'daki
+- ACP v1 plan bildiriminde istem kimliği yoktur. Özel yerel SDK/etkin istem arayüzündeki
   sağlayıcı-bildirilen kontrol listesi sayıları mevcut istem veya proje
   tamamlanmasının kanıtı değildir; geçmiş veya gerçek model ilerlemesi
   tutulmaz. Otomatik yüzde üretimi bu sürümün özelliği değildir.
+- Mevcut izole Linux geliştirme ortamında AF_UNIX soketi işletim
+  ortamı tarafından EPERM ile reddedildi; yeni özel D-Bus ve Xorg
+  fixture oturumları bu nedenle açılamadı. Native Linux AT-SPI gözlemi
+  burada doğrulanmadı. Gerçek bir kullanıcı masaüstü veya başka pencere
+  taranmadı; bu kısıt atlatılmadı.
