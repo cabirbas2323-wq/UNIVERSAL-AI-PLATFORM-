@@ -124,3 +124,24 @@ dünya konumları korunurken merkez farkı (+50,+30)→(+100,+60) oldu; kısmen
 ve tamamen dışarıdaki seçimler unknown döndü. Bunlar yalnız sahip olunan
 sentetik fixture'lardır; gerçek kullanıcı sitesi/oyunu veya fiziksel
 ekran görünürlüğü testi değildir.
+
+### 30 Aralık gerçek Chromium ölçümü
+
+`scripts/real-chromium-context-benchmark.mjs` ile yalnız sahip olunan
+48 kontrollü yerel sentetik sayfada 3 seçili öğe, 3 tekrar ve 45 ölçüm
+(Node 22.13 ile 24.24 ayrı) karşılaştırıldı. İki sürümde de 45/45
+seçili geometri çifti birebir eşleşti. Tam bağlam ortalama 10.853,67
+bayt, seçili bağlam 4.778,67 bayt: bu fixture'da yaklaşık **%55,97**
+daha az JSON verisi.
+
+| Node | Tam izdüşüm + JSON p95 | Seçili izdüşüm + JSON p95 | Gerçek gözlem alma p95 |
+| --- | ---: | ---: | ---: |
+| 24.24 | 0,882 ms | 0,499 ms | 151,095 ms |
+| 22.13 | 1,047 ms | 0,640 ms | 155,189 ms |
+
+Her iki sürümün ikinci tekrarında seçili hesaplamanın p95'i tam
+hesaplamadan daha kötüydü. Gözlem alma süresi hesaplamadan çok daha
+büyüktü. Bu deneyde kaynak event sayısı sıfırdı; event özeti boş
+event dizisinden daha büyüktü. Sonuç yalnız bu yerel Chromium fixture
+ve veri projeksiyonu içindir; gerçek AI yanıt süresi, fiziksel ekran,
+başka oyun veya genel CPU hızlanması garantisi değildir.

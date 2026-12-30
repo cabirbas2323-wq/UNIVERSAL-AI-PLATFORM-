@@ -131,3 +131,20 @@ kimliğiyle giriş yapar, alan/oda/manuel görev/özel not ve açık oda referan
 bağımsız yerel API okumasıyla doğrular. Gerçek hesap, model çalıştırma,
 canlı Worker, bağımlılık dağıtımı veya harici ağ yoktur. Bu script son
 kullanıcı kurulumu için gerekli değildir.
+
+### 30 Aralık 16.15 arşivinin bağımsız kabulü
+
+Commit 3a5b94a'nın kaynak ve yerel önizleme ZIP'leri ayrı geçici
+dizinlerde, arşiv yolu/CRC ve SHA-256 kontrolleriyle açıldı. Kaynakta
+288/288 değişen Git blob özeti ve boyutu eşleşti; Node 24.24 ile
+tip kontrolü, derleme ve 905/905 test geçti. Önizlemenin 334 manifest
+dosyası açılış öncesi/sonrası doğrulandı. Gerçek yerel Chromium'da
+ana ekran, odalar ve oda yönetimi, ayrı sentetik Bearer ve bellek içi
+profil ile açıldı; yetkisiz API reddedildi, dış istek veya sağlayıcı
+başlatma yapılmadı, süreç temiz kapandı.
+
+Bu kabul daha önce doğrulanmış kilitli bağımlılıkları her kopyanın
+kendi klasörüne kopyalayıp mutlak Bun cache bağlantılarını o kopyanın
+içine taşıyarak yapıldı. Yeni hedef OS'de bağımlılık kurulumunun,
+fiziksel Windows kullanımının, gerçek AI hesabının veya canlı
+Cloudflare'ın doğrulandığı anlamına gelmez.

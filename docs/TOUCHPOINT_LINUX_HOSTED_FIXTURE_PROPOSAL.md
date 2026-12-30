@@ -152,3 +152,28 @@ f79009e, GitHub Actions run 52755164589, Ubuntu Node 24 job 163281754602,
 returned **nativeVerified=true** and reason native_fixture_and_adapter_verified.
 This is a real private synthetic GTK window, not the user desktop or a production
 Node subprocess transport test. Local Dot AF_UNIX restriction remains.
+
+## Hosted default-transport confirmation
+
+At commit `0c91ea8`, GitHub Actions run 52757692742, Ubuntu Node 24 job
+163290200280, returned both `nativeVerified:true` and
+`defaultTransportVerified:true` (reason `default_transport_verified`).
+The existing default Node/Python helper path observed the same guarded
+private GTK fixture once, with labels off, and its static control bounds
+matched the direct native observation. No target discovery, action,
+physical desktop, user information or real application was accessed.
+This verifies the default transport in this disposable hosted fixture,
+not arbitrary Linux desktops or production deployment.
+
+### Optional bounded dynamic fixture follow-up
+
+The synthetic GTK app can move its own test button once after a private
+fixture handshake, without UAP input or actions. The same selected window
+may then be observed exactly once more via the existing default read-only
+transport. An independent `dynamicFixtureVerified:true` result requires
+the same button ID, unchanged frame and dimensions, a +12 Y logical
+position change, and the existing selected structural context delta with
+only bounds changed. This is not a desktop event subscription, automatic
+watch, physical screen calibration or user application interaction.
+Static native and default transport results remain separate if this
+additional fixture phase is blocked or fails.

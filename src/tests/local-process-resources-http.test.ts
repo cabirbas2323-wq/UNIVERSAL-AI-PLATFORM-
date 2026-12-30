@@ -24,6 +24,14 @@ test("real UAP process-only sample requires secure default workspace owner and e
  const headers={"authorization":"Bearer "+token,"x-uap-expected-actor":owner};
  const get=(path=endpoint,auth:Record<string,string>=headers,method="GET")=>fetch(origin+path,{method,headers:auth,signal:AbortSignal.timeout(5000)});
  try{
+  // The public developer route index advertises the supported paths only,
+  // never a metric or checklist sample; the actual reads reauthorize.
+  const indexResponse=await get("/",{"accept":"application/json"});assert.equal(indexResponse.status,200);
+  const index=await indexResponse.json();
+  assert.ok(Array.isArray(index.endpoints));
+  for(const route of ["GET /api/local-process/resources","GET /api/acp/sessions/:sessionId/plan-counts","GET /api/rooms/:roomId/tasks"])
+    assert.ok(index.endpoints.includes(route));
+  assert.doesNotMatch(JSON.stringify(index),/rssBytes|cpuTotalSeconds|uptimeSeconds|provider-reported-session-checklist/);
   store.addWorkspaceMember("ws_default",owner,other,WorkspaceRole.EDITOR);
   store.createWorkspace("Unrelated resource owner",other);
   const beforeCpu=process.cpuUsage(),beforeUptime=process.uptime();

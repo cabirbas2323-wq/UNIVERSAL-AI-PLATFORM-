@@ -6,8 +6,8 @@ import {tmpdir} from "node:os";
 import {isAbsolute,join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {randomBytes} from "node:crypto";
-function report(status,reason,transport){
-  console.log(JSON.stringify({status,reason,nativeVerified:status==="passed",...(transport?{defaultTransportVerified:transport==="default_transport_verified",defaultTransportReason:transport}:{})}));
+function report(status,reason,transport,dynamic){
+  console.log(JSON.stringify({status,reason,nativeVerified:status==="passed",...(transport?{defaultTransportVerified:transport==="default_transport_verified",defaultTransportReason:transport}:{}),...(dynamic?{dynamicFixtureVerified:dynamic==="dynamic_fixture_verified",dynamicFixtureReason:dynamic}:{})}));
   process.exitCode=status==="passed"?0:status==="blocked"?2:1;
 }
 function require(value){if(!value)throw Error("fixture contract");}
@@ -38,7 +38,7 @@ async function run(){
   try{({TouchpointDesktopAdapter}=await import("../dist/adapters/touchpoint-desktop.js"));}
   catch{report("blocked","adapter_build_required");return;}
   const scratch=await realpath(await mkdtemp(join(tmpdir(),"uap-tp-linux-ci-")));
-  let child,verified=false,transportReason;
+  let child,verified=false,transportReason,dynamicReason;
   try{
     const folders=["home","tmp","runtime","config","data","cache"];
     for(const folder of folders)await mkdir(join(scratch,folder),{mode:0o700});
@@ -65,7 +65,7 @@ async function run(){
     child.stdout.setEncoding("utf8").on("data",part=>{
       out+=part;if(out.length>1_500_000){overflow=true;kill();}
     });
-    const timer=setTimeout(()=>{timedOut=true;kill();},60_000);
+    const timer=setTimeout(()=>{timedOut=true;kill();},75_000);
     let code;
     try{code=await done;}finally{clearTimeout(timer);}
     if(timedOut||overflow){report("blocked",timedOut?"private_fixture_timeout":"private_fixture_response_limit");return;}
@@ -86,9 +86,12 @@ async function run(){
         (result.status==="blocked"?blockedReasons:failedReasons).has(result.reason)&&code===(result.status==="blocked"?2:1));
       report(result.status,result.reason);return;
     }
-    require(code===0&&result.reason==="native_fixture_observed"&&result.nativeVerified===true&&exact(result,["status","reason","nativeVerified","projection","defaultTransportReason"]));
+    require(code===0&&result.reason==="native_fixture_observed"&&result.nativeVerified===true&&exact(result,["status","reason","nativeVerified","projection","defaultTransportReason","dynamicFixtureReason"]));
     require(["default_transport_verified","default_transport_launcher_missing","default_transport_private_gate_blocked","default_transport_observation_failed","default_transport_timeout"].includes(result.defaultTransportReason));
     transportReason=result.defaultTransportReason;
+    require(["dynamic_fixture_verified","dynamic_fixture_observation_failed","dynamic_fixture_sync_timeout","dynamic_fixture_timeout","dynamic_fixture_not_attempted"].includes(result.dynamicFixtureReason)&&
+      ((transportReason==="default_transport_verified")!==(result.dynamicFixtureReason==="dynamic_fixture_not_attempted")));
+    dynamicReason=result.dynamicFixtureReason;
     const payload=result.projection;
     require(exact(payload,["ok","windows","elements","truncated"])&&payload.ok===true&&typeof payload.truncated==="boolean"&&
       Array.isArray(payload.windows)&&payload.windows.length===1&&Array.isArray(payload.elements)&&payload.elements.length>0&&payload.elements.length<=120);
@@ -129,6 +132,6 @@ async function run(){
     await rm(scratch,{recursive:true,force:true});
   }
   // Do not print successful native verification before scratch cleanup.
-  if(verified)report("passed","native_fixture_and_adapter_verified",transportReason);
+  if(verified)report("passed","native_fixture_and_adapter_verified",transportReason,dynamicReason);
 }
 try{await run();}catch{report("failed","native_fixture_contract_failed");}

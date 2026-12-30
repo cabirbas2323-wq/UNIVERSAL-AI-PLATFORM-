@@ -1,7 +1,7 @@
-/** Hosted-only child; one observation through the actual default sidecar. */
-import {isAbsolute} from "node:path";
-import {resolve,sep} from "node:path";
-import {realpath,stat} from "node:fs/promises";
+/** Hosted-only child; two explicit read-only observations of the owned fixture. */
+import {isAbsolute,join,sep} from "node:path";
+import {realpath,stat,lstat,readFile,writeFile} from "node:fs/promises";
+import {setTimeout as wait} from "node:timers/promises";
 const env=process.env;
 const require=value=>{if(!value)throw Error("fixture contract");};
 const exact=(x,keys)=>!!x&&typeof x==="object"&&!Array.isArray(x)&&Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k));
@@ -12,6 +12,7 @@ async function run(){
   if(process.argv.length!==2||process.platform!=="linux"||env.GITHUB_ACTIONS!=="true"||
     env.RUNNER_ENVIRONMENT!=="github-hosted"||env.RUNNER_OS!=="Linux"||
     env.UAP_TOUCHPOINT_LINUX_CI_FIXTURE!=="1"||!/^[a-f0-9]{32}$/.test(env.UAP_TP_FIXTURE_NONCE??""))return reasons.blocked;
+  let staticVerified=false;
   try{
     const dir=env.UAP_TP_FIXTURE_DIR??"",auth=env.XAUTHORITY??"",py=env.UAP_TP_FIXTURE_PYTHON??"";
     if(!isAbsolute(dir)||dir!==await realpath(dir)||(await stat(dir)).mode&0o077||
@@ -63,7 +64,48 @@ async function run(){
       observed.metadata.descriptionsCollected===false&&observed.metadata.actionsSupported===false&&
       !Object.hasOwn(observed.metadata,"windowTitle")&&!Object.hasOwn(observed.metadata,"application")&&
       !JSON.stringify(observed).includes(env.UAP_TP_FIXTURE_NONCE)&&!JSON.stringify(observed).includes("UAP-LINUX-FIXTURE-"));
+    staticVerified=true;
+    // This marker is a private fixture handshake, not a UAP action. It
+    // also records first static proof if the second phase times out.
+    await writeFile(join(dir,"dynamic-go"),env.UAP_TP_FIXTURE_NONCE,{flag:"wx",mode:0o600});
+    const button=observed.elements.filter(e=>e.role==="button"&&e.visible===true);
+    require(button.length===1);
+    const id=button[0].elementId,before=button[0].bounds;
+    const {StructuralContextSession}=await import("../dist/environment/context.js");
+    const context=new StructuralContextSession({adapterId:observed.adapterId,environmentId:w.id});
+    require(context.accept(observed,[],[],[id]).delta===null);
+    const ready=join(dir,"dynamic-ready"),deadline=Date.now()+3000;
+    let acknowledged=false;
+    while(Date.now()<deadline){
+      let info;
+      try{info=await lstat(ready);}catch(error){if(error?.code!=="ENOENT")throw error;}
+      if(info){
+        require(info.isFile()&&!info.isSymbolicLink()&&info.size===32&&await readFile(ready,"utf8")===env.UAP_TP_FIXTURE_NONCE);
+        acknowledged=true;break;
+      }
+      await wait(50);
+    }
+    if(!acknowledged)return 4;
+    const after=await adapter.observe({environmentId:w.id,requestedBy:"synthetic-fixture-owner",includeLabels:false});
+    require(after.environmentId===w.id&&after.adapterId===observed.adapterId&&after.frames.length===1&&
+      JSON.stringify(after.frames[0])===JSON.stringify(frame)&&after.events.length===0&&
+      after.elements.length<=120&&after.elements.length>0&&new Set(after.elements.map(e=>e.elementId)).size===after.elements.length);
+    for(const e of after.elements){
+      require(e.elementId.startsWith("touchpoint:"+w.id+":")&&e.frameId===frame.frameId&&e.label===undefined&&
+        [e.bounds.x,e.bounds.y,e.bounds.width,e.bounds.height].every(Number.isFinite));
+    }
+    const moved=after.elements.find(e=>e.elementId===id);
+    require(moved?.role==="button"&&moved.visible===true&&moved.bounds.x===before.x&&moved.bounds.y===before.y+12&&
+      moved.bounds.width===before.width&&moved.bounds.height===before.height&&
+      after.metadata.windowVisible===true&&after.metadata.screenshotsCollected===false&&
+      after.metadata.valuesCollected===false&&after.metadata.descriptionsCollected===false&&after.metadata.actionsSupported===false&&
+      !Object.hasOwn(after.metadata,"windowTitle")&&!Object.hasOwn(after.metadata,"application")&&
+      !JSON.stringify(after).includes(env.UAP_TP_FIXTURE_NONCE)&&!JSON.stringify(after).includes("UAP-LINUX-FIXTURE-"));
+    const delta=context.accept(after,[],[],[id]).delta;
+    require(delta?.changes.length===1&&delta.changes[0].subject==="element"&&delta.changes[0].id===id&&
+      delta.changes[0].kind==="changed"&&delta.changes[0].fields.length===1&&delta.changes[0].fields[0]==="bounds"&&
+      !delta.outputTruncated);
     return 0;
-  }catch{return reasons.failed;}
+  }catch{return staticVerified?3:reasons.failed;}
 }
 process.exitCode=await run();

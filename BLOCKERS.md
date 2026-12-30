@@ -86,6 +86,8 @@ Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı ka
   soket kısıtı değiştirilmedi ve main üzerinde otomatik çalışmaz.
   Sınırlı çıktı çerçevesi düzeltmesi sonrası hosted CI 52755164589,
   Ubuntu Node 24 iş 163281754602 gerçek özel GTK/AT-SPI fixture + Node
-  adaptör dönüşümünde nativeVerified=true döndürdü. Bu kullanıcının
-  masaüstü, fiziksel ekran, üretim subprocess yolu veya genel Linux
-  uygulama uyumluluğu değildir. Yerel AF_UNIX engeli sürüyor.
+  adaptör dönüşümünde nativeVerified=true döndürdü. Sonraki hosted CI
+  52757692742 aynı kendi GTK penceresinde gerçek varsayılan Node/Python
+  subprocess taşımasını da doğruladı (defaultTransportVerified=true).
+  Bu kullanıcının masaüstü, fiziksel ekran veya genel Linux uygulama
+  uyumluluğu değildir. Yerel AF_UNIX engeli sürüyor.

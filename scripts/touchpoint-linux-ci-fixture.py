@@ -91,7 +91,32 @@ def gtk_child(nonce):
         accessible.set_description("UAP-LINUX-FIXTURE-DESCRIPTION-" + nonce)
     window.connect("destroy", Gtk.main_quit)
     window.show_all()
-    GLib.timeout_add_seconds(40, lambda: (Gtk.main_quit(), False)[1])
+    # Fixture-only coordination, never an adapter action or user input.
+    # An exact private scratch marker means the first actual observation
+    # completed; the app itself moves one fixed synthetic widget once.
+    private = Path(os.environ["UAP_TP_FIXTURE_DIR"])
+    go, ready = private / "dynamic-go", private / "dynamic-ready"
+
+    def await_first_observation():
+        if not go.is_file() or go.is_symlink() or go.read_text() != nonce:
+            return True
+        before = button.get_allocation().y
+        layout.move(button, 20, 102)
+
+        def await_allocation():
+            if button.get_allocation().y != before + 12:
+                return True
+            def acknowledge():
+                with ready.open("x") as output:
+                    output.write(nonce)
+                return False
+            GLib.timeout_add(150, acknowledge)
+            return False
+        GLib.timeout_add(50, await_allocation)
+        return False
+
+    GLib.timeout_add(50, await_first_observation)
+    GLib.timeout_add_seconds(50, lambda: (Gtk.main_quit(), False)[1])
     Gtk.main()
 
 
@@ -140,7 +165,7 @@ def verify_default_transport(Atspi, child, nonce, projection):
     fixture_registry(Atspi, child.pid, nonce)
     node = Path(os.environ.get("UAP_TP_FIXTURE_NODE", ""))
     if not node.is_absolute() or not node.is_file():
-        return "default_transport_launcher_missing"
+        return "default_transport_launcher_missing", "dynamic_fixture_not_attempted"
     env = os.environ.copy()
     env["UAP_TP_FIXTURE_PYTHON"] = sys.executable
     env.pop("AT_SPI_BUS_ADDRESS", None)
@@ -150,17 +175,26 @@ def verify_default_transport(Atspi, child, nonce, projection):
         result = subprocess.run([str(node), str(ROOT / "touchpoint-linux-ci-transport.mjs")],
                                 cwd=ROOT, env=env, input=request, text=True,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                timeout=16, check=False)
-        reason = {0: "default_transport_verified", 2: "default_transport_private_gate_blocked"}.get(
+                                timeout=27, check=False)
+        reason = {0: "default_transport_verified", 3: "default_transport_verified",
+                  4: "default_transport_verified", 2: "default_transport_private_gate_blocked"}.get(
             result.returncode, "default_transport_observation_failed")
+        dynamic = {0: "dynamic_fixture_verified", 3: "dynamic_fixture_observation_failed",
+                   4: "dynamic_fixture_sync_timeout"}.get(result.returncode, "dynamic_fixture_not_attempted")
     except subprocess.TimeoutExpired:
-        reason = "default_transport_timeout"
+        # The child writes this exact marker only after static validation.
+        # Keep that independent proof if the dynamic phase alone times out.
+        marker = Path(os.environ["UAP_TP_FIXTURE_DIR"]) / "dynamic-go"
+        static = marker.is_file() and not marker.is_symlink() and marker.read_text() == nonce
+        reason = "default_transport_verified" if static else "default_transport_timeout"
+        dynamic = "dynamic_fixture_timeout" if static else "dynamic_fixture_not_attempted"
     except OSError:
         reason = "default_transport_launcher_missing"
+        dynamic = "dynamic_fixture_not_attempted"
     # The native proof is independently retained for transport-only failures,
     # but identity/scope failure invalidates the entire fixture.
     fixture_registry(Atspi, child.pid, nonce)
-    return reason
+    return reason, dynamic
 
 
 def finite(value):
@@ -269,9 +303,10 @@ def observe(nonce):
         require({"button", "text_field", "check_box"}.issubset(roles), "native_fixture_controls_missing")
         require(nonce not in json.dumps([targets, projection]) and "UAP-LINUX-FIXTURE-" not in json.dumps([targets, projection]),
                 "native_private_fields_leaked")
-        transport_reason = verify_default_transport(Atspi, child, nonce, projection)
+        transport_reason, dynamic_reason = verify_default_transport(Atspi, child, nonce, projection)
         return {"status": "passed", "reason": "native_fixture_observed", "nativeVerified": True,
-                "projection": projection, "defaultTransportReason": transport_reason}
+                "projection": projection, "defaultTransportReason": transport_reason,
+                "dynamicFixtureReason": dynamic_reason}
     finally:
         tp.windows = original_windows
         if child.poll() is None:

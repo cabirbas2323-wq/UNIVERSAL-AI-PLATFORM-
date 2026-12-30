@@ -292,5 +292,9 @@ Ayrı geliştirme dalında GitHub Actions run 52755164589, Ubuntu Node 24
 job 163281754602, özel Xvfb/D-Bus oturumunda tek sahip olunan GTK
 örnek penceresinin gerçek AT-SPI yapısal verisini mevcut Node adaptör
 dönüşümüyle doğruladı (nativeVerified=true). Kullanıcı masaüstü, fiziksel
-piksel, üretim Node subprocess taşıması, gerçek uygulama çeşitliliği veya
-aksiyon çalıştırma değildir. Yerel Dot ortamındaki AF_UNIX kısıtı devam eder.
+piksel, gerçek uygulama çeşitliliği veya aksiyon çalıştırma değildir.
+Aynı private fixture için sonraki hosted run 52757692742, Ubuntu Node 24
+job 163290200280, mevcut varsayılan Node/Python helper subprocess yolunda
+aynı seçili pencerenin yapısal geometrisini doğruladı
+(defaultTransportVerified=true). Genel kullanıcı masaüstü anlamına gelmez;
+yerel Dot ortamındaki AF_UNIX kısıtı devam eder.
