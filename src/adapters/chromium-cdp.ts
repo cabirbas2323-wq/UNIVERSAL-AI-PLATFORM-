@@ -300,7 +300,9 @@ function propertyMap(node: AccessibilityNode): Map<string, unknown> {
   const result = new Map<string, unknown>();
   for (const property of Array.isArray(node.properties) ? node.properties : []) {
     if (property && typeof property.name === "string") {
-      result.set(property.name, property.value?.value);
+      // Conflicting or repeated AX properties are ambiguous; never allow
+      // a later duplicate to overwrite evidence or create a reported state.
+      result.set(property.name, result.has(property.name) ? undefined : property.value?.value);
     }
   }
   return result;
@@ -344,6 +346,7 @@ function safeStateAttributes(properties: Map<string, unknown>): Record<string, s
   const attributes: Record<string, string> = {};
   for (const key of SAFE_STATE_PROPERTIES) {
     const value = properties.get(key);
+    if (key === "checked" && value !== "mixed" && value !== "true" && value !== "false" && typeof value !== "boolean") continue;
     if (typeof value === "boolean" || typeof value === "string" || typeof value === "number") {
       attributes[key] = String(value);
     }

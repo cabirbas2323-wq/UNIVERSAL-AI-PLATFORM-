@@ -401,3 +401,9 @@ export type LocalRoomRepositoryAddReceipt =
 export type LocalRoomRepositoryRemoveReceipt =
   | { readonly roomId:string; readonly linkId:string; readonly status:"verified"; readonly removed:boolean }
   | { readonly roomId:string; readonly linkId:string; readonly status:"unknown"; readonly removed:null };
+
+/** Verified is an immediate local catalog readback, not AI execution or remote sync.
+ * Unknown means the explicit mutation may have committed: list before any new write. */
+export type LocalRoomTaskMutationReceipt =
+  | { readonly roomId: string; readonly status: "verified"; readonly task: import("../platform/room-task-contract.js").RoomTask }
+  | { readonly roomId: string; readonly status: "unknown"; readonly task: null };

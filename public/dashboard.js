@@ -1731,6 +1731,26 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       return {id,origin};
     });
   }
+  const contextCatalogRoles = new Set(["button","link","textbox","searchbox","checkbox","radio","combobox","list","listbox","listitem","option","menu","menuitem","menuitemcheckbox","menuitemradio","tab","panel","slider","spinbutton","switch","treeitem","table","status","player","npc","obstacle","object","zone","other"]);
+  const contextCatalogLabels = {button:"Düğme",link:"Bağlantı",textbox:"Metin alanı",searchbox:"Arama alanı",checkbox:"Onay kutusu",radio:"Tekli seçim",combobox:"Seçim listesi",list:"Liste",listbox:"Liste kutusu",listitem:"Liste öğesi",option:"Seçenek",menu:"Menü",menuitem:"Menü öğesi",menuitemcheckbox:"Menü onayı",menuitemradio:"Menü seçimi",tab:"Sekme",panel:"Panel",slider:"Kaydırıcı",spinbutton:"Sayı girişi",switch:"Anahtar",treeitem:"Ağaç öğesi",table:"Tablo",status:"Durum",player:"Oyuncu",npc:"Karakter",obstacle:"Engel",object:"Nesne",zone:"Bölge",other:"Diğer"};
+  function safeContextCatalog(context,adapterId,environmentId,limit) {
+    const catalog=context?.elementCatalog,ref=context?.observation;
+    const exact=(obj,keys)=>obj&&typeof obj==="object"&&!Array.isArray(obj)&&Object.keys(obj).sort().join(",")===keys;
+    const idSafe=id=>boundedContextId(id)&&!/[\p{Cc}\p{Cf}\p{Cs}]/u.test(id)&&(!token||!id.toLowerCase().includes(token.toLowerCase()));
+    if(!exact(catalog,"adapterId,coverage,entries,environmentId,observation,observedCount,outputTruncated")||
+      catalog.adapterId!==adapterId||catalog.environmentId!==environmentId||
+      !exact(ref,"capturedAt,observationId")||!exact(catalog.observation,"capturedAt,observationId")||
+      !idSafe(ref.observationId)||typeof ref.capturedAt!=="string"||!Number.isFinite(Date.parse(ref.capturedAt))||
+      catalog.observation.observationId!==ref.observationId||catalog.observation.capturedAt!==ref.capturedAt||
+      !Number.isSafeInteger(catalog.observedCount)||catalog.observedCount<0||catalog.observedCount>5000||
+      !["bounded_or_unknown","adapter_reports_not_truncated"].includes(catalog.coverage)||
+      catalog.outputTruncated!==(catalog.observedCount>limit)||!Array.isArray(catalog.entries)||
+      catalog.entries.length!==Math.min(catalog.observedCount,limit))throw Error("invalid_catalog");
+    if(!catalog.entries.every((entry,index)=>exact(entry,"elementId,enabled,role,visible")&&idSafe(entry.elementId)&&
+      contextCatalogRoles.has(entry.role)&&[true,false,null].includes(entry.visible)&&[true,false,null].includes(entry.enabled)&&
+      (!index||catalog.entries[index-1].elementId<entry.elementId)))throw Error("invalid_catalog");
+    return catalog;
+  }
   function directContextDialog() {
     const openedScope = contextScope();
     if (!openedScope || document.querySelector("dialog[open]")) return;
@@ -1752,15 +1772,43 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     status.setAttribute("role","status"); status.setAttribute("aria-live","polite");
     const result = make("pre","direct-context-result","Henüz gözlem alınmadı.");
     result.setAttribute("aria-label","Yerel yapısal gözlem sonucu");result.tabIndex=0;
-    let targets = [], controller, running = false, closed = false, invalidated = false;
+    let targets = [], catalogEntries=[], controller, running = false, closed = false, invalidated = false;
+    const catalogSelect=make("select","");catalogSelect.id="direct-context-catalog";
+    const catalogHint=make("p","small","Öğe kataloğu yalnız açık bir örnek isteğiyle oluşturulur.");
+    const catalogAdd=btn("Tanıya ekle",()=>{
+      const id=catalogSelect.value,entry=catalogEntries.find(item=>item.elementId===id);
+      if(!entry||running||!current())return;
+      const ids=elements.value.split(/\r?\n/).filter(Boolean);
+      if(ids.includes(id)){status.textContent="Bu öğe zaten seçili.";return;}
+      if(ids.length>=64){status.textContent="En fazla 64 öğe seçilebilir.";return;}
+      elements.value=[...ids,id].join("\n");advanced.open=true;subset.checked=true;
+      result.textContent="Öğe seçildi; henüz yeni gözlem alınmadı.";
+      status.textContent="Tanı için seçildi. Tek gözlem al düğmesine ayrıca basın.";
+    });
+    const clearCatalog=()=>{
+      catalogEntries=[];catalogSelect.replaceChildren(new Option("Önce yapısal öğeleri keşfedin",""));
+      catalogHint.textContent="Öğe kataloğu yalnız açık bir örnek isteğiyle oluşturulur.";
+    };
+    function setCatalog(catalog) {
+      catalogEntries=catalog.entries;
+      catalogSelect.replaceChildren(new Option("Bir öğe seçin",""));
+      for(const [i,item] of catalogEntries.entries()){
+        const visible=item.visible===null?"görünürlük bilinmiyor":item.visible?"görünür bildirildi":"gizli bildirildi";
+        const enabled=item.enabled===null?"etkinlik bilinmiyor":item.enabled?"etkin bildirildi":"devre dışı bildirildi";
+        catalogSelect.add(new Option((i+1)+". "+contextCatalogLabels[item.role]+" · "+visible+" · "+enabled,item.elementId));
+      }
+      catalogHint.textContent=catalog.entries.length+" / "+catalog.observedCount+" gözlenen öğe; "+
+        (catalog.outputTruncated?"liste sınırlandı, ":"")+ (catalog.coverage==="bounded_or_unknown"?"örnek kapsamı sınırlı/bilinmiyor.":"adaptör kesilme bildirmedi; tüm ortam anlamına gelmez.");
+    }
     const current = () => !closed && !invalidated && contextScope() === openedScope;
     const field = (label,control) => { const l=make("label","",label,control); l.htmlFor=control.id;return l; };
     const clearTargets = () => {
-      targets = [];target.replaceChildren(new Option("Önce hedefleri listeleyin",""));target.value="";
+      targets = [];target.replaceChildren(new Option("Önce hedefleri listeleyin",""));target.value="";clearCatalog();
       elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";
     };
     const list = btn("Yerel hedefleri listele",listTargets);
     const observe = btn("Tek gözlem al",()=>operate(true),"primary");
+    const discover=btn("Yapısal öğeleri keşfet",()=>operate(true,true));
     const reset = btn("Karşılaştırma tabanını sıfırla",()=>operate(false));
     const close = btn("Kapat",()=>dialog.close());
     const update = () => {
@@ -1769,7 +1817,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       list.disabled = disabled || !contextTargetTypes.has(adapter.value);
       target.disabled = disabled || !targets.length;
       elements.disabled = subset.disabled = disabled || !chosen;
-      observe.disabled = reset.disabled = disabled || !chosen;
+      observe.disabled = reset.disabled = discover.disabled = disabled || !chosen;
+      catalogSelect.disabled=disabled||!chosen||!catalogEntries.length;
+      catalogAdd.disabled=catalogSelect.disabled||!catalogEntries.some(item=>item.elementId===catalogSelect.value);
     };
     const stale = () => {
       if (closed || invalidated) return;
@@ -1808,17 +1858,20 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }catch(error){if(check()){clearTargets();status.textContent=errorNotice(error);}}
       finally{running=false;controller=undefined;if(!closed)update();}
     }
-    async function operate(observing) {
+    async function operate(observing,cataloging=false) {
       if(!check()||running)return;
       const chosenAdapter=adapter.value, chosen=targets.find(item=>item.id===target.value);
       if(!chosen)return;
       const raw=elements.value, ids=raw.split(/\r?\n/).filter(Boolean);
-      if(observing&&(raw.length>32832||ids.length>64||ids.some(id=>!boundedContextId(id)||(token&&id.toLowerCase().includes(token.toLowerCase())))||new Set(ids).size!==ids.length||
+      if(observing&&!cataloging&&(raw.length>32832||ids.length>64||ids.some(id=>!boundedContextId(id)||(token&&id.toLowerCase().includes(token.toLowerCase())))||new Set(ids).size!==ids.length||
           (subset.checked&&!ids.length))) {
         status.textContent="En fazla 64 benzersiz opak eleman kimliği girin; seçili fark için en az bir kimlik gerekir.";return;
       }
       const body={adapterId:chosenAdapter,environmentId:chosen.id};
-      if(observing){body.diagnoseElementIds=ids;if(subset.checked)body.deltaElementIds=ids;}
+      if(cataloging){
+        body.elementCatalogLimit=64;body.deltaElementIds=[];clearCatalog();elements.value="";subset.checked=false;
+      }else if(observing){body.diagnoseElementIds=ids;if(subset.checked)body.deltaElementIds=ids;}
+      else clearCatalog();
       running=true;controller=new AbortController();result.textContent="Önceki sonuç temizlendi.";
       status.textContent="Seçili yerel hedef tekrar kontrol ediliyor…";update();
       let dispatched=false;
@@ -1831,15 +1884,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         if(!fresh.some(item=>item.id===chosen.id&&item.origin===chosen.origin)) {
           clearTargets();status.textContent="Seçili hedef veya sayfa kökeni değişti. Yeniden listeleyip açıkça seçin; gözlem gönderilmedi.";return;
         }
-        status.textContent=observing?"Tek yapısal gözlem alınıyor…":"Karşılaştırma tabanı sıfırlanıyor…";
+        status.textContent=cataloging?"Tek sınırlandırılmış öğe örneği isteniyor…":observing?"Tek yapısal gözlem alınıyor…":"Karşılaştırma tabanı sıfırlanıyor…";
         dispatched=true;
         const reply=await api("POST","/api/environment/context/"+(observing?"observe":"reset"),body,requestOptions(35000));
         if(!check())return;
         if(observing){
+          if(cataloging)setCatalog(safeContextCatalog(reply?.context,chosenAdapter,chosen.id,64));
+          else if(reply?.context?.elementCatalog!==undefined)throw Error("unexpected_catalog");
           const summary=safeContextOutput(reply?.context,true);
           if(token&&summary.toLowerCase().includes(token.toLowerCase()))throw new Error("invalid_context");
           result.textContent=summary;
-          status.textContent="Tek gözlem tamamlandı. Yalnız yapısal farklar ve tanılar; görüntü, etiket veya eylem yok.";
+          status.textContent=cataloging?"Öğe kataloğu doğrulandı. Bir öğeyi seçip tanı listesine ekleyebilirsiniz; eylem veya yeni gözlem gönderilmedi.":"Tek gözlem tamamlandı. Yalnız yapısal farklar ve tanılar; görüntü, etiket veya eylem yok.";
         }else{
           if(reply?.reset!==true)throw new Error("invalid_context");
           result.textContent="Karşılaştırma tabanı sıfırlandı.";
@@ -1849,7 +1904,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       finally{running=false;controller=undefined;if(!closed)update();}
     }
     adapter.addEventListener("change",()=>{clearTargets();status.textContent="Seçili ortam türü için yerel hedefleri listeleyin.";update();});
-    target.addEventListener("change",()=>{elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";status.textContent=target.value?"Hedef seçildi. Tek gözlem açık onayla başlar.":"Bir yerel hedef seçin.";update();});
+    catalogSelect.addEventListener("change",update);
+    target.addEventListener("change",()=>{clearCatalog();elements.value="";subset.checked=false;result.textContent="Henüz gözlem alınmadı.";status.textContent=target.value?"Hedef seçildi. Tek gözlem açık onayla başlar.":"Bir yerel hedef seçin.";update();});
     for(const control of [elements,subset])control.addEventListener("input",()=>{
       result.textContent="Seçili tanı kapsamı değişti. Yeni gözlem alın.";
       status.textContent="Tanı kapsamı değişti; otomatik gözlem yapılmaz.";
@@ -1861,6 +1917,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       make("p","small","Yalnız bu bilgisayardaki yetkili platform sahibi. Ekran görüntüsü, metin/etiket, AI'ya veya başka kullanıcıya otomatik gönderim yok."),
       field("Ortam türü",adapter),list,field("Listelenen yerel hedef",target),
       make("p","small","Tarayıcı kökeni anlık bilgidir. Başlık, URL yolu veya masaüstü uygulama adı gösterilmez. İlk gözlem karşılaştırma tabanıdır; sonraki gözlemler fark üretir."),
+      discover,catalogHint,field("Gözlenen yapısal öğe",catalogSelect),catalogAdd,
       advanced,box("direct-context-actions",observe,reset),status,result,
       make("p","small","Gözlemler otomatik izleme veya eylem yürütme değildir. Chromium ayrı, loopback debug profili; masaüstü etkin yerel Touchpoint gerektirir."));
     const monitor=new MutationObserver(()=>{if(!current())stale();});
@@ -2054,15 +2111,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const feedback=box("notice","Önce alt oda seçip Oturumları getir'e basın.");feedback.setAttribute("role","status");
     const resultList=make("ul","provider-session-list");
     const count=box("small","");
+    const capacityStatus=box("small","Kapasite henüz okunmadı.");capacityStatus.id="provider-manager-capacity-status";
+    capacityStatus.setAttribute("role","status");
     let closed=false,epoch=0,controller=null,loading=false,rows=[],loadedId="",page=0;
     const modal=make("dialog","admin provider-session-dialog",title("AI oturumlarını yönet"));
     modal.setAttribute("aria-label","AI oturumlarını yönet");
     const current=()=>modal.open && !closed && startGeneration===generation && actor===owner &&
       !dirtyIdentity() && !busy && !pending && $("workspace").value===workspaceId;
-    const clear=()=>{++epoch;controller?.abort();controller=null;loading=false;rows=[];loadedId="";page=0;resultList.replaceChildren();count.textContent="";};
+    const clear=()=>{++epoch;controller?.abort();controller=null;loading=false;rows=[];loadedId="";page=0;resultList.replaceChildren();count.textContent="";capacityStatus.textContent="Kapasite henüz okunmadı.";};
     const close=btn("Kapat",()=>modal.close(),"dismiss");
     const load=btn("Oturumları getir",()=>read(),"primary");
     const roomOpen=btn("Odayı aç",()=>openSelected(null),"");
+    const capacity=btn("Yerel kapasiteyi kontrol et",()=>void readCapacity());
     const prev=btn("Önceki",()=>{if(page>0){page--;renderRows();}}),
       next=btn("Sonraki",()=>{page++;renderRows();});
     const validSummaries=(data,roomId)=>Array.isArray(data?.sessions) && data.sessions.length<=1000 &&
@@ -2075,7 +2135,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const validRoom=(data,id)=>Array.isArray(data?.rooms) && data.rooms.filter(row=>row?.roomId===id).length===1 &&
       data.rooms.some(row=>row.roomId===id && row.workspaceId===workspaceId && ["owner","editor","viewer"].includes(row.selfRole));
     function renderRows(){
-      if(!current()){clear();load.disabled=roomOpen.disabled=true;feedback.textContent="Kimlik veya alan değişti. Sonuçlar temizlendi.";return;}
+      if(!current()){clear();load.disabled=roomOpen.disabled=capacity.disabled=true;feedback.textContent="Kimlik veya alan değişti. Sonuçlar temizlendi.";return;}
       const filtered=rows.filter(row=>(!provider.value || (provider.value==="__other__"?!["codex","claude","gemini"].includes(row.provider):row.provider===provider.value)) &&
         (!statusFilter.value || statusFilter.value===row.status));
       page=Math.max(0,Math.min(page,Math.ceil(filtered.length/25)-1));
@@ -2088,7 +2148,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       }));
       if(loadedId && !filtered.length)resultList.append(make("li","small","Bu filtrede oturum yok."));
       count.textContent=loadedId?filtered.length+" / "+rows.length+" yerel oturum · "+(filtered.length?Math.floor(page*25)+1:0)+"–"+Math.min((page+1)*25,filtered.length):"";
-      load.disabled=loading||!selector.value;
+      load.disabled=capacity.disabled=loading||!selector.value;
       roomOpen.disabled=loading||!loadedId||loadedId!==selector.value;
       prev.disabled=loading||page===0;next.disabled=loading||(page+1)*25>=filtered.length;
     }
@@ -2110,6 +2170,28 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         rows=data;loadedId=id;feedback.textContent="Yerel oturum kayıtları; sağlayıcı hesabı veya kurulum doğrulaması değildir.";
       }catch{if(current()&&stamp===epoch)feedback.textContent="Oturum kayıtları doğrulanamadı. Odayı yeniden seçip kontrol edin.";}
       finally{if(stamp===epoch&&current()){loading=false;controller=null;renderRows();}}
+    }
+    async function readCapacity(){
+      if(!current()||loading||!selector.value)return;
+      const id=selector.value,stamp=++epoch;
+      controller=new AbortController();const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]);
+      loading=true;capacityStatus.textContent="Yerel rezervasyonlar okunuyor…";renderRows();
+      try{
+        const data=await api("GET","/api/rooms/"+path(id)+"/acp-capacity",undefined,{signal,expectedStatus:200});
+        if(!current()||stamp!==epoch||selector.value!==id)return;
+        const keys="availableForRoom,maxPerRoom,maxTotal,occupiedRoom,occupiedTotal,roomId,shuttingDown,source";
+        if(!data||Object.keys(data).sort().join(",")!==keys||data.roomId!==id||data.source!=="local-acp-reservations"||
+          ![data.maxTotal,data.maxPerRoom,data.occupiedTotal,data.occupiedRoom,data.availableForRoom].every(v=>Number.isSafeInteger(v)&&v>=0&&v<=50)||
+          data.maxTotal<1||data.maxPerRoom<1||data.maxPerRoom>data.maxTotal||data.occupiedTotal>data.maxTotal||
+          data.occupiedRoom>data.maxPerRoom||data.occupiedRoom>data.occupiedTotal||typeof data.shuttingDown!=="boolean"||
+          data.availableForRoom!==(data.shuttingDown?0:Math.min(data.maxTotal-data.occupiedTotal,data.maxPerRoom-data.occupiedRoom)))throw Error("capacity");
+        capacityStatus.textContent="Yerel işlem yuvası: "+data.occupiedTotal+" / "+data.maxTotal+
+          " · Seçili oda: "+data.occupiedRoom+" / "+data.maxPerRoom+" · Kullanılabilir: "+data.availableForRoom+
+          (data.shuttingDown?" · Sistem kapanıyor.":". Başlatılan, başlatılmakta veya kapanmakta olan rezervasyonlar; gerçek AI hesabı veya model kotası değildir.");
+      }catch(error){
+        if(current()&&stamp===epoch)capacityStatus.textContent=/^(401|403):/.test(error?.message||"")
+          ?"Toplam yerel kapasiteyi yalnız platform sahibi görebilir.":"Yerel kapasite doğrulanamadı; değer gösterilmedi.";
+      }finally{if(current()&&stamp===epoch){loading=false;controller=null;renderRows();}}
     }
     async function openSelected(row){
       if(!current()||loading||!loadedId||selector.value!==loadedId)return;
@@ -2146,7 +2228,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     monitor.observe($("identity-detail"),{childList:true,subtree:true});
     modal.append(line(box("small","Çalışma alanı: "+(workspaces.find(item=>item.workspaceId===workspaceId)?.name||"—")),close),
       make("p","small","Kendi bilgisayarınızdaki oturum kayıtlarını seçin. Hiçbir sağlayıcı başlatılmaz; diğer üyelerin oturum etiketleri gösterilmez."),
-      box("stack",make("label","","Alt oda",selector),line(load,roomOpen),make("label","","Sağlayıcı",provider),
+      box("stack",make("label","","Alt oda",selector),line(load,roomOpen),capacity,capacityStatus,make("label","","Sağlayıcı",provider),
         make("label","","Durum",statusFilter)),feedback,count,resultList,line(prev,next));
     modal.addEventListener("close",()=>{closed=true;monitor.disconnect();clear();modal.remove();
       if(view==="home"&&currentGenerationMatches())restoreRoomFocus(opener?.isConnected?opener:
@@ -2690,6 +2772,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     if (!setupProviders.has(provider) || !(error instanceof Error)) return "";
     const name = providerName(provider);
     const known = new Map([
+      ["429: The local ACP session limit has been reached.","Yerel ACP toplam işlem kapasitesi doldu. Önce mevcut oturumları kontrol edin."],
+      ["429: The room ACP session limit has been reached.","Bu odanın ACP işlem kapasitesi doldu. Önce mevcut oturumları kontrol edin."],
       [`503: ${name} ACP komutu bulunamadı. Sağlayıcı CLI/ACP köprüsünün kurulu olduğunu ve uygulama ortamında PATH üzerinden erişildiğini kontrol edin.`, `${name}: Yerel CLI/ACP komutu bulunamadı. Kurulumunu ve PATH ayarını kontrol edin.`],
       [`503: ${name} ACP komutu için yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`, `${name}: Yerel çalıştırma izni yok. Sağlayıcı kurulumunu ve işletim sistemi izinlerini kontrol edin.`],
       [`503: ${name} sağlayıcısı yerel oturum açma veya erişim yetkisini doğrulamadı. Sağlayıcının kendi CLI'sinde oturum açıp gerekli yetkiyi kontrol edin; UAP bu bağlantıyı hazır olarak işaretlemedi.`, `${name}: Sağlayıcı yerel oturum açma veya erişim yetkisini doğrulamadı. Kendi CLI'ınızda giriş ve yetkiyi kontrol edin.`],

@@ -51,3 +51,33 @@ Test: `node --import tsx --test src/tests/action-verification.test.ts` ve tüm p
 ### Açık host-application API koşulları
 
 `application_visibility`, `application_enabled` ve `application_position_changed` ayrı izin kaynaklarıdır. Güvenilir host tarafından bağlanan `HostApplicationAdapter` API örneklerinde opak uygulama elemanı kimliği, aynı belge/görünüm ve paylaşım kapsamı, iki farklı revizyon kanıt referansı ve taze önce/sonra zaman penceresi gerekir. Yer değiştirme yalnız aynı uygulama-yerel frame, ölçek ve AABB boyutlarıyla ölçülür; ekran veya dünya projeksiyonu değildir. Referans hash'i imza değildir, host tarafından bildirilen durumu bağlar. Uygulama içinde gerçek eylemi yalnız açıkça yetkilendirilmiş host eyleyici sağlar; ürün kendi uygulama komutunu keşfetmez. Host fixture testi görünürlük ve konum değişimini doğrular, dış uygulama üzerinde otomasyon veya nedensellik kanıtı değildir.
+
+## Chromium işaret kutusu / anahtar sonucu
+`browser_checked` beklentisi, sadece mevcut Chromium CDP adaptörünün taze
+AX (erişilebilirlik) gözlemlerindeki açık `checked` durumunu doğrular:
+
+```ts
+const check = verifyStructuralAction(before, after, {
+  kind: "browser_checked",
+  elementId: selectedCheckboxId,
+  expected: true, // false: işaretin kaldırılması
+}, hostOwnedActionWindow);
+```
+
+- `checkbox`, `switch`, `radio`, `menuitemcheckbox` ve
+  `menuitemradio` dışındaki roller kabul edilmez.
+- Aynı hedef, aynı tanımlı HTTP(S) origin ve belge kimliği, aynı opak
+  `cdp:` öğe kimliği, aynı rol, iki taze ve hedefe referans veren
+  yapısal gözlem gerekir. `checked` açıkça true/false olmalıdır;
+  yalnızca checkbox türlerinde `mixed` geçerli üçüncü durumdur.
+- `mixed` bir false varsayımı değildir; açık true/false geçişinin
+  başlangıcı olabilir, ancak beklenen boolean sonuca eşit sayılmaz.
+- Tekrarlı/çelişkili AX özellikleri, sayı/değer/metin benzeri checked
+  alanları, kayıp öğe veya belirsiz kimlik başarı kanıtı oluşturmaz.
+  Beklenen durum zaten sağlanmışsa `already_satisfied`, son durum
+  açıkça aykırıysa `postcondition_not_met`, durum eksikse
+  `state_unreported` döner.
+- Host tarafından gözlemlenen AX durumu bağımsız imza veya nedensellik
+  garantisi değildir. Etiket, form metni, screenshot veya ham içerik
+  sonuçta bulunmaz. Başarılı/başarısız gözlem sonucu sadece digest
+  biçiminde kanıt referansı taşır.

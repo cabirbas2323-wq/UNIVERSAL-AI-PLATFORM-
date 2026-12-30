@@ -1447,6 +1447,14 @@ app.get("/api/acp/providers", (_req: Request, res: Response) => {
   res.json({ providers: listProviderCommands() });
 });
 
+// Runtime occupancy is host-wide metadata. Never expose it to a mere
+// room owner, editor, or viewer on another local identity.
+app.get("/api/rooms/:roomId/acp-capacity", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length!==0)throw new ValidationError("Capacity read accepts no query parameters.");
+  const actor=platformOwnerFrom(req);
+  res.set("Cache-Control","no-store").json(acpManager.localCapacityForRoom(param(req,"roomId"),actor));
+});
+
 app.post("/api/acp/sessions", async (req: Request, res: Response) => {
   try {
     const actor = localProcessOperatorFrom(req);

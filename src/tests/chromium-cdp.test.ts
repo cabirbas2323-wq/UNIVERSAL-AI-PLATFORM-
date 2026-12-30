@@ -693,3 +693,17 @@ test("a first invalid box is not probed again; a box that disappears on reconcil
   assert.equal(observation.metadata.geometryWithheldCount,2);
   assert.deepEqual(socket.calls.filter(c=>c.method==="DOM.getBoxModel").map(c=>c.params.backendNodeId),[2,3,2]);
 });
+
+test("Chromium AX checked properties reject contradictory duplicates and arbitrary strings", async()=>{
+  for(const values of [["false","true"],["true","true"],["false","true","false"],["private fixture value"],[0],[false],["mixed"],["true"]]) {
+    const {adapter,socket}=makeAdapter();
+    socket.nodes=[{nodeId:"checkbox",backendDOMNodeId:40,ignored:false,role:{value:"checkbox"},
+      properties:values.map(value=>({name:"checked",value:{value}}))}];
+    const sample=await adapter.observe({environmentId:"tab-one",requestedBy:"owner",geometryTargetIds:[]});
+    assert.equal(sample.elements.length,1);
+    const value=values[0];
+    const expected=values.length===1 && (typeof value==="boolean"||value==="mixed"||value==="true")?String(value):undefined;
+    assert.equal(sample.elements[0].attributes?.checked,expected);
+    assert.doesNotMatch(JSON.stringify(sample),/private fixture value/);
+  }
+});

@@ -462,6 +462,28 @@ test("ACP capacity reserves concurrent starts and enforces room and global limit
   }
 });
 
+test("ACP capacity snapshot counts actual reservations, including in-progress startups, and cannot inspect foreign rooms",async()=>{
+  const {directory,store,room,manager}=createManager({maxSessions:2,maxSessionsPerRoom:1},false,["--slow-initialize"]);
+  const input={roomId:room.roomId,actorUserId:"alice",provider:"gemini",label:"Capacity fixture"};
+  try{
+    const before=manager.localCapacityForRoom(room.roomId,"alice");
+    assert.deepEqual(before,{source:"local-acp-reservations",roomId:room.roomId,maxTotal:2,maxPerRoom:1,occupiedTotal:0,occupiedRoom:0,availableForRoom:1,shuttingDown:false});
+    assert.throws(()=>manager.localCapacityForRoom(room.roomId,"other"),AccessDeniedError);
+    const first=manager.startSession(input);
+    await waitUntil(()=>manager.localCapacityForRoom(room.roomId,"alice").occupiedRoom===1);
+    assert.equal(manager.localCapacityForRoom(room.roomId,"alice").availableForRoom,0);
+    await assert.rejects(manager.startSession(input),{statusCode:429});
+    const started=await first;
+    const other=store.createRoom(room.workspaceId,"alice","Other capacity fixture");
+    assert.equal(manager.localCapacityForRoom(other.roomId,"alice").occupiedRoom,0);
+    assert.equal(manager.localCapacityForRoom(other.roomId,"alice").occupiedTotal,1);
+    await manager.stopSession(started.session.sessionId,"alice");
+    assert.equal(manager.localCapacityForRoom(room.roomId,"alice").occupiedTotal,0);
+    await manager.stopAll();
+    assert.equal(manager.localCapacityForRoom(room.roomId,"alice").availableForRoom,0);
+  }finally{await manager.stopAll();rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
+});
+
 test("ACP capacity releases failed startup and exited provider slots, and bounds configuration", async () => {
   const { directory, store, room, manager } = createManager({ maxSessions: 1, maxSessionsPerRoom: 1 });
   const input = { roomId: room.roomId, actorUserId: "alice", provider: "gemini", label: "Release fixture" };

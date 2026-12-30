@@ -108,3 +108,30 @@ hareketinin digest sonucu succeeded; aynı idempotency key 0 ek girdi,
 Ayrı atılabilir cloud test bilgisayarında açık sandbox dışı opt-in kullanıldı,
 normal sandbox varsayılanı değiştirilmedi. Fixture kaynakları kapatıldı.
 Genel kullanıcı tarayıcısı, üretim eyleyici veya nedensellik garantisi değildir.
+
+## Chromium işaretleme durumu
+Host, aynı izin modeliyle `expectation: { kind: "browser_checked",
+elementId, expected: true }` kullanabilir; boolean false için ayrı
+kaynak/grant gerekir. Runner yalnızca Chromium adaptörünü kabul eder,
+katalogdan seçilen opak öğe kimliği ve açık önkoşul gerekir; already
+satisfied durumunda dispatch olmaz. Gözlemde kutu geometrisi istenmez,
+etiketler/screenshot istenmez ve yalnız ilgili `checked` state
+projeksiyonu işlenir. Eylem izin fencing'i, idempotency ve iptal
+kontrolleri korunur. Yeni bir browser eyleyicisi veya HTTP API yoktur.
+
+İsteğe bağlı `scripts/verified-checked-browser-smoke.mjs` kendi
+atılabilir Chromium profili ve sentetik loopback checkbox üzerinde
+sabit gerçek CDP mouse input'u kullanır (DOM/script değişikliği yok).
+Sandbox varsayılan açık kalır; sadece ayrı atılabilir test bilgisayarında
+izinli `UAP_ISOLATED_CHROMIUM=1` ile kapatılabilir.
+
+```sh
+npm run build
+UAP_CHECKED_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
+  node scripts/verified-checked-browser-smoke.mjs
+```
+
+Fixture; ayrı izin, gerçek false→true geçiş, tekrarda işlem yapılmaması,
+already-satisfied iptali, ikinci gerçek tıklama sonrası izin iptalinin
+sonuç kanıtını engellemesi ve özel veri aktarımının olmamasını doğrular.
+Gerçek harici kullanıcı sayfası, Windows veya üretim hesabı değildir.

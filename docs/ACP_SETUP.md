@@ -58,6 +58,25 @@ The ACP runtime launches `claude-agent-acp`. Complete the Claude authentication/
 
 Official bridge: https://github.com/agentclientprotocol/claude-agent-acp
 
+### Gerçek Codex köprüsü tanı sınırı (TR)
+
+30 Aralık yerel Linux denemesinde resmi `@agentclientprotocol/codex-acp`
+2.18.0 ve Codex CLI 0.180.0 kullanıldı. Ayrı ve boş bir HOME/CODEX_HOME ile
+(açık bir profil dizini mevcut, hesap bilgisi yok) ACP `initialize`
+yanıtının protokol 1 ile alınabildiği görüldü. `session/new` ise sağlayıcı
+yetkilendirmesi reddi döndürdü; UAP kaydı failed kaldı, canlı süreç
+rezervasyonu kalmadı. Hiçbir model istemi gönderilmedi. Bu sonuç gerçek
+hesapla AI kullanımının doğrulandığı anlamına gelmez.
+
+Özel CODEX_HOME kullanıyorsanız güvenilir yerel dizinin varlığını ve
+yazılabilirliğini kendi terminalinizde kontrol edin. Hesap girişini resmi
+Codex CLI'da kendi hesabınızla tamamlayın; CLI/ACP komutları UAP'nin
+çalıştığı ortamın PATH'inde bulunmalıdır. Parola, token veya gizli oturum
+dosyasını UAP sohbet ekranına ya da model sohbetine yapıştırmayın.
+Başlatma tanıları bilinen protokol uyumsuzluğu, zaman aşımı, erken kapanma,
+ilk bağlantı reddi ve yetkilendirme reddini yalnız doğrulanabilen kanıt
+olduğunda ayırır. İlk bağlantı reddi, her zaman giriş hatası değildir.
+
 ## 3. Check which providers are installed
 
 From the repository root in a second terminal (Windows, Linux or macOS),
@@ -88,6 +107,24 @@ The provider catalog endpoint describes supported launch profiles; it does not g
 ~~~powershell
 Invoke-RestMethod http://127.0.0.1:3000/api/acp/providers
 ~~~
+
+### Yerel işlem kapasitesini kontrol et (TR)
+
+Ana ekran > Bağlı Yapay Zekâlar > Yönet menüsünde bir alt oda seçip
+**Yerel kapasiteyi kontrol et** düğmesine açıkça basabilirsiniz. Bu işlem
+yeni süreç başlatmaz. Yalnız yerel platform sahibine, erişebildiği oda için
+`GET /api/rooms/:roomId/acp-capacity` üzerinden toplam ve odaya özel
+yapılandırılmış sınırı, rezervasyonları ve kullanılabilir slotları gösterir.
+Başlatılmakta veya kapanmakta olan süreç de rezervasyon tutabilir; bunlar
+“çalışan doğrulanmış AI hesabı” sayısı değildir.
+
+Varsayılan toplam sınır 12, oda başına en fazla 6'dır. Host operatörü
+`UAP_ACP_MAX_SESSIONS` (1–50) ve `UAP_ACP_MAX_SESSIONS_PER_ROOM`
+(1–toplam sınır) ile başlatmadan önce değiştirebilir. Limit 50 olduğunda
+her cihazın veya model hesabının 50 gerçek eşzamanlı oturumu kaldıracağı
+anlamına gelmez. Donanım, sağlayıcı kotası ve yerel kullanıcı yetkileri
+ayrı sınırlar olmaya devam eder. Kapasite sonucu bir izin/rezervasyon
+garantisi değildir; başlatma anında sınır yeniden denetlenir.
 
 ## 4. Start one real provider session
 

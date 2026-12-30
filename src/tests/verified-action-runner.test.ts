@@ -436,3 +436,52 @@ test("host verification copies only selected target geometry and current evidenc
   assert.equal(rejected.action.status,ActionStatus.FAILED);
   assert.equal(rejected.dispatchAttempted,false);
 });
+
+test("Chromium checked host action binds exact state grant, skips unknown state, and enforces revocation", async()=>{
+  const s=setup();
+  const input:HostStructuralActionInput={...s.input,adapterId:"chromium-cdp-browser",
+    expectation:{kind:"browser_checked",elementId:"cdp:"+"a".repeat(64),expected:true}};
+  let captures=0,dispatches=0,state:string|undefined="false",afterState:string|undefined="true",revoke=false;
+  let grantId:string;
+  const adapter:HostStructuralAdapter={
+    adapterId:input.adapterId,
+    async observe(req) {
+      assert.equal(req.includeLabels,false);assert.equal(req.includeVisualEvidence,false);
+      assert.deepEqual(req.geometryTargetIds,[]);
+      await sleep(5);
+      const capturedAt=new Date().toISOString();
+      const sample:EnvironmentObservation={observationId:"check-"+(++captures),adapterId:input.adapterId,environmentId:input.environmentId,capturedAt,
+        frames:[],elements:[{elementId:input.expectation.elementId,role:"checkbox",label:"PRIVATE_CHECK_LABEL",
+          attributes:{notChecked:"PRIVATE_CHECK_VALUE",...(state===undefined?{}:{checked:state})}}],
+        evidence:[{source:EvidenceSource.STRUCTURAL,capturedAt,reference:input.environmentId,description:"PRIVATE_CHECK_DESCRIPTION"}],
+        metadata:{source:"chrome-devtools-protocol",pageOrigin:"https://example.invalid",documentIdentity:"b".repeat(64)},events:[]};
+      await sleep(5);return sample;
+    },
+    async dispatch(target) {
+      assert.equal(structuralActionResourceId(target),structuralActionResourceId(input));
+      dispatches++;await sleep(4);state=afterState;
+      if(revoke)s.policy.revokeActionPermission(grantId,input.actorUserId);
+    }
+  };
+  let result=await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"denied"});
+  assert.equal(result.action.status,ActionStatus.DENIED);assert.equal(captures,0);assert.equal(dispatches,0);
+  grantId=s.policy.grantActionPermission({...input,resourceType:STRUCTURAL_ACTION_RESOURCE_TYPE,resourceId:structuralActionResourceId(input)}).grantId;
+  result=await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"other",expectation:{...input.expectation,kind:"browser_checked",expected:false}});
+  assert.equal(result.action.status,ActionStatus.DENIED);assert.equal(captures,0);assert.equal(dispatches,0);
+  result=await runVerifiedStructuralAction(s.policy,adapter,input);
+  assert.equal(result.action.status,ActionStatus.SUCCEEDED);assert.equal(captures,2);assert.equal(dispatches,1);
+  assert.match(result.action.evidenceRef!,/^structural:v1:sha256:[a-f0-9]{64}$/);
+  assert.doesNotMatch(JSON.stringify(s.policy.exportSnapshot()),/PRIVATE_CHECK_|pageOrigin|documentIdentity|https:/);
+  const replay=await runVerifiedStructuralAction(s.policy,adapter,input);assert.equal(replay.replayed,true);assert.equal(dispatches,1);
+  result=await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"already"});
+  assert.equal(result.action.status,ActionStatus.CANCELLED);assert.equal(dispatches,1);
+  state=undefined;
+  result=await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"unknown"});
+  assert.equal(result.action.status,ActionStatus.FAILED);assert.equal(result.dispatchAttempted,false);assert.equal(dispatches,1);
+  state="false";afterState=undefined;
+  result=await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"after-unknown"});
+  assert.equal(result.action.status,ActionStatus.UNVERIFIED);assert.equal(dispatches,2);
+  state="false";afterState="true";revoke=true;
+  result=await runVerifiedStructuralAction(s.policy,adapter,{...input,idempotencyKey:"revoked"});
+  assert.equal(result.action.status,ActionStatus.UNVERIFIED);assert.equal(result.action.evidenceRef,null);assert.equal(dispatches,3);
+});

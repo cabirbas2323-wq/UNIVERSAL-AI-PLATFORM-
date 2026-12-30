@@ -37,6 +37,12 @@ import type { RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList, RoomR
   RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";
 import type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
 export type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
+import type { RoomTask, RoomTaskCreate, RoomTaskUpdate, RoomTaskList } from "../platform/room-task-contract.js";
+import type { LocalRoomTaskMutationReceipt } from "./local-room-types.js";
+export type { RoomTask, RoomTaskCreate, RoomTaskUpdate, RoomTaskList } from "../platform/room-task-contract.js";
+export type { LocalRoomTaskMutationReceipt } from "./local-room-types.js";
+import { taskCreateInput, taskUpdateInput, taskIdInput, taskRoomPath, isTaskList, isTaskReply,
+  sameTask, isCreatedTask, isUpdatedTask } from "./local-room-task-guards.js";
 import { repositoryInput, validRepositoryId, isRoomRepositoryList, isRoomRepositoryAdd, isRoomRepositoryRemove,
   projectRepositoryLink, sameRepositoryLink, parseRepositoryWire } from "./local-room-repository-guards.js";
 
@@ -246,6 +252,70 @@ export class LocalRoomClient {
       if (matches(profile)) return { roomId, status: "verified", profile };
     } catch { /* A readback error cannot prove a prior PATCH failed. */ }
     return { roomId, status: "unknown", profile: null };
+  }
+
+  #taskPath(roomId: string): string {
+    const path = taskRoomPath(roomId);
+    if (this.#transport.containsCredential(roomId)) throw new LocalRoomClientError("input");
+    return path;
+  }
+
+  /** Explicit local checklist metadata. No AI session, handoff, execution or P2P operation. */
+  async listRoomTasks(roomId: string): Promise<RoomTask[]> {
+    const result = await this.#transport.call(this.#taskPath(roomId),
+      (value): value is RoomTaskList => isTaskList(value, roomId) &&
+        !this.#transport.containsCredential(JSON.stringify(value)),
+      undefined, "GET", undefined, 200, parseStrictJson);
+    return result.tasks.map(task => ({ ...task }));
+  }
+
+  async #verifiedTaskMutation(
+    roomId: string, path: string, selected: RoomTaskCreate | RoomTaskUpdate, method: "POST" | "PATCH",
+    matches: (task: RoomTask) => boolean,
+  ): Promise<LocalRoomTaskMutationReceipt> {
+    const unknown: LocalRoomTaskMutationReceipt = { roomId, status: "unknown", task: null };
+    let reply: { task: RoomTask };
+    try {
+      reply = await this.#transport.call(path, (value): value is { task: RoomTask } =>
+        isTaskReply(value, roomId) && matches(value.task) && !this.#transport.containsCredential(JSON.stringify(value)),
+        selected, method, undefined, method === "POST" ? 201 : 200, parseStrictJson);
+    } catch (error) {
+      if (error instanceof LocalRoomClientError && error.code === "http" && error.status !== undefined &&
+          [400, 401, 403, 404, 409, 429].includes(error.status)) throw error;
+      // No validated task ID means no safe way to identify an ambiguous POST by title.
+      // Never repeat a potentially committed mutation.
+      return unknown;
+    }
+    try {
+      const current = await this.listRoomTasks(roomId);
+      if (current.some(task => sameTask(task, reply.task)))
+        return { roomId, status: "verified", task: { ...reply.task } };
+    } catch { /* A readback error cannot prove the write failed. */ }
+    return unknown;
+  }
+
+  /** One explicit POST; a lost or invalid receipt does not trigger a retry or title-based guess. */
+  async createRoomTask(roomId: string, input: RoomTaskCreate): Promise<LocalRoomTaskMutationReceipt> {
+    const path = this.#taskPath(roomId), selected = taskCreateInput(input);
+    if (this.#transport.containsCredential(selected.title)) throw new LocalRoomClientError("input");
+    const existingIds = new Set((await this.listRoomTasks(roomId)).map(task => task.taskId));
+    return this.#verifiedTaskMutation(roomId, path, selected, "POST", task =>
+      !existingIds.has(task.taskId) && isCreatedTask(task, selected));
+  }
+
+  /** Pre-read exact scope and revision; send one optimistic PATCH, then independently read back. */
+  async updateRoomTask(roomId: string, taskId: string, input: RoomTaskUpdate): Promise<LocalRoomTaskMutationReceipt> {
+    const path = this.#taskPath(roomId) + "/" + taskIdInput(taskId), selected = taskUpdateInput(input);
+    if (this.#transport.containsCredential(taskId) ||
+        (selected.title !== undefined && this.#transport.containsCredential(selected.title)))
+      throw new LocalRoomClientError("input");
+    const previous = (await this.listRoomTasks(roomId)).find(task => task.taskId === taskId);
+    if (!previous) throw new LocalRoomClientError("task_missing");
+    if (previous.revision !== selected.expectedRevision ||
+        (previous.revision === Number.MAX_SAFE_INTEGER &&
+        ((selected.title ?? previous.title) !== previous.title || (selected.completed ?? previous.completed) !== previous.completed)))
+      throw new LocalRoomClientError("task_conflict");
+    return this.#verifiedTaskMutation(roomId, path, selected, "PATCH", task => isUpdatedTask(task, previous, selected));
   }
 
   #repositoryPath(roomId:string):string {

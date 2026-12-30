@@ -22,6 +22,7 @@ import {
   RoomRole,
   SessionStatus,
   ValidationError,
+  WorkspaceRole,
 } from "../platform/models.js";
 import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
 import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
@@ -802,6 +803,23 @@ export class ACPPlatformSessionManager {
         }
       }
     });
+  }
+
+  /** Aggregate reservations only; not provider account readiness or
+   * model limits. The HTTP entry point separately requires platform-owner
+   * authority; this method verifies the requested room and workspace. */
+  localCapacityForRoom(roomId: string, actorUserId: string) {
+    const room=this.store.getRoom(roomId,actorUserId);
+    this.store.requireWorkspaceRole(room.workspaceId,actorUserId,new Set(Object.values(WorkspaceRole)));
+    const occupiedTotal=this.reserved.size;
+    const occupiedRoom=Array.from(this.reserved.values()).filter(id=>id===room.roomId).length;
+    return {
+      source:"local-acp-reservations" as const,roomId:room.roomId,
+      maxTotal:this.maxSessions,maxPerRoom:this.maxSessionsPerRoom,
+      occupiedTotal,occupiedRoom,
+      availableForRoom:this.shuttingDown?0:Math.max(0,Math.min(this.maxSessions-occupiedTotal,this.maxSessionsPerRoom-occupiedRoom)),
+      shuttingDown:this.shuttingDown,
+    };
   }
 
   private assertCapacity(roomId: string): void {

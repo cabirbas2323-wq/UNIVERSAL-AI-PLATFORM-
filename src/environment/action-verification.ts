@@ -9,6 +9,7 @@ import { EvidenceSource, EnvironmentActionStatus, type ElementSnapshot, type Env
 export type StructuralExpectation =
   | { readonly kind: "visibility"; readonly elementId: string; readonly expected: boolean }
   | { readonly kind: "enabled"; readonly elementId: string; readonly expected: boolean }
+  | { readonly kind: "browser_checked"; readonly elementId: string; readonly expected: boolean }
   | { readonly kind: "position_changed"; readonly elementId: string; readonly minDistance: number }
   | { readonly kind: "world_position_changed"; readonly elementId: string; readonly minDistance: number }
   | { readonly kind: "world_position_changed_2d"; readonly elementId: string; readonly minDistance: number }
@@ -117,6 +118,31 @@ export function applicationFrameMatches(o: EnvironmentObservation, frame: Coordi
     frame.frameId==="app-frame:"+o.metadata?.documentIdentity &&
     frame.screenOffsetX===null && frame.screenOffsetY===null;
 }
+/** Only an explicitly reported Chromium AX checkable state, not a guessed
+ * default, arbitrary custom attribute, DOM text or private form value. A
+ * host-provided snapshot is a report, not independently authenticated proof. */
+export function browserCheckedState(o: EnvironmentObservation, e: ElementSnapshot): boolean | "mixed" | null {
+  if (o.adapterId !== "chromium-cdp-browser" || o.metadata?.source !== "chrome-devtools-protocol" ||
+      !validWorldIdentity(o.metadata.documentIdentity) || !/^cdp:[a-f0-9]{64}$/.test(e.elementId) ||
+      e.worldGeometry3D != null || !["checkbox", "switch", "radio", "menuitemcheckbox", "menuitemradio"].includes(e.role)) return null;
+  const origin = o.metadata.pageOrigin;
+  if (typeof origin !== "string" || origin.length > 2048) return null;
+  try {
+    const parsed = new URL(origin);
+    if (!["http:", "https:"].includes(parsed.protocol) || parsed.origin !== origin) return null;
+  } catch { return null; }
+  const captured = dateMs(o.capturedAt);
+  if (!validMs(captured) || !Array.isArray(o.evidence) || o.evidence.length > MAX_ITEMS ||
+      !o.evidence.some(item => item?.source === EvidenceSource.STRUCTURAL &&
+        item.reference === o.environmentId && dateMs(item.capturedAt) === captured)) return null;
+  if (!e.attributes || typeof e.attributes !== "object" || Array.isArray(e.attributes) ||
+      !Object.hasOwn(e.attributes, "checked")) return null;
+  const value = e.attributes.checked;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  if (value === "mixed" && (e.role === "checkbox" || e.role === "menuitemcheckbox")) return "mixed";
+  return null;
+}
 function target(o: EnvironmentObservation, elementId: string): ElementSnapshot | undefined {
   if (!Array.isArray(o.elements) || o.elements.length > MAX_ITEMS) return undefined;
   const elements = o.elements.filter(e => e?.elementId === elementId);
@@ -161,7 +187,7 @@ export function verifyStructuralAction(
 ): StructuralVerificationResult {
   if (!before || !after || !window || !expectation ||
     !id(window.actionId) || !id(expectation.elementId) ||
-    (expectation.kind !== "visibility" && expectation.kind !== "enabled" && expectation.kind !== "position_changed" && expectation.kind !== "world_position_changed" && expectation.kind !== "world_position_changed_2d" && expectation.kind !== "application_visibility" && expectation.kind !== "application_enabled" && expectation.kind !== "application_position_changed") ||
+    (expectation.kind !== "visibility" && expectation.kind !== "enabled" && expectation.kind !== "browser_checked" && expectation.kind !== "position_changed" && expectation.kind !== "world_position_changed" && expectation.kind !== "world_position_changed_2d" && expectation.kind !== "application_visibility" && expectation.kind !== "application_enabled" && expectation.kind !== "application_position_changed") ||
     ((expectation.kind === "position_changed" || expectation.kind === "world_position_changed" || expectation.kind === "world_position_changed_2d" || expectation.kind === "application_position_changed") ? !finitePositive(expectation.minDistance) : typeof expectation.expected !== "boolean")) {
     return unsure("invalid_input");
   }
@@ -212,6 +238,14 @@ export function verifyStructuralAction(
       expectation.elementId, b!.role, status, reason, facts,
     ])).digest("hex");
     return { status, reason, evidenceRef: "structural:v1:sha256:" + digest };
+  }
+  if (expectation.kind === "browser_checked") {
+    const bv = browserCheckedState(before, b), av = browserCheckedState(after, a);
+    if (bv === null || av === null) return unsure("state_unreported");
+    const facts = [expectation.kind, bDocument, bv, av, expectation.expected];
+    if (av !== expectation.expected) return result(FAILED, "postcondition_not_met", facts);
+    if (bv === expectation.expected) return unsure("already_satisfied");
+    return result(SUCCESS, "transition_observed", facts);
   }
   if (expectation.kind === "visibility" || expectation.kind === "enabled" ||
       expectation.kind === "application_visibility" || expectation.kind === "application_enabled") {

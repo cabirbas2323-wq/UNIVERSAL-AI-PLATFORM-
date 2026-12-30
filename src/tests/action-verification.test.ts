@@ -226,3 +226,45 @@ test("trusted host application samples verify explicit application conditions bu
   const changedPermission=await adapter.observe(req);
   assertUnverified(verifyStructuralAction(before,changedPermission,appMove,window),"document_changed_or_unknown");
 });
+
+const checkedId = "cdp:" + "a".repeat(64);
+const checked: StructuralExpectation = { kind:"browser_checked", elementId:checkedId, expected:true };
+function checkObservation(before:boolean, state?:string, role="checkbox"):EnvironmentObservation {
+  const sample=observation(before);
+  return {...sample,adapterId:"chromium-cdp-browser",
+    metadata:{...sample.metadata,documentIdentity:"b".repeat(64),source:"chrome-devtools-protocol"},
+    elements:[{...sample.elements[0],elementId:checkedId,role,attributes:{value:"private raw text",...(state===undefined?{}:{checked:state})}}],
+    evidence:sample.evidence.map(e=>({...e,reference:sample.environmentId}))};
+}
+test("Chromium checkbox/radio/switch checked transitions require explicit AX state and evidence",()=>{
+  for(const role of ["checkbox","switch","radio","menuitemcheckbox","menuitemradio"]) {
+    const before=checkObservation(true,"false",role),after=checkObservation(false,"true",role);
+    const success=verify(before,after,checked);
+    assert.equal(success.status,EnvironmentActionStatus.SUCCEEDED);
+    assert.match(success.evidenceRef!,/^structural:v1:sha256:[a-f0-9]{64}$/);
+    assert.deepEqual(success,verify(before,after,checked));
+    assert.doesNotMatch(JSON.stringify(success),/private|secret|example/);
+    assertUnverified(verify(checkObservation(true,"true",role),after,checked),"already_satisfied");
+    assert.equal(verify(before,checkObservation(false,"false",role),checked).status,EnvironmentActionStatus.FAILED);
+    assert.equal(verify(checkObservation(true,"true",role),checkObservation(false,"false",role),{...checked,expected:false}).status,EnvironmentActionStatus.SUCCEEDED);
+  }
+  assert.equal(verify(checkObservation(true,"mixed"),checkObservation(false,"true"),checked).status,EnvironmentActionStatus.SUCCEEDED);
+  assert.equal(verify(checkObservation(true,"false"),checkObservation(false,"mixed"),checked).status,EnvironmentActionStatus.FAILED);
+  assertUnverified(verify(checkObservation(true,"mixed","switch"),checkObservation(false,"true","switch"),checked),"state_unreported");
+  for(const bad of [undefined,"TRUE","0","1","yes","secret"]) {
+    assertUnverified(verify(checkObservation(true,bad),checkObservation(false,"true"),checked),"state_unreported");
+    assertUnverified(verify(checkObservation(true,"false"),checkObservation(false,bad),checked),"state_unreported");
+  }
+  assertUnverified(verify(checkObservation(true,"false","button"),checkObservation(false,"true","button"),checked),"state_unreported");
+  const b=checkObservation(true,"false"),a=checkObservation(false,"true");
+  assertUnverified(verify(b,{...a,elements:[a.elements[0],a.elements[0]]},checked),"target_missing_or_ambiguous");
+  assertUnverified(verify(b,{...a,metadata:{...a.metadata,documentIdentity:"c".repeat(64)}},checked),"document_changed_or_unknown");
+  assertUnverified(verify({...b,metadata:{...b.metadata,documentIdentity:undefined}},{...a,metadata:{...a.metadata,documentIdentity:undefined}},checked),"state_unreported");
+  assertUnverified(verify(b,{...a,evidence:a.evidence.map(e=>({...e,reference:"not-this-target"}))},checked),"state_unreported");
+  assertUnverified(verify(b,{...a,metadata:{...a.metadata,source:"custom"}},checked),"state_unreported");
+  const wrongOrigin="https://example.invalid/path?private=1";
+  assertUnverified(verify({...b,metadata:{...b.metadata,pageOrigin:wrongOrigin}},{...a,metadata:{...a.metadata,pageOrigin:wrongOrigin}},checked),"state_unreported");
+  assertUnverified(verify({...b,adapterId:"other"},{...a,adapterId:"other"},checked),"state_unreported");
+  const inherited=Object.create({checked:"true"}) as Record<string,string>;
+  assertUnverified(verify(b,{...a,elements:[{...a.elements[0],attributes:inherited}]},checked),"state_unreported");
+});
