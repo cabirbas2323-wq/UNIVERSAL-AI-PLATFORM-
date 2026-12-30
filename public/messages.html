@@ -71,7 +71,17 @@
     <div id="room-name-field"><label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required></div>
     <div id="origin-field"><label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false"><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
     <p id="selected-origin" class="selected-origin" hidden></p>
-    <div id="owner-fields"><label for="token">Tek oda için kısa ömürlü create kodu</label><input id="token" type="password" autocomplete="new-password" minlength="49" maxlength="49" spellcheck="false"><small>Yetkili operatörden güvenli kanalla alın; 5 dakika içinde bir kez kullanılır. Global operator secret'ını bu ekrana yazmayın.</small></div>
+    <div id="owner-fields">
+      <label for="token">Tek oda için kısa ömürlü create kodu</label>
+      <input id="token" type="password" autocomplete="new-password" minlength="49" maxlength="49" spellcheck="false">
+      <small>Yetkili operatörden güvenli kanalla alın; 5 dakika içinde bir kez kullanılır. Global operator secret'ını bu ekrana yazmayın.</small>
+      <div class="approved-device-grant">
+        <button type="button" id="device-grant-request" aria-describedby="device-grant-help device-grant-status">Onaylı cihazdan kısa kod al</button>
+        <small id="device-grant-help">Önce “Sinyal adresi ayarla” ile adresi güvenilir olarak kaydedin. Yalnız o adreste, daha önce operatör tarafından onaylanan aynı tarayıcı ve etkin deneysel cihaz özelliğiyle çalışır. Kod alındığında oda otomatik açılmaz.</small>
+        <a href="/device-setup" target="_blank" rel="noopener noreferrer">Deneysel cihaz onayını aç (yeni sekme)</a>
+        <p id="device-grant-status" role="status" aria-live="polite"></p>
+      </div>
+    </div>
     <div id="guest-fields"><label for="guest-code">Özel davet kodu</label><textarea id="guest-code" maxlength="2048" autocapitalize="off" rows="4" autocomplete="off" spellcheck="false"></textarea></div>
     <fieldset id="ice-fields" aria-describedby="ice-help"><legend>Bağlantı yolu · isteğe bağlı</legend>
       <label for="ice-mode">Ağ yolu</label><select id="ice-mode"><option value="host-only" selected>Yalnız yerel ağ · varsayılan</option><option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option><option value="relay-only">Yalnız TLS TURN rölesi</option></select>
