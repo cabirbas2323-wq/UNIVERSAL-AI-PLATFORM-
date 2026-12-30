@@ -98,8 +98,26 @@ izolasyonu, Worker'da commit edilen ama cevabı kaybolan grant için
 otomatik tekrar yapılmaması, yerel forget ve ayrıca operatör revoke
 doğrulandı. Gerçek kullanıcının canlı Worker'ı değildir; gerçek HTTPS
 WAN/TLS, production identity ve güvenilir onay kanalı kabul testleri ayrı.
-Ekran henüz mevcut mesajlaşma oluşturma formuna otomatik grant aktarmaz;
-kısa kodu kullanıcı bilinçli olarak aktarır.
+Alternatif olarak, aynı yerel uygulama origin'inde Mesajlaşma > Sinyal
+adresi ayarla ile ayrı kanaldan doğruladığınız HTTPS adresini güvenilir
+olarak kaydedin. Yeni Oda formunda **Onaylı cihazdan kısa kod al** düğmesi,
+önceden yerel olarak eşleştirilmiş cihaz için açıkça iki imzalı istek gönderir.
+Cihaz kaydı yoksa ağ isteği gönderilmez. Başarılı kısa kod yalnız maskeli
+form alanına yerleşir; herhangi bir oda kendiliğinden açılmaz. Ayrı
+**Oda oluştur** düğmesine basmanız gerekir. Form kapatılır, adres değiştirilir
+veya sekme kapanırsa kod temizlenir; bu, server üzerindeki olası izni iptal
+etmez. Belirsiz sonuçtan sonra aynı açık sayfada olası izin süresi boyunca
+yeniden istek engellenir (challenge için 60 saniye, grant için 5 dakika).
+Bu bekleme yeniden yüklemede kalıcı değildir; güvenlik sınırı Worker'ın
+tek kullanımlık grant, cihaz ve kota denetimleridir. Manuel operatör kodu
+akışı korunur; canlı pilotta staging özelliği açık varsayılmaz.
+
+`scripts/messages-approved-device-smoke.mjs` aynı açık opt-in fixture ile
+gerçek Chromium ve yerel Workerd'da güvenilir adres ve kayıt yokken ağ
+isteği olmamasını, operatör anahtarının browser'a taşınmamasını, explicit
+grant sonrası ayrı oda oluşturma HTTP 201 ve tekrar tüketim HTTP 403'ü,
+kayıp cevapta otomatik tekrar olmamasını doğrular. Bu ayrı test fiziksel
+WAN, gerçek TURN, ICE hazır durumu veya canlı Worker dağıtımı kanıtı değildir.
 
 `scripts/device-setup-ui-smoke.mjs` yalnız açıkça etkinleştirilen yerel
 fixture ile çalıştırılır, `UAP_DEVICE_WORKER_FIXTURE=1`,
