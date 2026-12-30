@@ -84,6 +84,21 @@ try{
  assert.equal(hits("POST"),2);
  if(output)await page.screenshot({path:join(output,"manual-room-task-list.png")});
  await modal.getByRole("button",{name:"Kapat",exact:true}).click();await modal.waitFor({state:"detached"});
+ // Bounded list navigation: searching/filtering never emits a write.
+ for(let i=0;i<14;i++)await api("POST",path,{title:"Fixture görev "+String(i).padStart(2,"0")});
+ await open();
+ assert.equal(await modal.locator(".room-task-row").count(),12);
+ await modal.getByRole("button",{name:"Sonraki görevler",exact:true}).click();
+ assert.equal(await modal.locator(".room-task-row").count(),4);
+ const search=modal.locator("#room-task-search"),filter=modal.locator("#room-task-filter");
+ await search.fill("Fixture görev 13");
+ assert.equal(await modal.locator(".room-task-row").count(),1);
+ assert.equal(await modal.getByText("Fixture görev 13",{exact:true}).count(),1);
+ await filter.selectOption("completed");assert.equal(await modal.locator(".room-task-row").count(),0);
+ await search.fill("");assert.equal(await modal.locator(".room-task-row").count(),1);
+ assert.equal(hits("POST"),2);
+ await modal.getByRole("button",{name:"Kapat",exact:true}).click();await modal.waitFor({state:"detached"});
+ console.log("PASS local search, status filter, 12-row paging and no extra mutation");
  await connect(viewer);await open();
  assert.equal(await modal.locator("form").isVisible(),false);assert.equal(await modal.getByRole("button",{name:/Tamamla:|Yeniden aç:/}).count(),0);
  assert.equal(await modal.getByText("Başka düzenleyici değişikliği",{exact:true}).count(),1);

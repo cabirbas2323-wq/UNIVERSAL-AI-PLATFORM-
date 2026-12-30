@@ -2269,6 +2269,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
     const list=box("stack");list.setAttribute("aria-label","Manuel oda görevleri");
     const summary=box("small","Görevler henüz doğrulanmadı.");
+    const search=make("input","");search.id="room-task-search";search.type="search";search.maxLength=200;search.autocomplete="off";
+    search.placeholder="Görev ara";
+    const filter=make("select","");filter.id="room-task-filter";
+    for(const [id,name] of [["all","Tümü"],["open","Açık"],["completed","Tamamlandı"]])filter.add(new Option(name,id));
+    const pageInfo=box("small",""),pagePrev=btn("Önceki görevler",()=>{if(pageIndex>0){pageIndex--;render();}}),
+      pageNext=btn("Sonraki görevler",()=>{pageIndex++;render();});
+    const taskFilters=box("room-task-filters",make("label","","Görev ara",search),make("label","","Durum",filter));
+    const pageNav=line(pagePrev,pageInfo,pageNext);pageNav.classList.add("room-task-page-nav");
+    let pageIndex=0;
+    search.addEventListener("input",()=>{pageIndex=0;render();});
+    filter.addEventListener("change",()=>{pageIndex=0;render();});
     const close=btn("Kapat",()=>modal.close()), refresh=btn("Listeyi yenile",()=>void load());
     const abandon=btn("Yeni işleme geç",()=>{
       if(loading||!canWrite()||!rowsVerified||!uncertainRoomTaskWrites.has(scope))return;
@@ -2304,16 +2315,26 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     function render() {
       if(!current()){
         rows=[];rowsVerified=false;list.replaceChildren();summary.textContent="Oda veya yetki değişti.";
-        form.hidden=true;refresh.disabled=true;abandon.hidden=true;
+        form.hidden=true;refresh.disabled=true;abandon.hidden=true;taskFilters.hidden=pageNav.hidden=true;
         feedback.textContent="Görev kapsamı artık doğrulanamıyor; pencereyi kapatın.";return;
       }
       refresh.disabled=loading;form.hidden=!canWrite();field.disabled=!writeAllowed()||rows.length>=100;
       create.disabled=field.disabled||!validTitle(field.value);
       abandon.hidden=!uncertainRoomTaskWrites.has(scope)||!rowsVerified||!canWrite();
       abandon.disabled=loading;
+      taskFilters.hidden=!rowsVerified;pageNav.hidden=!rowsVerified;
+      search.disabled=filter.disabled=loading;
       if(!rowsVerified){list.replaceChildren();summary.textContent="Görev listesi doğrulanmadı.";return;}
+      const query=search.value.trim().toLocaleLowerCase("tr");
+      const displayed=rows.filter(row=>(filter.value==="all"||(filter.value==="completed"&&row.completed)||(filter.value==="open"&&!row.completed))&&
+        (!query||row.title.toLocaleLowerCase("tr").includes(query)));
+      const pageSize=12;
+      pageIndex=Math.max(0,Math.min(pageIndex,Math.ceil(displayed.length/pageSize)-1));
+      const shown=displayed.slice(pageIndex*pageSize,(pageIndex+1)*pageSize);
       summary.textContent=rows.filter(row=>row.completed).length+" / "+rows.length+" tamamlandı";
-      list.replaceChildren(...(rows.length?rows.map(row=>{
+      pageInfo.textContent=displayed.length ? (pageIndex*pageSize+1)+"–"+Math.min((pageIndex+1)*pageSize,displayed.length)+" / "+displayed.length+" görünen" : "0 görünen";
+      pagePrev.disabled=loading||pageIndex===0;pageNext.disabled=loading||(pageIndex+1)*pageSize>=displayed.length;
+      list.replaceChildren(...(shown.length?shown.map(row=>{
         const name=make("input","");name.value=row.title;name.maxLength=200;
         name.setAttribute("aria-label","Görev adını düzenle: "+row.title);
         const save=btn("Adı kaydet",()=>void write("PATCH",pathBase+"/"+path(row.taskId),{expectedRevision:row.revision,title:name.value},row));
@@ -2332,7 +2353,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         const editFields=box("stack room-task-edit",name,line(save,cancelEdit));editFields.hidden=true;
         return box("room-task-row",box("room-task-header",box("room-task-info",make("strong","",row.title),label),
           ...(canWrite()?[box("room-task-actions",edit,toggle)]:[])),...(canWrite()?[editFields]:[]));
-      }):[box("small","Henüz oda görevi yok. AI başlatmadan manuel görev oluşturabilirsiniz.")]));
+      }):[box("small",rows.length?"Seçili filtrede görev yok.":"Henüz oda görevi yok. AI başlatmadan manuel görev oluşturabilirsiniz.")]));
     }
     field.addEventListener("input",()=>{create.disabled=!writeAllowed()||rows.length>=100||!validTitle(field.value);});
     async function readCurrent(){
@@ -2378,7 +2399,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const monitor=new MutationObserver(()=>{if(modal.open&&!current()){controller.abort();render();}});
     monitor.observe($("identity-detail"),{childList:true,subtree:true});
     modal.append(line(heading,close),box("small","Bu listeyi insanlar düzenler. AI başlatmaz, başka cihaz veya oda ile otomatik paylaşım yapmaz."),
-      line(refresh,abandon),feedback,summary,form,list);
+      line(refresh,abandon),feedback,summary,form,taskFilters,list,pageNav);
     modal.addEventListener("close",()=>{controller.abort();monitor.disconnect();rows=[];modal.remove();restoreRoomFocus(opener);},{once:true});
     document.body.append(modal);modal.showModal();render();refresh.focus();void load();
   }

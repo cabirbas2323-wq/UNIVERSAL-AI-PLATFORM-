@@ -20,6 +20,8 @@ veritabanına yazılır; yerel yedek de bu başlıkları içerebilir.
 3. Kısa bir görev adı girip **Görev oluştur** düğmesine basın.
    Listede doğrulandıktan sonra görev görünür. **Tamamla**, **Yeniden aç**
    veya **Düzenle** ayrı açık işlemlerdir. Görüntüleyici yalnızca okur.
+   Görev adı araması, açık/tamamlandı filtresi ve 12'li sayfalama yalnız
+   bu odanın son doğrulanmış listesinde çalışır, yeni ağ isteği göndermez.
 4. Bir yazma yanıtı kaybolur veya eski revizyon kullanılırsa önce
    **Listeyi yenile** ile kayıtları kontrol edin. Yeni bağımsız işlemi
    ayrıca onaylamadıkça eski istek tekrarlanmaz. Bu geçici

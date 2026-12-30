@@ -765,3 +765,10 @@ body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
 .room-task-actions { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
 .room-task-edit[hidden] { display:none!important; }
 .room-task-row input { min-width:0; width:100%; }
+
+.room-task-filters { display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.55fr);gap:8px;margin:10px 0; }
+.room-task-filters[hidden] { display:none!important; }
+.room-task-filters :is(input,select) { min-width:0;width:100%; }
+@media(max-width:380px){.room-task-filters {grid-template-columns:1fr}}
+
+.room-task-page-nav[hidden] { display:none!important; }
