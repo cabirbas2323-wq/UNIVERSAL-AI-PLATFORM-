@@ -5,19 +5,27 @@ kurulumu, doğrulanmış internet üzerinden P2P, gerçek AI hesabı kurulumu ve
 OS sandbox'ı değildir. Başlatıcı yalnız loopback'e bağlanır; başka cihazın
 localhost'una veya genel internete sunucu açmaz.
 
+Windows'ta Node/Bun kurmadan başlamak için `UAP-Windows-x64-Portable.zip`
+paketini indirin, yeni klasöre çıkarın ve `Start-UAP-Portable.cmd` dosyasını
+açın. Portable paket ayrıntıları kaynak depoda `docs/WINDOWS_PORTABLE_SETUP_TR.md`
+dosyasındadır.
+Menüden geçici demo ya da mevcut/yeni profili seçin; tarayıcı açılışı
+isteğe bağlıdır. Aşağıdaki kaynak adımları Node.js ve Bun gerektirir.
+
 Bağımlılık kurulumundan sonra seçenekli yerel başlatma rehberi için Windows'ta
 Start-UAP-Setup.cmd, Linux/macOS'ta sh Start-UAP-Setup.sh kullanabilirsiniz.
 Ayrıntılar: [Yerel kurulum sihirbazı](LOCAL_SETUP_GUIDE_TR.md).
-Temiz önceden derlenmiş önizleme paketinde sihirbazın ayrı 4. seçeneği,
+Temiz staged önizleme paketinde sihirbazın ayrı 4. seçeneği,
 mevcut Bun ile kilitli bağımlılıkları açık onaydan sonra kurabilir; kaynak
 paketinde bu seçenek yoktur. Otomatik profil/token/sunucu açılmaz.
 
 ## 1. İlk kurulum
 
-Güvenilir yayıncıdan **önceden derlenmiş yerel önizleme** paketi aldıysanız
+Güvenilir yayıncıdan genel **staged yerel önizleme** paketi aldıysanız
 [önizleme rehberini](PREBUILT_PREVIEW_TR.md) kullanın: hedef işletim sisteminde
 kendi kilitli bağımlılıklarınızı kurarsınız, kaynak derleme adımını atlayabilirsiniz.
-Bu bir .exe kurucusu veya taşınabilir node_modules paketi değildir.
+Bu staged paket Windows portable ZIP'inden farklıdır ve kendi başına `.exe`
+kurucusu veya taşınabilir `node_modules` paketi değildir.
 
 Kendi bilgisayarındaki güvenilir kaynak ZIP'ini ayrı bir klasöre çıkar.
 PowerShell (Windows) veya terminalde **package.json ve scripts/** bulunan
