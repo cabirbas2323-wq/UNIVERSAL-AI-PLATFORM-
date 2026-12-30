@@ -32,6 +32,8 @@ import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handof
 import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, validateRoomRepositoryRecords, type RoomRepositoryLink,
   type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
+import { GLOBAL_ROOM_TASK_LIMIT, ROOM_TASK_LIMIT, validateRoomTaskRecords, type RoomTask } from "./room-task-contract.js";
+
 type SqlRow = Record<string, unknown>;
 
 function queryRows<T extends object>(database: DatabaseSync, sql: string, ...parameters: import("node:sqlite").SQLInputValue[]): T[] {
@@ -69,8 +71,8 @@ function schemaSignature(database: DatabaseSync): string {
 }
 
 const canonicalSignatures = new Map<number, string>();
-export const PLATFORM_SCHEMA_VERSION = 5 as const;
-export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | typeof PLATFORM_SCHEMA_VERSION;
+export const PLATFORM_SCHEMA_VERSION = 6 as const;
+export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | 5 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
 export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
@@ -83,6 +85,7 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
       if (version >= 3) migrateSchemaV2ToV3(reference);
       if (version >= 4) migrateSchemaV3ToV4(reference);
       if (version >= 5) migrateSchemaV4ToV5(reference);
+      if (version >= 6) migrateSchemaV5ToV6(reference);
       canonicalSignature = schemaSignature(reference);
       canonicalSignatures.set(version, canonicalSignature);
     } finally {
@@ -93,7 +96,7 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
 }
 
 export function platformSchemaVersion(database: DatabaseSync): PlatformSchemaVersion | undefined {
-  const versions = queryRows<{ version: number }>(database, "SELECT version FROM schema_migrations ORDER BY version LIMIT 6");
+  const versions = queryRows<{ version: number }>(database, `SELECT version FROM schema_migrations ORDER BY version LIMIT ${PLATFORM_SCHEMA_VERSION+1}`);
   if (versions.length>=1 && versions.length<=PLATFORM_SCHEMA_VERSION && versions.every((row,i)=>row.version===i+1))
     return versions.length as PlatformSchemaVersion;
 }
@@ -117,7 +120,8 @@ function initializeSchema(database: DatabaseSync): void {
         (version >= 2 && !existing.has("template_instantiation_retries")) ||
         (version >= 3 && !existing.has("handoff_execution_records")) ||
         (version >= 4 && !existing.has("room_profiles")) ||
-        (version >= 5 && !existing.has("room_repository_links"))) {
+        (version >= 5 && !existing.has("room_repository_links")) ||
+        (version >= 6 && !existing.has("room_tasks"))) {
       throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
     if (!matchesPlatformSchema(database, version)) {
@@ -126,6 +130,7 @@ function initializeSchema(database: DatabaseSync): void {
     // Reject malformed catalog data before journal changes or startup recovery
     // mutates unrelated existing rows. Backups can use the same read-only check.
     if(version>=5)validateRoomRepositoryCatalog(database);
+    if(version>=6)validateRoomTaskCatalog(database);
   }
   database.exec(`
     PRAGMA trusted_schema = OFF;
@@ -144,6 +149,7 @@ function initializeSchema(database: DatabaseSync): void {
     if (version === undefined || version <= 2) migrateSchemaV2ToV3(database);
     if (version === undefined || version <= 3) migrateSchemaV3ToV4(database);
     if (version === undefined || version <= 4) migrateSchemaV4ToV5(database);
+    if (version === undefined || version <= 5) migrateSchemaV5ToV6(database);
     if (!matchesPlatformSchema(database)) throw new Error("Unexpected migrated SQLite schema.");
   });
 }
@@ -335,6 +341,48 @@ function migrateSchemaV4ToV5(database: DatabaseSync): void {
   `);
 }
 
+/** Additive room-local human checklist. Existing handoff and provider
+ * tables and all v1–v5 schema signatures remain unchanged. */
+function migrateSchemaV5ToV6(database: DatabaseSync): void {
+  database.exec(`
+    CREATE TABLE room_tasks (
+      task_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(task_id)='text' AND length(task_id)=36),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      title TEXT NOT NULL CHECK (typeof(title)='text' AND length(title) BETWEEN 1 AND 200
+        AND length(CAST(title AS BLOB)) BETWEEN 1 AND 800),
+      completed INTEGER NOT NULL CHECK (typeof(completed)='integer' AND completed IN (0,1)),
+      revision INTEGER NOT NULL CHECK (typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991),
+      created_at TEXT NOT NULL CHECK (typeof(created_at)='text' AND length(created_at)=24),
+      updated_at TEXT NOT NULL CHECK (typeof(updated_at)='text' AND length(updated_at)=24)
+    );
+    CREATE INDEX idx_room_tasks_room ON room_tasks(room_id,created_at,task_id);
+    INSERT INTO schema_migrations(version, applied_at) VALUES (6, datetime('now'));
+  `);
+}
+
+function readRoomTaskCatalog(database: DatabaseSync): RoomTask[] {
+  // Bound row count and byte sizes before pulling malformed persisted data
+  // into JavaScript. Validate exact canonical text, dates and IDs afterwards.
+  const rows=queryRows<{taskId:unknown;roomId:unknown;title:unknown;completed:unknown;revision:unknown;createdAt:unknown;updatedAt:unknown;roomExists:number}>(database,`SELECT
+    CASE WHEN typeof(task_id)='text' AND length(CAST(task_id AS BLOB))=36 THEN task_id END AS taskId,
+    CASE WHEN typeof(room_id)='text' AND length(CAST(room_id AS BLOB))<=512 THEN room_id END AS roomId,
+    CASE WHEN typeof(title)='text' AND length(CAST(title AS BLOB))<=800 THEN title END AS title,
+    CASE WHEN typeof(completed)='integer' AND completed IN (0,1) THEN completed END AS completed,
+    CASE WHEN typeof(revision)='integer' AND revision BETWEEN 1 AND 9007199254740991 THEN revision END AS revision,
+    CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))=24 THEN created_at END AS createdAt,
+    CASE WHEN typeof(updated_at)='text' AND length(CAST(updated_at AS BLOB))=24 THEN updated_at END AS updatedAt,
+    EXISTS(SELECT 1 FROM rooms WHERE rooms.room_id=room_tasks.room_id) AS roomExists
+    FROM room_tasks LIMIT ${GLOBAL_ROOM_TASK_LIMIT+1}`);
+  if(rows.length>GLOBAL_ROOM_TASK_LIMIT||rows.some(row=>row.roomExists!==1))throw new Error("Invalid room task catalog metadata.");
+  const roomIds=new Set(rows.map(row=>row.roomId).filter((id):id is string=>typeof id==="string"));
+  return validateRoomTaskRecords(rows.map(({roomExists:_,completed,...row})=>{
+    return {...row,completed:completed===1?true:completed===0?false:completed};
+  }),roomIds);
+}
+
+/** Read-only row checks used also by backup/restore validation. */
+export function validateRoomTaskCatalog(database:DatabaseSync):void { readRoomTaskCatalog(database); }
+
 function readRoomRepositoryCatalog(database: DatabaseSync): RoomRepositoryLink[] {
   const rows = queryRows<{linkId:string;roomId:string;url:string;kind:unknown;createdAt:string;roomExists:number}>(database,`SELECT
     CASE WHEN typeof(link_id)='text' AND length(link_id)=36 THEN link_id END AS linkId,
@@ -476,7 +524,7 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
 
   const roomProfiles = queryRows<{roomId: string; description: string; revision: number}>(database,
     "SELECT room_id AS roomId, description, revision FROM room_profiles");
-  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
+  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomTasks:readRoomTaskCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
 /** Caller must already own the membership/authority transaction. */
@@ -934,6 +982,43 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
       });
     } catch { throw new PlatformError("Repository link could not be removed; refresh and retry.",503); }
     return this.applyRoomRepositoryRemove(result);
+  }
+
+  private verifyRoomTaskWrite(task:RoomTask):void {
+    const saved=this.database.prepare("SELECT 1 AS matched FROM room_tasks WHERE task_id=? AND room_id=? AND title=? AND completed=? AND revision=? AND created_at=? AND updated_at=?")
+      .get(task.taskId,task.roomId,task.title,task.completed?1:0,task.revision,task.createdAt,task.updatedAt);
+    const count=this.database.prepare("SELECT count(*) AS n FROM room_tasks").get();
+    const roomCount=this.database.prepare("SELECT count(*) AS n FROM room_tasks WHERE room_id=?").get(task.roomId);
+    if(saved?.matched!==1||typeof count?.n!=="number"||count.n>GLOBAL_ROOM_TASK_LIMIT||
+       typeof roomCount?.n!=="number"||roomCount.n>ROOM_TASK_LIMIT)
+      throw new Error("Room task readback did not match.");
+  }
+
+  override createRoomTask(roomId:string,actorUserId:string,input:unknown):RoomTask {
+    const task=this.prepareRoomTaskCreate(roomId,actorUserId,input);
+    try {
+      withTransaction(this.database,()=>{
+        this.database.prepare("INSERT INTO room_tasks(task_id,room_id,title,completed,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?)")
+          .run(task.taskId,task.roomId,task.title,task.completed?1:0,task.revision,task.createdAt,task.updatedAt);
+        this.verifyRoomTaskWrite(task);
+      });
+    } catch {throw new PlatformError("Room task could not be saved; refresh before retrying.",503);}
+    return this.applyRoomTask(task);
+  }
+
+  override updateRoomTask(roomId:string,actorUserId:string,taskId:unknown,input:unknown):RoomTask {
+    const result=this.prepareRoomTaskUpdate(roomId,actorUserId,taskId,input);
+    if(!result.changed)return result.task;
+    const {task,previous}=result;
+    try {
+      withTransaction(this.database,()=>{
+        const updated=this.database.prepare("UPDATE room_tasks SET title=?,completed=?,revision=?,updated_at=? WHERE room_id=? AND task_id=? AND revision=?")
+          .run(task.title,task.completed?1:0,task.revision,task.updatedAt,task.roomId,task.taskId,previous.revision);
+        if(Number(updated.changes)!==1)throw new Error("Room task revision could not be confirmed.");
+        this.verifyRoomTaskWrite(task);
+      });
+    } catch {throw new PlatformError("Room task could not be saved; refresh before retrying.",503);}
+    return this.applyRoomTask(task);
   }
 
   override createRooms(inputs: RoomCreationInput[]): Room[] {

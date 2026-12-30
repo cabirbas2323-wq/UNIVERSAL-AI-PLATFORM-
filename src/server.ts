@@ -630,6 +630,22 @@ app.patch("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store").json(store.updateRoomProfile(param(req, "roomId"), actorFrom(req), req.body));
 });
 
+// Explicit human-managed checklist; no ACP, agent handoff or peer messages.
+app.get("/api/rooms/:roomId/tasks", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length)throw new ValidationError("Room tasks accept no query parameters.");
+  res.set("Cache-Control","no-store").json(store.listRoomTasks(param(req,"roomId"),actorFrom(req)));
+});
+app.post("/api/rooms/:roomId/tasks", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length)throw new ValidationError("Room tasks accept no query parameters.");
+  const task=store.createRoomTask(param(req,"roomId"),actorFrom(req),req.body);
+  res.set("Cache-Control","no-store").status(201).json({task});
+});
+app.patch("/api/rooms/:roomId/tasks/:taskId", (req: Request, res: Response) => {
+  if(Object.keys(req.query).length)throw new ValidationError("Room tasks accept no query parameters.");
+  const task=store.updateRoomTask(param(req,"roomId"),actorFrom(req),param(req,"taskId"),req.body);
+  res.set("Cache-Control","no-store").json({task});
+});
+
 // Explicit room-shared repository metadata only. No GitHub access or grants.
 app.get("/api/rooms/:roomId/repositories", (req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");

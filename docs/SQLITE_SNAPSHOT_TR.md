@@ -19,12 +19,12 @@ mevcut canlı veritabanını değiştirme veya silme yapılmaz. Hedefin SQLite
 yan dosyaları (`-wal/-shm/-journal`) kalmışsa da reddedilir. Restore,
 yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
 
-SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1/v2/v3/v4 veritabanını
-atomik olarak güncel v5'e geçirir. Önce bağımsız yedek almanız önerilir.
-Snapshot/restore işlemleri veritabanını yükseltmez; v1–v5 yedeği kendi özgün
+SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1/v2/v3/v4/v5 veritabanını
+atomik olarak güncel v6'e geçirir. Önce bağımsız yedek almanız önerilir.
+Snapshot/restore işlemleri veritabanını yükseltmez; v1–v6 yedeği kendi özgün
 şema sürümünde korunur. V2, oda şablonunun tekrar anahtarlarını (30 dakika,
 1024 kayıt); v3, görev yürütme tekrar önleme/terminal metadata'sını; v4 ise
-oda açıklaması ve revision bilgisini; v5, oda bazında sınırlı repo/fork bağlantı metadatasını ekler. Görev metni/sağlayıcı sonucu v3
+oda açıklaması ve revision bilgisini; v5, oda bazında sınırlı repo/fork bağlantı metadatasını; v6, kullanıcıların oda içinde açıkça oluşturduğu görev listesini (başlık, tamamlanma, kayıt sürümü) ekler. AI aktarım görevi metni/sağlayıcı sonucu v3
 ledger'ına yazılmaz.
 
 ## Ayrı yerel sahip profili için kısa yol
@@ -75,12 +75,12 @@ değildir. Native Windows ACL/physical disk doğrulaması yoktur.
   değişiklikleri alabilir; henüz commit edilmemiş veri, OS süreçleri veya
   MCP/ACP hesap oturumları yedeğe girmez. Read-only WAL açılışında SQLite
   yardımcı SHM/WAL dosyalarına ihtiyaç duyabilir; ana kaynak DB düzenlenmez.
-- Kaynak ve staging snapshot için canonical UAP şema v1–v5 (karşılaştırma
+- Kaynak ve staging snapshot için canonical UAP şema v1–v6 (karşılaştırma
   migration kodundan in-memory elde edilir), migration kaydı, SQLite
   integrity check ve foreign key check doğrulanır. Eksik, farklı, ekstra
   tablo/view/trigger/index içeren veya başka sürüm dosyaları reddedilir;
   uyumlu şema üstüne özel eklemeler varsa uyumlu görünse dahi kabul edilmez.
-  v5 repo katalog kayıtları ayrıca tam domain/limit/FK doğrulamasından geçer.
+  v5 repo katalog ve v6 oda görev kayıtları ayrıca tam domain/limit/FK doğrulamasından geçer.
 - Staging hedef klasör içindeki benzersiz özel geçici klasörde hazırlanır,
   POSIX dosya erişimi 0600; file fsync sonrasında doğrulanmış dosya aynı
   dosya sisteminde atomic hard-link ile yayımlanır. Böylece mevcut hedef

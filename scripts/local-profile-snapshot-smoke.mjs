@@ -27,7 +27,7 @@ try{
  original=new SQLitePlatformStore(ap.databasePath);
  const w=original.createWorkspace(secrets[2],"user_owner",{workspaceId:"profile-fixture"});
  original.createRoom(w.workspaceId,"user_owner","Synthetic backed-up room",{roomId:"profile-room"});
- assert.equal(call(["validate",source],0).schemaVersion,5);
+ assert.equal(call(["validate",source],0).schemaVersion,6);
  assert.equal(call(["backup",source,backup],0).authCopied,false);
  const backupBytes=readFileSync(backup);
  original.createRoom(w.workspaceId,"user_owner","Later room",{roomId:"later-room"});

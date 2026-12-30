@@ -2165,6 +2165,143 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   // Bound these short metadata/write/read-back operations only. ACP prompts
   // have a different lifecycle and are deliberately not given this deadline.
   const roomDialogDeadline = () => ({ signal: AbortSignal.timeout(15_000) });
+  // Human-edited room checklist. This is independent from AI handoff
+  // execution, consent and provider sessions. No operation invokes an AI.
+  const uncertainRoomTaskWrites=new Map();
+  function roomTasksDialog() {
+    const roomId=$("room").value, workspaceId=$("workspace").value, openedActor=actor,
+      openedGeneration=generation, openedRoomRole=roomRole(), openedWorkspaceRole=workspaceRole();
+    const canRead=()=>!dirtyIdentity()&&Boolean(roomId&&workspaceId)&&
+      ["owner","editor","viewer"].includes(roomRole())&&["owner","editor","viewer"].includes(workspaceRole());
+    if(busy||pending||!canRead()||document.querySelector("dialog[open]"))return;
+    const opener=document.activeElement, scope=[generation,openedActor,workspaceId,roomId].join("\u0000");
+    const current=()=>modal.open&&openedGeneration===generation&&openedActor===actor&&
+      $("workspace").value===workspaceId&&$("room").value===roomId&&
+      openedRoomRole===roomRole()&&openedWorkspaceRole===workspaceRole()&&canRead();
+    const canWrite=()=>current()&&mayWrite(roomRole())&&mayWrite(workspaceRole());
+    const pathBase="/api/rooms/"+path(roomId)+"/tasks";
+    const modal=make("dialog","admin room-tasks-dialog"), controller=new AbortController();
+    const heading=title("Oda görevleri");heading.id="room-task-dialog-title";
+    modal.setAttribute("aria-labelledby",heading.id);
+    const feedback=box("small","Oda görevleri yükleniyor…");feedback.id="room-task-feedback";
+    feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
+    const list=box("stack");list.setAttribute("aria-label","Manuel oda görevleri");
+    const summary=box("small","Görevler henüz doğrulanmadı.");
+    const close=btn("Kapat",()=>modal.close()), refresh=btn("Listeyi yenile",()=>void load());
+    const abandon=btn("Yeni işleme geç",()=>{
+      if(loading||!canWrite()||!rowsVerified||!uncertainRoomTaskWrites.has(scope))return;
+      if(!confirm("Önceki işlemin sonucunu listeden kontrol ettiğinizi onaylıyor musunuz? Eski istek yeniden gönderilmeyecek."))return;
+      uncertainRoomTaskWrites.delete(scope);feedback.textContent="Yeni bağımsız işlem yapabilirsiniz. Eski istek tekrarlanmadı.";render();
+    });
+    const field=make("input","");field.id="room-task-create-title";field.maxLength=200;field.required=true;
+    const create=make("button","primary","Görev oluştur");create.type="submit";
+    const form=make("form","stack",make("label","", "Yeni görev adı",field),box("small","1–200 karakter; kullanıcı veya AI hesabı bilgisi eklemeyin."),create);
+    form.addEventListener("submit",event=>{
+      event.preventDefault();
+      if(!writeAllowed()||!validTitle(field.value))return;
+      void write("POST",pathBase,{title:field.value},null);
+    });
+    const safeText=(value,cap)=>typeof value==="string"&&value.length>0&&value.length<=cap&&
+      value.trim()===value&&!/[\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(value)&&
+      (!token||!value.toLowerCase().includes(token.toLowerCase()));
+    const validTitle=value=>safeText(value,200);
+    const iso=value=>typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)&&
+      Number.isFinite(Date.parse(value))&&new Date(value).toISOString()===value;
+    const validRow=row=>row&&typeof row==="object"&&!Array.isArray(row)&&
+      Object.keys(row).sort().join(",")==="completed,createdAt,revision,roomId,taskId,title,updatedAt"&&
+      row.roomId===roomId&&safeText(row.taskId,128)&&validTitle(row.title)&&typeof row.completed==="boolean"&&
+      Number.isSafeInteger(row.revision)&&row.revision>=1&&iso(row.createdAt)&&iso(row.updatedAt)&&row.updatedAt>=row.createdAt;
+    const readRows=reply=>reply&&typeof reply==="object"&&!Array.isArray(reply)&&
+      Object.keys(reply).sort().join(",")==="roomId,tasks"&&reply.roomId===roomId&&Array.isArray(reply.tasks)&&
+      reply.tasks.length<=100&&reply.tasks.every(validRow)&&new Set(reply.tasks.map(row=>row.taskId)).size===reply.tasks.length
+      ? reply.tasks : null;
+    const same=(a,b)=>!!a&&validRow(a)&&validRow(b)&&["taskId","roomId","title","completed","revision","createdAt","updatedAt"].every(k=>a[k]===b[k]);
+    const options=status=>({expectedStatus:status,signal:AbortSignal.any([controller.signal,AbortSignal.timeout(15000)])});
+    let rows=[],rowsVerified=false,loading=false;
+    const writeAllowed=()=>canWrite()&&!loading&&rowsVerified&&!uncertainRoomTaskWrites.has(scope)&&uncertainRoomTaskWrites.size<32;
+    function render() {
+      if(!current()){
+        rows=[];rowsVerified=false;list.replaceChildren();summary.textContent="Oda veya yetki değişti.";
+        form.hidden=true;refresh.disabled=true;abandon.hidden=true;
+        feedback.textContent="Görev kapsamı artık doğrulanamıyor; pencereyi kapatın.";return;
+      }
+      refresh.disabled=loading;form.hidden=!canWrite();field.disabled=!writeAllowed()||rows.length>=100;
+      create.disabled=field.disabled||!validTitle(field.value);
+      abandon.hidden=!uncertainRoomTaskWrites.has(scope)||!rowsVerified||!canWrite();
+      abandon.disabled=loading;
+      if(!rowsVerified){list.replaceChildren();summary.textContent="Görev listesi doğrulanmadı.";return;}
+      summary.textContent=rows.filter(row=>row.completed).length+" / "+rows.length+" tamamlandı";
+      list.replaceChildren(...(rows.length?rows.map(row=>{
+        const name=make("input","");name.value=row.title;name.maxLength=200;
+        name.setAttribute("aria-label","Görev adını düzenle: "+row.title);
+        const save=btn("Adı kaydet",()=>void write("PATCH",pathBase+"/"+path(row.taskId),{expectedRevision:row.revision,title:name.value},row));
+        const toggle=btn(row.completed?"Yeniden aç":"Tamamla",()=>void write("PATCH",pathBase+"/"+path(row.taskId),{expectedRevision:row.revision,completed:!row.completed},row));
+        toggle.setAttribute("aria-label",(row.completed?"Yeniden aç: ":"Tamamla: ")+row.title);
+        const editable=writeAllowed();name.disabled=!editable;save.disabled=true;toggle.disabled=!editable;
+        name.addEventListener("input",()=>{save.disabled=!writeAllowed()||!validTitle(name.value)||name.value===row.title;});
+        const label=box("small room-task-state"+(row.completed?" completed":""),row.completed?"Tamamlandı":"Açık");
+        const edit=btn("Düzenle",()=>{
+          editFields.hidden=false;edit.hidden=true;name.focus();name.select();
+        });
+        edit.setAttribute("aria-label","Düzenle: "+row.title);edit.disabled=!editable;
+        const cancelEdit=btn("Vazgeç",()=>{
+          name.value=row.title;save.disabled=true;editFields.hidden=true;edit.hidden=false;edit.focus();
+        });
+        const editFields=box("stack room-task-edit",name,line(save,cancelEdit));editFields.hidden=true;
+        return box("room-task-row",box("room-task-header",box("room-task-info",make("strong","",row.title),label),
+          ...(canWrite()?[box("room-task-actions",edit,toggle)]:[])),...(canWrite()?[editFields]:[]));
+      }):[box("small","Henüz oda görevi yok. AI başlatmadan manuel görev oluşturabilirsiniz.")]));
+    }
+    field.addEventListener("input",()=>{create.disabled=!writeAllowed()||rows.length>=100||!validTitle(field.value);});
+    async function readCurrent(){
+      const result=readRows(await api("GET",pathBase,undefined,options(200)));
+      if(!current()||!result)throw new Error("unverified");
+      rows=result;rowsVerified=true;return rows;
+    }
+    async function load(){
+      if(!current()||loading)return;
+      loading=true;rowsVerified=false;feedback.textContent="Oda görevleri okunuyor…";render();
+      try{await readCurrent();feedback.textContent=uncertainRoomTaskWrites.has(scope)
+        ?"Önceki yazma sonucu belirsiz. Listeyi inceleyip yalnız açık onayla yeni işleme geçin."
+        : uncertainRoomTaskWrites.size>=32 ? "Önceki belirsiz işlemleri önce doğrulayın; yeni yazma geçici olarak kapalı." : "Oda görevleri doğrulandı.";}
+      catch{rows=[];rowsVerified=false;if(current())feedback.textContent="Oda görevleri doğrulanamadı. Yenileyin veya pencereyi kapatın.";}
+      finally{loading=false;if(current())render();}
+    }
+    async function write(method,url,body,previous){
+      if(!writeAllowed()||uncertainRoomTaskWrites.size>=32)return;
+      if(method==="POST"&&(!validTitle(body.title)||rows.length>=100))return;
+      if(method==="PATCH"&&(!previous||!rows.some(row=>same(row,previous))))return;
+      const oldIds=new Set(rows.map(row=>row.taskId));
+      // A POST without a client-generated ID must never be replayed when
+      // its outcome is ambiguous. A later authoritative list is not proof
+      // which concurrent request created a similarly named task.
+      uncertainRoomTaskWrites.set(scope,true);
+      loading=true;feedback.textContent="İşlem ve güncel liste doğrulanıyor…";render();
+      try{
+        const reply=await api(method,url,body,options(method==="POST"?201:200));
+        if(!current()||!reply||Object.keys(reply).join(",")!=="task"||!validRow(reply.task))throw Error("unverified");
+        const task=reply.task;
+        if(method==="POST"?(oldIds.has(task.taskId)||task.revision!==1||task.title!==body.title||task.completed!==false):
+          task.taskId!==previous.taskId||task.revision!==previous.revision+1||task.createdAt!==previous.createdAt||
+            task.title!==(body.title??previous.title)||task.completed!==(body.completed??previous.completed))throw Error("unverified");
+        await readCurrent();
+        if(!rows.some(row=>same(row,task)))throw Error("unverified");
+        uncertainRoomTaskWrites.delete(scope);if(method==="POST")field.value="";
+        feedback.textContent="Görev değişikliği güncel odada doğrulandı.";
+      }catch{
+        rowsVerified=false;rows=[];
+        if(current())feedback.textContent="İşlem sonucu doğrulanamadı; tekrar gönderilmedi. Listeyi yenileyip kontrol edin.";
+      }finally{loading=false;if(current())render();}
+    }
+    const monitor=new MutationObserver(()=>{if(modal.open&&!current()){controller.abort();render();}});
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    modal.append(line(heading,close),box("small","Bu listeyi insanlar düzenler. AI başlatmaz, başka cihaz veya oda ile otomatik paylaşım yapmaz."),
+      line(refresh,abandon),feedback,summary,form,list);
+    modal.addEventListener("close",()=>{controller.abort();monitor.disconnect();rows=[];modal.remove();restoreRoomFocus(opener);},{once:true});
+    document.body.append(modal);modal.showModal();render();refresh.focus();void load();
+  }
+  const roomTasksAction=label=>btn(label,!busy&&!pending&&!dirtyIdentity()&&Boolean($("room").value)&&
+    ["owner","editor","viewer"].includes(roomRole())?roomTasksDialog:null);
   function createRoomDialog(kind, firstTemplateId = null) {
     const isWorkspace = kind === "workspace";
     // A first-use template shortcut creates only an explicitly named empty
@@ -3655,7 +3792,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
                 } : null,
                 "primary",
               ),
-              action(marked("task", "Görevler"), "handoff-refresh"),
+              roomTasksAction(marked("task", "Görevler")),
               repositoryAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
@@ -3723,7 +3860,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         chatHelp=box("small blocked-action-reason",reason);chatHelp.id="room-prompt-unavailable-reason";
         prompt.setAttribute("aria-describedby",chatHelp.id);send.setAttribute("aria-describedby",chatHelp.id);
       }
-      const offerTaskButton=btn(marked("add","Görev Ekle"),canOfferTask()?taskOfferDialog:null);
+      const offerTaskButton=btn(marked("add","Ajan görevi öner"),canOfferTask()?taskOfferDialog:null);
       if(taskHelp&&offerTaskButton.disabled)offerTaskButton.setAttribute("aria-describedby",taskHelp.id);
       const result = make("pre", "", $("response").textContent || "Yanıt beklenmiyor.");
       result.tabIndex = 0;
@@ -3739,7 +3876,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               marked("settings", "Oda Yönetimi"),
               action(marked("bot", "AI ve ajan yönetimi"), "session"),
               bulkStopButton(),
-              action(marked("task", "Görevler ve plan"), "handoff-refresh"),
+              roomTasksAction(marked("task", "Görevler ve plan")),
               repositoryAction(marked("folder", "Kaynaklar")),
               mcpAction(marked("plugin", "Eklentiler")),
               mcpRegistrationAction(marked("add", "Yerel MCP ekle / kaldır")),
@@ -3773,7 +3910,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             ),
             line(
               btn(marked("screen", "Çalışma Alanı"), () => go("detail"), "primary"),
-              action(marked("task", "Görevler"), "handoff-refresh"),
+              roomTasksAction(marked("task", "Görevler")),
               localFileAction(marked("code", "Kod / Dosyalar")),
               repositoryAction(marked("fork", "Git / Fork")),
               mcpAction(marked("plugin", "Eklentiler")),
@@ -3797,6 +3934,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               panel(marked("clock", "Yapılan İşlemler"), activity),
               panel(
                 marked("task", "Görevler"),
+                roomTasksAction("Oda görevlerini aç"),
+                title("Ajan görev aktarımı"),
                 tasks,
                 ...(taskHelp ? [taskHelp] : []),
                 refreshTasks,

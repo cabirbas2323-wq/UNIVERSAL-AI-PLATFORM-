@@ -7,6 +7,8 @@ import { AxisDirection, CoordinateFrame, CoordinateOrigin, CoordinateSpace, Coor
 import type { ElementSnapshot, EnvironmentObservation, WorldGeometry3D } from "./models.js";
 import { ValidationError } from "../platform/models.js";
 import { summarizeContextEvents, type ContextEventSummary } from "./context-events.js";
+import { projectStructuralElementCatalog, validElementCatalogLimit, type StructuralElementCatalog } from "./context-element-catalog.js";
+export type { StructuralElementCatalog, StructuralElementCatalogEntry, ElementCatalogRole } from "./context-element-catalog.js";
 
 const MAX_ITEMS = 5_000;
 const MAX_CHANGES = 1_000;
@@ -383,6 +385,8 @@ export interface StructuralContextUpdate {
   readonly diagnoses: readonly ElementDiagnosis[];
   /** Absent unless a caller explicitly selects geometry targets. */
   readonly geometry?: readonly StructuralElementGeometry[];
+  /** Absent unless the caller explicitly asks for bounded observed IDs. */
+  readonly elementCatalog?: StructuralElementCatalog;
   /** Monotonic within this sampling session; reset starts a new sequence. */
   readonly sampleSequence: number;
   readonly eventSummary: ContextEventSummary;
@@ -415,7 +419,11 @@ export class StructuralContextSession {
     diagnoseIds: readonly string[] = [],
     geometryIds: readonly string[] = [],
     deltaElementIds?: readonly string[],
+    elementCatalogLimit?: number,
   ): StructuralContextUpdate {
+    if (elementCatalogLimit !== undefined && !validElementCatalogLimit(elementCatalogLimit)) {
+      throw new ValidationError("Invalid structural element catalog limit");
+    }
     validateDeltaSelection(deltaElementIds);
     validateObservation(observation);
     if (observation.adapterId !== this.#adapterId || observation.environmentId !== this.#environmentId) {
@@ -517,9 +525,12 @@ export class StructuralContextSession {
       return diagnosis;
     });
     const geometry = geometryIds.length ? projectGeometry(indexForSelection(), geometryIds) : undefined;
+    const elementCatalog = elementCatalogLimit === undefined ? undefined :
+      projectStructuralElementCatalog(snapshot, indexForSelection().elements, elementCatalogLimit);
     this.#last = snapshot;
     this.#recentEvents = eventUpdate.recent;
     this.#sequence++;
-    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
+    return { schemaVersion: 1, observation: ref(snapshot), delta, diagnoses, ...(geometry ? { geometry } : {}),
+      ...(elementCatalog ? { elementCatalog } : {}), sampleSequence: this.#sequence, eventSummary: eventUpdate.summary };
   }
 }

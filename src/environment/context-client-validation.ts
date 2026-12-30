@@ -1,6 +1,7 @@
 import { CONTEXT_EVENT_KINDS, hasUnreliableEventContinuity } from "./context-events.js";
 import { AxisDirection, CoordinateOrigin, CoordinateSpace, CoordinateUnit } from "./coordinates.js";
 import type { ObservationReference, StructuralContextUpdate } from "./context.js";
+import { ELEMENT_CATALOG_ROLES, MAX_ELEMENT_CATALOG_LIMIT, MAX_ELEMENT_CATALOG_OBSERVED_COUNT, validCatalogElementId, validElementCatalogLimit } from "./context-element-catalog.js";
 
 type JsonRecord = Record<string, unknown>;
 type Check = (value: unknown) => boolean;
@@ -86,19 +87,30 @@ const eventSummary: Check = value => shape(value, {
   })),
 }, { gap: oneOf("lookback_exceeded") });
 
+const elementCatalog: Check = value => shape(value, {
+  adapterId: contextId, environmentId: contextId, observation: reference,
+  observedCount: n => typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= MAX_ELEMENT_CATALOG_OBSERVED_COUNT,
+  coverage: oneOf("bounded_or_unknown", "adapter_reports_not_truncated"), outputTruncated: bool,
+  entries: list(MAX_ELEMENT_CATALOG_LIMIT, entry => shape(entry, {
+    elementId: validCatalogElementId, role: oneOf(...ELEMENT_CATALOG_ROLES),
+    visible: val => val === null || bool(val), enabled: val => val === null || bool(val),
+  })),
+});
+
 interface RequestScope {
   readonly adapterId: string;
   readonly environmentId: string;
   readonly diagnoseElementIds?: readonly string[];
   readonly geometryElementIds?: readonly string[];
   readonly deltaElementIds?: readonly string[];
+  readonly elementCatalogLimit?: number;
 }
 
 export function contextResponse(value: unknown, scope: RequestScope): StructuralContextUpdate | undefined {
   if (!shape(value, { context: item => shape(item, {
     schemaVersion: oneOf(1), observation: reference, delta, diagnoses: list(64, diagnosis),
     sampleSequence: n => typeof n === "number" && Number.isSafeInteger(n) && n > 0, eventSummary,
-  }, { geometry: list(64, geometry) }) })) return undefined;
+  }, { geometry: list(64, geometry), elementCatalog }) })) return undefined;
   const result = value.context as StructuralContextUpdate;
   const sameRef = (sample: ObservationReference) => sample.observationId === result.observation.observationId &&
     sample.capturedAt === result.observation.capturedAt;
@@ -110,6 +122,30 @@ export function contextResponse(value: unknown, scope: RequestScope): Structural
   if (!unique(events.counts.map(item => item.kind)) ||
       events.counts.reduce((sum, item) => sum + item.count, 0) > 256 ||
       (result.delta === null) !== (result.sampleSequence === 1)) return undefined;
+  const catalog = result.elementCatalog;
+  const requestedLimit = scope.elementCatalogLimit;
+  if (requestedLimit === undefined) {
+    if (catalog !== undefined) return undefined;
+  } else {
+    if (!validElementCatalogLimit(requestedLimit) || !catalog ||
+        catalog.adapterId !== scope.adapterId || catalog.environmentId !== scope.environmentId ||
+        !sameRef(catalog.observation) ||
+        catalog.entries.length !== Math.min(catalog.observedCount, requestedLimit) ||
+        catalog.outputTruncated !== (catalog.observedCount > requestedLimit) ||
+        !catalog.entries.every((item, index) => index === 0 || catalog.entries[index-1].elementId < item.elementId)) {
+      return undefined;
+    }
+    // A non-truncated catalog enumerates the entire *sample*, not the whole
+    // environment. Reject internally contradictory evidence before returning
+    // it. Presence in even a truncated projection is positive evidence.
+    const catalogIds = new Set(catalog.entries.map(item => item.elementId));
+    const conflicts = (elementId: string, observed: boolean) =>
+      observed ? !catalog.outputTruncated && !catalogIds.has(elementId) : catalogIds.has(elementId);
+    if (result.geometry?.some(item => conflicts(item.elementId, item.presence === "observed")) ||
+        result.diagnoses.some(item => conflicts(item.elementId, !item.findings.some(f => f.code === "not_observed"))) ||
+        result.delta?.changes.some(item => item.subject === "element" &&
+          conflicts(item.id, item.kind !== "no_longer_observed"))) return undefined;
+  }
   const currentDelta = result.delta;
   if (currentDelta) {
     const elapsed = Date.parse(currentDelta.current.capturedAt) - Date.parse(currentDelta.previous.capturedAt);

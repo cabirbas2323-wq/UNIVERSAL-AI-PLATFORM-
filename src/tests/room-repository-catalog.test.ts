@@ -75,7 +75,7 @@ test("invalid room repository snapshot validation happens before mutating the ex
  for(const links of invalids){assert.throws(()=>store.restoreSnapshot({...before,roomRepositories:links as RoomRepositoryLink[]}),/Invalid room repository catalog metadata/);assert.deepEqual(store.listRoomRepositories(room.roomId,"alice"),[link]);}
 });
 
-test("SQLite v5 catalog persists exact shared metadata across restart and snapshot, rollback leaves unrelated authority and rows intact",()=>{
+test("SQLite v6 retains v5 catalog exact shared metadata across restart and snapshot, rollback leaves unrelated authority and rows intact",()=>{
  const root=mkdtempSync(join(tmpdir(),"uap-room-repo-")),path=join(root,"store.sqlite"),backup=join(root,"backup.sqlite");let store=new SQLitePlatformStore(path);
  try{
   const {room,other}=fixture(store);const stable=store.captureActionAuthorityRevision(other.roomId,"alice");
@@ -87,26 +87,26 @@ test("SQLite v5 catalog persists exact shared metadata across restart and snapsh
   const link=store.addRoomRepository(room.roomId,"alice",repo("Persisted","fork")).link,independent=store.addRoomRepository(other.roomId,"alice",repo("Separate")).link;
   store.database.exec("CREATE TRIGGER fail_repo_delete BEFORE DELETE ON room_repository_links BEGIN SELECT RAISE(ABORT,'synthetic-private-delete'); END;");
   assert.throws(()=>store.removeRoomRepository(room.roomId,"alice",link.linkId),error=>status(503)(error)&&!String(error).includes("synthetic-private"));assert.deepEqual(store.listRoomRepositories(room.roomId,"bob"),[link]);assert.equal(store.captureActionAuthorityRevision(other.roomId,"alice"),stable);store.database.exec("DROP TRIGGER fail_repo_delete;");
-  validateRoomRepositoryCatalog(store.database);assert.equal(platformSchemaVersion(store.database),5);assert.equal(matchesPlatformSchema(store.database,5),true);
+  validateRoomRepositoryCatalog(store.database);assert.equal(platformSchemaVersion(store.database),6);assert.equal(matchesPlatformSchema(store.database,6),true);
   const tables=store.database.prepare("SELECT name FROM pragma_table_info('room_repository_links') ORDER BY cid").all().map(v=>v.name);assert.deepEqual(tables,["link_id","room_id","url","kind","created_at"]);
-  store.close();assert.equal(createLocalSQLiteSnapshot(path,backup).schemaVersion,5);assert.equal(validateLocalSQLiteSnapshot(backup).schemaVersion,5);
+  store.close();assert.equal(createLocalSQLiteSnapshot(path,backup).schemaVersion,6);assert.equal(validateLocalSQLiteSnapshot(backup).schemaVersion,6);
   store=new SQLitePlatformStore(backup);assert.deepEqual(store.listRoomRepositories(room.roomId,"bob"),[link]);assert.deepEqual(store.listRoomRepositories(other.roomId,"alice"),[independent]);store.close();store=new SQLitePlatformStore(path);
   assert.deepEqual(store.addRoomRepository(room.roomId,"alice",repo("PERSISTED","fork")),{link,created:false});assert.deepEqual(store.removeRoomRepository(room.roomId,"alice",link.linkId),{linkId:link.linkId,removed:true});
   store.close();store=new SQLitePlatformStore(path);assert.deepEqual(store.listRoomRepositories(room.roomId,"carol"),[]);assert.deepEqual(store.listRoomRepositories(other.roomId,"alice"),[independent]);
  }finally{store.close();rmSync(root,{recursive:true,force:true});}
 });
 
-test("v4 to v5 migration is additive, interrupted migration rolls back schema and existing data, then succeeds",()=>{
+test("v4 to v6 migration is additive, interrupted migration rolls back schema and existing data, then succeeds",()=>{
  const root=mkdtempSync(join(tmpdir(),"uap-repo-v4-")),path=join(root,"base.sqlite");let store:SQLitePlatformStore|undefined=new SQLitePlatformStore(path);
  const originalExec=DatabaseSync.prototype.exec;
- function priorData(db:DatabaseSync){const names=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations','room_repository_links') ORDER BY name").all();return names.map(({name})=>[name,db.prepare(`SELECT * FROM ${String(name)} `).all().map(row=>JSON.stringify(row)).sort()]);}
+ function priorData(db:DatabaseSync){const names=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations','room_repository_links','room_tasks') ORDER BY name").all();return names.map(({name})=>[name,db.prepare(`SELECT * FROM ${String(name)} `).all().map(row=>JSON.stringify(row)).sort()]);}
  try{
   const {room}=fixture(store);store.updateRoomProfile(room.roomId,"alice",{name:"Preserved",description:"Synthetic historical profile",expectedRevision:0});store.createAgentSession(room.roomId,"alice","gemini","Existing config");store.close();store=undefined;
-  let db=new DatabaseSync(path);db.exec("DROP TABLE room_repository_links; DELETE FROM schema_migrations WHERE version=5;");assert.equal(platformSchemaVersion(db),4);assert.equal(matchesPlatformSchema(db,4),true);const previous=priorData(db);db.close();
+  let db=new DatabaseSync(path);db.exec("DROP TABLE room_tasks; DROP TABLE room_repository_links; DELETE FROM schema_migrations WHERE version>4;");assert.equal(platformSchemaVersion(db),4);assert.equal(matchesPlatformSchema(db,4),true);const previous=priorData(db);db.close();
   DatabaseSync.prototype.exec=function(this:DatabaseSync,sql:string){originalExec.call(this,sql);if(sql.includes("CREATE TABLE room_repository_links")&&this.prepare("PRAGMA database_list").all().some(item=>item.file===path))throw new Error("synthetic interrupted migration");};
   assert.throws(()=>new SQLitePlatformStore(path),/synthetic interrupted migration/);DatabaseSync.prototype.exec=originalExec;
   db=new DatabaseSync(path);assert.equal(platformSchemaVersion(db),4);assert.equal(matchesPlatformSchema(db,4),true);assert.deepEqual(priorData(db),previous);db.close();
-  store=new SQLitePlatformStore(path);assert.equal(platformSchemaVersion(store.database),5);assert.equal(matchesPlatformSchema(store.database),true);assert.deepEqual(priorData(store.database),previous);assert.deepEqual(store.listRoomRepositories(room.roomId,"alice"),[]);const created=store.addRoomRepository(room.roomId,"alice",repo("new-v5"));assert.equal(created.created,true);
+  store=new SQLitePlatformStore(path);assert.equal(platformSchemaVersion(store.database),6);assert.equal(matchesPlatformSchema(store.database),true);assert.deepEqual(priorData(store.database),previous);assert.deepEqual(store.listRoomRepositories(room.roomId,"alice"),[]);const created=store.addRoomRepository(room.roomId,"alice",repo("new-v5"));assert.equal(created.created,true);
  }finally{DatabaseSync.prototype.exec=originalExec;store?.close();rmSync(root,{recursive:true,force:true});}
 });
 

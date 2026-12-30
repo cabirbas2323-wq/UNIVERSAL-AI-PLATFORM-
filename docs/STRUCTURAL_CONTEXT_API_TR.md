@@ -352,3 +352,55 @@ kendiliğinden seçmez ve gözlem başlatmaz. Kullanıcı seçtikten sonra
 `observe({ adapterId, environmentId })` ayrı çağrıdır; listeleme anı ile
 gözlem arasında hedef değişebilir. Liste bir erişim izni veya sürekli
 canlılık kanıtı değildir. Oyun/host SDK kaynakları bu rotalara eklenmez.
+
+### İlk örnekten açık eleman kimliği seçimi
+
+İlk bağlam örneği normalde yalnız gözlem referansı ve seçilmiş tanıları
+taşır; fark tabanı henüz yoktur. SDK'ya daha önce verilmiş eleman kimlikleri
+yoksa tek bir açık gözlem içinde **`elementCatalogLimit` (1–256)** verin:
+
+```ts
+// Kullanıcı tarafından ayrı açıkça seçilen ortam; otomatik hedef seçimi yok.
+const scope = { adapterId: selected.adapterId, environmentId: selected.environmentId };
+const sample = await client.observe({
+  ...scope,
+  elementCatalogLimit: 128,
+  // Bilinmeyen bütün elemanların geometrisini toplama ihtiyacını azaltır.
+  deltaElementIds: [],
+});
+console.log(sample.elementCatalog);
+const candidates = sample.elementCatalog!.entries.filter(row => row.role === "button");
+// Bu seçim, rol/ID'nin eylem yetkisi veya gerçek tıklanabilirlik kanıtı olduğu anlamına gelmez.
+// Kullanıcı ya da yetkili AI, adayları kapsam dahilinde ayrıca inceleyebilir.
+const chosenIds = candidates.slice(0, 16).map(row => row.elementId);
+if (chosenIds.length) {
+  const selectedGeometry = await client.observe({
+    ...scope, geometryElementIds: chosenIds, diagnoseElementIds: chosenIds,
+    deltaElementIds: chosenIds,
+  });
+}
+```
+
+Katalog yalnız o anda zaten gözlenen opak eleman kimliklerini, sabit sınırlı
+rol sözlüğünü (`button`, `textbox`, `player` vb.; bilinmeyen `other`) ve
+adaptörün açıkça bildirdiği `visible`/`enabled` değerlerini (`null` =
+bilinmiyor) verir. Etiket, metin, başlık, CSS seçici, URL, ham rol, sayısal
+geometri ve keyfi metadata verilmez. `adapterId`, `environmentId` ve
+`observation` aynı örneğin kanıt kapsamını bağlar. Gözlemin sınırlandırılması
+ve kimliklerin hassas bağlam bilgisi olabileceği hâlâ geçerlidir.
+
+`observedCount` sadece adaptörün döndürdüğü bounded örnekteki sayıdır;
+`outputTruncated` istenen katalog sınırından dolayı satır atlanmasını ve
+`coverage` adaptörün ayrı kapsama beyanını ifade eder. Sıra opak kimliğin
+kod-birimi sırasıdır; yerleşim/önem sırası değildir. Katalog yokluğu,
+boş liste veya bir ID'nin bulunmaması ortamda eleman olmadığı/silindiği
+anlamına gelmez. Sayfa/belge/dünya değiştiğinde önceki kimliği yeniden
+kullanmak yerine yeni açık katalog örneği isteyin.
+
+Bu seçenek yeni bir rota açmaz: mevcut owner-only gözlem çağrısına,
+aynı yetkiyi yeniden doğrulayan ve aynı örnekten elde edilen bir projeksiyon
+ekler. Reset, listeleme ve watch otomatik katalog istemez; seçenek verilmezse
+yanıt önceki gibi kalır. SDK beklenmeyen katalog, başka kapsam, yanlış
+referans, çoğaltılmış/sırasız satır, çelişkili aynı örnek bulgusu ve hassas
+bearer/fingerprint içeren çıktıyı reddeder. Katalogdan otomatik eylem, görüntü
+yakalama, AI planlayıcısı veya başka kullanıcıya/sunucuya aktarım yoktur.

@@ -753,3 +753,15 @@ body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
 #astra .popup .blocked-action-reason { line-height:1.4; margin:0 .3em .36em; padding:.12em .3em; overflow-wrap:anywhere; }
 #astra .banner .popup { max-height:min(65dvh,500px); overflow:auto; overscroll-behavior:contain; }
 #astra .blocked-action-reason { white-space:normal; }
+
+/* Human room task checklist: independent from the AI handoff panel. */
+.room-tasks-dialog { max-width:min(620px,calc(100vw - 24px)); max-height:84dvh; overflow:auto; }
+.room-tasks-dialog form { padding:12px; border:1px solid var(--room-control-stroke,var(--stroke)); border-radius:10px; }
+.room-task-row { padding:10px; border:1px solid var(--room-control-stroke,var(--stroke)); border-radius:10px; display:grid; gap:8px; overflow-wrap:anywhere; }
+.room-task-header { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+.room-task-info { flex:1 1 150px; min-width:0; display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.room-task-state { border:1px solid var(--room-control-stroke,var(--stroke)); border-radius:20px; padding:3px 8px; }
+.room-task-state.completed { color:var(--good,#22c55e); }
+.room-task-actions { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.room-task-edit[hidden] { display:none!important; }
+.room-task-row input { min-width:0; width:100%; }
