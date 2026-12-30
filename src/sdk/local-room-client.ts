@@ -275,7 +275,7 @@ export class LocalRoomClient {
     return path;
   }
 
-  /** Actor confirmation is local verification, not a selector sent to note API. */
+  /** Actor confirmation is local verification in addition to the compare-only request precondition. */
   async #assertPrivateNoteActor(expectedActorId:string):Promise<void> {
     const identity=await this.#transport.call("/api/identity",
       (value):value is {actorId:string;mode:"development-header"|"local-bearer"}=>
@@ -291,7 +291,7 @@ export class LocalRoomClient {
     await this.#assertPrivateNoteActor(expectedActorId);
     const note=await this.#transport.call(path,
       (value):value is RoomNote=>isPrivateRoomNote(value,roomId)&&!this.#transport.containsCredential(JSON.stringify(value)),
-      undefined,"GET",undefined,200,parseStrictJson);
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
     await this.#assertPrivateNoteActor(expectedActorId);
     return note;
   }
@@ -317,7 +317,7 @@ export class LocalRoomClient {
       reply=await this.#transport.call(path,
         (value):value is RoomNote=>isPrivateRoomNote(value,roomId)&&matchesPrivateRoomNoteEdit(value,previous,selected)&&
           !this.#transport.containsCredential(JSON.stringify(value)),
-        selected,"PATCH",undefined,200,parseStrictJson);
+        selected,"PATCH",undefined,200,parseStrictJson,expectedActorId);
     }catch(error){
       if(error instanceof LocalRoomClientError&&error.code==="http"&&error.status!==undefined&&
           [400,401,403,404,409,413,429].includes(error.status))throw error;

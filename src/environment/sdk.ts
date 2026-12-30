@@ -19,3 +19,4 @@ export * from "../adapters/game-stream/local.js";
 export * from "../adapters/game-stream/publisher.js";
 export * from "../adapters/game-stream/protocol.js";
 export * from "./adapter-discovery.js";
+export * from "./context-explanation.js";

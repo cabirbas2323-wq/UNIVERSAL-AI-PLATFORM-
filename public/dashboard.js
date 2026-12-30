@@ -42,7 +42,8 @@ async function api(method, url, body, options = {}) {
   const auth = token ? { Authorization: "Bearer " + token } : actor ? { "x-actor-user-id": actor } : {};
   try {
     const response = await fetch(url, {
-      method, headers: { "content-type": "application/json", ...auth },
+      method, headers: { "content-type": "application/json", ...auth,
+        ...(options.expectedActorId === undefined ? {} : {"x-uap-expected-actor": options.expectedActorId}) },
       redirect: "error", credentials: "omit", cache: "no-store",
       ...(options.signal ? { signal: options.signal } : {}),
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -3501,7 +3502,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       count.textContent=field.value.length+" / 4000";
     }
     const readExact=async()=>{
-      const note=await api("GET",endpoint,undefined,{...roomDialogDeadline(),expectedStatus:200});
+      const note=await api("GET",endpoint,undefined,{...roomDialogDeadline(),expectedStatus:200,expectedActorId:owner});
       if(!current()||!exact(note))throw Error("scope");return note;
     };
     const remember=()=>{
@@ -3537,7 +3538,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       remember();writing=true;uncertainRoomNotes.set(stamp,{expectedRevision});renderForm();
       feedback.textContent="Özel not kaydediliyor; güncel kayıt ayrıca okunacak…";
       try{
-        const reply=await api("PATCH",endpoint,{expectedRevision,text},{...roomDialogDeadline(),expectedStatus:200});
+        const reply=await api("PATCH",endpoint,{expectedRevision,text},{...roomDialogDeadline(),expectedStatus:200,expectedActorId:owner});
         if(!current()||!exact(reply)||reply.text!==text||reply.revision!==expectedRevision+1)throw Error("receipt");
         const seen=await readExact();
         if(seen.text!==reply.text||seen.revision!==reply.revision||seen.updatedAt!==reply.updatedAt)throw Error("readback");

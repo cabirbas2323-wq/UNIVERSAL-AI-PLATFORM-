@@ -35,7 +35,7 @@ try{
  assert.equal((await fetch(origin+"/api/identity",{headers:{Authorization:"Bearer "+token}})).status,200);
  browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:exe});
  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
- const errors=[];await context.route("**/*",route=>{const u=new URL(route.request().url());if(u.origin!==origin){errors.push("external request");return route.abort();}return route.continue();});
+ const errors=[];await context.route("**/*",async route=>{const q=route.request(),u=new URL(q.url());if(u.origin!==origin){errors.push("external request");return route.abort();}if(u.pathname.endsWith("/note")&&(q.method()==="GET"||q.method()==="PATCH"))assert.equal((await q.allHeaders())["x-uap-expected-actor"],actor);return route.continue();});
  const page=await context.newPage();page.setDefaultTimeout(20000);page.on("pageerror",()=>errors.push("page error"));await page.goto(origin+"/#settings");
  await page.locator("#auth-mode").selectOption("bearer");await page.locator("#token").fill(token);await page.locator("#connect").click();
  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));

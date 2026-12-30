@@ -61,6 +61,7 @@ test("private note SDK pins actor around reads and one explicit mutation, reject
       return json({actorId,mode:"local-bearer"});
     }
     assert.equal(req.url,path);
+    assert.equal(req.headers["x-uap-expected-actor"],actorId);
     if(req.method==="GET"){
       noteGets++;
       if(mode==="wrong-room")return json({...current,roomId:"other"});
@@ -144,6 +145,38 @@ test("private note SDK pins actor around reads and one explicit mutation, reject
     assert.equal(identityGets,4);assert.equal(noteGets,2);
     reset("good",current,"");const cleared=await client.updatePrivateRoomNote(roomId,actorId,expectedBody);
     assert.deepEqual(cleared,{roomId,status:"verified",note:current});assert.equal(cleared.note?.revision,2);
+  }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
+});
+
+test("private note SDK compare-only precondition blocks identity reassignment between checks",async()=>{
+  let resolved=actorId,identityGets=0,reassignAfter=1,noteReads=0,noteWrites=0;
+  const records=new Map([[actorId,existing],[otherActor,{...existing,text:"Other private"}]]);
+  const server=createServer(async(req,res)=>{
+    res.setHeader("content-type","application/json");
+    const json=(value:unknown,status=200)=>{res.statusCode=status;res.end(JSON.stringify(value));};
+    if(req.url==="/api/identity"){
+      json({actorId:resolved,mode:"local-bearer"});
+      if(++identityGets===reassignAfter)resolved=otherActor;
+      return;
+    }
+    if(req.headers["x-uap-expected-actor"]!==resolved)return json({error:"Identity precondition failed."},403);
+    if(req.method==="GET"){noteReads++;return json(records.get(resolved));}
+    noteWrites++;const chunks:Buffer[]=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
+    const input=JSON.parse(Buffer.concat(chunks).toString()),previous=records.get(resolved)!;
+    const next={...previous,text:input.text,revision:previous.revision+1};
+    records.set(resolved,next);return json(next);
+  });
+  server.listen(0,"127.0.0.1");await once(server,"listening");
+  const address=server.address();assert.ok(address&&typeof address!=="string");
+  const client=new LocalRoomClient({baseUrl:"http://127.0.0.1:"+address.port,auth:{mode:"bearer",token}});
+  try{
+    await assert.rejects(client.getPrivateRoomNote(roomId,actorId),{code:"http",status:403});
+    assert.equal(noteReads,0);
+    resolved=actorId;identityGets=0;reassignAfter=2;
+    await assert.rejects(client.updatePrivateRoomNote(roomId,actorId,edit(existing,"Synthetic amendment")),{code:"http",status:403});
+    assert.equal(noteReads,1);assert.equal(noteWrites,0);
+    assert.equal(records.get(actorId)?.text,existing.text);
+    assert.equal(records.get(otherActor)?.text,"Other private");
   }finally{await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
 });
 

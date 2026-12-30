@@ -664,6 +664,17 @@ app.patch("/api/rooms/:roomId/profile", (req: Request, res: Response) => {
 // Explicit human-managed checklist; no ACP, agent handoff or peer messages.
 // Only the authenticated actor's private local note is projected. An actor
 // selector, shared-list route, automatic save or provider operation is absent.
+// Optional compare-only precondition: the authenticated actor remains the sole
+// owner selector. Check raw headers before touching any note record.
+function assertRoomNoteActor(req:Request,actor:string):void {
+  const values:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2){
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")values.push(req.rawHeaders[i+1]);
+  }
+  if(values.length===0)return;
+  if(values.length!==1||!LOCAL_MEMBER_ID.test(values[0])||values[0]!==actor)
+    throw new AccessDeniedError("Private room note identity precondition failed.");
+}
 function assertRoomNoteCredentialFree(req:Request,value:unknown):void {
   if(!localIdentity)return;
   const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
@@ -675,6 +686,7 @@ function assertRoomNoteCredentialFree(req:Request,value:unknown):void {
 app.get("/api/rooms/:roomId/note",(req:Request,res:Response)=>{
   if(Object.keys(req.query).length!==0)throw new ValidationError("Private room note accepts no query parameters.");
   const actor=actorFrom(req),roomId=param(req,"roomId");
+  assertRoomNoteActor(req,actor);
   assertRoomNoteCredentialFree(req,{roomId});
   const note=store.getRoomNote(roomId,actor);
   assertRoomNoteCredentialFree(req,note);
@@ -683,6 +695,7 @@ app.get("/api/rooms/:roomId/note",(req:Request,res:Response)=>{
 app.patch("/api/rooms/:roomId/note",(req:Request,res:Response)=>{
   if(Object.keys(req.query).length!==0)throw new ValidationError("Private room note accepts no query parameters.");
   const actor=actorFrom(req),roomId=param(req,"roomId");
+  assertRoomNoteActor(req,actor);
   assertRoomNoteCredentialFree(req,{roomId,input:req.body});
   const note=store.updateRoomNote(roomId,actor,req.body);
   assertRoomNoteCredentialFree(req,note);

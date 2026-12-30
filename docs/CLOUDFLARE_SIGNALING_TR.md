@@ -149,3 +149,20 @@ TLS TURN ile dört tarayıcı bağlamı/üç şifreli eş bağlantısı doğrula
 Node 22.13.0 üzerinde in-memory signaling ile aynı gerçek Chromium/TLS TURN
 fixture ayrıca geçti. Bu fark isteğe bağlı test aracına aittir; canlı
 Cloudflare veya fiziksel WAN doğrulaması değildir.
+
+### Yerel bağlantı isteği ölçümü (grup)
+
+Onaylı cihazla iki misafir daveti fixture'ı yalnız sabit istek yolu
+kategorilerinin sayısını verir (POST ve gözlenen OPTIONS ayrı, ham token,
+URL veya gövde raporlanmaz). Başarılı yerel hazırlık ve seçili eşe tek
+uygulama mesajı sırasındaki sinyal istekleri ayrı tutulur; operatörün test
+host'undan yaptığı kayıt işlemleri bu tarayıcı sayımına dahil değildir.
+Tarayıcı interceptor'ü bazı CORS preflight davranışlarını gerçek ağdaki
+haliyle yakalamayabilir. Sonuç canlı Cloudflare faturalandırma, ücretsiz
+kota veya WAN kapasitesi ölçümü değildir.
+
+Boş sinyal poll'u varsayılan yaklaşık 750 ms'den 5 saniyeye kadar
+uyarlanabilir geri çekilir; 5 dakikalık son bağlantı süresi aşılmaz.
+Yerel P2P veri kanalı kurulduğunda uygulama mesajları sinyal Worker'ına
+gönderilmez. Gerçek bağlantı gecikme, preflight, hata ve kota davranışı
+ayrıca ölçülmeden günlük kullanıcı sayısı garantisi verilmez.

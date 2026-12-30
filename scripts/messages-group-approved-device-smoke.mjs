@@ -16,6 +16,15 @@ const local="http://127.0.0.1:"+server.address().port;
 let fixture,browser,dropGrant=false,dropCreate=false,step="boot isolated fixture";
 const contexts=[],requests=[],errors=[],secrets=[];
 const count=route=>requests.filter(r=>r.method==="POST"&&r.path==="/v1/signaling/"+route).length;
+// Count only fixed route categories, not URLs, tokens, bodies or private data.
+function routeCounts(rows){
+ const allowed=new Set(["device-challenge","device-grant","create","join","publish","poll","close"]);
+ const result={};for(const row of rows){const route=row.path.split("/").at(-1),key=(row.method==="POST"?"POST":row.method==="OPTIONS"?"OPTIONS":"OTHER")+" "+(allowed.has(route)?route:"other");
+  result[key]=(result[key]??0)+1;
+ }
+ return {total:rows.length,routes:result};
+}
+
 const wait=async (condition,description)=>{
   const deadline=Date.now()+20_000;
   while(Date.now()<deadline){if(await condition())return;await new Promise(r=>setTimeout(r,50));}
@@ -130,6 +139,7 @@ try{
  const second=await requestGrant(group);assert.notEqual(second,first);await invite(group,second,guests[1],2);
  assert.deepEqual([count("device-challenge"),count("device-grant"),count("create")],[2,2,2]);
  console.log("PASS two separate explicit approved-device requests and one-use creates, same locked group origin, two real encrypted ready guests, no prefetch");
+ const setupCounts=routeCounts(requests);
  step="active origin preference change";
  // The already-active group cannot be repurposed for a newly trusted origin.
  await input(group,"create").click();await input(group,"token").fill("manual-fixture-stale");
@@ -146,10 +156,11 @@ try{
  await saveOrigin(settings,fixture.origin);
  step="selected encrypted group traffic and close";
  await input(group,"select-misafir-1").check();await input(group,"message").fill("selected-group-private");
- const noTrafficRoutes=["device-challenge","device-grant","create","join","publish"],signalingCount=noTrafficRoutes.map(count);
+ const noTrafficRoutes=["device-challenge","device-grant","create","join","publish"],signalingCount=noTrafficRoutes.map(count),beforeApplicationSend=requests.length;
  await input(group,"send").click();await guests[0].getByText("selected-group-private",{exact:true}).waitFor();
  assert.ok(!(await guests[1].textContent("#log")).includes("selected-group-private"));
  assert.deepEqual(noTrafficRoutes.map(count),signalingCount,"application send must not create new negotiation or grant traffic");
+ console.log(JSON.stringify({fixtureOnly:true,setupThroughTwoReadyGuests:setupCounts,observedDuringSelectedPeerSend:routeCounts(requests.slice(beforeApplicationSend)),operatorDirectCallsExcluded:true,notCloudBilling:true}));
  await input(group,"leave").click();await Promise.all(guests.map(g=>g.waitForFunction(()=>document.querySelector("#connection").textContent.includes("kapandı"),null,{timeout:20000})));
  console.log("PASS origin preference change invalidates pending group grant UI without switching active group or sharing messages");
  step="lost grant response and dialog cooldown";

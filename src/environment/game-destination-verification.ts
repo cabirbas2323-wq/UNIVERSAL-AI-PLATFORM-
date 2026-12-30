@@ -24,13 +24,23 @@ function captured(value:unknown):number {
   if(typeof value!=="string"||value.length!==24)return NaN;
   const t=Date.parse(value);return ms(t)&&new Date(t).toISOString()===value?t:NaN;
 }
-function validExpectation(e:GameWorldDestinationExpectation):boolean {
+export function validGameWorldDestinationExpectation(e:GameWorldDestinationExpectation):boolean {
   return !!e&&(e.dimension==="2d"||e.dimension==="3d")&&
     typeof e.elementId==="string"&&/^game:[a-f0-9]{64}$/.test(e.elementId)&&
     (e.anchor==="aabb_min"||e.anchor==="aabb_center")&&coordinate(e.x)&&coordinate(e.y)&&
     typeof e.tolerance==="number"&&Number.isFinite(e.tolerance)&&e.tolerance>=0&&e.tolerance<=MAX_GAME_DESTINATION_TOLERANCE&&
     (e.dimension==="3d"?coordinate(e.z):!Object.hasOwn(e,"z"))&&
     Object.keys(e).every(key=>["elementId","anchor","dimension","x","y","z","tolerance"].includes(key));
+}
+/** Host runner preflight reuses the same pure evidence and geometry checks. */
+export function gameDestinationPrecondition(o:EnvironmentObservation,expectation:GameWorldDestinationExpectation):"ready"|"already_satisfied"|"invalid" {
+  if(!validGameWorldDestinationExpectation(expectation))return "invalid";
+  const state=projectStructuralGameState(o),element=selected(o,expectation.elementId);
+  if(!state||!element||state.dimension!==expectation.dimension)return "invalid";
+  const geometry=anchorGeometry(o,element,state,expectation.anchor);
+  if(!geometry)return "invalid";
+  const expected=expectation.dimension==="2d"?[expectation.x,expectation.y]:[expectation.x,expectation.y,expectation.z];
+  return Math.hypot(...geometry.point.map((v,i)=>v-expected[i]))<=expectation.tolerance?"already_satisfied":"ready";
 }
 function selected(o:EnvironmentObservation,elementId:string):ElementSnapshot|undefined{
   if(!Array.isArray(o.elements)||o.elements.length>5_000)return undefined;
@@ -64,7 +74,7 @@ const equal=(a:readonly number[],b:readonly number[])=>a.length===b.length&&a.ev
  * physics, visibility, screen coordinate or a reported command's execution. */
 export function verifyGameWorldDestination(before:EnvironmentObservation,after:EnvironmentObservation,
   expectation:GameWorldDestinationExpectation,window:ActionVerificationWindow):StructuralVerificationResult{
-  if(!before||!after||!window||!validExpectation(expectation)||!validCatalogElementId(window.actionId)||
+  if(!before||!after||!window||!validGameWorldDestinationExpectation(expectation)||!validCatalogElementId(window.actionId)||
       !validCatalogElementId(before.observationId)||!validCatalogElementId(after.observationId)||
       !validCatalogElementId(before.environmentId)||!validCatalogElementId(after.environmentId))return unsure("invalid_input");
   const {startedAtMs:start,completedAtMs:end,verifiedAtMs:now}=window;

@@ -4,7 +4,7 @@ Her yerel kullanıcı, erişebildiği her oda için yalnızca kendisine ait tek 
 
 ## Yerel API
 
-Her iki yöntem mevcut yerel kimlik doğrulamasını kullanır. Kimlik doğrudan doğrulanmış aktörden alınır; istek actorId, kullanıcı başlığı, başka kullanıcı seçimi veya query kabul etmez.
+Her iki yöntem mevcut yerel kimlik doğrulamasını kullanır. Kimlik doğrudan doğrulanmış aktörden alınır; gövde veya query ile başka kullanıcı seçilemez. İsteğe bağlı tek `x-uap-expected-actor` başlığı yalnız doğrulanmış aktörle birebir karşılaştırılır; aktör seçiminde kullanılmaz. Başlık geçersiz, tekrarlı veya farklıysa not deposuna erişmeden 403 döner. Eski ham istemciler başlıksız çağrı yapabilir; SDK ve Dashboard doğrulanmış aktörünü bu başlıkla sabitler.
 
 - `GET /api/rooms/:roomId/note`: aktörün kendi notunu okur, bir kayıt yoksa `{"roomId":"...","text":"","revision":0,"updatedAt":null}` döndürür. Okuma hiçbir kayıt oluşturmaz.
 - `PATCH /api/rooms/:roomId/note`: yalnızca `{"expectedRevision":0,"text":"Kişisel not"}` biçimindeki tam JSON kabul edilir. Kaydetme açık çağrı ile yapılır, otomatik yazma yoktur. 200 yanıtı doğrudan `{"roomId":"...","text":"Kişisel not","revision":1,"updatedAt":"2026-01-01T00:00:00.000Z"}` gibi bir kayıttır. `Cache-Control: no-store` kullanılır.

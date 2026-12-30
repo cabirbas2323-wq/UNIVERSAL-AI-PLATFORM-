@@ -14,6 +14,13 @@ export interface OwnerGroupMember {readonly memberId:string;readonly state:Owner
 export interface OwnerGroupInvitation {readonly memberId:string;readonly invite:PrivateRoomInvite;readonly signalingExpiresAt:number}
 export type GroupSendStatus="transport_accepted"|"not_ready"|"busy"|"failed"|"closed";
 export interface GroupSendResult {readonly memberId:string;readonly status:GroupSendStatus}
+/** Narrow host-owned sender tied to the exact existing membership instance.
+ * A removed/reinvited identifier never retargets this capability. */
+export interface BoundOwnerGroupMemberSender {
+  readonly memberId:string;
+  readonly ready:boolean;
+  send(text:string):Promise<GroupSendResult>;
+}
 export interface OwnerGroupOptions {
   readonly maxMembers?:number;
   readonly onGuestMessage:(message:Readonly<{memberId:string;text:string}>)=>void;
@@ -122,19 +129,36 @@ export class BrowserOwnerPeerGroup {
   async send(memberIds:readonly string[],text:string):Promise<readonly GroupSendResult[]>{
     if(!validText(text)||!Array.isArray(memberIds)||!memberIds.length||memberIds.length>this.#cap||
        new Set(memberIds).size!==memberIds.length||memberIds.some(id=>!validId(id)))throw new Error("Explicit unique group recipients and bounded text required.");
-    return Promise.all(memberIds.map(async memberId=>{
-      const result=(status:GroupSendStatus):GroupSendResult=>({memberId,status});
-      if(this.#closed)return result("closed");
-      const entry=this.#members.get(memberId);
-      if(!entry||!this.#live(entry)||entry.state!=="ready"||!entry.transportAvailable||entry.room?.state!=="ready")return result("not_ready");
-      if(entry.busy)return result("busy");
-      entry.busy=true;
-      try{
-        await entry.room.send(text);
-        return result(this.#live(entry)&&entry.room.state==="ready"?"transport_accepted":"closed");
-      }catch{return result(!this.#live(entry)?"closed":!entry.transportAvailable?"not_ready":"failed");}
-      finally{entry.busy=false;}
-    }));
+    return Promise.all(memberIds.map(memberId=>this.#sendEntry(memberId,this.#members.get(memberId),text)));
+  }
+  #ready(entry:Entry|undefined):entry is Entry & {room:BrowserOwnerPeerRoom}{
+    return !!entry&&this.#live(entry)&&entry.state==="ready"&&entry.transportAvailable&&entry.room?.state==="ready";
+  }
+  async #sendEntry(memberId:string,entry:Entry|undefined,text:string):Promise<GroupSendResult>{
+    const result=(status:GroupSendStatus):GroupSendResult=>({memberId,status});
+    if(this.#closed)return result("closed");
+    if(!this.#ready(entry))return result("not_ready");
+    if(entry.busy)return result("busy");
+    entry.busy=true;
+    try{
+      await entry.room.send(text);
+      return result(this.#live(entry)&&entry.room.state==="ready"?"transport_accepted":"closed");
+    }catch{return result(!this.#live(entry)?"closed":!entry.transportAvailable?"not_ready":"failed");}
+    finally{entry.busy=false;}
+  }
+  /** Trusted host selects one already-ready member, not an AI/tool argument.
+   * No invitation, peer list, history or identity introspection is exposed. */
+  bindMemberSender(memberId:string):BoundOwnerGroupMemberSender {
+    if(!validId(memberId))fail();
+    const entry=this.#members.get(memberId),group=this;
+    if(!this.#ready(entry)||entry.busy)fail();
+    return Object.freeze({memberId,
+      get ready(){return group.#ready(entry)&&!entry.busy;},
+      send(text:string){
+        if(!validText(text))return Promise.reject(new Error("Bounded text required."));
+        return group.#sendEntry(memberId,entry,text);
+      },
+    });
   }
   /** Owner closure immediately invalidates every member and aborts any
    * in-flight invite. Late factory completions are closed on resolution. */

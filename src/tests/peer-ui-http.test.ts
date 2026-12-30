@@ -116,6 +116,7 @@ test("source and compiled server serve only the exact browser SDK allowlist with
     assert.equal(await rawStatus(port,"/file-pair-ui.js",{"Sec-Fetch-Site":"cross-site"}),403);
     for (const path of ["/peer-sdk/server.js", "/peer-sdk/peer-data-channel.js", "/peer-sdk/peer-room.js",
       "/peer-sdk/peer-messages.js", "/peer-sdk/signaling.js", "/peer-sdk/cloudflare-signaling.js",
+      "/peer-sdk/peer-text-send-tool.js", "/peer-sdk/local-game-context-tool.js",
       "/dist/server.js", "/peer-sdk/../server.js", "/peer-sdk/%2e%2e/server.js",
       "/peer-sdk/peer-browser-room.js?token=ignored", "/peer-sdk/peer-browser-room.js/"]) {
       assert.equal(await rawStatus(port, path), 404, path);

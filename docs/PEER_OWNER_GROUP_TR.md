@@ -192,3 +192,92 @@ terminal kapandı; çökmeden toplam gözlenen süre yaklaşık 15,6–17,7 sani
 Misafir taslak, davet, pin ve geçmiş alanı temizlendi ve gönderim kapanmıştı.
 Bu yerel test koşulunda başarılı olan mevcut davranıştır; gerçek ağda
 native kayıp algılama süresi değişebilir. Canlı Worker/WAN kanıtı değildir.
+
+### Kendi AI'nıza isteğe bağlı, seçilmiş tek eşe mesaj gönderme aracı (SDK)
+
+`src/collaboration/peer-text-send-tool.ts` (derlenmiş
+`dist/collaboration/peer-text-send-tool.js`) güvenilir yerel host kodunda
+**isteğe bağlı ve tek gönderim denemelik** bir generic function-tool fabrikasıdır.
+Mevcut gerçek şifreli eş bağlantısını kullanır. Yeni kullanıcı, oda, key,
+signaling, HTTP/MCP endpoint, AI oturumu, uzak komut, otomatik relay veya
+sunucuda mesaj/geçmiş depolaması yaratmaz. Normal Mesajlaşma ekranına ya da
+bağlı AI sağlayıcılarına kendiliğinden kaydedilmez; kendi güvenilir host
+uygulamanızda/bundle'ınızda açıkça bağlarsınız.
+
+Host, actor kimliğini ve alıcıyı kendi doğrulanmış yerel seçiminden sabitlemeli;
+bunları AI'nın ürettiği argümanlardan almamalı. Bir grup sahibinde örnek:
+
+```ts
+import { createPeerTextSendTool } from "./dist/collaboration/peer-text-send-tool.js";
+
+// group: güvenilir host'un zaten kurup doğruladığı BrowserOwnerPeerGroup.
+// ownerActorId/selectedMemberId: host'un açık yerel kullanıcı/alıcı seçimi.
+const tool = createPeerTextSendTool({
+  kind: "group-member",
+  group,
+  actorId: ownerActorId,
+  recipientId: selectedMemberId,
+  authorize: (binding, text, phase) =>
+    hostPolicy.hasCurrentExplicitMessageApproval(binding, text, phase) === true,
+});
+
+// Generic definition'ı kendi yerel function-tool host'una tanımlayın.
+// invoke yalnız {text: string} biçiminde ayrıştırılmış argümanı kabul eder.
+// HostPolicy örnek bir yerel politika sözleşmesidir; otomatik izin/API değildir.
+const receipt = await tool.invoke({ text: "Test planı hazır." });
+tool.close(); // Yalnız bu aracı devre dışı bırakır, eş bağlantısını kapatmaz.
+```
+
+İki kişilik gerçek bağlantıda `kind: "pair", room: existingBrowserPeerRoom`
+kullanılır. `recipientId`, host'un açıkça seçtiği o eşe verdiği yerel opak
+kimliktir; wire üzerinde doğrulanmış gerçek kişi kimliği değildir. Actor
+kimliği de host bağlamını sabitler; bu araç yerel çalışma odası RBAC izni,
+P2P karşı tarafın kimliğinin bağımsız doğrulanması, MCP izni veya Cloudflare
+operatör yetkisi sağlamaz. Grup üyesi aynı kimlikle çıkarılıp yeniden
+katılsa bile eski araç yeni bağlantıya yönlenmez. Eş değişince host yeni
+seçim ve yeni izinle yeni araç oluşturur.
+
+Host politika callback'i senkron olarak **tam olarak true** döndürmeli;
+başka tür/exception reddedilir. Her çağrıda sabit actor/alıcı ve **aynı
+mesaj metni** için güncel, ayrı yetkiyi gönderimden hemen önce kontrol eder;
+gönderim sonucu dönünce tekrar kontrol eder. Host modelin her metnini
+kendiliğinden onaylayan bir callback kullanmamalı; açık kullanıcı rızasını,
+hedef seçimini, mevcut kimliği ve geri alınan izinleri kendisi uygulamalı.
+Argümanlarda alıcı listesi, room/actor, URL, araç çağrısı veya ek veri
+bulunamaz. Boş/4000 UTF-16 biriminden uzun, kontrol karakterli, bozuk Unicode
+ve bazı tanınabilir Bearer/invitation/grant/uzun token biçimleri reddedilir.
+Bu son filtre **genel gizli bilgi sızıntısı/DLP koruması değildir**; host metnin
+özel veri, kişisel dosya, hesap anahtarı veya başka kişinin konuşması
+içermediğini de denetlemelidir. Araç bu kaynakları okumaz.
+
+Sabit sonucu yalnız `schemaVersion:1`, `status`, `deliveryConfirmed:false`
+alanlarıyla döner; metin, kimlik, ham hata, davet veya token döndürmez.
+`transport_accepted` yalnız yerel şifreli taşımanın kabul ettiği ve son
+yerel izin kontrolünün geçtiği anlamına gelir; karşı tarafın teslim aldığı,
+okuduğu veya görevi uyguladığı anlamına gelmez. `invalid_input`, `denied`,
+`not_ready` daha dispatch edilmeden engellenebilir. İlk yetkili dispatch
+denemesi tek kullanımlık aracı tüketir (`consumed`); tekrar/otomatik deneme
+yoktur. Bir gönderim başlatıldıktan sonra izin geri çekilirse, eş kapanırsa,
+taşıma/sonuç belirsizleşirse veya en çok 5s bekleme dolarsa
+`outcome_unknown` döner. Başlamış bir gönderimi geri almayı veya karşı tarafın
+almadığını garanti etmek mümkün değildir; sonuç belirsizken tekrar
+göndermeyin. `close()` aracı emekliye ayırır, gelecek çağrı `closed` döner;
+başlamış işlemi geri almaz, başka kullanıcının cihazına erişmez.
+
+İzole gerçek Chromium ve yerel Workerd fixture'ı iki seçilmiş şifreli grup
+eşini, misafirin yalnız sahibine pair gönderimini, aynı ID'li yeni eşe eski
+yetkinin taşınmamasını, gönderim sonrası yerel iptalde belirsiz sonucu
+(karşı tarafın gerçekte bir kez almış olması dahil), sunucu sinyalinde
+uygulama mesajı olmamasını doğrular. Gerçek AI hesabı, fiziksel WAN/TURN,
+canlı Worker, üretim RBAC veya dashboard bağlantısı doğrulaması değildir.
+
+```sh
+UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=<trusted-absolute-playwright-core-module> \
+CHROMIUM_EXECUTABLE_PATH=<trusted-absolute-chromium-executable> \
+MINIFLARE_MODULE=<trusted-absolute-miniflare-module> \
+node scripts/peer-text-send-tool-live-smoke.mjs
+```
+
+Bu komut yalnız ayrı sentetik test ortamında çalıştırılmalıdır; kişisel
+tarayıcı profili veya canlı hizmet kullanılmaz. Gerekirse yalnız izole
+ortamda `UAP_ISOLATED_CHROMIUM=1` seçeneği kullanılır.

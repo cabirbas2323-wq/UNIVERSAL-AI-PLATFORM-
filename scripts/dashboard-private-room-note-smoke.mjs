@@ -28,6 +28,7 @@ try{
  await context.route("**/*",async route=>{
   const request=route.request(),url=new URL(request.url());if(url.origin!==origin){errors.push("external request");return route.abort();}
   requests.push([request.method(),url.pathname]);
+  if(url.pathname===endpoint&&(request.method()==="GET"||request.method()==="PATCH")){const h=await request.allHeaders();assert.equal(h["x-uap-expected-actor"],h["x-actor-user-id"]);}
   if(drop&&request.method()==="PATCH"&&url.pathname===endpoint){drop=false;const response=await route.fetch();assert.equal(response.status(),200);await response.dispose();return route.abort("failed");}
   return route.continue();
  });

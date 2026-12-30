@@ -2,7 +2,7 @@
 
 `LocalRoomClient` yalnız mevcut, açıkça yapılandırılmış loopback kimlik doğrulamasını kullanır. Kişisel oda notu otomatik çalışma bağlamına, AI isteğine, görev listesine veya P2P sohbetine eklenmez. Kullanıcı, notunu kendi AI'sına açmak isterse bu erişimi ayrıca açıkça seçmelidir. Yerel Bearer yetkisini verdiğiniz istemci, aynı yerel aktörün diğer mevcut izinlerine de sahip olabilir; bu token yalnızca not okuma yetkisi değildir.
 
-Her not çağrısında **beklenen aktör kimliği** açıkça belirtilir. Bu değer başka bir aktörü seçmek veya taklit etmek için sunucuya gönderilmez: SDK mevcut `/api/identity` yanıtındaki aktörü ve kimlik modunu doğrular, not yolu her zaman sunucunun doğruladığı kendi aktörüne aittir. Örnek:
+Her not çağrısında **beklenen aktör kimliği** açıkça belirtilir. Bu değer başka bir aktörü seçmek veya taklit etmek için kullanılmaz: SDK her not GET/PATCH isteğinde `x-uap-expected-actor` karşılaştırma başlığını gönderir; sunucu doğruladığı aktörle birebir eşleşmeyen isteği not okumadan/yazmadan 403 ile reddeder. SDK ayrıca mevcut `/api/identity` yanıtındaki aktörü ve kimlik modunu doğrular, not yolu her zaman sunucunun doğruladığı kendi aktörüne aittir. Örnek:
 
 ```ts
 import type { LocalRoomClient, RoomNote, LocalPrivateRoomNoteUpdateReceipt } from "universal-ai-platform/sdk";
@@ -34,3 +34,10 @@ async function saveOwnNote(
 Kimlik kontrolü mevcut güvenilir yerel runtime ve sabit istemci auth başlıklarına dayanır; gözlenen aktör değişikliğini reddeder, güvensiz/ele geçirilmiş sunucuyu kriptografik olarak doğrulamaz. Kullanıcı aynı aktör için okuma/düzenlemeyi açıkça seçmelidir. Üyelik ve viewer/owner/editor yetkileri her HTTP isteğinde sunucu tarafında uygulanır. Yerel Bearer veya parmak izinin nota yazılması/yankılanması reddedilir; genel parola taraması yapılmaz. Başka sırları notlara koymayın, notu sağlayıcıya/başka üyeye otomatik göndermeyin. Yerel SQLite ve DB yedeği şifrelenmemiş not içeriğini kapsar.
 
 Backend sözleşmesi ve saklama sınırları: [ROOM_NOTES_TR.md](ROOM_NOTES_TR.md).
+
+Bu kimlik sabitlemesi güncellenmiş sunucu ve aynı sürüm SDK/Dashboard
+birlikte çalıştığında uygulanır. Eski bir sunucu isteğe bağlı başlığı
+tanımayabilir; SDK'nın ön/son kimlik kontrolleri eski veya kötü niyetli
+bir endpoint'in davranışı için atomik ya da kriptografik güvence değildir.
+Farklı sürüm, değiştirilen yerel kimlik yapılandırması veya doğrulanmamış
+loopback runtime'ında eski kimlikle özel not yazımını sürdürmeyin.

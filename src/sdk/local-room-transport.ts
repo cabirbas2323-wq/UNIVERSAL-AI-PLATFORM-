@@ -82,12 +82,12 @@ export class LocalRoomTransport {
       : mode === "local-bearer";
   }
 
-  async call<T>(path: string, guard: (value: unknown, status: number) => value is T, input?: object, method = input === undefined ? "GET" : "POST", timeoutMs = this.#timeoutMs, expectedStatus?: number | readonly number[], decodeJson?:(text:string)=>unknown): Promise<T> {
+  async call<T>(path: string, guard: (value: unknown, status: number) => value is T, input?: object, method = input === undefined ? "GET" : "POST", timeoutMs = this.#timeoutMs, expectedStatus?: number | readonly number[], decodeJson?:(text:string)=>unknown, expectedActorId?: string): Promise<T> {
     const body = input === undefined ? undefined : JSON.stringify(input);
     if (body !== undefined && Buffer.byteLength(body) > 256 * 1024) throw new LocalRoomClientError("input");
-    const headers = body === undefined ? this.#headers : {
-      ...this.#headers, "content-type": "application/json", "content-length": String(Buffer.byteLength(body)),
-    };
+    const headers = { ...this.#headers, ...(expectedActorId === undefined ? {} : {"x-uap-expected-actor": expectedActorId}), ...(body === undefined ? {} : {
+      "content-type": "application/json", "content-length": String(Buffer.byteLength(body)),
+    }) };
     const signal = AbortSignal.timeout(timeoutMs);
     try {
       const { value, status } = await new Promise<{ value: unknown; status: number }>((resolve, reject) => {
