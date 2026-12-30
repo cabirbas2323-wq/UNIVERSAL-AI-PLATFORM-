@@ -248,3 +248,16 @@ Mevcut gerçek disposable Godot 2D/3D movement fixture'ında aynı
 before/after hareket penceresi kullanılır: AABB min ve center gerçek
 hedefler başarılı, ters yön ve hedefi aşan yanlış beklentiler başarısız;
 önceki displacement verification da aynı şekilde geçer.
+
+### Kendi AI'nızın mevcut local game context'i araç olarak okuması
+
+`createLocalGameContextTool` explicit trusted-host function-tool
+wrapper mevcut yetkili game adapter/actor/environment scope'u sabit
+tutar, modelin yalnız bounded katalog limitini ve seçili game entity
+opak ID'lerini belirtmesine izin verir. Aynı yetkili snapshot'tan
+gameState + elementCatalog + seçili geometry + sample event summary;
+önce/sonra/delivery authorization, no baseline/cache, fail closed.
+Generic tool definition'ı kendi güvenilir local function-tool host'unuza
+eşleyin; yeni MCP/HTTP listener yok ve sağlayıcı hesabını kendisi
+çağırmaz. Runnable synthetic tutorial ve gerçek disposable Godot stream
+kanıtı: [GAME_ENVIRONMENT_STREAM_TR.md](GAME_ENVIRONMENT_STREAM_TR.md).

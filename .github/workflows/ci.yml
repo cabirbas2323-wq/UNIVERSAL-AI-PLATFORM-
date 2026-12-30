@@ -76,6 +76,10 @@ jobs:
       - name: Offline local launcher and asset preflight
         run: node scripts/local-launch-smoke.mjs
 
+      - name: Offline explicit browser handoff recorder
+        if: runner.os == 'Linux'
+        run: node scripts/local-browser-handoff-smoke.mjs
+
       - name: Offline local setup guide state machine
         run: node scripts/local-setup-guide-smoke.mjs
 
@@ -127,9 +131,12 @@ jobs:
         run: node scripts/sdk-entrypoints-smoke.mjs
 
       - name: Offline game SDK and Bedrock fixtures
+        env:
+          UAP_GAME_CONTEXT_TOOL_EXAMPLE: "1"
         run: |
           node scripts/peer-process-smoke.mjs
           node scripts/game-stream-example.mjs
+          node scripts/game-context-tool-example.mjs
           node --test scripts/minecraft-bedrock-smoke.mjs scripts/game-stream-bedrock-smoke.mjs
 
       - name: Offline local MVP smoke

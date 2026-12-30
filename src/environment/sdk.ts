@@ -11,6 +11,7 @@ export * from "./browser-viewport-verification.js";
 export * from "./context-game-state.js";
 export * from "./game-pause-verification.js";
 export * from "./game-destination-verification.js";
+export * from "./local-game-context-tool.js";
 export * from "./verified-action-runner.js";
 export * from "../adapters/host-application.js";
 export * from "../adapters/game-state.js";

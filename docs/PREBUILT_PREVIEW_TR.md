@@ -40,6 +40,11 @@ Linux/macOS'ta terminalden `sh Start-UAP-Preview.sh` çalıştırılabilir.
 Geçici token yalnız kendi etkileşimli terminalinizde gösterilir; chat'e
 veya log'a göndermeyin. Tarayıcıda terminalin gösterdiği yerel loopback
 adresini açın, Yerel Bearer modunda tokenı girin. Ctrl+C ile kapatın.
+İsterseniz etkileşimli terminalde `node scripts/launch-local.mjs --temporary-owner --open-browser`
+komutuyla gerçek 127.0.0.1 adresini normal sistem tarayıcısına açmayı
+isteyebilirsiniz. Bu varsayılan değildir; token URL'ye eklenmez, pencere açılışı
+garanti edilmez ve Ctrl+C tarayıcıyı kapatmaz. Grafik oturumu/işleyici yoksa
+terminal adresini elle açın. Ayrıntılar QUICKSTART_LOCAL_TR.md.
 Gerçek AI hesapları, native masaüstü/oyun adaptörleri ve internet P2P
 ayrıca yapılandırma gerektirir. Bu önizleme yalnız yerel sürümdür.
 Kalıcı profil/SQLite ve ayrıntılı seçenekler için
@@ -86,3 +91,29 @@ Paket yalnız kaynak dışındaki derlenmiş çalışma dosyalarını, sabit ara
 varlıkları, gerekli kurulum/kılavuz dosyaları ve kilitli bağımlılık tanımını
 içerir. Operatör anahtarı, kişisel profil, AI hesabı, çalışma deposu ve yerel
 veritabanı içermez.
+
+Dilerseniz açık tercih olarak Windows'ta **Start-UAP-Browser.cmd** dosyasını,
+Linux/macOS'ta **sh Start-UAP-Browser.sh** komutunu kullanın. Bunlar geçici
+yerel önizlemeyi başlatır ve hazır olduğu doğrulanan loopback adresini normal
+varsayılan tarayıcıya devretmeyi dener. Mevcut Preview/Setup sarmalayıcıları
+otomatik tarayıcı açmaya başlamaz; terminal kapanınca yerel sunucu da
+kapanır. Tarayıcı normal adres çubuğunu korur; native .exe/installer değildir.
+İşletim sistemi pencere devri fiziksel test edilmediyse URL'yi kendiniz
+terminalden açın, gerçek açılış iddia edilmez.
+
+### İsteğe bağlı geliştirici tarayıcı kabul testi
+
+Kaynakta kilitli bağımlılıklar kurulmuş ve derleme yapılmışsa, atılabilir
+yerel test ortamında güvenilen Chromium/Playwright yollarıyla:
+
+```sh
+UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=/trusted/playwright/index.mjs CHROMIUM_EXECUTABLE_PATH=/trusted/chromium node scripts/prebuilt-browser-smoke.mjs
+```
+
+Test kaynak dosyalar içermeyen geçici prebuilt paket üretir, manifest
+hash'ini kontrol eder, yalnız aynı test işletim sistemine kurulmuş
+bağımlılıkları atılabilir kopyaya alır. Gerçek tarayıcıda sentetik Bearer
+kimliğiyle giriş yapar, alan/oda/manuel görev/özel not oluşturur ve
+bağımsız yerel API okumasıyla doğrular. Gerçek hesap, model çalıştırma,
+canlı Worker, bağımlılık dağıtımı veya harici ağ yoktur. Bu script son
+kullanıcı kurulumu için gerekli değildir.

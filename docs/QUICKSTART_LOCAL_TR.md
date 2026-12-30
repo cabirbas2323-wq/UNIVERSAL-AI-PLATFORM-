@@ -44,6 +44,34 @@ Başlatıcı kendisi paket indirmez, yüklemez, yükseltmez, shell komutu
 frozen install (gerekliyse) ve build çalıştır; ön kontrol eski bir derlemenin
 güncel kaynakla aynı olduğunu kanıtlamaz.
 
+## İsteğe bağlı: normal tarayıcıda aç
+
+Kurulumdan sonra tarayıcı adresini elle açmak yerine, kendi bilgisayarınızın
+etkileşimli terminalinde açıkça şu seçeneği kullanabilirsiniz:
+
+```text
+node scripts/launch-local.mjs --temporary-owner --open-browser
+```
+
+Kalıcı yerel sahip profiliniz varsa mevcut `--profile DIZIN` komutuna
+`--open-browser` ekleyebilirsiniz. Varsayılan başlatıcılar ve kurulum sihirbazı
+eskisi gibi tarayıcıyı kendiliğinden açmaz. Bu seçenek yalnız sunucu gerçekten
+127.0.0.1 üzerinde dinlemeye başladığında gerçek portunu, normal sistem
+tarayıcısı/URL işleyicisine tek seferlik açma isteği olarak iletir.
+`--port 0` gerçek tahsis edilen portu kullanır. Token, profil yolu veya AI
+hesap bilgisi URL'ye/başlatılan işleyiciye aktarılmaz; Bearer'ı yalnız yerel
+parola alanına yine kendiniz girersiniz.
+
+Grafik oturumu olmayan Linux, yönlendirilmiş terminal çıktısı, IPv6 loopback,
+desteklenmeyen platform veya işleyici hatasında gerçek **listening on**
+adresini kendiniz açın. `--check` hiçbir tarayıcı veya sunucu başlatmaz.
+İşleyicinin çalıştırılması pencerenin gerçekten açıldığı anlamına gelmez.
+Normal tarayıcı mevcut kullanıcı profilini ve ayarlarını kullanabilir; bu
+özellik bir tarayıcı sandbox'ı, özel pencere veya native .exe değildir.
+Tarayıcı sekmesini kapatmak UAP sunucusunu kapatmaz. İş bitince terminalde
+Ctrl+C; UAP mevcut tarayıcı işlemlerini kapatmaya çalışmaz. Windows/macOS
+işleyicileri fiziksel cihazda doğrulanmamıştır.
+
 ## 2. İlk kez dene: tek çalıştırmaya özel yerel Bearer (önerilen demo)
 
 Güvenilir kendi bilgisayarının etkileşimli terminalinde, önceden
@@ -302,3 +330,12 @@ gerçek sıfır gösterilebilir. Özet bir hesap/kurulum doğrulaması değildir
 Sayfalama için sunucu atomik snapshot tokenı sağlamadığından eşzamanlı
 içerik değişimlerinde tam atomik anlık ölçüm garantisi yoktur; Yenile ile
 güncel kapsamı tekrar kontrol edin.
+
+Dilerseniz açık tercih olarak Windows'ta **Start-UAP-Browser.cmd** dosyasını,
+Linux/macOS'ta **sh Start-UAP-Browser.sh** komutunu kullanın. Bunlar geçici
+yerel önizlemeyi başlatır ve hazır olduğu doğrulanan loopback adresini normal
+varsayılan tarayıcıya devretmeyi dener. Mevcut Preview/Setup sarmalayıcıları
+otomatik tarayıcı açmaya başlamaz; terminal kapanınca yerel sunucu da
+kapanır. Tarayıcı normal adres çubuğunu korur; native .exe/installer değildir.
+İşletim sistemi pencere devri fiziksel test edilmediyse URL'yi kendiniz
+terminalden açın, gerçek açılış iddia edilmez.

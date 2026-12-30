@@ -22,12 +22,12 @@ const PUBLIC=[
  "device-setup.html","device-setup.js","device-setup.css","file-pair.html","file-pair.css","file-pair-ui.js",
 ].map(name=>"public/"+name);
 const FIXED=new Map([
- ...["LICENSE","package.json","bun.lock","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh",
+ ...["LICENSE","package.json","bun.lock","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh","Start-UAP-Browser.cmd","Start-UAP-Browser.sh",
  "scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
  "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/signaling-device-admin.mjs","scripts/stage-local-preview.mjs",
  "docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md","docs/SQLITE_SNAPSHOT_TR.md",
  "docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md",
- "docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
+ "docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
  "docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md",...PUBLIC].map(path=>[path,path]),
  ["README-ONIZLEME.md","docs/PREBUILT_PREVIEW_TR.md"],
 ]);

@@ -1,15 +1,18 @@
 /** Optional local launcher. No installs, subprocess wrapper, external services,
  * account setup, production mode or authentication fallback. */
-import { realpathSync, statSync } from "node:fs";
+import { realpathSync, statSync, accessSync, constants } from "node:fs";
+import { spawn } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { Server } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
-import { join, relative, isAbsolute, sep } from "node:path";
+import { join, relative, isAbsolute, sep, dirname, win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const usage = [
   "Universal AI Platform · yerel başlatma",
-  "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner | --profile DIZIN] [--memory] [--port N]",
+  "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner | --profile DIZIN] [--memory] [--port N] [--open-browser]",
   "  node scripts/launch-local.mjs --help",
   "",
   "Varsayılan kimlik: önceden yapılandırılmış UAP_LOCAL_AUTH_JSON (yerel Bearer).",
@@ -18,6 +21,7 @@ const usage = [
   "--dev: yalnızca kendi cihazınızda, açıkça güvensiz geliştirme kimliği.",
   "--memory: geçici veri; çalışma tamamlanınca silinir.",
   "--check: ön kontrol; DB açmaz, sunucu/proses başlatmaz.",
+  "--open-browser: yalnız etkileşimli yerel başlatmada gerçek 127.0.0.1 adresini normal sistem tarayıcısına açmayı ister.",
   "HOST yalnız 127.0.0.1, localhost veya ::1; PORT varsayılan 3000.",
 ].join("\n");
 
@@ -52,7 +56,7 @@ export function launchConfiguration(args, env) {
   let portArg, profilePath;
   for (let i = 0; i < args.length; i++) {
     const option = args[i];
-    if (!["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port"].includes(option) || seen.has(option)) {
+    if (!["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port", "--open-browser"].includes(option) || seen.has(option)) {
       bad("Bilinmeyen, tekrar eden veya eksik seçenek. --help ile bakın.");
     }
     seen.add(option);
@@ -107,6 +111,7 @@ export function launchConfiguration(args, env) {
     dev, temporaryOwner,
     ...(profilePath?{profilePath}:{}),
     check: seen.has("--check"),
+    ...(seen.has("--open-browser")?{openBrowser:true}:{}),
     memory: temporaryOwner || seen.has("--memory") || env.UAP_STORAGE === "memory",
   };
 }
@@ -230,6 +235,81 @@ async function dependenciesAndIdentity(config, env) {
   return entry;
 }
 
+const READY_EVENT = "uap.local-runtime.listening.v1";
+const OPEN_FALLBACK = "Tarayıcı otomatik açılamadı veya doğrulanamadı. Başlatma başarılıysa terminaldeki gerçek listening on adresini elle açın.";
+// Explicit OS browser handoff, not a browser executable/config supplied by
+// UAP environment, PATH or remote data. Never pass auth/provider environment.
+export function localBrowserHandoff(platform, env, tty, url) {
+  const match=typeof url==="string"&&/^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/$/.exec(url);
+  if(!tty||!match||Number(match[1])>65535)return null;
+  let executable;
+  const isolated={};
+  if(platform==="win32"){
+    const root=env.SystemRoot;
+    if(typeof root!=="string"||!/^[a-z]:[\\/][^\x00-\x1f]+$/i.test(root)||
+      /(?:^|[\\/])\.{1,2}(?:[\\/]|$)/.test(root)||root.indexOf(":",2)!==-1)return null;
+    // Explorer dispatches to Windows' registered URL handler. No cmd /c start,
+    // PowerShell, arbitrary command string or profile-directory creation.
+    executable=win32.join(root,"explorer.exe");
+    isolated.SystemRoot=root;isolated.WINDIR=root;
+    for(const k of ["USERPROFILE","LOCALAPPDATA","APPDATA","TEMP","TMP","LANG"])if(typeof env[k]==="string"&&env[k])isolated[k]=env[k];
+  }else if(platform==="darwin"||platform==="linux"){
+    if(platform==="linux"&&!env.DISPLAY&&!env.WAYLAND_DISPLAY)return null;
+    executable=platform==="darwin"?"/usr/bin/open":"/usr/bin/xdg-open";
+    isolated.PATH="/usr/bin:/bin";
+    for(const k of ["HOME","TMPDIR","LANG","LC_ALL","DISPLAY","XAUTHORITY","WAYLAND_DISPLAY","XDG_RUNTIME_DIR","DBUS_SESSION_BUS_ADDRESS","XDG_CURRENT_DESKTOP","DESKTOP_SESSION","XDG_CONFIG_HOME","XDG_DATA_HOME","XDG_DATA_DIRS","XDG_CONFIG_DIRS"])if(typeof env[k]==="string"&&env[k])isolated[k]=env[k];
+  }else return null;
+  return {executable,args:[url],env:isolated};
+}
+
+/** Subscribe only for this explicit launch, consume exactly one valid app
+ * readiness publication, and never retry. Non-server publications ignored.
+ * Fake spawn/metadata hooks are solely for isolated deterministic fixtures;
+ * no CLI or environment option can inject them. */
+export function watchLocalBrowserReady(config, {
+  platform=process.platform, env=process.env, tty=Boolean(process.stdout.isTTY),
+  spawnProcess=spawn, report=console.log, resolveExecutable=path=>{
+    const actual=realpathSync(path);
+    if(!isAbsolute(actual)||!statSync(actual).isFile()||
+      (process.platform==="win32"&& !/^[a-z]:[\\/].*\.exe$/i.test(actual)))throw Error();
+    if(process.platform!=="win32")accessSync(actual,constants.X_OK);
+    return actual;
+  }
+} = {}) {
+  const fallback=()=>report(OPEN_FALLBACK);
+  if(!config.openBrowser||config.check)return ()=>{};
+  if(config.host!=="127.0.0.1"||!localBrowserHandoff(platform,env,tty,"http://127.0.0.1:3000/")){
+    fallback();return ()=>{};
+  }
+  let subscribed=true;
+  const cancel=()=>{if(subscribed){subscribed=false;unsubscribe(READY_EVENT,onReady);}};
+  function onReady(event){
+    if(!subscribed||!(event?.server instanceof Server))return;
+    cancel();
+    try{
+      const server=event.server,address=server.address();
+      if(!server.listening||!address||typeof address==="string"||address.address!=="127.0.0.1"||
+        !Number.isInteger(address.port)||address.port<1||address.port>65535||
+        (config.port!=="0"&&Number(config.port)!==address.port))return fallback();
+      const spec=localBrowserHandoff(platform,env,tty,"http://127.0.0.1:"+address.port+"/");
+      if(!spec)return fallback();
+      const executable=resolveExecutable(spec.executable);
+      const child=spawnProcess(executable,spec.args,{shell:false,stdio:"ignore",env:spec.env,
+        cwd:platform==="win32"?win32.dirname(executable):dirname(executable),windowsHide:true});
+      let failed=false;
+      const notifyFailure=()=>{if(!failed){failed=true;fallback();}};
+      child.once("error",notifyFailure);
+      child.once("exit",(code,signal)=>{if(code!==0||signal)notifyFailure();});
+      child.once("spawn",()=>{if(!failed)report("Sistem tarayıcısına yerel adresi açma isteği gönderildi; pencere doğrulanmadı. Sunucuyu terminalde Ctrl+C ile kapatın.");});
+      // The browser/handler may be an existing user process. Do not own,
+      // terminate, wait for or treat its exit as the application's shutdown.
+      child.unref();
+    }catch{fallback();}
+  }
+  subscribe(READY_EVENT,onReady);
+  return cancel;
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === "--help") { console.log(usage); return; }
@@ -285,7 +365,8 @@ async function main() {
   console.log("Yalnız loopback: http://" + hostText + ":" +
     (config.port === "0" ? "otomatik-port" : config.port) +
     " · gerçek dinleyici adresini sonraki sunucu satırından alın.");
-  await import(pathToFileURL(entry).href);
+  const stopWatching=watchLocalBrowserReady(config);
+  try { await import(pathToFileURL(entry).href); } catch(error) { stopWatching();throw error; }
 }
 
 function invokedDirectly() {
