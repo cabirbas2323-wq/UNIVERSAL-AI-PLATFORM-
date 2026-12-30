@@ -166,3 +166,47 @@ test("late selected path from a retired generation cannot label the same member 
    assert.equal(c.view.members[0].icePath,"relay-tls");assert.equal(reads,3);
  }finally{c.close();}
 });
+
+test("group UI coordinator clears stale ready/ICE on one outage, preserves other peer and reobserves on recovery",async()=>{
+ const path:SelectedPeerIcePath={kind:"direct",local:"host",remote:"host",localRelayProtocol:null};
+ let reads=0;
+ const f=fixture(async()=>{reads++;return path;}),c=f.controller;
+ try{
+  await c.add(origin,token);await c.add(origin,token);f.entries.forEach(e=>e.ready());
+  await until(()=>c.view.members.every(m=>m.icePath==="direct"));
+  assert.equal(reads,2);
+  assert.equal(await c.send(["misafir-1"],"existing history"),true);
+  f.entries[0].opts.onTransportAvailability?.(false);
+  assert.deepEqual(c.view.members.map(m=>[m.state,m.icePath,m.invite]),[["reconnecting","unknown",""],["ready","direct",""]]);
+  assert.equal(await c.send(["misafir-1"],"unavailable"),false);
+  assert.equal(await c.send(["misafir-2"],"other still ready"),true);
+  f.entries[0].opts.onMessage({sender:"guest",text:"authenticated queued"});
+  assert.ok(c.view.transcript.some(m=>m.memberId==="misafir-1"&&m.text==="authenticated queued"));
+  assert.deepEqual(f.entries[0].sent,["existing history"]);assert.deepEqual(f.entries[1].sent,["other still ready"]);
+  f.entries[0].opts.onTransportAvailability?.(true);
+  await until(()=>c.view.members[0].state==="ready"&&c.view.members[0].icePath==="direct");
+  assert.equal(reads,3);assert.equal(f.provision.length,2,"no new invite or provision during recovery");
+  f.entries[0].opts.onTransportAvailability?.(false);f.entries[0].opts.onState?.("closed","transport");await Promise.resolve();
+  assert.deepEqual(c.view.members.map(m=>m.memberId),["misafir-2"]);
+  assert.ok(c.view.transcript.every(m=>m.memberId!=="misafir-1"));
+  f.entries[0].opts.onTransportAvailability?.(true);assert.equal(c.view.members.length,1);
+ }finally{c.close();}
+});
+
+test("group initial authentication during outage clears invite but never enables sending; obsolete path cannot overwrite recovery",async()=>{
+ let reads=0,release:(path:SelectedPeerIcePath)=>void=()=>{};
+ const slow=new Promise<SelectedPeerIcePath>(r=>release=r);
+ const f=fixture(()=>++reads===1?slow:Promise.resolve({kind:"relay",local:"relay",remote:"host",localRelayProtocol:"tls"})),c=f.controller;
+ try{
+  await c.add(origin,token);const e=f.entries[0];
+  e.opts.onTransportAvailability?.(false);assert.equal(c.view.members[0].state,"connecting");
+  assert.ok(c.view.members[0].invite);
+  e.ready();await Promise.resolve();assert.equal(c.view.members[0].state,"reconnecting");
+  assert.equal(c.view.members[0].invite,"");assert.equal(await c.send(["misafir-1"],"not live"),false);assert.equal(reads,0);
+  e.opts.onTransportAvailability?.(true);await until(()=>reads===1);assert.equal(c.view.members[0].state,"ready");
+  e.opts.onTransportAvailability?.(false);assert.equal(c.view.members[0].icePath,"unknown");
+  e.opts.onTransportAvailability?.(true);await until(()=>c.view.members[0].icePath==="relay-tls");
+  release({kind:"direct",local:"host",remote:"host",localRelayProtocol:null});
+  await new Promise(resolve=>setTimeout(resolve,200));assert.equal(c.view.members[0].icePath,"relay-tls");assert.equal(reads,2);
+ }finally{c.close();}
+});

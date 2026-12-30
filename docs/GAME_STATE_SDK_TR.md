@@ -145,3 +145,49 @@ GODOT_EXECUTABLE=/trusted/path/godot node scripts/godot-state-3d-smoke.mjs
 
 Bunlar geliştiricinin sahip olduğu yerel headless fixture'lardır; fiziksel
 oyuncu cihazı veya gerçek harici oyun hesabı testi değildir.
+
+### Oyun pause/resume eylem sonrası kanıtı (saf host SDK)
+
+`verifyGamePauseState` kendisi oyunu durdurmaz veya başlatmaz. Kullanıcının
+kendi AI/host'u, ayrı izin verilmiş bir pause/resume eylemi yaptıysa taze
+iki yetkili game API snapshot'ı ve host'a ait eylem zaman penceresiyle
+açık pause postcondition geçişini ölçebilir.
+
+```ts
+const result = verifyGamePauseState(before, after, true, {
+  actionId: localActionId,
+  startedAtMs,
+  completedAtMs,
+  verifiedAtMs,
+});
+// false: resume sonucu
+```
+
+- Aynı adapter/hedef/world identity/dimension, aynı world-basis/unit/
+  varsa source-unit, 2D frame boyutları veya iki bilinen 3D frame aynı;
+  geçişi kanıtlayan taze ve sıralı observation'lar, ayrı evidence ref ve
+  ileri producer tick/revision gerekir. Empty 3D sample'da bilinmeyen
+  frame uydurulmaz; world identity pause state için yeterli bağlamdır.
+- **Producer tick/revision fizik motorunun simulation step sayısı değildir.**
+  Mevcut Godot exporter her state sample'ında revision artırır; oyun
+  pause olsa da yeni snapshot olabilir. Başka okuyucu aynı pause tick'ini
+  tekrar raporlayabilir; farklı observation ID/timestamp tek başına yeni
+  engine state geçişi ispatlamaz.
+- Aynı tick + aynı explicit state ve aynı evidence zaten bekleneni
+  karşılıyorsa `unverified/already_satisfied`; aynı tick ve beklenen
+  karşılanmıyorsa veya state/ref çelişkiliyse `unverified/stale_or_unordered_observation`.
+  İleri tick ile açık karşıt son state `failed/postcondition_not_met`;
+  ileri tick ve açık before→expected after boolean değişimi
+  `succeeded/transition_observed`. Başarılı/başarısız check yalnız
+  hash evidenceRef döndürür. Eksik game state/evidence, scope/world
+  değişikliği veya geçersiz/stale action window unverified.
+- Pause/resume event sayımı tek başına başarı kanıtı değildir. Mevcut
+  host API state üzerinden postcondition kontrolü, eylemin değişikliğe
+  neden olduğunu bağımsız ispatlamaz. New executor, izin, HTTP route,
+  oyun input'u veya screen mapping eklenmedi.
+
+Mevcut disposable gerçek headless Godot 2D/3D fixture'ları kendi
+SceneTree pause/resume değişimlerinin gerçek zaman pencerelerini
+raporlar. Her iki boyutta da positive before/after postcondition
+başarılı, ters beklenen durum failed. Bu kullanıcı oyunu/cihazı
+üzerinde native kontrol testi değildir.

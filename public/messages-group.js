@@ -16,7 +16,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     title = "",
     showing = "",
     pending = false,
-    groupIcePolicy;
+    groupIcePolicy, recoveryDraftMembers = null;
   back.href = "/messages";
   back.target = "_blank";
   back.rel = "noopener noreferrer";
@@ -100,7 +100,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     const names = [...selected].map(label).join(", ");
     targets.textContent = names
       ? "Yalnızca → " + names
-      : "Göndermek için hazır bir alıcı seçin";
+      : recoveryDraftMembers ? "Taslak korundu. Göndermek için alıcıları yeniden açıkça seçin." : "Göndermek için hazır bir alıcı seçin";
     message.disabled = busy || !selected.size;
     send.disabled = message.disabled || !message.value.trim();
     create.disabled = busy || view.members.length >= 8;
@@ -132,12 +132,17 @@ export function startGroup({ $, node, symbol, clearPreview }) {
       !view.members.some((m) => m.memberId === showing && m.invite)
     )
       hideCode();
-    if (
-      [...selected].some((id) => !ready.some((m) => m.memberId === id)) ||
-      !view.active
-    ) {
-      selected.clear();
-      message.value = "";
+    const memberFor=id=>view.members.find(m=>m.memberId===id);
+    const unavailable=[...selected].filter(id=>!ready.some(m=>m.memberId===id));
+    // Temporary outage keeps only the unsent draft, never the old recipient
+    // set. A terminal close/removal of an original recipient clears it.
+    const recoveryTerminal=recoveryDraftMembers&&[...recoveryDraftMembers].some(id=>!memberFor(id)||memberFor(id).state==="closed");
+    if(!view.active||recoveryTerminal){
+      selected.clear();message.value="";recoveryDraftMembers=null;
+    }else if(unavailable.length){
+      if(!pending&&message.value&&unavailable.every(id=>memberFor(id)?.state==="reconnecting")){
+        recoveryDraftMembers=new Set([...(recoveryDraftMembers??[]),...selected]);selected.clear();
+      }else{selected.clear();message.value="";recoveryDraftMembers=null;}
     }
     $("room-title").textContent = view.active ? title : "Çok kişili oda";
     $("subtitle").textContent = view.active
@@ -181,14 +186,16 @@ export function startGroup({ $, node, symbol, clearPreview }) {
       choice.disabled =
         m.state !== "ready" || view.adding || view.sending || pending;
       choice.onchange = () => {
-        if (
-          message.value &&
-          !confirm("Alıcı değişirse mevcut taslak silinir. Devam edilsin mi?")
-        ) {
-          choice.checked = selected.has(id);
-          return;
+        if(message.value&&recoveryDraftMembers){
+          if(!confirm("Bağlantı değişti. Korunan taslak için alıcı seçimini açıkça değiştirmek istiyor musunuz?")){
+            choice.checked=selected.has(id);return;
+          }
+        }else{
+          if(message.value&&!confirm("Alıcı değişirse mevcut taslak silinir. Devam edilsin mi?")){
+            choice.checked=selected.has(id);return;
+          }
+          message.value="";recoveryDraftMembers=null;
         }
-        message.value = "";
         if (choice.checked) selected.add(id);
         else selected.delete(id);
         controls();
@@ -204,7 +211,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
         node(
           "small",
           "",
-          m.state === "ready" ? "Şifreli hazır · " + icePath(m.icePath) : "Bağlantı bekleniyor",
+          m.state === "ready" ? "Şifreli hazır · " + icePath(m.icePath) : m.state==="reconnecting"?"Bağlantı toparlanıyor":m.state==="closed"?"Bağlantı kapandı":"Bağlantı bekleniyor",
         ),
       );
       const result = view.results.find((r) => r.memberId === id);
@@ -298,7 +305,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
   };
   $("ice-mode").addEventListener("change", updateIceFields);
   updateIceFields();
-  message.oninput = controls;
+  message.oninput = ()=>{if(!message.value)recoveryDraftMembers=null;controls();};
   message.onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -314,7 +321,7 @@ export function startGroup({ $, node, symbol, clearPreview }) {
     } finally {
       pending = false;
       selected.clear();
-      message.value = "";
+      message.value = "";recoveryDraftMembers=null;
       render(controller.view);
       list.querySelector("input:enabled")?.focus();
     }

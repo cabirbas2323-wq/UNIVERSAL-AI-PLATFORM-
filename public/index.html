@@ -153,6 +153,18 @@
     <section aria-labelledby="sessions-title">
       <h2 id="sessions-title">AI oturumları</h2>
       <p class="hint pref-need">AI bağlamak için bir oda seçin. Sağlayıcı, kendi bilgisayarınızda kendi hesabınızla çalışır.</p>
+      <details id="provider-doctor-ui" class="catalog-panel">
+        <summary>AI kurulum kontrolü · yerel terminal</summary>
+        <p class="hint">Bu kontrol yalnız güvendiğiniz yerel PATH ve bağlantı hedeflerinde komut dosyası adaylarını inceler. Sağlayıcıyı başlatmaz, hesap girişi yapmaz ve UAP kendi başına bilgisayarınızda arama yapmaz.</p>
+        <label for="provider-doctor-command">UAP klasöründe terminale kopyalanacak komut</label>
+        <div class="row"><input id="provider-doctor-command" readonly value="node scripts/acp-provider-doctor.mjs --trusted-local-path --json"><button id="provider-doctor-select" type="button">Komutu seç</button></div>
+        <label for="provider-doctor-report">Yalnız komutun tek satırlık JSON çıktısı</label>
+        <textarea id="provider-doctor-report" rows="3" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="Komut çıktısını buraya yapıştırın; parola veya API anahtarı girmeyin."></textarea>
+        <div class="row"><button id="provider-doctor-check" type="button">Raporu yerelde incele</button><button id="provider-doctor-clear" type="button">Temizle</button></div>
+        <p id="provider-doctor-status" class="hint" role="status" aria-live="polite">Henüz rapor alınmadı.</p>
+        <ul id="provider-doctor-results" aria-label="AI komut adayı durumu"></ul>
+      </details>
+
       <fieldset id="session-controls">
         <legend>Oda oturumları</legend>
         <button id="refresh-sessions" type="button">Oturumları yenile</button>

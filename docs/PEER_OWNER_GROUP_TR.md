@@ -119,3 +119,48 @@ otomatik WAN fallback veya yolun hiç değişmeyeceği iddiası değildir.
 Ayrı `UAP_GROUP_PATH_DIAGNOSTICS=1` seçeneği, yalnız yerel sentetik fixture'da
 hata anında üye hazır durumu, RTC durum geçişleri ve seçili çiftin aday türü/durumunu
 raporlar; adres, SDP, aday kimliği, davet veya token değerleri raporlanmaz.
+
+### Geçici eş bağlantı kesintisi (grup)
+
+Her grup üyesinin durumu ayrı takip edilir: `connecting` el sıkışma henüz
+tamamlanmadı; `ready` şifreli eş ve taşıma kullanılabilir; `reconnecting`
+el sıkışma tamamlanmış fakat bu eşin taşıması geçici olarak kullanılamıyor;
+`closed` eş sona erdi. ICE bağlantısının iyileşmesi tek başına kimlik
+doğrulaması değildir. Grup üyeleri için yeni `reconnecting` durumunda alıcı
+seçimi ve yeni gönderim mümkün değildir; SDK bu hedefe `not_ready` döndürür.
+Diğer hazır eşler çalışmaya devam eder. Mevcut şifreli kanaldan ulaşmış
+doğrulanmış bekleyen gelen mesajlar sahibin kendi ekranında kalabilir; diğer
+misafirlere aktarılmaz.
+
+Geçici kesintide önceki seçili ICE yol etiketi artık geçerli kabul edilmez.
+Aynı bağlam geri döndüğünde eski istatistik yanıtları geçersiz sayılır, yeni
+sınırlı tanı okuması yapılır. Bu süreç yeni davet/kod, signaling mailbox
+ya da otomatik yeniden gönderim oluşturmaz. Daha önce gerçekten yerel
+transport'a kabul edilen mesaj yalnız bu kabul durumuyla gösterilir,
+karşı taraf teslimi iddia edilmez. Kesinti mevcut grace süresini aşarsa yalnız
+ilgili eş kapanır ve onun yerel geçmiş/davet/tanı kayıtları temizlenir.
+
+İzole gerçek yerel Workerd ve Chromium fixture'ında bu geçişi ayrıca sınamak
+için önceki smoke komutuna `UAP_GROUP_OUTAGE_REGRESSION=1` eklenebilir.
+Test gerçek loopback WebRTC kanalı üzerinde **sentetik tarayıcı bağlantı durumu**
+bildirimi uygular: bir eş geçici kullanılamaz, diğer eş açık kalır, aynı kanal
+geri gelir ve yeni signaling olmadan açık gönderim denenir. Sonraki kalıcı
+sentetik kesinti gerçek grace zamanlayıcısına bırakılır; yalnız etkilenen eş
+kapanır. Test, fiziksel ağ/WAN/NAT/TURN failover veya canlı Worker doğrulaması
+değildir. `UAP_ISOLATED_CHROMIUM=1` yalnız ayrı test ortamında tarayıcı
+sandbox'ı çalışamıyorsa açık fixture seçeneğidir; kişisel profil ya da canlı
+servis kullanmayın.
+
+### Grup arayüzünde geçici bağlantı kaybı
+
+Normal Mesajlaşma → Grup Odası ve eski deneysel grup ekranında şifreli bir
+misafirin geçici taşıma bağlantı kaybı **Bağlantı toparlanıyor** olarak
+gösterilir; bu misafir gönderim alıcısı olarak seçilemez, eski ICE yolu
+gösterilmez. Diğer bağımsız eşler etkilenmeden devam edebilir.
+Seçilmiş alıcılardan biri geçici olarak kaybolursa gönderilmemiş taslak
+korunabilir, ancak **tüm alıcı seçimi kaldırılır**; kalan alt kümeye
+gönderim kendiliğinden yapılmaz. Kullanıcı alıcıları yeniden açıkça seçer
+ve taslağın yönünü onaylar. Başarısız/belirsiz gönderim otomatik tekrarlanmaz.
+Terminal kaldırma/kapatma ilgili geçmişi ve korunan taslağı temizler.
+Bu yerel gerçek Chromium/WebRTC ve Workerd fixture'ında sentetik tarayıcı
+durum olayı ile sınanır; fiziksel WAN/NAT yeniden bağlantısı değildir.

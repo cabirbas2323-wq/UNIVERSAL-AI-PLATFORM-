@@ -156,3 +156,21 @@ Testler geçici boşluklu PATH dizinlerinde gerçek metadata, fake executable,
 POSIX link, Windows PATHEXT simülasyonu ve no-execution/secret-leak kontrolleri
 kullanır. Bunlar kullanıcının gerçek provider hesabına veya native Windows
 başlatmasına ilişkin kanıt değildir.
+
+### Dashboard'da yerel raporu inceleme
+
+Ayarlar → **AI oturumları** → **AI kurulum kontrolü · yerel terminal**.
+UAP klasöründe gösterilen komutu kendi güvenilen terminalinizde çalıştırın:
+
+```sh
+node scripts/acp-provider-doctor.mjs --trusted-local-path --json
+```
+
+Yalnız komutun tek satırlık JSON çıktısını ilgili alana yapıştırıp **Raporu
+yerelde incele** düğmesine basın. Tarayıcı yalnız sabit rapor biçimini ve
+tutarlılığını kontrol eder. PATH, dosya veya hesabı kendiliğinden taramaz,
+yeni HTTP isteği göndermez ve sonucu saklamaz; alan incelemeden sonra
+temizlenir. Geçersiz, tekrar eden JSON alanı, doğrulama iddiası veya
+beklenmeyen metin reddedilir. Ekran çıktısı yalnız kullanıcı tarafından
+sunulan komut adayı metadata'sıdır; sağlayıcının gerçek başlatılması,
+kimlik doğrulaması, sürümü veya ACP uyumluluğu anlamına gelmez. 

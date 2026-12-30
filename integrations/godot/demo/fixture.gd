@@ -66,12 +66,21 @@ func _run() -> void:
         return
     _emit(["collision_reported"])
     await create_timer(0.06,true).timeout
+    # Fixture-owned SceneTree pause, with a real before/after sample window.
+    var pause_start := floori(Time.get_unix_time_from_system() * 1000.0)
     paused = true
+    var pause_end := floori(Time.get_unix_time_from_system() * 1000.0)
+    print("UAP_FIXTURE_PAUSE_WINDOW %d %d" % [pause_start, pause_end])
+    await create_timer(0.02,true).timeout
     _emit(["game_paused"])
     await create_timer(0.06,true).timeout
     _emit()
     await create_timer(0.06,true).timeout
+    var resume_start := floori(Time.get_unix_time_from_system() * 1000.0)
     paused = false
+    var resume_end := floori(Time.get_unix_time_from_system() * 1000.0)
+    print("UAP_FIXTURE_RESUME_WINDOW %d %d" % [resume_start, resume_end])
+    await create_timer(0.02,true).timeout
     _emit(["game_resumed"])
     await create_timer(0.06,true).timeout
     var removal_start := floori(Time.get_unix_time_from_system() * 1000.0)

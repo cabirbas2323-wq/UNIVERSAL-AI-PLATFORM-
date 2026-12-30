@@ -11,6 +11,7 @@ import {GameStateAdapter} from "../dist/adapters/game-state.js";
 import {GODOT_STATE_PREFIX,parseGodotStateLine} from "../dist/adapters/godot-state-line.js";
 import {StructuralContextSession} from "../dist/environment/context.js";
 import {verifyStructuralAction} from "../dist/environment/action-verification.js";
+import {verifyGamePauseState} from "../dist/environment/game-pause-verification.js";
 
 const executable=process.env.GODOT_EXECUTABLE??"godot";
 if(executable!=="godot" && !isAbsolute(executable)) throw new Error("GODOT_EXECUTABLE must be an absolute trusted path");
@@ -54,6 +55,17 @@ try{
  assert.equal(samples[4].update.gameState.paused,true);
  assert.equal(samples[5].update.gameState.paused,false);
  console.log("PASS host-only game target state: seven evidence-bound tick/dimension/pause samples, no screen projection");
+ // Actual fixture SceneTree pause and resume timing, not a generic executor.
+ for(const [label,beforeIndex,afterIndex,expected] of [["PAUSE",2,3,true],["RESUME",4,5,false]]){
+   const timing=stdout.split(/\r?\n/).find(line=>line.startsWith("UAP_FIXTURE_"+label+"_WINDOW "));
+   assert.ok(timing);
+   const [,startText,endText]=timing.split(" ");
+   const actionWindow={actionId:"synthetic-godot-"+label,startedAtMs:Number(startText),completedAtMs:Number(endText),verifiedAtMs:Date.now()};
+   const result=verifyGamePauseState(samples[beforeIndex].sample,samples[afterIndex].sample,expected,actionWindow);
+   assert.equal(result.status,"succeeded");assert.match(result.evidenceRef,/^structural:v1:sha256:[a-f0-9]{64}$/);
+   assert.equal(verifyGamePauseState(samples[beforeIndex].sample,samples[afterIndex].sample,!expected,actionWindow).status,"failed");
+ }
+ console.log("PASS real fixture SceneTree pause/resume before-after postconditions; opposite expected states fail");
  const player=(i)=>samples[i].sample.elements.find(e=>e.role==="player");
  const obj=samples[0].sample.elements.find(e=>e.role==="object");
  const counts=(i)=>samples[i].update.eventSummary.counts;

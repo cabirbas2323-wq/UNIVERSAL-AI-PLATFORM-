@@ -790,7 +790,66 @@ async function run(action, message = "İşlem tamamlandı.") {
   finally { if (started === generation) { busy = false; controls(); } }
 }
 function on(id, handler) { $(id).addEventListener("click", handler); }
+// A local user explicitly pastes the doctor CLI's canonical metadata-only
+// JSON. This UI never reads PATH/files, invokes a process, sends a request,
+// persists the input, or treats candidate presence as authentication.
+function clearProviderDoctorReport(){
+  const input=$("provider-doctor-report"),list=$("provider-doctor-results"),feedback=$("provider-doctor-status");
+  if(!input||!list||!feedback)return;
+  input.value="";list.replaceChildren();feedback.textContent="Henüz rapor alınmadı.";
+}
+function setupProviderDoctorReport(){
+  const input=$("provider-doctor-report"),list=$("provider-doctor-results"),feedback=$("provider-doctor-status");
+  if(!input||!list||!feedback)return;
+  const profiles=[["codex","codex-acp","Codex"],["claude","claude-agent-acp","Claude"],["gemini","gemini","Gemini"]];
+  const messages={
+    candidate_present:"Komut adayı bulundu; başlatma ve giriş doğrulanmadı.",
+    ambiguous:"Birden fazla/çelişkili aday; doğru komutu terminalde kontrol edin.",
+    indeterminate:"Kontrol sınırlı; komutun yokluğu doğrulanmadı.",
+    invalid_candidate:"Uygun olmayan aday; kurulum/dosya çalıştırma iznini kontrol edin.",
+    not_found:"İncelenen PATH'te aday yok; kendi sağlayıcınızın kurulumunu kontrol edin."
+  };
+  const exact=(v,keys)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).sort().join(",")===keys;
+  function readReport(raw){
+    if(typeof raw!=="string"||raw.length>4096)throw Error("report");
+    const trimmed=raw.trim(),data=JSON.parse(trimmed);
+    // The actual CLI prints JSON.stringify once. Enforcing that exact form
+    // rejects duplicate decoded keys and arbitrary encoded/pretty inputs.
+    if(JSON.stringify(data)!==trimmed||
+      !exact(data,"acpReadinessChecked,authenticationChecked,launchChecked,results,source,verified")||
+      data.source!=="explicit-local-path-metadata"||data.verified!==false||data.launchChecked!==false||
+      data.authenticationChecked!==false||data.acpReadinessChecked!==false||
+      !Array.isArray(data.results)||data.results.length!==profiles.length)throw Error("report");
+    return data.results.map((row,i)=>{
+      const [id,basename,name]=profiles[i];
+      if(!exact(row,"basename,candidates,invalidCandidateSeen,providerId,searchLimited,status")||
+        row.providerId!==id||row.basename!==basename||!["none","one","multiple"].includes(row.candidates)||
+        typeof row.invalidCandidateSeen!=="boolean"||typeof row.searchLimited!=="boolean")throw Error("report");
+      const expected=row.candidates==="multiple"||(row.candidates==="one"&&row.invalidCandidateSeen)?"ambiguous":
+        row.searchLimited?"indeterminate":row.candidates==="one"?"candidate_present":row.invalidCandidateSeen?"invalid_candidate":"not_found";
+      if(row.status!==expected)throw Error("report");
+      return name+" · "+messages[expected];
+    });
+  }
+  $("provider-doctor-select")?.addEventListener("click",()=>{
+    const command=$("provider-doctor-command");command.focus();command.select();
+  });
+  $("provider-doctor-clear")?.addEventListener("click",clearProviderDoctorReport);
+  input.addEventListener("input",()=>{list.replaceChildren();feedback.textContent="Rapor henüz incelenmedi.";});
+  $("provider-doctor-check")?.addEventListener("click",()=>{
+    const raw=input.value;input.value="";list.replaceChildren();
+    try{
+      const rows=readReport(raw);
+      for(const text of rows){const li=document.createElement("li");li.textContent=text;list.append(li);}
+      feedback.textContent="Rapor biçimi doğrulandı. Bu kullanıcının yerelde ürettiğini belirttiği aday metadata'sıdır; hesap, sürüm veya çalışabilirlik doğrulanmadı.";
+    }catch{feedback.textContent="Rapor biçimi doğrulanamadı; giriş temizlendi. Yalnız komutun tek satırlık JSON çıktısını kullanın.";}
+  });
+  $("provider-doctor-ui")?.addEventListener("toggle",event=>{if(!event.currentTarget.open)clearProviderDoctorReport();});
+}
+setupProviderDoctorReport();
+
 function resetIdentity() {
+  clearProviderDoctorReport();
   ++generation;
   actor = ""; token = ""; $("token").value = "";
   busy = false; pending = false;
@@ -3749,6 +3808,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     $("astra").hidden = false;
     document.body.dataset.view = view;
     if (settings) syncPreferences(connected,ws,room);
+    else { const doctor=$("provider-doctor-ui");if(doctor?.open){doctor.open=false;clearProviderDoctorReport();} }
     document.body.classList.toggle("shell", true);
     document.body.classList.toggle("light", theme === "auto" ? view === "rooms" : theme === "light");
     $("console-panel").hidden = !settings;

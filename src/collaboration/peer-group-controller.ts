@@ -33,7 +33,7 @@ export class PeerGroupController {
   #group?:Group; #origin=""; #generation=0; #counter=0;
   #pendingId:string|null=null; #clearToken?:()=>void; #sending=false;
   #iceKey="";
-  #invites=new Map<string,string>(); #icePaths=new Map<string,IcePathSummary>(); #transcript:Row[]=[]; #results:GroupSendResult[]=[]; #error="";
+  #invites=new Map<string,string>(); #icePaths=new Map<string,IcePathSummary>(); #iceRevisions=new Map<string,number>(); #transcript:Row[]=[]; #results:GroupSendResult[]=[]; #error="";
   constructor(deps:GroupDependencies){this.#deps=deps;this.#render();}
   get view():GroupView{
     return {active:!!this.#group,origin:this.#origin,adding:!!this.#pendingId,sending:this.#sending,
@@ -50,15 +50,22 @@ export class PeerGroupController {
   }
   #forget(id:string){
     this.#invites.delete(id);
-    this.#icePaths.delete(id);
+    this.#icePaths.delete(id);this.#iceRevisions.delete(id);
     this.#transcript=this.#transcript.filter(m=>m.memberId!==id);
     this.#results=this.#results.filter(m=>m.memberId!==id);
     if(this.#pendingId===id)this.#clearToken?.();
   }
+  #invalidateIcePath(memberId:string):number{
+    const revision=(this.#iceRevisions.get(memberId)??0)+1;
+    this.#iceRevisions.set(memberId,revision);this.#icePaths.set(memberId,"unknown");
+    return revision;
+  }
   async #observeIcePath(generation:number,group:Group,memberId:string):Promise<void>{
-    const current=()=>this.#live(generation,group)&&group.list().some(m=>m.memberId===memberId&&m.state==="ready");
-    if(!current())return;
-    this.#icePaths.set(memberId,"unknown");this.#render();
+    if(!this.#live(generation,group)||!group.list().some(m=>m.memberId===memberId&&m.state==="ready"))return;
+    const revision=this.#invalidateIcePath(memberId);
+    const current=()=>this.#live(generation,group)&&this.#iceRevisions.get(memberId)===revision&&
+      group.list().some(m=>m.memberId===memberId&&m.state==="ready");
+    this.#render();
     if(!group.getSelectedIcePath)return;
     // Authentication and selected-path observation are separate. Chromium can
     // open/authenticate the data channel while the room connection reference
@@ -83,13 +90,14 @@ export class PeerGroupController {
     this.#iceKey=JSON.stringify(ice??{mode:"host-only"});
     this.#group=this.#deps.createGroup({maxMembers:MAX,roomOptions:{rtcConfig:peerRtcConfig(ice)},
       onGuestMessage:m=>{
-        if(this.#live(generation)&&this.#group!.list().some(p=>p.memberId===m.memberId&&p.state==="ready")){
+        if(this.#live(generation)&&this.#group!.list().some(p=>p.memberId===m.memberId&&(p.state==="ready"||p.state==="reconnecting"))){
           this.#append({memberId:m.memberId,sender:"guest",text:m.text});this.#render();
         }
       },
       onMemberState:m=>{
         if(!this.#live(generation))return;
         if(m.state==="ready"){this.#invites.delete(m.memberId);void this.#observeIcePath(generation,this.#group!,m.memberId);}
+        if(m.state==="reconnecting"){this.#invites.delete(m.memberId);this.#invalidateIcePath(m.memberId);}
         if(m.state==="closed"){this.#forget(m.memberId);}
         this.#render();
       }});
@@ -131,15 +139,16 @@ export class PeerGroupController {
     const group=this.#group,generation=this.#generation;
     if(!group||this.#sending||this.#pendingId||!validText(text)||!Array.isArray(memberIds)||!memberIds.length||memberIds.length>MAX||
       new Set(memberIds).size!==memberIds.length||memberIds.some(id=>!group.list().some(m=>m.memberId===id&&m.state==="ready")))return false;
+    const selected=[...memberIds];
     this.#sending=true;this.#error="";this.#results=[];this.#render();
     try{
-      const results=await group.send([...memberIds],text);
+      const results=await group.send(selected,text);
       if(!this.#live(generation,group))return false;
       const live=new Set(group.list().map(m=>m.memberId));
-      this.#results=results.filter(r=>memberIds.includes(r.memberId)&&live.has(r.memberId)).map(r=>({...r}));
+      this.#results=results.filter(r=>selected.includes(r.memberId)&&live.has(r.memberId)).map(r=>({...r}));
       for(const result of this.#results)if(result.status==="transport_accepted")this.#append({memberId:result.memberId,sender:"owner",text});
       if(results.some(r=>r.status!=="transport_accepted"))this.#error="Tüm alıcılar için yerel gönderim onayı alınamadı; sonuçları inceleyin.";
-      return results.length===memberIds.length&&results.every(r=>r.status==="transport_accepted");
+      return results.length===selected.length&&results.every(r=>r.status==="transport_accepted");
     }catch{if(this.#live(generation,group))this.#error="Gönderim başarısız.";return false;}
     finally{if(this.#live(generation,group)){this.#sending=false;this.#render();}}
   }
@@ -153,7 +162,7 @@ export class PeerGroupController {
   close():void{
     const group=this.#group,generation=++this.#generation;
     this.#group=undefined;this.#origin="";this.#clearToken?.();this.#clearToken=undefined;this.#pendingId=null;
-    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#icePaths.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
+    this.#sending=false;this.#iceKey="";this.#invites.clear();this.#icePaths.clear();this.#iceRevisions.clear();this.#transcript=[];this.#results=[];this.#error="";this.#render();
     if(group)void group.close().catch(()=>{if(this.#generation===generation&&!this.#group){this.#error="Yerel oda kapandı; uzak bağlantı temizliği doğrulanamadı.";this.#render();}});
   }
 }

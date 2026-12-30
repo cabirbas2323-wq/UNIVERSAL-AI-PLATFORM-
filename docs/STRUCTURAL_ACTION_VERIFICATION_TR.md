@@ -133,3 +133,18 @@ UAP_VIEWPORT_SIZE_FIXTURE=1 CHROMIUM_EXECUTABLE_PATH=/trusted/path/chromium \
 
 Yalnız açık atılabilir test bilgisayarı opt-in'iyle
 `UAP_ISOLATED_CHROMIUM=1` sandbox dışı fixture çalıştırılabilir.
+
+## Yerel oyun pause/resume postcondition'ı
+
+Trusted host SDK `verifyGamePauseState(before, after, expectedPaused,
+hostOwnedActionWindow)` açık pause boolean geçişini aynı yetkili world
+API kanıtı üzerinden değerlendirir. Host producer tick ilerlemediyse yeni
+işlem başarısı iddia edilmez; pause halinde aynı tick'in tekrar
+okunabilmesi normaldir ve observation sample ID tek başına revision
+geçişi değildir. Zaten beklenen durumdaysa unverified/already_satisfied.
+Scope/world değişikliği, stale/ref/revision çelişkisi ve eksik bilgi için
+unverified; yeni tick'li açıkça ters son durum failed. Başarı gözlenen
+durum geçişidir, fiziksel doğrulama/eylemin neden olduğu geçiş imzası
+değildir. Host-only saf helper; yeni game action control veya HTTP yok.
+Kullanım ve gerçek disposable SceneTree fixture kanıtı:
+[GAME_STATE_SDK_TR.md](GAME_STATE_SDK_TR.md).

@@ -13,7 +13,7 @@ export { directPreferredRtcConfig, relayOnlyRtcConfig, peerRtcConfig,
   type PeerIcePolicy, type TemporaryTurnRelay } from "./peer-ice-config.js";
 export type { SignalingProvider } from "./signaling.js";
 export type { PrivateRoomInvite } from "./peer-room.js";
-export type { BrowserOwnerPeerGroup, OwnerGroupInvitation, OwnerGroupMember, GroupSendResult } from "./peer-owner-group.js";
+export type { BrowserOwnerPeerGroup, OwnerGroupInvitation, OwnerGroupMember, OwnerGroupMemberState, GroupSendResult } from "./peer-owner-group.js";
 
 export interface BrowserPeerSdkOptions extends Omit<BrowserRoomOptions, "rtcConfig" | "rtcFactory" | "now"> {
   /** Host-only is the default. Relay credentials must be explicitly supplied by the host. */

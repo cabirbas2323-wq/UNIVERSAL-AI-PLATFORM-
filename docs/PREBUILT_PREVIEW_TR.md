@@ -75,6 +75,7 @@ değeri yazdırılır. Arşiv oluşturmak, imzalamak ve dağıtmak ayrı işlemd
 - [Manuel oda görevleri](ROOM_TASKS_TR.md), [oda görev SDK'sı](ROOM_TASK_SDK_TR.md) ve [kişisel yerel oda notu](ROOM_NOTES_TR.md) ve [not SDK kılavuzu](ROOM_NOTES_SDK_TR.md).
 - [Başlatılmamış kişisel AI kaydının etiketini düzenleme](SESSION_LABEL_TR.md).
 - [Yapısal ortam bağlamı](STRUCTURAL_CONTEXT_API_TR.md), [eylem doğrulama](STRUCTURAL_ACTION_VERIFICATION_TR.md) ve [masaüstü Touchpoint kurulumu](DESKTOP_TOUCHPOINT_SETUP.md) ve [yerel oyun durumu SDK'sı](GAME_STATE_SDK_TR.md).
+- [Grup odası bağlantı durumu](PEER_OWNER_GROUP_TR.md) ve [sağlayıcı kurulum raporu](ACP_PROVIDER_PREFLIGHT_TR.md).
 - [Deneysel, operatör onaylı cihaz daveti](DEVICE_ENROLLMENT_INVITES_TR.md). 
   Yerel önizleme kendi başına canlı Worker kurmaz veya ayarlarını değiştirmez.
   Operatör CLI'sı sadece ayrı ve açıkça yetkilendirilmiş staging işlemi içindir;

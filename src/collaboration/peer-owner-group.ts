@@ -9,7 +9,7 @@ import type { SelectedPeerIcePath } from "./peer-ice-path.js";
 
 const MAX_MEMBERS=8,MAX_TEXT=4000;
 const memberPattern=/^[A-Za-z0-9:_-]{1,80}$/;
-export type OwnerGroupMemberState="connecting"|"ready"|"closed";
+export type OwnerGroupMemberState="connecting"|"ready"|"reconnecting"|"closed";
 export interface OwnerGroupMember {readonly memberId:string;readonly state:OwnerGroupMemberState}
 export interface OwnerGroupInvitation {readonly memberId:string;readonly invite:PrivateRoomInvite;readonly signalingExpiresAt:number}
 export type GroupSendStatus="transport_accepted"|"not_ready"|"busy"|"failed"|"closed";
@@ -25,6 +25,7 @@ export interface OwnerGroupOptions {
 interface Entry {
   readonly memberId:string;readonly controller:AbortController;
   state:OwnerGroupMemberState;room?:BrowserOwnerPeerRoom;busy:boolean;provisioning:boolean;
+  authenticated:boolean;transportAvailable:boolean;availabilityRevision:number;
 }
 function validId(id:unknown):id is string{return typeof id==="string"&&memberPattern.test(id);}
 function validText(text:unknown):text is string{return typeof text==="string"&&text.trim().length>0&&text.length<=MAX_TEXT;}
@@ -49,13 +50,21 @@ export class BrowserOwnerPeerGroup {
   /** Reads only the current selected path for one ready member. */
   async getSelectedIcePath(memberId:string):Promise<SelectedPeerIcePath|null>{
     const entry=this.#members.get(memberId);
-    if(!entry||!this.#live(entry)||entry.state!=="ready"||entry.room?.state!=="ready")return null;
-    const room=entry.room,path=await room.getSelectedIcePath?.()??null;
-    return this.#live(entry)&&entry.room===room&&entry.state==="ready"?path:null;
+    if(!entry||!this.#live(entry)||entry.state!=="ready"||!entry.transportAvailable||entry.room?.state!=="ready")return null;
+    const room=entry.room,revision=entry.availabilityRevision,path=await room.getSelectedIcePath?.()??null;
+    return this.#live(entry)&&entry.room===room&&entry.state==="ready"&&entry.transportAvailable&&
+      room.state==="ready"&&entry.availabilityRevision===revision?path:null;
   }
   #live(entry:Entry):boolean{return !this.#closed&&!entry.controller.signal.aborted&&this.#members.get(entry.memberId)===entry;}
   #emit(entry:Entry,state:OwnerGroupMemberState):void{
     entry.state=state;try{this.#options.onMemberState?.({memberId:entry.memberId,state});}catch{}
+  }
+  #transportAvailability(entry:Entry,available:boolean):void{
+    if(!this.#live(entry)||typeof available!=="boolean"||entry.transportAvailable===available)return;
+    entry.transportAvailable=available;entry.availabilityRevision++;
+    // Authentication is still a separate one-shot gate. An ICE transition
+    // alone cannot authorize messages on a new or already closed member.
+    if(entry.authenticated&&entry.room?.state==="ready")this.#emit(entry,available?"ready":"reconnecting");
   }
   #retire(entry:Entry):Promise<void>{
     if(this.#members.get(entry.memberId)!==entry)return Promise.resolve();
@@ -67,25 +76,33 @@ export class BrowserOwnerPeerGroup {
    * must only be given to that guest; it is never included in list()/events. */
   async invite(memberId:string,signaling:SignalingProvider):Promise<OwnerGroupInvitation>{
     if(this.#closed||!validId(memberId)||this.#reservations.has(memberId)||this.#reservations.size>=this.#cap)fail();
-    const entry:Entry={memberId,controller:new AbortController(),state:"connecting",busy:false,provisioning:true};
+    const entry:Entry={memberId,controller:new AbortController(),state:"connecting",busy:false,provisioning:true,
+      authenticated:false,transportAvailable:true,availabilityRevision:0};
     this.#reservations.add(memberId);
     this.#members.set(memberId,entry);this.#emit(entry,"connecting");
     try{
       if(!this.#live(entry))fail();
       const room=await (this.#options.createOwner??createBrowserOwnerPeerRoom)({...this.#options.roomOptions,signaling,signal:entry.controller.signal,
         onMessage:message=>{
-          if(this.#live(entry)&&entry.state==="ready"&&message.sender==="guest"&&validText(message.text)){
+          if(this.#live(entry)&&entry.authenticated&&(entry.state==="ready"||entry.state==="reconnecting")&&message.sender==="guest"&&validText(message.text)){
             // No implicit forwarding, no member identity taken from peer text.
             try{this.#options.onGuestMessage({memberId:entry.memberId,text:message.text});}catch{}
           }
+        },
+        onTransportAvailability:available=>{
+          if(!this.#live(entry))return;
+          this.#transportAvailability(entry,available);
+          if(this.#live(entry))try{this.#options.roomOptions?.onTransportAvailability?.(available);}catch{}
         },
         onState:state=>{if(state==="closed"&&this.#live(entry))void this.#retire(entry).catch(()=>{});}
       });
       if(!this.#live(entry)||room.role!=="owner"){await room.close().catch(()=>{});fail();}
       entry.room=room;
       void room.ready.then(()=>{
-        if(this.#live(entry)&&room.state==="ready")this.#emit(entry,"ready");
-        else if(this.#live(entry))void this.#retire(entry).catch(()=>{});
+        if(this.#live(entry)&&room.state==="ready"){
+          entry.authenticated=true;
+          this.#emit(entry,entry.transportAvailable?"ready":"reconnecting");
+        }else if(this.#live(entry))void this.#retire(entry).catch(()=>{});
       },()=>{if(this.#live(entry))void this.#retire(entry).catch(()=>{});});
       return {memberId,invite:{...room.invite},signalingExpiresAt:room.signalingExpiresAt};
     }catch(e){await this.#retire(entry).catch(()=>{});throw e;}
@@ -109,13 +126,13 @@ export class BrowserOwnerPeerGroup {
       const result=(status:GroupSendStatus):GroupSendResult=>({memberId,status});
       if(this.#closed)return result("closed");
       const entry=this.#members.get(memberId);
-      if(!entry||!this.#live(entry)||entry.state!=="ready"||entry.room?.state!=="ready")return result("not_ready");
+      if(!entry||!this.#live(entry)||entry.state!=="ready"||!entry.transportAvailable||entry.room?.state!=="ready")return result("not_ready");
       if(entry.busy)return result("busy");
       entry.busy=true;
       try{
         await entry.room.send(text);
         return result(this.#live(entry)&&entry.room.state==="ready"?"transport_accepted":"closed");
-      }catch{return result(this.#live(entry)?"failed":"closed");}
+      }catch{return result(!this.#live(entry)?"closed":!entry.transportAvailable?"not_ready":"failed");}
       finally{entry.busy=false;}
     }));
   }
