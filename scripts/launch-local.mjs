@@ -125,6 +125,24 @@ function regularFile(path) {
   try { return statSync(path).isFile(); } catch { return false; }
 }
 
+// A marker is used only to choose recovery wording, not to authenticate the
+// package, relax any existing checks, or authorize execution.
+function releaseRecoveryGuidance() {
+  const preview = regularFile(join(root, "PREVIEW-MANIFEST.json")) &&
+    !regularFile(join(root, "src", "server.ts"));
+  return preview ? {
+    dependencies: "Yerel bağımlılıklar eksik. Önizleme klasöründe bun install --frozen-lockfile çalıştırın; derleme gerekmez. docs/PREBUILT_PREVIEW_TR.md dosyasına bakın.",
+    publicAssets: "Güvenilir önceden derlenmiş ZIP'i temiz bir klasöre yeniden çıkarın.",
+    compiled: "Güvenilir önceden derlenmiş ZIP'i temiz bir klasöre yeniden çıkarın ve manifesti doğrulayın; kaynak derleme bu pakette desteklenmez.",
+    identity: "Bağımlılık kurulumunu ve önizleme manifestini kontrol edin; gerekirse ZIP'i temiz bir klasöre yeniden çıkarın.",
+  } : {
+    dependencies: "Yerel bağımlılıklar eksik. Güvenilir kaynak kopyasında bun install --frozen-lockfile, ardından npm run build çalıştırın.",
+    publicAssets: "Kaynak ZIP'ini temiz bir klasöre yeniden çıkarın.",
+    compiled: "Güncel kaynak kopyasında npm run build çalıştırın.",
+    identity: "Bağımlılıkları ve npm run build sonucunu kontrol edin.",
+  };
+}
+
 // Explicitly required release assets mirrored from src/server.ts's static
 // routes. A partial extraction can otherwise pass dependency/identity checks
 // and serve an HTTP 200 shell with a missing script. Presence is not integrity.
@@ -147,23 +165,24 @@ function nonemptyFile(path) {
   try { const value = statSync(path); return value.isFile() && value.size > 0; }
   catch { return false; }
 }
-function validateReleaseAssets() {
+function validateReleaseAssets(recovery) {
   const publicMissing = PUBLIC_RELEASE_FILES.filter(name => !nonemptyFile(join(root, "public", name)));
   if (publicMissing.length) {
     bad("Arayüz kaynak dosyaları eksik veya boş: " + publicMissing.join(", ") +
-      ". Kaynak ZIP'ini temiz bir klasöre yeniden çıkarın.","PUBLIC_ASSETS");
+      ". " + recovery.publicAssets,"PUBLIC_ASSETS");
   }
   const compiledMissing = COMPILED_PEER_FILES.filter(name => !nonemptyFile(join(root, "dist", "collaboration", name)));
   if (compiledMissing.length) {
     bad("Derlenmiş tarayıcı modülleri eksik veya boş: " + compiledMissing.join(", ") +
-      ". Güncel kaynak kopyasında npm run build çalıştırın.","PEER_ASSETS");
+      ". " + recovery.compiled,"PEER_ASSETS");
   }
 }
 
 async function dependenciesAndIdentity(config, env) {
   const entry = join(root, "dist", "server.js");
   const identityPath = join(root, "dist", "platform", "local-identity.js");
-  const missingDependency="Yerel bağımlılıklar eksik. Güvenilir kaynak kopyasında bun install --frozen-lockfile, ardından npm run build çalıştırın.";
+  const recovery=releaseRecoveryGuidance();
+  const missingDependency=recovery.dependencies;
   const expressRoot=join(root,"node_modules","express");
   try {
     if(!statSync(join(expressRoot,"package.json")).isFile())bad(missingDependency,"DEPENDENCY_MANIFEST");
@@ -189,15 +208,15 @@ async function dependenciesAndIdentity(config, env) {
   if(!within||isAbsolute(within)||within===".."||within.startsWith(".."+sep))
     bad(missingDependency,"DEPENDENCY_ENTRY_SCOPE");
   if (!regularFile(entry) || !regularFile(identityPath)) {
-    bad("Derlenmiş uygulama eksik. Güncel kaynak kopyasında npm run build çalıştırın.","COMPILED_ENTRY");
+    bad("Derlenmiş uygulama eksik. " + recovery.compiled,"COMPILED_ENTRY");
   }
-  validateReleaseAssets();
+  validateReleaseAssets(recovery);
   try { await import("node:sqlite"); } catch(error) {
     bad("Bu Node.js kurulumunda node:sqlite kullanılabilir değil. Node.js 22.13+ kurulumunu doğrulayın.","NODE_SQLITE",error);
   }
   let loadLocalIdentity;
   try { ({ loadLocalIdentity } = await import(pathToFileURL(identityPath).href)); } catch(error) {
-    bad("Derlenmiş yerel kimlik modülü açılamadı. Bağımlılıkları ve npm run build sonucunu kontrol edin.","IDENTITY_IMPORT",error);
+    bad("Derlenmiş yerel kimlik modülü açılamadı. " + recovery.identity,"IDENTITY_IMPORT",error);
   }
   try {
     const identity = loadLocalIdentity({
