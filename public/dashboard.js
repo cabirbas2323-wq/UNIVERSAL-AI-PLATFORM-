@@ -3257,7 +3257,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     ]) {
       $(id).setAttribute("aria-current", match ? "page" : "false");
     }
-    const state = connected && !busy ? "Kimlik doğrulandı" : busy ? "İşlem sürüyor" : "Bağlantı yok";
+    // Development headers identify a claimed local actor, not an authenticated
+    // person. Do not advertise the same verified shield as a Bearer session.
+    const verifiedLocalKey = connected && !busy && mode() === "bearer";
+    const state = busy ? "İşlem sürüyor" : !connected ? "Bağlantı yok" :
+      verifiedLocalKey ? "Yerel anahtar doğrulandı" : "Geliştirme modu · güvensiz";
     $("signals").replaceChildren(
       box("", state),
       box("", marked("fork", "P2P · ayrı sayfa")),
@@ -3293,7 +3297,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     $("bar").replaceChildren(
       heading,
       line(
-        btn(marked("shield", state), open("auth-mode"), "chip"),
+        btn(marked(verifiedLocalKey ? "shield" : "users", state), open("auth-mode"), "chip"),
         totals,
         btn(marked("refresh", "Yenile"), connected && !locked ? () => $("refresh-scope").click() : null),
       ),

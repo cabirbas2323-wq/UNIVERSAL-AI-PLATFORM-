@@ -32,6 +32,9 @@ try {
   await page.locator('#connect').click();
   await page.waitForFunction(()=>document.querySelector('#status').textContent.includes('Çalışma alanları yüklendi'));
   await page.locator('#home').click();
+  assert.equal(await page.locator('#bar').getByRole('button',{name:'Geliştirme modu · güvensiz',exact:true}).count(),1);
+  assert.match(await page.locator('#signals').textContent(),/Geliştirme modu · güvensiz/);
+  assert.doesNotMatch(await page.locator('#bar').textContent(),/doğrulandı/);
   const newWorkspace=screen.getByRole('button',{name:'İlk çalışma odanızı oluşturun',exact:true});
   await newWorkspace.click();
   const dialog=page.locator('dialog.room-create');
