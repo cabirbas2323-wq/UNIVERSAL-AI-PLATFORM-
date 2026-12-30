@@ -1163,6 +1163,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     }
     return b;
   };
+  // Explain deliberately unavailable room operations in visible text and
+  // associate the explanation with the actual disabled control. No fake
+  // action, permission grant, DOM-only deletion or destructive fallback.
+  const blockedRoomControl = (label, reason, id, cls = "") => {
+    const control=btn(label,null,cls);
+    control.title=reason;
+    const note=box("small blocked-action-reason",reason);
+    note.id=id;
+    control.setAttribute("aria-describedby",id);
+    return box("blocked-room-control",control,note);
+  };
   // Preserve keyboard orientation when native dialogs close after the shell
   // has replaced an opener. Never move focus out of another open dialog or
   // away from an already-focused, visible control.
@@ -3353,15 +3364,19 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           addAgent(),
           action(marked("stop", "AI Durdur"), "stop"),
           adminButton("move", "AI yapılandırmasını taşı", "arrow"),
-          btn(marked("minus", "AI kaydını sil (desteklenmiyor)")),
+          blockedRoomControl(marked("minus", "AI kaydını sil (desteklenmiyor)"),
+            "Silme kapalı; oturum geçmişi ve izin kayıtları korunur.", "room-delete-agent-reason"),
           box("small", "AI Durdur işlemi oturum kaydını ve geçmişini korur."),
           mcpAction(marked("plugin", "Eklenti Kataloğu")),
           mcpRegistrationAction(marked("add", "Eklenti Ekle")),
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
-          btn(marked("folder", "Diğer kaynak (desteklenmiyor)")),
-          btn(marked("rooms", "Oda türünü değiştir (desteklenmiyor)")),
+          blockedRoomControl(marked("folder", "Diğer kaynak (desteklenmiyor)"),
+            "Repo/fork, dosya önizleme ve MCP ayrı işlemlerdir.", "room-other-resource-reason"),
+          blockedRoomControl(marked("rooms", "Oda türünü değiştir (desteklenmiyor)"),
+            "Mevcut şablon kimliği değiştirilmez; yeni oda oluşturabilirsiniz.", "room-change-type-reason"),
           ...(canClone ? [btn(marked("copy", "Boş oda şablonu olarak kopyala"), () => cloneRoomDialog(room))] : []),
-          btn(marked("trash", "Odayı sil (desteklenmiyor)"), null, "danger"),
+          blockedRoomControl(marked("trash", "Odayı sil (desteklenmiyor)"),
+            "Silme kapalı; oda üyeleri, oturumlar ve geçmiş korunur.", "room-delete-reason", "danger"),
           box("small", "Soluk işlemler kullanılamıyor."),
         ),
       );
@@ -3518,6 +3533,11 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       "Görevleri yenile",
       $("handoff-refresh").matches(":disabled") ? null : () => $("handoff-refresh").click(),
     );
+    const taskBlockedReason = $("handoff-refresh").disabled
+      ? "Görev aktarımı için kendi etkin ve iletişim izni açık AI oturumunuz ile oda yazma yetkiniz gerekir."
+      : !canOfferTask() ? "Görev önermek için aynı odada iletişime izin veren ikinci etkin bir AI gerekir." : "";
+    const taskHelp=taskBlockedReason ? box("small blocked-action-reason",taskBlockedReason) : null;
+    if(taskHelp){taskHelp.id="room-task-unavailable-reason";if(refreshTasks.disabled)refreshTasks.setAttribute("aria-describedby",taskHelp.id);}
     if (home) {
       screen.append(
         box(
@@ -3695,6 +3715,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         prompt.disabled ? null : () => $("ask").click(),
         "primary",
       );
+      let chatHelp=null;
+      if(prompt.disabled){
+        const reason=!selected() ? "İstem göndermek için önce bu odaya kendi AI yapılandırmanızı ekleyip başlatın."
+          : !["ready","busy"].includes(selected().status) ? "Seçili AI henüz çalışmıyor. Kurulumunu ve oturum durumunu kontrol edin."
+          : "İstem göndermek için hazır, size ait AI oturumu ve geçerli oda yazma yetkisi gerekir; devam eden işlem bitebilir.";
+        chatHelp=box("small blocked-action-reason",reason);chatHelp.id="room-prompt-unavailable-reason";
+        prompt.setAttribute("aria-describedby",chatHelp.id);send.setAttribute("aria-describedby",chatHelp.id);
+      }
+      const offerTaskButton=btn(marked("add","Görev Ekle"),canOfferTask()?taskOfferDialog:null);
+      if(taskHelp&&offerTaskButton.disabled)offerTaskButton.setAttribute("aria-describedby",taskHelp.id);
       const result = make("pre", "", $("response").textContent || "Yanıt beklenmiyor.");
       result.tabIndex = 0;
       const preview = make("pre", "", $("context-output").textContent);
@@ -3768,14 +3798,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               panel(
                 marked("task", "Görevler"),
                 tasks,
+                ...(taskHelp ? [taskHelp] : []),
                 refreshTasks,
-                btn(marked("add","Görev Ekle"),canOfferTask()?taskOfferDialog:null),
+                offerTaskButton,
               ),
             ),
             panel(
               marked("bot", "AI ile Canlı İletişim"),
               line(...sessionTabs),
               box("small", pendingHandoff ? "Görev isteği sürüyor; durum ve iptal Görevler bölümünde." : pending ? "İstem çalışıyor…" : $("prompt-status").textContent),
+              ...(chatHelp ? [chatHelp] : []),
               prompt,
               line(
                 send,
