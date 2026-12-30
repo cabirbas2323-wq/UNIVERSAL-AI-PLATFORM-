@@ -3,7 +3,7 @@
  * credential, package install or server is started. */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,6 +65,38 @@ console.log(${JSON.stringify(marker)} + JSON.stringify({
     assert.equal(realpathSync(observed.node).toLowerCase(), realpathSync(process.execPath).toLowerCase(), wrapper + " node");
     console.log("PASS native Windows copied wrapper: " + wrapper + " · exact entry, arguments, path with spaces/Unicode");
   }
+  const portable = join(scratch, "Portable UAP Türkçe");
+  const runtime = join(portable, "runtime"), appScripts = join(portable, "app", "scripts");
+  mkdirSync(runtime, { recursive: true }); mkdirSync(appScripts, { recursive: true });
+  const bundledNode = join(runtime, "node.exe"); copyFileSync(process.execPath, bundledNode);
+  for (const name of readdirSync(dirname(process.execPath))) {
+    if (/\.dll$/i.test(name)) copyFileSync(join(dirname(process.execPath), name), join(runtime, name));
+  }
+  writeFileSync(join(appScripts, "local-setup-guide.mjs"), `
+import {basename} from "node:path";
+import {fileURLToPath} from "node:url";
+console.log(${JSON.stringify(marker)} + JSON.stringify({entry:basename(fileURLToPath(import.meta.url)),args:process.argv.slice(2),cwd:process.cwd(),node:process.execPath}));
+`);
+  const portableWrapper = join(portable, "Start-UAP-Portable.cmd");
+  copyFileSync(join(repo, "packaging", "windows-portable", "Start-UAP-Portable.cmd"), portableWrapper);
+  assert.ok(!/["%!*?\r\n^&|<>]/u.test(portableWrapper), "Unsupported portable fixture path");
+  const portableResult = spawnSync(command, ["/d", "/s", "/c", '""' + portableWrapper + '""'], {
+    cwd: scratch, windowsVerbatimArguments: true, windowsHide: true, encoding: "utf8", timeout: 10000,
+    maxBuffer: 32 * 1024,
+    env: { SystemRoot: system, WINDIR: system, ComSpec: command,
+      PATH: [dirname(process.execPath), join(system, "System32"), system].join(";"),
+      PATHEXT: ".COM;.EXE;.BAT;.CMD" }, input: ""
+  });
+  assert.equal(portableResult.error, undefined, "portable wrapper spawn");
+  assert.equal(portableResult.status, 0, "portable wrapper status");
+  const portableLines = portableResult.stdout.split(/\r?\n/u).filter(line => line.startsWith(marker));
+  assert.equal(portableLines.length, 1, "portable setup fixture ran exactly once");
+  const portableObserved = JSON.parse(portableLines[0].slice(marker.length));
+  assert.equal(portableObserved.entry, "local-setup-guide.mjs");
+  assert.deepEqual(portableObserved.args, []);
+  assert.equal(realpathSync(portableObserved.cwd).toLowerCase(), realpathSync(join(portable, "app")).toLowerCase());
+  assert.equal(realpathSync(portableObserved.node).toLowerCase(), realpathSync(bundledNode).toLowerCase());
+  console.log("PASS native Windows copied portable wrapper · bundled Node, app working directory, Unicode path");
   console.log("PASS fixture only; no server, profile, browser, provider, package install or credential");
 } finally {
   rmSync(scratch, { recursive: true, force: true });
