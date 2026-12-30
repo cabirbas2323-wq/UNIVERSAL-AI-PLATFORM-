@@ -39,6 +39,17 @@ try{
   const local="http://127.0.0.1:"+await new Promise((resolve,reject)=>{
     server=imported.app.listen(0,"127.0.0.1",()=>resolve(server.address().port));server.once("error",reject);
   });
+  // Exercise the public SDK against the actual server and separate real
+  // disposable CDP target, not only a mocked endpoint response.
+  const {createStructuralContextClient}=await import("../dist/sdk/index.js");
+  const sdk=createStructuralContextClient({origin:local,auth:{kind:"development",actorId:"user_owner"}});
+  const localTargets=await sdk.listLocalTargets("chromium-cdp-browser");
+  assert.ok(localTargets.some(item=>item.adapterId==="chromium-cdp-browser"&&item.pageOrigin===origin));
+  assert.doesNotMatch(JSON.stringify(localTargets),/PRIVATE|private-path|private-query/);
+  await assert.rejects(sdk.listLocalTargets("touchpoint-native-desktop"),{code:"http_error",status:503});
+  const outsiderSdk=createStructuralContextClient({origin:local,auth:{kind:"development",actorId:"fixture_outsider"}});
+  await assert.rejects(outsiderSdk.listLocalTargets("chromium-cdp-browser"),{code:"http_error",status:403});
+  console.log("PASS public typed SDK enumerates actual selected local Chromium target, owner-only, no labels or native auto activation");
   browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:executable});
   const ctx=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:"block"});
   let holdPost=false, held, release;

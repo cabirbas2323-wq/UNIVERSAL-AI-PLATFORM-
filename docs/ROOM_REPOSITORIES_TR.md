@@ -72,3 +72,23 @@ stale link ID, viewer salt okuma, üyelik çekilince katalog temizlenmesi ve
 `UAP_RTC_LOOPBACK=1 PLAYWRIGHT_MODULE=... CHROMIUM_EXECUTABLE_PATH=... node scripts/dashboard-room-repositories-smoke.mjs`
 
 Hazır TypeScript istemci yöntemleri ve doğrulanmış/belirsiz değişiklik sonuçları için [repo SDK kılavuzu](ROOM_REPOSITORY_SDK_TR.md).
+
+### Kod ve yerel dosya önizlemesi (30 Aralık)
+
+**Odalar → Dosya önizle** veya alt oda yönetiminde **Kod / Dosyalar**
+ile yalnız bu sekmede açıkça seçilen bir metin/kod dosyası okunabilir.
+Dosyayı seçmek içeriğini okumaz; ayrıca **Önizle** düğmesine basmak
+gerekir. Uzantı izin listesi, 128 KiB sınırı ve geçerli UTF-8 doğrulaması
+uygulanır. İkili/kontrol karakterli dosya reddedilir, Unicode yönlendirme
+biçim karakterleri görünür kaçış olarak gösterilir. HTML/JS dahil kod
+yalnız düz metin, hiçbir içerik çalıştırılmaz. Dosya adı ve boyutu yerel
+görünür; dosya yolu alınmaz. Pencere kapanınca, yeni dosya seçilince veya
+oda/kimlik değişince eski içerik temizlenir; gecikmiş okuma sonucu yazılmaz.
+
+Bu bir paylaşılan oda kaynağı, sunucu yüklemesi veya AI erişim izni
+değildir. Her kullanıcı yalnız kendi cihazında seçtiği dosyayı görür.
+Repo/fork bağlantı kataloğu ayrı çalışır; desteklenmeyen diğer kaynak
+bağlama, otomatik disk taraması, dosya yürütme, AI'ya/p2p'ye otomatik
+gönderim ve kalıcı depolama yoktur. Gerçek yerel Chromium testinde
+sentetik dosyalar kullanılır: `scripts/dashboard-local-file-preview-smoke.mjs`
+(`UAP_RTC_LOOPBACK=1`, mutlak Playwright ve Chromium yolları).

@@ -339,3 +339,16 @@ Gerçek yerel Chromium ve ayrı disposable CDP hedefiyle
 alır. Gerçek kullanıcı tarayıcısı, fiziksel Windows, etkin native Touchpoint
 veya dış ağ bu testte kullanılmaz. İlk kullanım için ayrı loopback CDP profil
 kurulumu [BROWSER_OBSERVATION_SETUP.md](BROWSER_OBSERVATION_SETUP.md) belgesinde.
+
+### SDK ile açık yerel hedef listeleme
+
+`client.listLocalTargets("chromium-cdp-browser")` veya
+`client.listLocalTargets("touchpoint-native-desktop")` yalnız çağıranın
+açık isteğiyle, mevcut owner-only loopback hedef rotasını çağırır.
+Tarayıcı sonucu opak ortam kimliği ve canonical HTTP(S) kökeni, masaüstü
+sonucu yalnız opak pencere kimliği taşır. Köken hassas olabilir; kayıt veya
+otomatik AI/oda paylaşımı yapılmaz. İstemci kökene bağlanmaz, hedefi
+kendiliğinden seçmez ve gözlem başlatmaz. Kullanıcı seçtikten sonra
+`observe({ adapterId, environmentId })` ayrı çağrıdır; listeleme anı ile
+gözlem arasında hedef değişebilir. Liste bir erişim izni veya sürekli
+canlılık kanıtı değildir. Oyun/host SDK kaynakları bu rotalara eklenmez.

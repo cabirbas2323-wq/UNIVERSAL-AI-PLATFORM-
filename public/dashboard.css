@@ -720,3 +720,22 @@ body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
 .direct-context-dialog :focus-visible {outline:3px solid var(--room-focus-ring,var(--accent));outline-offset:2px}
 @media (forced-colors:active){.direct-context-dialog :focus-visible{outline-color:Highlight;box-shadow:none}}
 .direct-context-dialog .direct-context-header > button {flex:none;white-space:nowrap;min-width:max-content}
+
+/* Explicit local text preview; independent of room/AI storage and sharing. */
+.admin.local-file-preview-dialog {width:min(760px,94vw);box-sizing:border-box;overflow:auto}
+.local-file-preview-dialog .local-file-header {display:flex;align-items:center;justify-content:space-between;gap:.8rem;position:sticky;top:-1.25em;background:var(--card);padding:.6rem 0;z-index:1;border-bottom:1px solid var(--stroke)}
+.local-file-preview-dialog .local-file-header h2 {font-size:1.3rem;margin:0}
+.local-file-preview-dialog .local-file-header button {flex:none;white-space:nowrap;min-width:max-content}
+.local-file-preview-dialog label {display:block;font-weight:650;margin:.8rem 0 .35rem}
+.local-file-preview-dialog label input {display:block;box-sizing:border-box;margin-top:.45rem;width:100%;border-color:var(--room-control-stroke,var(--stroke));color:var(--ink);background:var(--surface)}
+.local-file-preview-dialog input::file-selector-button {background:var(--card);color:var(--ink);padding:.45rem;border:1px solid var(--stroke);border-radius:.35rem;margin-right:.6rem;cursor:pointer}
+.local-file-preview-dialog .local-file-actions {display:flex;flex-wrap:wrap;gap:.5rem}
+.local-file-preview-dialog .local-file-status {color:var(--ink);padding:.65rem;background:var(--surface);border-left:3px solid var(--accent);overflow-wrap:anywhere}
+.local-file-preview-dialog .local-file-metadata {font-size:.85rem;color:var(--soft);overflow-wrap:anywhere}
+.local-file-preview-dialog .local-file-output {max-height:40vh;min-height:5rem;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}
+.local-file-preview-dialog :focus-visible {outline:3px solid var(--room-focus-ring,var(--accent));outline-offset:2px}
+@media (forced-colors:active){.local-file-preview-dialog :focus-visible{outline-color:Highlight;box-shadow:none}}
+.local-file-preview-dialog .local-file-picker {display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;border:1px solid var(--room-control-stroke,var(--stroke));border-radius:.5rem;padding:.55rem .65rem;margin:.8rem 0}
+.local-file-preview-dialog .local-file-choose {flex:none;white-space:nowrap;margin:0}
+.local-file-preview-dialog .local-file-actions .primary {color:#fff;background:#5932ca;border-color:#5932ca}
+.local-file-preview-dialog .local-file-actions .primary:hover:enabled {color:#fff;background:#4722b8;border-color:#4722b8}

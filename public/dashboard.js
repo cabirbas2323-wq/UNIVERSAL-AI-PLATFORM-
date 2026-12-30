@@ -1603,7 +1603,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     const containsCredential = value => Boolean(token && value.toLowerCase().includes(token.toLowerCase()));
     return reply.targets.map(item => {
       const id = item?.environmentId;
-      if (!boundedContextId(id) || seen.has(id) || containsCredential(id) ||
+      if (!item || typeof item!=="object" || Array.isArray(item) ||
+          Object.keys(item).length!==(browser?2:1) ||
+          !boundedContextId(id) || /[\p{Cc}\p{Cf}]/u.test(id) || seen.has(id) || containsCredential(id) ||
           (browser && !/^[A-Za-z0-9_-]{1,128}$/.test(id))) throw new Error("invalid_target_list");
       let origin = "";
       if (browser) {
@@ -1755,6 +1757,115 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     clearTargets();document.body.append(dialog);dialog.showModal();adapter.focus();update();
   }
   const contextAction = label => btn(label,contextScope()?directContextDialog:null);
+  // Local-only code/text preview. File bytes never enter API, AI prompts,
+  // browser persistence, room metadata or signaling. This is not a resource binding.
+  const localTextExtensions = new Set(["txt","md","json","js","jsx","ts","tsx","css","html","xml","yaml","yml","toml","ini","py","lua","gd","go","rs","java","kt","c","cpp","h","hpp","cs","sql","sh","ps1","bat","cmd","log","csv"]);
+  const localPreviewMaxBytes = 128 * 1024;
+  const localPreviewScope = () => {
+    const room = rooms.find(item=>item.roomId===$("room").value), role=roomRole();
+    return !dirtyIdentity()&&!pending&&!busy&&room&&role
+      ? {stamp:scopeStamp()+"\u0000"+scopeRefreshRevision+"\u0000"+actor+"\u0000"+role, room}
+      : null;
+  };
+  function localFilePreviewDialog() {
+    const scope=localPreviewScope();
+    if(!scope||document.querySelector("dialog[open]"))return;
+    const opener=document.activeElement;
+    const dialog=make("dialog","admin local-file-preview-dialog");
+    dialog.setAttribute("aria-label","Yerel kod ve dosya önizlemesi");
+    const input=make("input","");input.type="file";input.id="local-code-file";input.hidden=true;
+    input.setAttribute("aria-label","Yerel metin veya kod dosyası");
+    input.accept=Array.from(localTextExtensions,ext=>"."+ext).join(",");
+    const info=make("p","local-file-metadata","Dosya seçilmedi.");
+    const feedback=make("p","local-file-status","Dosyayı seçin; içeriği okumak için ayrıca Önizle düğmesine basın.");
+    feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");
+    const output=make("pre","local-file-output","Henüz dosya okunmadı.");
+    output.setAttribute("aria-label","Yerel metin veya kod");output.tabIndex=0;output.dir="ltr";
+    let file=null,revision=0,reading=false,closed=false,invalidated=false;
+    const current=()=>!closed&&!invalidated&&localPreviewScope()?.stamp===scope.stamp;
+    const close=btn("Kapat",()=>dialog.close());
+    const chooseFile=btn("Dosya seç",()=>{if(check())input.click();},"local-file-choose");
+    chooseFile.setAttribute("aria-label","Yerel metin veya kod dosyası seç");
+    const preview=btn("Önizle",read,"primary");
+    const clear=btn("Seçimi temizle",()=>{
+      removeSelection();feedback.textContent="Yerel seçim ve önizleme temizlendi.";
+      chooseFile.focus();update();
+    });
+    const update=()=>{
+      const valid=current();
+      input.disabled=chooseFile.disabled=!valid;
+      preview.disabled=!valid||!file||reading;
+      clear.disabled=!valid||!file;
+    };
+    const removeSelection=()=>{
+      ++revision;reading=false;file=null;input.value="";
+      info.textContent="Dosya seçilmedi.";output.textContent="Henüz dosya okunmadı.";
+    };
+    const stale=()=>{
+      if(closed||invalidated)return;
+      invalidated=true;removeSelection();feedback.textContent="Oda veya kimlik değişti. Dosya seçimi ve içerik temizlendi; pencereyi yeniden açın.";update();
+    };
+    const check=()=>{if(current())return true;stale();return false;};
+    const safeName=name=>String(name).slice(0,160).replace(/[\p{Cc}\p{Cf}]/gu,"�");
+    const chosenFile=()=>{
+      const item=input.files?.length===1?input.files[0]:null;
+      if(!item||!Number.isSafeInteger(item.size)||item.size<0||item.size>localPreviewMaxBytes)return null;
+      const ext=item.name.split(".").at(-1)?.toLowerCase();
+      return item.name.includes(".")&&localTextExtensions.has(ext)?item:null;
+    };
+    input.addEventListener("change",()=>{
+      if(!check())return;
+      ++revision;reading=false;file=null;output.textContent="Henüz dosya okunmadı.";
+      const candidate=chosenFile();
+      if(!candidate){
+        removeSelection();
+        feedback.textContent="Yalnız desteklenen metin/kod dosyaları (en fazla 128 KiB) seçilebilir. İçerik okunmadı.";
+      }else{
+        file=candidate;info.textContent=safeName(file.name)+" · "+file.size+" bayt";
+        feedback.textContent="Dosya seçildi. İçeriği yalnız açık Önizle düğmesiyle okunur.";
+      }
+      update();
+    });
+    async function read(){
+      if(!check()||reading||!file)return;
+      const chosen=file,stamp=++revision;reading=true;
+      output.textContent="Önceki önizleme temizlendi.";feedback.textContent="Seçilen dosya bu sekmede okunuyor…";update();
+      try{
+        const bytes=await chosen.arrayBuffer();
+        if(!check()||stamp!==revision||file!==chosen)return;
+        if(bytes.byteLength!==chosen.size||bytes.byteLength>localPreviewMaxBytes)throw Error("invalid_file");
+        const content=new TextDecoder("utf-8",{fatal:true}).decode(bytes);
+        // Reject binary/control data; show bidi/format controls visibly rather
+        // than letting them rearrange code in the preview. Never HTML-render.
+        if(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(content))throw Error("invalid_file");
+        let escaped=false;
+        const visible=content.replace(/\p{Cf}/gu,control=>{
+          escaped=true;return "\\u{"+control.codePointAt(0).toString(16).toUpperCase()+"}";
+        });
+        output.textContent=visible;
+        info.textContent=safeName(chosen.name)+" · "+chosen.size+" bayt · "+(content?content.split(/\r\n|\r|\n/).length:0)+" satır";
+        feedback.textContent="Yerel önizleme hazır. Hiçbir dosya yüklenmedi, AI'ya gönderilmedi veya oda kaydına eklenmedi."+
+          (escaped?" Yönlendirme/biçim kontrol karakterleri görünür kaçış olarak gösterildi.":"");
+      }catch{
+        if(check()&&stamp===revision){
+          output.textContent="Dosya önizlenemedi.";
+          feedback.textContent="Geçerli UTF-8 metin bekleniyor. İkili, geçersiz veya kontrol karakterli içerik gösterilmedi.";
+        }
+      }finally{if(!closed&&stamp===revision){reading=false;update();}}
+    }
+    const roomName=safeName(scope.room.name);
+    const picker=box("local-file-picker",make("strong","","Yerel metin veya kod dosyası"),chooseFile,input);
+    dialog.append(box("local-file-header",make("h2","","Yerel kod ve dosyalar"),close),
+      make("p","small","Oda: "+roomName+". Bu önizleme yalnız bu tarayıcı sekmesinde kalır; sunucuya, diğer üyelere veya AI oturumuna göndermez."),
+      picker,make("p","small","UTF-8 metin/kod · en fazla 128 KiB. Yol, klasör ve ikili dosya işlenmez."),
+      info,box("local-file-actions",preview,clear),feedback,output,
+      make("p","small","Bu bir dosya bağlama, paylaşılan kaynak veya AI erişim izni değildir. Pencere kapanınca içerik temizlenir."));
+    const monitor=new MutationObserver(()=>{if(!current())stale();});
+    monitor.observe($("identity-detail"),{childList:true,subtree:true});
+    dialog.addEventListener("close",()=>{closed=true;monitor.disconnect();removeSelection();dialog.remove();restoreRoomFocus(opener);},{once:true});
+    document.body.append(dialog);dialog.showModal();chooseFile.focus();update();
+  }
+  const localFileAction = label => btn(label,localPreviewScope()?localFilePreviewDialog:null);
   const action = (label, id) =>
     btn(label, $(id).matches(":disabled") ? null : open(id === "start" ? "provider" : id));
   // Only the direct room MCP link uses the standalone catalog dialog; hidden
@@ -2916,7 +3027,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           mcpAction(marked("plugin", "Eklenti Kataloğu")),
           mcpRegistrationAction(marked("add", "Eklenti Ekle")),
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
-          btn(marked("folder", "Kaynak Ekle")),
+          btn(marked("folder", "Diğer kaynak (desteklenmiyor)")),
           btn(marked("rooms", "Oda Türünü Değiştir")),
           ...(canClone ? [btn(marked("copy", "Boş oda şablonu olarak kopyala"), () => cloneRoomDialog(room))] : []),
           btn(marked("trash", "Odayı Sil"), null, "danger"),
@@ -3208,9 +3319,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               addAgent(),
               mcpAction(marked("plugin", "Eklentiler")),
               repositoryAction(marked("fork", "Fork Bağla"),"fork",true),
-              btn(marked("folder", "Dosya Ekle")),
+              localFileAction(marked("folder", "Dosya önizle")),
               repositoryAction(marked("fork", "Repo Bağla"),"repo",true),
-              btn(marked("folder", "Kaynak Ekle")),
+              btn(marked("folder", "Diğer kaynak (desteklenmiyor)")),
             ),
             panel(marked("pulse", "Aktivite · " + (room?.name || "—")), activity),
           ),
@@ -3288,7 +3399,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             line(
               btn(marked("screen", "Çalışma Alanı"), () => go("detail"), "primary"),
               action(marked("task", "Görevler"), "handoff-refresh"),
-              btn(marked("code", "Kod / Dosyalar")),
+              localFileAction(marked("code", "Kod / Dosyalar")),
               repositoryAction(marked("fork", "Git / Fork")),
               mcpAction(marked("plugin", "Eklentiler")),
               action(marked("clock", "Geçmiş"), "audit"),

@@ -148,3 +148,34 @@ export function resetResponse(value: unknown): ContextResetResult | undefined {
     ? { reset: true, pendingObservation: value.pendingObservation === true }
     : undefined;
 }
+
+/** Explicit owner-local target list. An origin is metadata, not a URL to visit. */
+export type LocalStructuralAdapterId = "chromium-cdp-browser" | "touchpoint-native-desktop";
+export type LocalStructuralTarget =
+  | { readonly adapterId: "chromium-cdp-browser"; readonly environmentId: string; readonly pageOrigin: string }
+  | { readonly adapterId: "touchpoint-native-desktop"; readonly environmentId: string };
+
+export function localTargetResponse(value: unknown, adapterId: LocalStructuralAdapterId): readonly LocalStructuralTarget[] | undefined {
+  if (!shape(value, { targets: item => Array.isArray(item) && item.length <= 512 })) return undefined;
+  const results: LocalStructuralTarget[] = [];
+  const seen = new Set<string>();
+  for (const entry of value.targets as unknown[]) {
+    if (adapterId === "chromium-cdp-browser") {
+      if (!shape(entry, { environmentId: item => contextId(item) && /^[A-Za-z0-9_-]{1,128}$/.test(item),
+        pageOrigin: item => typeof item === "string" && item.length <= 512 })) return undefined;
+      const environmentId = entry.environmentId as string, pageOrigin = entry.pageOrigin as string;
+      let url: URL;
+      try { url = new URL(pageOrigin); } catch { return undefined; }
+      if ((url.protocol !== "http:" && url.protocol !== "https:") || url.origin !== pageOrigin || seen.has(environmentId)) return undefined;
+      seen.add(environmentId);
+      results.push({ adapterId, environmentId, pageOrigin });
+    } else if (adapterId === "touchpoint-native-desktop") {
+      if (!shape(entry, { environmentId: item => contextId(item) && !/[\p{Cc}\p{Cf}]/u.test(item) })) return undefined;
+      const environmentId = entry.environmentId as string;
+      if (seen.has(environmentId)) return undefined;
+      seen.add(environmentId);
+      results.push({ adapterId, environmentId });
+    } else return undefined;
+  }
+  return results;
+}
