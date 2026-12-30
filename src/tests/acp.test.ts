@@ -1156,6 +1156,7 @@ test("ACP graceful stop with a failed consent write never mints a resume grant e
 test("ACP startup safely distinguishes handshake failure without claiming authentication failure", async () => {
   for (const [flag, expected] of [
     ["--startup-protocol-mismatch", /ACP protokolü doğrulanmadı/],
+    ["--startup-initialize-rejected", /ACP ilk bağlantı isteğini reddetti/],
     ["--startup-malformed", /ACP protokolü doğrulanmadı/],
     ["--startup-no-response", /başlatma yanıtı zamanında alınamadı/],
     ["--startup-early-exit", /ACP işlemi bağlantı kurulmadan kapandı/],
@@ -1183,7 +1184,8 @@ test("existing ACP startup public diagnostic admits exact safe categories only",
   const protocol = "Gemini ACP protokolü doğrulanmadı. CLI/ACP köprüsünün sürüm 1 uyumunu kontrol edin; bağlantı hazır olarak işaretlenmedi.";
   const timeout = "Codex ACP başlatma yanıtı zamanında alınamadı. Yerel sağlayıcının durumunu ve sürümünü kontrol edin; bağlantı hazır olarak işaretlenmedi.";
   const exit = "Claude ACP işlemi bağlantı kurulmadan kapandı. CLI/ACP köprüsünü ve yerel hesap durumunu kendi terminalinizde kontrol edin; kapanma nedeni doğrulanmadı.";
-  for(const fixed of [auth,missing,permissions,protocol,timeout,exit]) {
+  const rejected = "Codex ACP ilk bağlantı isteğini reddetti. CLI/ACP köprüsünün kurulumunu ve yerel sağlayıcı durumunu kontrol edin; ret nedeni doğrulanmadı.";
+  for(const fixed of [auth,missing,permissions,protocol,timeout,exit,rejected]) {
     assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed,503)),fixed);
     assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed+" secret/path",503)),undefined);
     assert.equal(publicExistingAcpStartupDiagnostic(new PlatformError(fixed,403)),undefined);
