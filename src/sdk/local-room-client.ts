@@ -1,3 +1,5 @@
+import { isLocalProcessResources, type LocalProcessResources } from "../platform/local-process-resources.js";
+export type { LocalProcessResources } from "../platform/local-process-resources.js";
 import { isAcpPlanCounts } from "../adapters/acp-plan-counts.js";
 import { safeAcpModelSelectorId } from "../adapters/acp-model-selector.js";
 import { createHash, randomUUID } from "node:crypto";
@@ -1110,6 +1112,24 @@ export class LocalRoomClient {
         (value.modelId===null||safeAcpModelSelectorId(value.modelId))&&!this.#transport.containsCredential(JSON.stringify(value)),
       undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
     await assertIdentity();return model;
+  }
+
+  /** Explicit secure owner-only snapshot; not a monitor, host metric or provider operation. */
+  async getLocalProcessResources(expectedActorId:string):Promise<LocalProcessResources>{
+    if(typeof expectedActorId!=="string"||!LOCAL_MEMBER_ID.test(expectedActorId)||
+      this.#transport.containsCredential(expectedActorId))throw new LocalRoomClientError("input");
+    const assertIdentity=async()=>{
+      const identity=await this.#transport.call("/api/identity",
+        (value):value is {actorId:string;mode:"local-bearer"}=>only(value,"actorId","mode")&&
+          value.actorId===expectedActorId&&value.mode==="local-bearer",
+        undefined,"GET",undefined,200,parseStrictJson);
+      if(!this.#transport.matchesIdentity(identity.actorId,identity.mode))throw new LocalRoomClientError("input");
+    };
+    await assertIdentity();
+    const observation=await this.#transport.call("/api/local-process/resources",
+      (value):value is LocalProcessResources=>isLocalProcessResources(value),
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
+    await assertIdentity();return observation;
   }
 
   /** Last provider-reported session checklist, not attributable to this prompt. */

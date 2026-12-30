@@ -84,4 +84,8 @@ Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı ka
   GTK/AT-SPI fixture denetimi eklendi. İlk hosted CI tanısı bağımlılıkları ve wheel özetini doğruladı, fakat
   özel Xvfb/D-Bus çıktısını doğrulayamadı (nativeVerified=false). Yerel
   soket kısıtı değiştirilmedi ve main üzerinde otomatik çalışmaz.
-  Sınırlı çıktı çerçevesi düzeltmesiyle bir son izole doğrulama yeniden deneniyor.
+  Sınırlı çıktı çerçevesi düzeltmesi sonrası hosted CI 52755164589,
+  Ubuntu Node 24 iş 163281754602 gerçek özel GTK/AT-SPI fixture + Node
+  adaptör dönüşümünde nativeVerified=true döndürdü. Bu kullanıcının
+  masaüstü, fiziksel ekran, üretim subprocess yolu veya genel Linux
+  uygulama uyumluluğu değildir. Yerel AF_UNIX engeli sürüyor.

@@ -298,3 +298,5 @@ Resmi Gemini CLI 0.74.1 ile de ayrı boş profilde, ağ/PID namespace altında g
 [ACP oturum model seçicisi](docs/ACP_MODEL_SELECTOR_TR.md), sağlayıcının bildirdiği seçenekleri ayrı gösterir; gerçek çıkarım modelini veya hesabı doğrulamaz. [Yapısal bağlam](docs/STRUCTURAL_CONTEXT_TR.md) aynı örnekte seçilen iki elemanın göreli geometrisini hesaplayabilir; kesin görsel görünürlük veya fiziksel ekran konumu değildir.
 
 [ACP sağlayıcısının son oturum kontrol listesi](docs/ACP_PLAN_COUNTS_TR.md) özel yerel SDK veya kendi panelinden başlatılmış etkin istemde açık bir arayüz okumasıyla toplam/durum sayıları verir; proje veya istem ilerlemesini doğrulamaz, plan metnini saklamaz veya plan yürütmez.
+
+[Yerel UAP süreç kaynakları](docs/LOCAL_PROCESS_RESOURCES_TR.md) açık sahip okumasıyla yalnız UAP Node sürecinin RAM RSS, çalışma süresi ve birikimli CPU zamanını verir. Diğer süreç, oda, sağlayıcı, GPU, disk veya sistem toplamı ölçülmez.

@@ -217,6 +217,8 @@
     <section aria-labelledby="inspection-title">
       <h2 id="inspection-title">Durum ve denetim</h2>
       <div class="row"><button id="health" type="button">API durumu</button><button id="audit" type="button">Oda denetim kayıtları</button><button id="grants" type="button">Oda izinleri</button><button id="adapters" type="button">Ortam adaptörleri</button><button id="mcp" type="button">MCP sunucuları</button></div>
+      <p id="local-process-hint" class="hint">UAP'ın kendi yerel sunucu süreci için anlık ölçüm. Yalnız doğrulanmış yerel platform sahibi okuyabilir; otomatik izleme yoktur.</p>
+      <button id="local-process-read" type="button" aria-describedby="local-process-hint" disabled>UAP kaynak ölçümünü oku</button>
       <pre id="output" aria-label="API çıktısı" tabindex="0">İşlem çıktısı burada görünecek.</pre>
     </section>
     <section aria-labelledby="context-title">

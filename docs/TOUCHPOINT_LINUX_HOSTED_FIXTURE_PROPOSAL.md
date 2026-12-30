@@ -1,6 +1,6 @@
 # Proposed optional Linux native AT-SPI fixture (hosted CI only)
 
-**Status: optional diagnostic on the isolated development branch, not yet native-verified.** The local Dot cloud sandbox forbids
+**Status: hosted native fixture verified on the isolated development branch.** The local Dot cloud sandbox forbids
 creation of AF_UNIX sockets (errno EPERM). A fresh cookie-authenticated Xorg
 dummy server could not open its Unix listeners; even a fresh private
 dbus-daemon with isolated HOME/XDG failed with "Operation not permitted".
@@ -129,5 +129,8 @@ printed in the final output. The local verification of this proposal was
 only Python/Node syntax checking and the non-hosted CLI gate returning
 blocked. The first hosted branch diagnostic verified dependency preparation
 and the wheel digest, but the private launcher output did not establish native
-verification (nativeVerified=false). A nonce-framing correction is a bounded
-follow-up; **native observation is not yet verified**.
+verification (nativeVerified=false). The nonce-framed follow-up at commit
+f79009e, GitHub Actions run 52755164589, Ubuntu Node 24 job 163281754602,
+returned **nativeVerified=true** and reason native_fixture_and_adapter_verified.
+This is a real private synthetic GTK window, not the user desktop or a production
+Node subprocess transport test. Local Dot AF_UNIX restriction remains.

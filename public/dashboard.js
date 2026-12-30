@@ -3914,7 +3914,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     ["workspace-title","Alan ve oda","rooms","çalışma şablon katalog öneri yetki"],
     ["sessions-title","AI oturumları","bot","ajan bağlantı sağlayıcı gemini codex claude antigravity görev mesaj acp"],
     ["prompt-title","İstemler ve izinler","shield","izin onay iptal prompt yanıt güvenlik"],
-    ["inspection-title","Durum ve denetim","pulse","api kayıt yetki mcp sunucu adaptör sağlık"],
+    ["inspection-title","Durum ve denetim","pulse","api kayıt yetki mcp sunucu adaptör sağlık kaynak ram rss bellek cpu performans"],
     ["context-title","Ortam ve gizlilik","screen","yapısal gözlem bağlam veri erişim"],
   ];
   for (const [id,,icon] of chapters.slice(1)) {
@@ -3967,6 +3967,65 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       highlightChapter(current);
     }
   });
+  // Private, explicit UAP Node server snapshot. The modal owns its result;
+  // no background reading, state cache, other process or room metrics.
+  function localProcessScope() {
+    return view==="settings"&&mode()==="bearer"&&!dirtyIdentity()&&!busy&&!pending&&
+      workspaces.some(item=>item.workspaceId==="ws_default"&&item.selfRole==="owner");
+  }
+  function showLocalProcessResources() {
+    if(!localProcessScope()||document.querySelector("dialog[open]"))return;
+    const owner=actor,started=generation,opener=document.activeElement;
+    const dialog=make("dialog","admin local-process-resources");
+    dialog.setAttribute("aria-label","UAP sunucu süreci kaynak ölçümü");
+    const feedback=make("p","notice","Anlık ölçüm okunuyor…");feedback.setAttribute("role","status");
+    const fields=make("dl","stack");
+    const close=btn("Kapat",()=>dialog.close(),"dismiss");
+    dialog.append(title("UAP sunucu süreci"),make("p","small",
+      "Yalnız bu Node sunucu sürecinin ölçümüdür; bilgisayar, odalar veya ayrı AI süreçlerinin kullanımı değildir. CPU yüzdesi, disk ve GPU bilinmiyor."),feedback,fields,close);
+    const c=new AbortController();let retired=false;
+    const current=()=>!retired&&dialog.open&&localProcessScope()&&generation===started&&actor===owner;
+    function retire(){
+      if(retired)return;
+      retired=true;c.abort();fields.replaceChildren();
+      feedback.textContent="Kimlik, yetki veya sayfa değişti. Ölçüm temizlendi.";
+    }
+    const monitor=new MutationObserver(()=>{if(!current())retire();});
+    for(const node of [$("identity-detail"),$("scope-role")])monitor.observe(node,{childList:true,subtree:true});
+    monitor.observe(document.body,{attributes:true,attributeFilter:["data-view"]});
+    dialog.addEventListener("close",()=>{
+      retired=true;c.abort();fields.replaceChildren();monitor.disconnect();dialog.remove();
+      if(opener?.isConnected&&!opener.disabled&&!$("console-panel").hidden)opener.focus();
+    },{once:true});
+    document.body.append(dialog);dialog.showModal();close.focus();
+    const seconds=n=>typeof n==="number"&&Number.isFinite(n)&&n>=0&&n<=Number.MAX_SAFE_INTEGER;
+    const exact=(v,keys)=>v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+    const options={signal:c.signal,expectedStatus:200,expectedActorId:owner};
+    const sameIdentity=async()=>{
+      const reply=await api("GET","/api/identity",undefined,options);
+      if(!current()||!exact(reply,["mode","actorId"])||reply.mode!=="local-bearer"||reply.actorId!==owner)throw Error("identity");
+    };
+    const timer=setTimeout(()=>c.abort(),8000);
+    void (async()=>{
+      try{
+        await sameIdentity();
+        const v=await api("GET","/api/local-process/resources",undefined,options);
+        if(!current()||!exact(v,["source","rssBytes","uptimeSeconds","cpuTotalSeconds"])||
+          v.source!=="uap-local-node-process"||!Number.isSafeInteger(v.rssBytes)||v.rssBytes<=0||
+          !seconds(v.uptimeSeconds)||!seconds(v.cpuTotalSeconds))throw Error("projection");
+        await sameIdentity();if(!current())return;
+        const fmt=new Intl.NumberFormat("tr-TR",{maximumFractionDigits:2});
+        for(const [label,value] of [["Yerleşik bellek (RSS)",fmt.format(v.rssBytes/1048576)+" MiB"],
+          ["Çalışma süresi",fmt.format(v.uptimeSeconds)+" sn"],["Birikimli CPU zamanı",fmt.format(v.cpuTotalSeconds)+" sn"]])
+          fields.append(make("dt","",label),make("dd","",value));
+        feedback.textContent="Ölçüm okundu. Canlı gösterge değildir; yeniden okumak için kapatıp tekrar açın.";
+      }catch{
+        fields.replaceChildren();
+        if(current())feedback.textContent="Yerel süreç ölçümü veya mevcut yetki doğrulanamadı.";
+      }finally{clearTimeout(timer);}
+    })();
+  }
+  on("local-process-read",showLocalProcessResources);
   function syncPreferences(connected,ws,room) {
     $("auth-help").textContent = mode() === "bearer" ?
       "Terminaldeki 43 karakterlik anahtarı kullanın. Anahtar tarayıcıya kaydedilmez." :
@@ -3978,6 +4037,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     $("catalog-title").parentNode.hidden=!ws;
     $("identity-detail").classList.toggle("verified",connected && !busy);
     $("disconnect").hidden=$("disconnect").disabled;
+    $("local-process-read").disabled=!localProcessScope();
 
   }
   // Ask before dispatch, leaving the original authorization checks in place.

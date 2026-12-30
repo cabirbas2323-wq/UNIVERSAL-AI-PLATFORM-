@@ -1,3 +1,4 @@
+import { isLocalProcessResources, type LocalProcessResources } from "./platform/local-process-resources.js";
 import { isAcpPlanCounts } from "./adapters/acp-plan-counts.js";
 import { LOCAL_MEMBER_ID, type LocalMembershipScope } from "./platform/membership-contract.js";
 import { randomUUID } from "node:crypto";
@@ -1692,6 +1693,30 @@ app.post("/api/coordinates/convert", (req: Request, res: Response) => {
     result.screenRect = frame.toScreenRect(rect);
   }
   res.json(result);
+});
+
+// One explicit owner-only observation of this Node process. No host totals,
+// child processes, provider accounts, rates, or room attribution.
+app.get("/api/local-process/resources",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  if(req.method!=="GET")throw new PlatformError("Resource snapshot supports GET only.",405);
+  if(Object.keys(req.query).length!==0||req.headers["transfer-encoding"]!==undefined||
+    (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0")||
+    (req.body!==undefined&&(!req.body||typeof req.body!=="object"||Array.isArray(req.body)||Object.keys(req.body).length!==0)))
+    throw new ValidationError("Resource snapshot accepts no query or body.");
+  if(!localIdentity)throw new AccessDeniedError("Resource snapshot requires a secure local Bearer identity.");
+  const actor=platformOwnerFrom(req),expected:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")expected.push(req.rawHeaders[i+1]);
+  if(expected.length!==1||!LOCAL_MEMBER_ID.test(expected[0])||expected[0]!==actor)
+    throw new AccessDeniedError("Resource snapshot identity precondition failed.");
+  const cpu=process.cpuUsage();
+  const observation:LocalProcessResources={
+    source:"uap-local-node-process",rssBytes:process.memoryUsage.rss(),
+    uptimeSeconds:process.uptime(),cpuTotalSeconds:(cpu.user+cpu.system)/1_000_000,
+  };
+  if(!isLocalProcessResources(observation))throw new PlatformError("Local process resource snapshot unavailable.",503);
+  res.json(observation);
 });
 
 // --- ACP Adapter Routes ---

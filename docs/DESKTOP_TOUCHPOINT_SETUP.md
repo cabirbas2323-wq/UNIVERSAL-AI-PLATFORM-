@@ -285,3 +285,12 @@ kontrollü kendi fixture'ımızdır. Normal platform discovery ve fiziksel
 Windows/macOS/Linux uygulama uyumu ayrı test gerektirir. Upstream
 Touchpoint'un iç kontrol-property okumaları ve OS izin sınırları hakkında
 önceki kısıtlar geçerlidir.
+
+### 30 Aralık hosted Linux fixture
+
+Ayrı geliştirme dalında GitHub Actions run 52755164589, Ubuntu Node 24
+job 163281754602, özel Xvfb/D-Bus oturumunda tek sahip olunan GTK
+örnek penceresinin gerçek AT-SPI yapısal verisini mevcut Node adaptör
+dönüşümüyle doğruladı (nativeVerified=true). Kullanıcı masaüstü, fiziksel
+piksel, üretim Node subprocess taşıması, gerçek uygulama çeşitliliği veya
+aksiyon çalıştırma değildir. Yerel Dot ortamındaki AF_UNIX kısıtı devam eder.
