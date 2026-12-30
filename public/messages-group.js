@@ -12,7 +12,7 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, re
   const selected = new Set(),
     list = node("div", ""),
     targets = node("div", ""),
-    back = node("a", "group-back", "Odalarım ve davetle katıl (yeni sekme)");
+    back = node("a", "group-back", "Misafir katılma ekranı (yeni sekme)");
   let view,
     title = "",
     showing = "",
@@ -38,7 +38,7 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, re
     node(
       "small",
       "",
-      "Her kişi için ayrı kod oluşturun. Misafirler yalnızca size yazar. Mesajlar diğer katılımcılara otomatik iletilmez.",
+      "Bu ekran oda sahibi içindir. Her misafir ayrı kodla Mesajlaşma ekranından katılır ve yalnızca size yazar. Mesajlar diğer katılımcılara otomatik iletilmez.",
     ),
     node("h3", "", "Katılımcılar · alıcı seç"),
     list,
@@ -102,9 +102,15 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, re
   function controls() {
     const busy = view.adding || view.sending || pending;
     const names = [...selected].map(label).join(", ");
-    targets.textContent = names
+    const targetHint = names
       ? "Yalnızca → " + names + (partialDraft ? " · Önceki denemenin sonuçlarını inceleyin; mesaj tekrar ulaşabilir." : "")
-      : recoveryDraftMembers ? (partialDraft ? "Taslak korundu. Kısmi veya belirsiz gönderimin sonuçlarını inceleyin; alıcıları yeniden açıkça seçin. Mesaj tekrar ulaşabilir." : "Taslak korundu. Göndermek için alıcıları yeniden açıkça seçin.") : "Göndermek için hazır bir alıcı seçin";
+      : recoveryDraftMembers ? (partialDraft ? "Taslak korundu. Kısmi veya belirsiz gönderimin sonuçlarını inceleyin; alıcıları yeniden açıkça seçin. Mesaj tekrar ulaşabilir." : "Taslak korundu. Göndermek için alıcıları yeniden açıkça seçin.") : !view.members.length
+        ? (view.adding ? "Davet hazırlanıyor; bağlantı hazır olunca alıcı seçebilirsiniz." : "Henüz alıcı yok. Önce Davet oluştur seçeneğini kullanın.")
+        : !view.members.some(m => m.state === "ready")
+          ? "Gönderim için önce bir misafirin bağlantısının hazır olması gerekir."
+          : "Göndermek için hazır bir alıcı seçin";
+    // Avoid re-announcing identical guidance on every input/render.
+    if (targets.textContent !== targetHint) targets.textContent = targetHint;
     message.disabled = busy || !selected.size;
     send.disabled = message.disabled || !message.value.trim();
     create.disabled = busy || view.members.length >= 8;
@@ -170,6 +176,8 @@ function reportIceError() {
     $("total").textContent =
       (view.active ? 1 + ready.length : 0) + " katılımcı";
     list.replaceChildren();
+    if (!view.members.length)
+      list.append(node("small", "soft", view.adding ? "Misafir daveti hazırlanıyor…" : "Henüz davet edilen misafir yok."));
     if (view.active)
       list.append(
         node(

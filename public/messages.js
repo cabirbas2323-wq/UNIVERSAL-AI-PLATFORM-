@@ -627,7 +627,10 @@ function openDialog(asOwner) {
   syncTrustedOrigin();
   configureConnectDialog(asOwner, serial);
   $("setup").showModal();
-  $("label").select();
+  // A trusted-origin guest has no visible room-name field. Keep keyboard
+  // focus on the actual first input rather than the modal's close button.
+  if (!asOwner && connectOriginSnapshot) $("guest-code").focus();
+  else { $("label").focus(); $("label").select(); }
 }
 $("create").onclick = () => openDialog(true);
 $("join").onclick = () => openDialog(false);

@@ -85,8 +85,11 @@ Start-UAP-Preview.cmd dosyasına çift tıklayabilir, Linux/macOS'ta kendi
 terminalinden sh Start-UAP-Preview.sh çalıştırabilirsin. Bu küçük sarmalayıcılar
 aynı açık temporary-owner memory demosunu çalıştırır; Node/Bun yüklemez,
 kaynakları derlemez, tarayıcıya otomatik token göndermez, internete deploy
-etmez. POSIX sarmalayıcı izole fixture'da doğrulandı; gerçek Windows çift
-tıklama davranışı burada doğrulanmadı, bu bir .exe değildir.
+etmez. POSIX sarmalayıcı izole fixture'da doğrulandı. GitHub Actions üzerindeki
+Windows Node 22 ve 24 testlerinde üç .cmd sarmalayıcısı, boşluk ve Türkçe
+karakter içeren geçici klasörde doğru giriş/argümanlarla yalnız fixture
+çalıştırdı. Bu fiziksel Windows çift tıklama veya gerçek tarayıcı/AI
+kurulumu testi değildir; bir .exe de değildir.
 
 
 ~~~text

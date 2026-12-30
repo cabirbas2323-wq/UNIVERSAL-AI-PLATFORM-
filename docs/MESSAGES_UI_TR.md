@@ -43,3 +43,13 @@ durumu doğrulanır. Yalnız tekil oda yaşam döngüsü ve bu regresyon için
 ek olarak `UAP_PAIR_OUTAGE_ONLY=1` kullanılabilir; varsayılan tam smoke
 grup ve trio testlerini yürütmeye devam eder. Gerçek TCP/UDP ağ kesintisi
 simüle edilmez.
+
+## İlk kullanım klavye ve boş grup bilgisi
+
+Güvenilir sinyal adresi daha önce kaydedildiyse davetle katılma
+penceresi doğrudan davet koduna klavye odağı verir. Escape açan düğmeye
+döner. Çok kişili oda ekranı sahibin her misafire ayrı davet oluşturduğu
+akışı ve konukların normal Mesajlaşma ekranından katılacağını açıklar;
+boş alıcı listesi hazır bir alıcı varmış gibi gösterilmez. Bu değişiklikler
+yalnız görsel/klavye yönlendirmesidir; yeni ağ bağlantısı, protokol veya
+mesaj paylaşma yeteneği eklemez.
