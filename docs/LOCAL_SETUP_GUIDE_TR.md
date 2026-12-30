@@ -1,6 +1,6 @@
 # Yerel kurulum sihirbazı
 
-Windows'ta `Start-UAP-Setup.cmd` dosyasını açın. macOS/Linux'ta `sh Start-UAP-Setup.sh` çalıştırın. Node.js 22.13+ ve hedef işletim sisteminde güvenilir kilitli bağımlılıklar gerekir (önizleme paketinde bun install --frozen-lockfile; kaynak paketinde buna ek npm run build). Sihirbaz otomatik kurulum/derleme yapmaz; yalnız temiz önceden derlenmiş önizleme için ayrı ve onaylı bağımlılık kurma seçeneği vardır. Sihirbaz yalnız etkileşimli terminalde çalışır; yönlendirilmiş/TTY olmayan çağrıda child başlatmaz.
+Windows'ta ZIP'i çıkardıktan sonra `Start-UAP-Setup.cmd` dosyasını açın. macOS/Linux'ta `sh Start-UAP-Setup.sh` çalıştırın. Başlatıcı Node.js 22.13+ kullanır; eksikse resmi indirme sayfası: <https://nodejs.org/en/download>. Temiz önizleme için ilk bağımlılık hazırlığında ayrıca PATH içindeki mevcut Bun gerekir; resmi Bun kurulum yönergeleri: <https://bun.sh/docs/installation>. Sihirbaz otomatik runtime indirmez veya yönetici yetkisi istemez. Yalnız temiz önceden derlenmiş önizleme için, kullanıcı açıkça onaylarsa kilitli bağımlılık kurulumu yapar. Bağımlılık klasörü zaten varsa kurulum seçeneğini gizler; normal açılışta yeniden kurulum denemez. Sihirbaz yalnız etkileşimli terminalde çalışır; yönlendirilmiş/TTY olmayan çağrıda child başlatmaz.
 
 Kaynak ve önizleme paketinde üç temel seçenek sunulur:
 
@@ -8,8 +8,10 @@ Kaynak ve önizleme paketinde üç temel seçenek sunulur:
 2. **Mevcut ayrı profil:** dizin yolunu yazın. Başlatıcı önce `--check` yapar, ardından mevcut profili açar. Sihirbaz mevcut profil ayarlarını sıfırlamaz; normal runtime açılırsa kullanıcının kalıcı SQLite verileri olağan uygulama davranışıyla işlem görebilir.
 3. **Yeni ayrı boş profil:** yeni mutlak yerel dizin yolu ve açık `evet` gerekir. İlk olarak `--check-new-profile` salt okunur paket/ayar ön kontrolü yapılır: Node, bağımlılık, derleme, arayüz dosyaları ve ayrı profil ile uyumlu çalışma ayarları kontrol edilir; profil ve token oluşturulmaz. Ardından mevcut `local-owner-profile.mjs --init` aracı atomik, yalnız yeni dizin oluşturur. Token yalnız etkileşimli terminalde bir kez gösterilir; güvenilir parola kasasına kaydedin. Sihirbaz sonrasında açmayı ayrıca sorar; `hayır` derseniz yalnız hazırlık yapılır.
 
-Yalnız `PREVIEW-MANIFEST.json` içeren ve kaynak `src/` bulunmayan temiz
-önizleme paketinde ek **4. Kilitli bağımlılıkları kur** seçeneği görünür.
+Yalnız `PREVIEW-MANIFEST.json` içeren, kaynak `src/` ve `node_modules/`
+bulunmayan temiz önizleme paketinde ek **4. Kilitli bağımlılıkları kur**
+seçeneği görünür. İlk kurulumdan sonra `node_modules/` bulunacağı için bu
+seçenek gizlenir; sonraki açılışlarda bağımlılık kurulumu tekrarlanmaz.
 Bu, ilk kez hazırlanan önizleme için isteğe bağlıdır. Önce güvenilir
 yayıncıdan aldığınız ZIP/manifest özetini bağımsız olarak karşılaştırın.
 Sihirbaz PATH içindeki mevcut yerel **Bun** yürütücüsünü (Windows'ta

@@ -18,7 +18,7 @@ const verifier = join(root, "scripts", "stage-local-preview.mjs");
 export const setupChildSucceeded = (code, signal, preparatory, interrupted) =>
   code === 0 && !signal && !(preparatory && interrupted);
 const SAFE_SETUP_FAILURES = new Set([
-  "Node.js 22.13+ ve açık geçerli çağrı gerekli.",
+  "Node.js 22.13 veya yenisi gerekli. Resmi kurulum: https://nodejs.org/en/download. Kurulumdan sonra yeni bir terminal açıp bu başlatıcıyı yeniden çalıştırın.",
   "Etkileşimli terminal gerekli.",
   "Açık mutlak yerel profil yolu gerekli.",
   "Seçim geçersiz; hiçbir işlem başlatılmadı.",
@@ -64,6 +64,7 @@ const PREVIEW_MANIFEST="PREVIEW-MANIFEST.json";
 const MAX_MANIFEST_BYTES=1024*1024;
 const PREVIEW_LAYOUT="Önizleme temiz ve yerel bir klasör olmalı. Var olan node_modules, ek dosya, symlink veya üst proje ayarı bulundu; güvenilir ZIP'i ayrı temiz klasöre çıkarın.";
 const BUN_MISSING="Güvenilir yerel Bun PATH içinde bulunamadı. Önce kendi cihazınızda Bun'u kurun; sihirbaz Bun indirmez ve npm'e geçmez.";
+const NODE_MISSING="Node.js 22.13 veya yenisi gerekli. Resmi kurulum: https://nodejs.org/en/download. Kurulumdan sonra yeni bir terminal açıp bu başlatıcıyı yeniden çalıştırın.";
 class PreviewPreparationError extends Error {
   constructor(code){super(code);}
 }
@@ -72,6 +73,10 @@ const validLocalAbsolute=value=>typeof value==="string"&&value.length>0&&value.l
   !/[\x00-\x1f\x7f]/.test(value)&&(process.platform!=="win32"||(/^[a-z]:[\\/]/i.test(value)&&value.indexOf(":",2)===-1));
 function existing(path){
   try{return lstatSync(path);}catch(error){if(error?.code==="ENOENT")return undefined;throw error;}
+}
+function hasDependencyDirectory(packageRoot=root){
+  try{const info=existing(join(packageRoot,"node_modules"));return !!info?.isDirectory()&&!info.isSymbolicLink();}
+  catch{return false;}
 }
 /** A marker chooses whether to display option 4 only, never authenticates it. */
 export function isFreshPreviewCandidate(packageRoot=root){
@@ -196,7 +201,8 @@ async function runPreviewBun(plan,io){
 const validProfileInput = value => typeof value === "string" && value.trim() === value &&
   value.length > 0 && value.length <= 4096 && isAbsolute(value) && !/[\x00-\x1f\x7f]/.test(value);
 export async function runSetupGuide({ input, output, isTTY, choose, execute = runChild,
-  preview=isFreshPreviewCandidate(),prepareInstall=preparePreviewInstall,installPreview=runPreviewBun }) {
+  preview=isFreshPreviewCandidate(),dependenciesPresent=hasDependencyDirectory(),
+  prepareInstall=preparePreviewInstall,installPreview=runPreviewBun }) {
   if (!isTTY) throw new Error("Sihirbaz yalnız etkileşimli terminalde çalışır; hiçbir işlem başlatılmadı.");
   const step = async (label, script, args) => {
     output.write(`Aşama: ${label}.\n`);
@@ -204,13 +210,16 @@ export async function runSetupGuide({ input, output, isTTY, choose, execute = ru
     catch { output.write(`${label} başlatılamadı; devam edilmedi.\n`); return false; }
   };
   output.write("UAP yerel kurulum · mevcut veriler silinmez veya sıfırlanmaz.\n");
+  output.write("Ön koşul: Node.js 22.13+ (resmi kurulum: https://nodejs.org/en/download). Kilitli önizleme bağımlılıkları yalnız ilk kurulumda, mevcut Bun ile ve açık onay sonrası hazırlanır.\n");
   output.write("1) Geçici demo (RAM, tek çalıştırmalık terminal tokenı)\n");
   output.write("2) Var olan ayrı profili aç\n");
   output.write("3) Yeni ayrı boş profil hazırla\n");
-  if(preview)output.write("4) Temiz önizleme için kilitli bağımlılıkları kur (isteğe bağlı)\n");
-  const option = await choose(preview?"Seçim (1/2/3/4, iptal için q): ":"Seçim (1/2/3, iptal için q): ");
+  const canPreparePreview=preview&&!dependenciesPresent;
+  if(canPreparePreview)output.write("4) Temiz önizleme için kilitli bağımlılıkları kur (isteğe bağlı, ilk kurulum)\n");
+  else if(preview)output.write("Önizleme bağımlılık klasörü zaten var; yeniden kurulum önerilmiyor. Eksik/hatalıysa temiz ZIP'i yeni klasöre çıkarın.\n");
+  const option = await choose(canPreparePreview?"Seçim (1/2/3/4, iptal için q): ":"Seçim (1/2/3, iptal için q): ");
   if (option === "q") return "cancelled";
-  if(option==="4"&&preview){
+  if(option==="4"&&canPreparePreview){
     let plan;
     try{plan=prepareInstall();}catch(error){output.write(preparationMessage(error)+"\n");return "dependency_setup_failed";}
     output.write("Komut: bun install --frozen-lockfile\n");
@@ -268,7 +277,8 @@ async function main() {
     console.log("Yerel UAP sihirbazı · node scripts/local-setup-guide.mjs · yalnız etkileşimli terminalde");
     return;
   }
-  if (process.argv.length !== 2 || !supportsNode(process.version)) throw new Error("Node.js 22.13+ ve açık geçerli çağrı gerekli.");
+  if (process.argv.length !== 2) throw new Error("Başlatıcı çağrısı geçersiz.");
+  if (!supportsNode(process.version)) throw new Error(NODE_MISSING);
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("Etkileşimli terminal gerekli.");
   // A fresh interface per prompt is closed before spawning any child; it
   // cannot consume keystrokes or keep stdin active while the child runs.

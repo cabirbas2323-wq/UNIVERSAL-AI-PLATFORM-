@@ -11,7 +11,7 @@ async function scenario(answers, { isTTY = true, executeResult = true } = {}) {
   return { result, calls, output: output.text };
 }
 await assert.rejects(runSetupGuide({ input: {}, output: { write() {} }, isTTY: false, choose: async () => { throw new Error("must not prompt"); } }), /yalnız etkileşimli terminalde/);
-assert.equal(setupFailureMessage(new Error("Node.js 22.13+ ve açık geçerli çağrı gerekli.")), "Node.js 22.13+ ve açık geçerli çağrı gerekli.");
+assert.match(setupFailureMessage(new Error("Node.js 22.13 veya yenisi gerekli. Resmi kurulum: https://nodejs.org/en/download. Kurulumdan sonra yeni bir terminal açıp bu başlatıcıyı yeniden çalıştırın.")), /https:\/\/nodejs\.org\/en\/download/);
 assert.equal(setupFailureMessage(new Error("Etkileşimli terminal gerekli.")), "Etkileşimli terminal gerekli.");
 assert.equal(setupFailureMessage(new Error("Açık mutlak yerel profil yolu gerekli.")), "Açık mutlak yerel profil yolu gerekli.");
 assert.equal(setupFailureMessage(new Error("Seçim geçersiz; hiçbir işlem başlatılmadı.")), "Seçim geçersiz; hiçbir işlem başlatılmadı.");
@@ -57,10 +57,10 @@ assert.equal(setupChildSucceeded(0, "SIGTERM", true, false),false);
 console.log("PASS setup guide choices, cancel, TTY gate, argv allowlist, no auto-open, preflight stop and cancellation latch");
 
 const previewPlan=Object.freeze({root:at("verified preview"),bun:at("installed bun"),manifestHash:"a".repeat(64),bunIdentity:[1,2,3,4]});
-async function previewScenario(answers,{preview=true,executeResult=[true,true,true],installResult=true,prepareResult=[previewPlan]}={}){
+async function previewScenario(answers,{preview=true,dependenciesPresent=false,executeResult=[true,true,true],installResult=true,prepareResult=[previewPlan]}={}){
   const queue=[...answers],calls=[],installs=[],output={text:"",write(value){this.text+=value;}};
   let prepares=0;
-  const result=await runSetupGuide({input:{},output,isTTY:true,preview,choose:async()=>queue.shift(),
+  const result=await runSetupGuide({input:{},output,isTTY:true,preview,dependenciesPresent,choose:async()=>queue.shift(),
     prepareInstall:()=>prepareResult[Math.min(prepares++,prepareResult.length-1)],
     execute:async(script,args,stdio)=>{calls.push({script,args,stdio});return executeResult[calls.length-1];},
     installPreview:async(plan,stdio)=>{installs.push({plan,stdio});return installResult;}});
@@ -85,6 +85,11 @@ assert.ok(previewSuccess.calls.slice(0,2).every(c=>c.script.endsWith("stage-loca
 assert.ok(previewSuccess.calls.at(-1).script.endsWith("launch-local.mjs"));
 assert.deepEqual(previewSuccess.installs,[{plan:previewPlan,stdio:"inherit"}]);
 assert.match(previewSuccess.output,/yeniden açıp 1, 2 veya 3/);
+const alreadyInstalled=await previewScenario(["1"],{dependenciesPresent:true,prepareResult:[previewPlan],executeResult:[true,true]});
+assert.equal(alreadyInstalled.result,"launched_demo");
+assert.equal(alreadyInstalled.output.includes("Seçim (1/2/3/4"),false);
+assert.match(alreadyInstalled.output,/zaten var; yeniden kurulum önerilmiyor/);
+assert.deepEqual(alreadyInstalled.installs,[]);
 const changedAfterConsent=await previewScenario(["4","evet"],{prepareResult:[previewPlan,{...previewPlan,manifestHash:"b".repeat(64)}]});
 assert.equal(changedAfterConsent.result,"dependency_setup_failed");assert.deepEqual(changedAfterConsent.calls,[]);assert.deepEqual(changedAfterConsent.installs,[]);
 const changedAfterVerify=await previewScenario(["4","evet"],{prepareResult:[previewPlan,previewPlan,{...previewPlan,bun:at("other bun")}]});
