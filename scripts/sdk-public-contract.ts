@@ -1,6 +1,6 @@
 /** Compile-only consumer contract. Use package exports rather than internal
  * source imports. This file never runs and makes no host/API requests. */
-import type { LocalRoomClient, LocalAcpModelSelector, RoomReferenceLink } from "universal-ai-platform/sdk";
+import type { LocalRoomClient, LocalAcpModelSelector, LocalAcpPlanCounts, RoomReferenceLink } from "universal-ai-platform/sdk";
 import type {
   deriveStructuralRelationship, EnvironmentObservation, StructuralRelationshipResult,
   StructuralRelationshipScope, GodotViewport2DReader, GodotViewport3DReader,
@@ -12,6 +12,9 @@ type Assert<T extends true> = T;
 
 export type ProviderSelectorContract = Assert<Equal<
   Awaited<ReturnType<LocalRoomClient["getAcpModelSelector"]>>, LocalAcpModelSelector
+>>;
+export type ProviderPlanCountsContract = Assert<Equal<
+  Awaited<ReturnType<LocalRoomClient["getAcpPlanCounts"]>>, LocalAcpPlanCounts
 >>;
 export type RoomReferenceContract = Assert<Equal<
   Awaited<ReturnType<LocalRoomClient["listRoomReferences"]>>, RoomReferenceLink[]

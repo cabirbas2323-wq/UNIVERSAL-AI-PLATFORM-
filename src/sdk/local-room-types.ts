@@ -1,3 +1,4 @@
+import type { AcpPlanCounts } from "../adapters/acp-plan-counts.js";
 import type { AgentSession, Room, RoomRole, SessionStatus } from "../platform/models.js";
 import type { McpCapabilityDeclaration, McpRoomCapabilityCandidate } from "../platform/mcp-room-classification.js";
 import type { RoomRecommendations } from "../platform/room-recommendations.js";
@@ -14,6 +15,13 @@ export interface LocalAcpModelSelector {
   sessionId:string;
   roomId:string;
   modelId:string|null;
+}
+
+export interface LocalAcpPlanCounts {
+  source:"provider-reported-session-checklist";
+  sessionId:string;
+  roomId:string;
+  counts:AcpPlanCounts|null;
 }
 
 export interface LocalAcpSession {

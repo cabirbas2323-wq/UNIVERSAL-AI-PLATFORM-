@@ -58,3 +58,19 @@ Kullanıcı açıkça yetkilendirdiğinde ölçülebilir [gerçek kullanıcı ka
 - Yerel kimlik yapılandırması çalışma sırasında değiştirilmemelidir. Güvenilir sunucu/kimlik profili eşlemesi değişirse açık istemcileri kapatıp yeniden kimlik doğrulayın; bütün eski SDK mutasyonları için aynı aktör sürekliliği henüz uçtan uca garanti edilmemektedir. Yeni referans kataloğu zorunlu, özel not kendi karşılaştırma-bağlama kontrolünü kullanır.
 
 - 30 Aralık taze staged önizleme için gerçek Bun 1.5.0 seçeneği, açık sentetik PTY onayıyla başlatıldı; izole Linux ağındaki DNSResolveFailed nedeniyle bağımlılıklar tamamlanmadı. Güvenli durma ve profil/DB yokluğu doğrulandı. Fake Bun gerçek PTY seçenek/iptal/başarı ve gerçek read-only ön kontrol testleri ayrıca geçti. Fiziksel Windows/gerçek ağ kurulum garantisi yoktur.
+
+### 30 Aralık öğleden sonra
+
+- Resmi Gemini CLI ile yalnız çevrimdışı ACP v1 initialize gerçek
+  çalıştırması yapıldı. Eski bireysel ücretsiz/Pro/Ultra hesap geçişi
+  sağlayıcıya aittir. İsteğe bağlı Antigravity profili yalnız sentetik
+  `agy acp` ile, hosted Windows dahil, doğrulanmıştır. Gerçek kullanıcının
+  hesabı, model yanıtı veya kullanım limiti ölçülmemiştir.
+- Windows hosted CI üzerinde üç yerel .cmd başlatıcısı boşluk ve Türkçe
+  karakterli geçici dizinde doğru giriş/argümanlarla yalnız fixture
+  çalıştırmıştır. Fiziksel Windows kurulumu, çift tıklama veya gerçek
+  tarayıcı/AI açılışının doğrulandığı anlamına gelmez.
+- ACP v1 plan bildiriminde istem kimliği yoktur. Özel yerel SDK'daki
+  sağlayıcı-bildirilen kontrol listesi sayıları mevcut istem veya proje
+  tamamlanmasının kanıtı değildir; geçmiş veya gerçek model ilerlemesi
+  tutulmaz. Otomatik yüzde üretimi bu sürümün özelliği değildir.

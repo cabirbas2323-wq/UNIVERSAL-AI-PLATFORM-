@@ -296,3 +296,5 @@ Godot 3D perspektif kamera için ayrı viewport geometri okuyucusu, açık seçi
 Resmi Gemini CLI 0.74.1 ile de ayrı boş profilde, ağ/PID namespace altında gerçek ACP protocol v1 initialize Node 22 ve 24 üzerinde geçti; gerçek oturum, istem veya hesap kullanılmadı. Bireysel Gemini CLI hesap hizmetinin sağlayıcıdaki geçişi ve Claude bağımlılığı lisans/başlangıç sınırları [ACP rehberinde](docs/ACP_SETUP.md) belirtilir.
 
 [ACP oturum model seçicisi](docs/ACP_MODEL_SELECTOR_TR.md), sağlayıcının bildirdiği seçenekleri ayrı gösterir; gerçek çıkarım modelini veya hesabı doğrulamaz. [Yapısal bağlam](docs/STRUCTURAL_CONTEXT_TR.md) aynı örnekte seçilen iki elemanın göreli geometrisini hesaplayabilir; kesin görsel görünürlük veya fiziksel ekran konumu değildir.
+
+[ACP sağlayıcısının son oturum kontrol listesi](docs/ACP_PLAN_COUNTS_TR.md) yalnız açık, özel yerel SDK okumasında toplam/durum sayıları verir; proje veya istem ilerlemesini doğrulamaz, plan metnini saklamaz veya plan yürütmez.

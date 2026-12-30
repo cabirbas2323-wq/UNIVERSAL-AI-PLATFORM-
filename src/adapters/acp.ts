@@ -1,3 +1,4 @@
+import { projectAcpPlanCounts, type AcpPlanCounts } from "./acp-plan-counts.js";
 import { projectAcpModelSelector } from "./acp-model-selector.js";
 import { mkdirInside } from "../platform/safe-dir.js";
 import { defaultRoomDirectoryName } from "../platform/default-room-folder.js";
@@ -144,6 +145,7 @@ interface ManagedSession {
   acpSessionId: string;
   canLoadSession: boolean;
   modelSelector: string|null;
+  planCounts: AcpPlanCounts|null;
   modelAuthority: string|null;
   busy: boolean;
   promptAccepting: boolean;
@@ -168,6 +170,7 @@ export interface ACPPlatformSessionManagerOptions {
 
 interface AcpStdioClientHandlers {
   onUpdate(acpSessionId: string, update: Record<string, unknown>): void;
+  onPlanCounts?(acpSessionId:string,counts:AcpPlanCounts|null):void;
   onModelSelector?(acpSessionId:string,selector:string|null):void;
   onPermissionRequest(params: Record<string, unknown>): Promise<{ outcome: PermissionOutcome }>;
   onPromptSettled(): void;
@@ -790,6 +793,12 @@ class AcpStdioClient {
       const update = message.params.update;
       if(typeof message.params.sessionId==="string"&&isRecord(update)){
         const upstream=message.params.sessionId;
+        if(update.sessionUpdate==="plan"||update.sessionUpdate==="plan_update"||update.sessionUpdate==="plan_removed"||Object.hasOwn(update,"entries")||Object.hasOwn(update,"plan")){
+          let counts:AcpPlanCounts|null=null;
+          if(update.sessionUpdate==="plan")try{parseStrictJson(line);counts=projectAcpPlanCounts(update.entries);}catch{}
+          this.handlers.onPlanCounts?.(upstream,counts);
+          return; // Never retain plan text or optional plan metadata.
+        }
         if(update.sessionUpdate==="config_option_update"||Object.hasOwn(update,"configOptions")||
           update.sessionUpdate==="current_model_update"||Object.hasOwn(update,"models")||Object.hasOwn(update,"currentModelId")){
           let selector:string|null=null;
@@ -801,6 +810,9 @@ class AcpStdioClient {
           }else this.handlers.onModelSelector?.(upstream,selector);
           return; // Never retain provider config options in event history.
         }
+        // Ambiguous decoded keys can disguise a plan as another update.
+        // Drop the malformed notification before generic event retention.
+        try{parseStrictJson(line);}catch{this.handlers.onPlanCounts?.(upstream,null);return;}
         this.handlers.onUpdate(upstream,update);
       }
       return;
@@ -913,7 +925,7 @@ export class ACPPlatformSessionManager {
     store.observeRoomMemberRemoval(({affectedSessionIds})=>{
       for(const id of affectedSessionIds) {
         this.resumable.delete(id);
-        const managed=this.managed.get(id);if(managed){managed.modelSelector=null;managed.modelAuthority=null;}
+        const managed=this.managed.get(id);if(managed){managed.modelSelector=null;managed.modelAuthority=null;managed.planCounts=null;}
         this.cancelPermissionsForSession(id);
         const session=this.store.getSessionInternal(id);
         // Publish the stopping barrier synchronously with membership loss,
@@ -1071,7 +1083,7 @@ export class ACPPlatformSessionManager {
         processId: child.pid ?? null,
         acpSessionId: "",
         canLoadSession: false,
-        modelSelector:null,modelAuthority:null,
+        modelSelector:null,modelAuthority:null,planCounts:null,
         busy: false,
         promptAccepting: false,
         promptAuthority: null,
@@ -1084,11 +1096,13 @@ export class ACPPlatformSessionManager {
       };
       client = new AcpStdioClient(child, {
         onUpdate: (acpSessionId, update) => this.recordUpdate(session.sessionId, acpSessionId, update),
+        onPlanCounts:(acpSessionId,counts)=>this.recordPlanCounts(session.sessionId,acpSessionId,counts),
         onModelSelector:(acpSessionId,selector)=>this.recordModelSelector(session.sessionId,acpSessionId,selector),
         onPermissionRequest: (request) =>
           this.handlePermissionRequest(session.sessionId, request),
         onPromptSettled: () => {
           managed.promptAccepting = false;
+          managed.planCounts=null;
           this.cancelPermissionsForSession(session.sessionId);
         },
         onExit: () => this.handleProcessExit(session.sessionId, actorUserId),
@@ -1120,7 +1134,7 @@ export class ACPPlatformSessionManager {
         this.store.requireWorkspaceRole(modelRoom.workspaceId,actorUserId,new Set([WorkspaceRole.OWNER]));
         managed.modelSelector=initialModel;
         managed.modelAuthority=this.store.captureActionAuthorityRevision(roomId,actorUserId,session.sessionId);
-      }catch{managed.modelSelector=null;managed.modelAuthority=null;}
+      }catch{managed.modelSelector=null;managed.modelAuthority=null;managed.planCounts=null;}
 
       return {
         session: ready,
@@ -1268,6 +1282,7 @@ export class ACPPlatformSessionManager {
 
     const promptRunId = randomUUID();
     this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
+    managed.planCounts=null;
     managed.busy = true;
     managed.promptAccepting = true;
     managed.promptAuthority = this.store.captureActionAuthorityRevision(current.roomId, current.ownerUserId, sessionId);
@@ -1306,6 +1321,7 @@ export class ACPPlatformSessionManager {
       };
     } catch (error) {
       managed.promptAccepting = false;
+      managed.planCounts=null;
       managed.promptAuthority = null;
       this.cancelPermissionsForSession(sessionId);
       let stateWriteFailed = false;
@@ -1333,6 +1349,7 @@ export class ACPPlatformSessionManager {
       throw new PlatformError(promptFailureMessage(error), 502);
     } finally {
       managed.promptAccepting = false;
+      managed.planCounts=null;
       managed.promptAuthority = null;
       this.cancelPermissionsForSession(sessionId);
       managed.busy = false;
@@ -1359,6 +1376,7 @@ export class ACPPlatformSessionManager {
     if (!managed.cancelRequested) {
       if (!managed.client.cancel(managed.acpSessionId)) throw new PlatformError("ACP cancellation could not be queued.", 503);
       managed.cancelRequested = true;
+      managed.planCounts=null;
       this.cancelPermissionsForSession(sessionId);
     }
     return { promptRunId: id, cancelRequested: true, verifiedCancelled: false };
@@ -1411,7 +1429,7 @@ export class ACPPlatformSessionManager {
     if (managed) {
       managed.promptAccepting = false;
       managed.promptAuthority = null;
-      managed.modelSelector=null;managed.modelAuthority=null;
+      managed.modelSelector=null;managed.modelAuthority=null;managed.planCounts=null;
     }
     this.cancelPermissionsForSession(sessionId);
     let messagingWriteFailed = false;
@@ -1639,7 +1657,7 @@ export class ACPPlatformSessionManager {
 
   private handleProcessExit(sessionId: string, ownerUserId: string): void {
     const managed=this.managed.get(sessionId);if(!managed)return;
-    managed.modelSelector=null;managed.modelAuthority=null;
+    managed.modelSelector=null;managed.modelAuthority=null;managed.planCounts=null;
     // Keep the client and capacity reservation until the actual close event,
     // even if the process has exited but a descendant still holds its stdio.
     if (this.stopping.has(sessionId)) return;
@@ -1670,8 +1688,28 @@ export class ACPPlatformSessionManager {
         this.store.captureActionAuthorityRevision(session.roomId,session.ownerUserId,sessionId)===managed.modelAuthority;
       if(valid)return true;
     }catch{}
-    managed.modelSelector=null;managed.modelAuthority=null;
+    managed.modelSelector=null;managed.modelAuthority=null;managed.planCounts=null;
     return false;
+  }
+  private currentPlanScope(sessionId:string,managed:ManagedSession):boolean{
+    return this.currentModelScope(sessionId,managed)&&managed.busy&&managed.promptAccepting&&
+      !managed.cancelRequested&&this.hasPromptAuthority(sessionId,managed);
+  }
+  private recordPlanCounts(sessionId:string,upstreamId:string,counts:AcpPlanCounts|null):void{
+    const managed=this.managed.get(sessionId);
+    if(!managed||!managed.acpSessionId||managed.acpSessionId!==upstreamId)return;
+    managed.planCounts=this.currentPlanScope(sessionId,managed)?counts:null;
+  }
+  /** Session-scoped provider report, not attributable to a particular prompt. */
+  planCounts(sessionId:string,actorUserId:string):AcpPlanCounts|null{
+    const session=this.store.getAgentSession(sessionId,actorUserId);
+    this.requireCurrentOperator(sessionId);
+    const room=this.store.getRoom(session.roomId,actorUserId);
+    this.store.requireWorkspaceRole(room.workspaceId,actorUserId,new Set([WorkspaceRole.OWNER]));
+    const managed=this.managed.get(sessionId);
+    if(!managed||managed.ownerUserId!==actorUserId)return null;
+    if(!this.currentPlanScope(sessionId,managed)){managed.planCounts=null;return null;}
+    return managed.planCounts?{...managed.planCounts}:null;
   }
   private recordModelSelector(sessionId:string,upstreamId:string,selector:string|null):void{
     const managed=this.managed.get(sessionId);

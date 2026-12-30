@@ -8,7 +8,7 @@ import { HostApplicationAdapter, GameStateAdapter, StructuralContextSession, Ada
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom, createBrowserOwnerPeerGroup, peerRtcConfig, capturePeerRtcConfig, parseTemporaryTurnExpiryUtc, readSelectedPeerIcePath }
   from "universal-ai-platform/peer-sdk";
 assert.equal(typeof LocalRoomClient,"function");
-for (const name of ["getAcpModelSelector","listRoomTasks","listRoomReferences","listRoomRepositories","listMessages"]) {
+for (const name of ["getAcpModelSelector","getAcpPlanCounts","listRoomTasks","listRoomReferences","listRoomRepositories","listMessages"]) {
   assert.equal(typeof LocalRoomClient.prototype[name],"function",name+" must be present on public SDK");
 } // Method availability only; no API call is made.
 for(const api of [GodotViewport2DReader,GodotViewport3DReader,deriveStructuralRelationship,explainStructuralTarget])assert.equal(typeof api,"function");

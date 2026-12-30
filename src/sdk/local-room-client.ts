@@ -1,3 +1,4 @@
+import { isAcpPlanCounts } from "../adapters/acp-plan-counts.js";
 import { safeAcpModelSelectorId } from "../adapters/acp-model-selector.js";
 import { createHash, randomUUID } from "node:crypto";
 import { types as utilTypes } from "node:util";
@@ -13,7 +14,7 @@ import type { RoomRecommendationInput, RoomRecommendations } from "../platform/r
 export type { RoomRecommendationInput, RoomRecommendations } from "../platform/room-recommendations.js";
 export type { RoomTemplate } from "../platform/room-templates.js";
 import type {
-  LocalAcpProvider, LocalAcpModelSelector, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
+  LocalAcpProvider, LocalAcpModelSelector, LocalAcpPlanCounts, LocalAcpSession, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation, LocalAcpEvent, LocalAcpPermission,
   LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalAcpBulkStopResult, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpCall, LocalMcpOutcome, McpRecommendationInput,
   LocalWorkspaceSummary, LocalRoomSummary, LocalSessionConfiguration, LocalSessionConfigurationInput, LocalSessionConfigurationReceipt, LocalRoomSessionSummary, McpRoomRecommendations, LocalRoomClientOptions, InstantiateRoomsInput, RoomInstantiation, RoomOverviewPage, SessionMove, HandoffQuery, HandoffTask, HandoffPage, HandoffOffer, HandoffDecision, HandoffRunInput, HandoffExecutionCancellation, HandoffExecutionReceipt,
   LocalPluginManifestPreview, LocalEmptyRoomCloneReceipt, VerifiedSessionMove,
@@ -21,7 +22,7 @@ import type {
   LocalRoomProfile, LocalRoomProfileUpdate, LocalRoomProfileUpdateReceipt,
 } from "./local-room-types.js";
 export type {
-  LocalAcpProvider, LocalAcpModelSelector, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
+  LocalAcpProvider, LocalAcpModelSelector, LocalAcpPlanCounts, LocalAcpSession, LocalAcpBulkStopOutcome, LocalAcpBulkStopResult, LocalAcpPromptInput, LocalAcpPromptResult, LocalAcpActivePrompt, LocalAcpCancellation,
   LocalAcpEvent, LocalAcpPermission, LocalAcpPermissionDecision, LocalAcpPermissionReceipt, LocalActionState, LocalAuditCategory,
   LocalAuditActionObservation, LocalRoomAudit, LocalMcpServer, LocalMcpRegistrationInput, LocalMcpRegistrationReceipt, LocalMcpStopReceipt, LocalMcpCatalog, LocalMcpJson, LocalMcpObject,
   LocalMcpCall, LocalMcpOutcome, McpRecommendationInput, McpRoomRecommendations, LocalRoomAuth, LocalRoomClientOptions,
@@ -1109,6 +1110,25 @@ export class LocalRoomClient {
         (value.modelId===null||safeAcpModelSelectorId(value.modelId))&&!this.#transport.containsCredential(JSON.stringify(value)),
       undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
     await assertIdentity();return model;
+  }
+
+  /** Last provider-reported session checklist, not attributable to this prompt. */
+  async getAcpPlanCounts(sessionId:string,roomId:string,expectedActorId:string):Promise<LocalAcpPlanCounts>{
+    if(![sessionId,roomId,expectedActorId].every(v=>typeof v==="string"&&LOCAL_MEMBER_ID.test(v)&&!this.#transport.containsCredential(v)))
+      throw new LocalRoomClientError("input");
+    const assertIdentity=async()=>{
+      const identity=await this.#transport.call("/api/identity",
+        (value):value is {actorId:string;mode:"local-bearer"}=>only(value,"actorId","mode")&&value.actorId===expectedActorId&&value.mode==="local-bearer",
+        undefined,"GET",undefined,200,parseStrictJson);
+      if(!this.#transport.matchesIdentity(identity.actorId,identity.mode))throw new LocalRoomClientError("input");
+    };
+    await assertIdentity();
+    const observation=await this.#transport.call("/api/acp/sessions/"+localId(sessionId)+"/plan-counts",
+      (value):value is LocalAcpPlanCounts=>only(value,"source","sessionId","roomId","counts")&&
+        value.source==="provider-reported-session-checklist"&&value.sessionId===sessionId&&value.roomId===roomId&&
+        (value.counts===null||isAcpPlanCounts(value.counts))&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseStrictJson,expectedActorId);
+    await assertIdentity();return observation;
   }
 
   async activeAcpPrompt(sessionId: string, expectedClientRequestId?: string): Promise<LocalAcpActivePrompt | null> {
