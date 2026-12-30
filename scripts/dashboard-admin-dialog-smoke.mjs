@@ -154,6 +154,19 @@ try {
   await page.locator('summary[aria-label="Oda işlemleri"]').click();
   assert.equal(await page.getByRole("button",{name:"Odayı düzenle"}).isDisabled(),true);
   assert.equal(await page.getByRole("button",{name:"Odayı sil (desteklenmiyor)"}).isDisabled(),true);
+  for(const [name,reason] of [
+    ["AI kaydını sil (desteklenmiyor)","room-delete-agent-reason"],
+    ["Diğer kaynak (desteklenmiyor)","room-other-resource-reason"],
+    ["Oda türünü değiştir (desteklenmiyor)","room-change-type-reason"],
+    ["Odayı sil (desteklenmiyor)","room-delete-reason"],
+  ]) {
+    const control=page.getByRole("button",{name,exact:true});
+    assert.ok(await control.isDisabled());assert.equal(await control.getAttribute("aria-describedby"),reason);
+    const note=page.locator("#"+reason);assert.ok(await note.isVisible());assert.ok((await note.textContent()).length>20);
+  }
+  assert.ok(await page.getByText(/Görev aktarımı için kendi etkin/).isVisible());
+  assert.ok(await page.getByText(/Seçili AI henüz çalışmıyor|İstem göndermek için (önce|hazır)/).isVisible());
+
   assert.equal(patches,3);
   console.log("PASS viewer cannot edit from either entry; unsupported destructive action visibly disabled");
   assert.deepEqual(errors,[]);
