@@ -16,7 +16,7 @@ try {
   mkdirSync(bin);mkdirSync(join(tmp,"home"));
   writeFileSync(join(bin,"package.json"),'{"type":"module"}');
   copyFileSync(join(root,"src/tests/fixtures/fake-acp-agent.mjs"),join(bin,"fixture.mjs"));
-  for(const name of ["gemini","codex-acp","claude-agent-acp"]){const target=join(bin,name);writeFileSync(target,'#!/usr/bin/env node\n'+(name==="claude-agent-acp"?'process.argv.push("--auth-fail");\n':'')+'await import("./fixture.mjs");\n');chmodSync(target,0o700)}
+  for(const name of ["gemini","codex-acp","claude-agent-acp"]){const target=join(bin,name);writeFileSync(target,'#!/usr/bin/env node\n'+(name==="claude-agent-acp"?'process.argv.push("--auth-fail");\n':name==="gemini"?'process.argv.push("--startup-protocol-mismatch");\n':'')+'await import("./fixture.mjs");\n');chmodSync(target,0o700)}
   server=spawn(process.execPath,[join(root,"dist/server.js")],{cwd:root,env:{
     PATH:[bin,dirname(process.execPath)].join(delimiter),HOME:join(tmp,"home"),TMPDIR:tmp,NODE_ENV:"development",UAP_ENABLE_INSECURE_DEV_AUTH:"true",
     UAP_STORAGE:"memory",UAP_WORKSPACE_ROOT:join(tmp,"workspaces"),HOST:"127.0.0.1",PORT:"0"
@@ -154,11 +154,27 @@ try {
   assert.equal((await api("GET",registerPath)).sessions.find(s=>s.sessionId===rejected.sessionId).status,"failed");
   assert.equal(hits("POST",rejectedStart),1);
   console.log("PASS authentic local fake ACP auth rejection shows fixed provider guidance, no raw secret, no automatic restart");
+  // Actual ACP handshake failure is a fixed, non-authentication reason.
+  await open();
+  await dialog.locator("#agent-setup-provider").selectOption("gemini");
+  await label.fill("Handshake mismatch fixture");await save.click();await dialog.waitFor({state:"detached"});
+  const mismatch=(await api("GET",registerPath)).sessions.find(s=>s.label==="Handshake mismatch fixture");
+  const mismatchStart="/api/acp/sessions/"+mismatch.sessionId+"/start";
+  await page.getByRole("button",{name:"Kayıtlı AI'yı başlat",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Gemini: ACP protokolü doğrulanmadı"));
+  assert.doesNotMatch(await page.locator("#status").textContent(), /erişim yetkisini doğrulamadı/);
+  if(output)await page.screenshot({path:join(output,"agent-start-protocol-failed.png")});
+  await page.getByRole("button",{name:"Yenile",exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector("#session-detail").textContent.includes("failed"));
+  assert.equal((await api("GET",registerPath)).sessions.find(s=>s.sessionId===mismatch.sessionId).status,"failed");
+  assert.equal(hits("POST",mismatchStart),1);
+  assert.equal(await page.getByRole("button",{name:"Kayıtlı AI'yı başlat",exact:true}).isDisabled(),true);
+  console.log("PASS authentic fake ACP mismatched handshake shows fixed protocol guidance and no active session or restart");
   await page.locator("#settings").click();
   await connect(viewer);await page.locator('summary[aria-label="Oda işlemleri"]').click();
   assert.equal(await page.getByRole("button",{name:"AI Ekle",exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole("button",{name:"Kayıtlı AI'yı başlat",exact:true}).isDisabled(),true);
-  assert.equal(hits("POST",registerPath),6);assert.equal(hits("POST",startPath),1);assert.equal(new Set(createBodies.map(b=>b.sessionId)).size,createBodies.length);assert.deepEqual(errors,[]);
+  assert.equal(hits("POST",registerPath),7);assert.equal(hits("POST",startPath),1);assert.equal(new Set(createBodies.map(b=>b.sessionId)).size,createBodies.length);assert.deepEqual(errors,[]);
   console.log("PASS viewer cannot register or start; no external network or real model");
 }finally{
   await browser?.close();if(server&&server.exitCode===null){server.kill("SIGTERM");await Promise.race([ended,new Promise(r=>setTimeout(r,5000))]);if(server.exitCode===null){server.kill("SIGKILL");await ended}}
