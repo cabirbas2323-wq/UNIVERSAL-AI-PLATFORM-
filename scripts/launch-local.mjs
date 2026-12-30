@@ -13,6 +13,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const usage = [
   "Universal AI Platform · yerel başlatma",
   "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner | --profile DIZIN] [--memory] [--port N] [--open-browser]",
+  "  node scripts/launch-local.mjs --check-new-profile",
   "  node scripts/launch-local.mjs --help",
   "",
   "Varsayılan kimlik: önceden yapılandırılmış UAP_LOCAL_AUTH_JSON (yerel Bearer).",
@@ -21,6 +22,7 @@ const usage = [
   "--dev: yalnızca kendi cihazınızda, açıkça güvensiz geliştirme kimliği.",
   "--memory: geçici veri; çalışma tamamlanınca silinir.",
   "--check: ön kontrol; DB açmaz, sunucu/proses başlatmaz.",
+  "--check-new-profile: yeni ayrı profil için salt okunur paket/ayar kontrolü; profil/token üretmez.",
   "--open-browser: yalnız etkileşimli yerel başlatmada gerçek 127.0.0.1 adresini normal sistem tarayıcısına açmayı ister.",
   "HOST yalnız 127.0.0.1, localhost veya ::1; PORT varsayılan 3000.",
 ].join("\n");
@@ -54,9 +56,10 @@ function bad(message, category="CONFIGURATION", cause) {
 export function launchConfiguration(args, env) {
   const seen = new Set();
   let portArg, profilePath;
+  const newProfileCheck = args.length === 1 && args[0] === "--check-new-profile";
   for (let i = 0; i < args.length; i++) {
     const option = args[i];
-    if (!["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port", "--open-browser"].includes(option) || seen.has(option)) {
+    if ((!(newProfileCheck && option === "--check-new-profile") && !["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port", "--open-browser"].includes(option)) || seen.has(option)) {
       bad("Bilinmeyen, tekrar eden veya eksik seçenek. --help ile bakın.");
     }
     seen.add(option);
@@ -93,10 +96,10 @@ export function launchConfiguration(args, env) {
   if (temporaryOwner && (hasBearer || dev || env.UAP_ENABLE_INSECURE_DEV_AUTH === "true")) {
     bad("Geçici yerel sahip kimliği hazır Bearer veya güvensiz geliştirme kimliğiyle birleştirilemez.");
   }
-  if(profilePath && (dev || temporaryOwner || seen.has("--memory") || hasBearer || env.UAP_ENABLE_INSECURE_DEV_AUTH==="true" || env.UAP_STORAGE!==undefined || env.UAP_DB_PATH!==undefined || env.UAP_WORKSPACE_ROOT!==undefined)) {
+  if((profilePath || newProfileCheck) && (dev || temporaryOwner || seen.has("--memory") || hasBearer || env.UAP_ENABLE_INSECURE_DEV_AUTH==="true" || env.UAP_STORAGE!==undefined || env.UAP_DB_PATH!==undefined || env.UAP_WORKSPACE_ROOT!==undefined)) {
     bad("Yerel profil ayrı kullanılmalıdır; hazır kimlik, storage, DB, workspace veya geçici mod ile birleştirilemez.");
   }
-  if (!hasBearer && !dev && !temporaryOwner && !profilePath) {
+  if (!hasBearer && !dev && !temporaryOwner && !profilePath && !newProfileCheck) {
     bad("UAP_LOCAL_AUTH_JSON yapılandırın veya --profile, açıkça --temporary-owner ya da izole deneme için --dev seçin.");
   }
   if (env.UAP_STORAGE !== undefined && !["memory", "sqlite", ""].includes(env.UAP_STORAGE)) {
@@ -110,7 +113,8 @@ export function launchConfiguration(args, env) {
     port: portRaw,
     dev, temporaryOwner,
     ...(profilePath?{profilePath}:{}),
-    check: seen.has("--check"),
+    check: seen.has("--check") || newProfileCheck,
+    ...(newProfileCheck?{newProfileCheck:true}:{}),
     ...(seen.has("--open-browser")?{openBrowser:true}:{}),
     memory: temporaryOwner || seen.has("--memory") || env.UAP_STORAGE === "memory",
   };
@@ -152,7 +156,7 @@ function releaseRecoveryGuidance() {
 // routes. A partial extraction can otherwise pass dependency/identity checks
 // and serve an HTTP 200 shell with a missing script. Presence is not integrity.
 const PUBLIC_RELEASE_FILES = [
-  "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js", "mcp-room-register.js", "room-repositories.js",
+  "index.html", "dashboard.css", "dashboard.js", "mcp-room-admin.js", "mcp-room-register.js", "room-repositories.js","room-references.js",
   "trio.html", "trio.js", "trio.css", "messages.html", "messages-group.js",
   "messages.css", "messages.js", "peer-room.html", "peer-room.css",
   "peer-room-ui.js", "peer-group.html", "peer-group-ui.js", "device-setup.html", "device-setup.js", "device-setup.css",
@@ -328,7 +332,12 @@ async function main() {
     try {profile=(await import("./local-owner-profile.mjs")).readLocalOwnerProfile(config.profilePath);}
     catch {bad("Yerel profil okunamadı. Doğru, güvenilen profil dizini ve kimlik dosyası gerekir; güvensiz moda dönülmedi.","PROFILE");}
   }
-  const envForCheck = (temporary||profile) ? {...process.env,UAP_LOCAL_AUTH_JSON:(temporary||profile).config} : process.env;
+  // A deterministic non-credential fingerprint is used only to exercise
+  // the compiled Bearer parser. This mode is check-only by construction;
+  // no random token, environment mutation, profile read or runtime import.
+  const envForCheck = config.newProfileCheck
+    ? {...process.env,UAP_LOCAL_AUTH_JSON:JSON.stringify([{actorId:"user_owner",sha256:"0".repeat(64)}])}
+    : (temporary||profile) ? {...process.env,UAP_LOCAL_AUTH_JSON:(temporary||profile).config} : process.env;
   const entry = await dependenciesAndIdentity(config, envForCheck);
   const hostText = config.host === "::1" ? "[::1]" : config.host;
   console.log("Yerel ön kontrol geçti · Node " + process.version +
@@ -337,6 +346,7 @@ async function main() {
   if (config.dev) console.log("DİKKAT: --dev gerçek kimlik doğrulama değildir. Yalnız izole yerel denemede kullanın.");
   if (config.check) {
     temporary=undefined;
+    if(config.newProfileCheck)console.log("Yeni profil hazırlık kontrolü geçti; profil veya token oluşturulmadı.");
     console.log("Sunucu başlatılmadı; ağ adresi veya portun kullanılabilirliği sınanmadı.");
     return;
   }

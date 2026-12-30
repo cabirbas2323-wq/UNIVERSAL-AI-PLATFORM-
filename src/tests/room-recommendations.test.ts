@@ -243,6 +243,10 @@ test("room overview HTTP exposes bounded local metadata only for rooms visible t
   store.updateAgentSessionStatus(session.sessionId, owner, SessionStatus.CONNECTING);
   store.updateAgentSessionStatus(session.sessionId, owner, SessionStatus.READY);
   store.createAgentSession(hidden.roomId, owner, "local", "Hidden session");
+  const task=store.createRoomTask(active.roomId,owner,{title:"Private checklist title fixture"});
+  store.updateRoomTask(active.roomId,owner,task.taskId,{expectedRevision:task.revision,completed:true});
+  store.createRoomTask(active.roomId,owner,{title:"Second task fixture"});
+  store.createRoomTask(hidden.roomId,owner,{title:"Hidden task fixture"});
   const overview = (actor?: string, query = "") =>
     fetch(`${base}/api/workspaces/${workspace.workspaceId}/room-overview${query}`, {
       headers: actor ? { "x-actor-user-id": actor } : {},
@@ -262,15 +266,17 @@ test("room overview HTTP exposes bounded local metadata only for rooms visible t
   assert.deepEqual(byId.get(active.roomId), {
     roomId: active.roomId, name: "Active", selfRole: RoomRole.VIEWER,
     templateId: "video-editing@1", templateInCatalog: true, sessionCount: 1,
+    taskCount:2,completedTaskCount:1,
     sessions: [{ sessionId: session.sessionId, provider: "local", status: SessionStatus.READY }],
     sessionsTruncated: false,
   });
   assert.deepEqual(byId.get(empty.roomId), {
     roomId: empty.roomId, name: "Empty", selfRole: RoomRole.VIEWER,
-    templateId: null, templateInCatalog: null, sessionCount: 0, sessions: [], sessionsTruncated: false,
+    templateId: null, templateInCatalog: null, sessionCount: 0, sessions: [], sessionsTruncated: false,taskCount:0,completedTaskCount:0,
   });
   assert.equal(result.rooms.find((room: { roomId: string }) => room.roomId === custom.roomId).templateInCatalog, false);
   assert.equal(byId.has(hidden.roomId), false);
+  assert.doesNotMatch(JSON.stringify(result),/Private checklist title fixture|Second task fixture|Hidden task fixture|Private session label/);
 
   for (let index = 0; index < 18; index++) {
     const room = store.createRoom(workspace.workspaceId, owner, `Room ${index}`);

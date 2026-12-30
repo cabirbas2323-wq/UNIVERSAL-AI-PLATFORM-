@@ -108,7 +108,7 @@ test("SQLite private note CAS, exact readback, rollback, unrelated snapshots, ba
   let store:SQLitePlatformStore|undefined=new SQLitePlatformStore(path);
   try{
     const f=fixture(store),r=f.room.roomId;
-    assert.equal(platformSchemaVersion(store.database),7);
+    assert.equal(platformSchemaVersion(store.database),8);
     const sender=store.createAgentSession(r,f.owner,"local","Sender");store.updateAgentSessionStatus(sender.sessionId,f.owner,SessionStatus.CONNECTING);
     store.updateAgentSessionStatus(sender.sessionId,f.owner,SessionStatus.READY);store.setAgentMessaging(sender.sessionId,f.owner,true);
     const stable=store.captureActionAuthorityRevision(r,f.owner,sender.sessionId);
@@ -144,7 +144,7 @@ test("SQLite private note CAS, exact readback, rollback, unrelated snapshots, ba
     const edited=store.updateRoomNote(r,f.editor,{expectedRevision:1,text:"\uFEFFPersisted editor🙂"});
     store.createRoom(f.ws.workspaceId,f.owner,"Unrelated");store.updateRoomProfile(r,f.owner,{expectedRevision:0,name:"Renamed",description:"Other metadata"});
     validateRoomNoteCatalog(store.database);
-    const info=createLocalSQLiteSnapshot(path,backup);assert.equal(info.schemaVersion,7);assert.doesNotMatch(JSON.stringify(info),/Persisted editor|Private owner/);
+    const info=createLocalSQLiteSnapshot(path,backup);assert.equal(info.schemaVersion,8);assert.doesNotMatch(JSON.stringify(info),/Persisted editor|Private owner/);
     store.close();store=undefined;
     for(const location of [path,backup]){
       store=new SQLitePlatformStore(location);
@@ -155,11 +155,11 @@ test("SQLite private note CAS, exact readback, rollback, unrelated snapshots, ba
   }finally{store?.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test("v6 to v7 private note migration preserves previous data and historical v6 backup; interrupted v7 rollback is atomic",()=>{
+test("v6 to v8 private note migration preserves previous data and historical v6 backup; interrupted v7 rollback is atomic",()=>{
   const dir=mkdtempSync(join(tmpdir(),"uap-note-v6-")),path=join(dir,"store.sqlite"),backup=join(dir,"legacy.sqlite");
   let store:SQLitePlatformStore|undefined=new SQLitePlatformStore(path);const originalExec=DatabaseSync.prototype.exec;
   function previous(db:DatabaseSync){
-    const names=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations','room_private_notes') ORDER BY name").all();
+    const names=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations','room_private_notes','room_reference_links') ORDER BY name").all();
     return names.map(({name})=>[name,db.prepare("SELECT * FROM "+String(name)).all().map(row=>JSON.stringify(row)).sort()]);
   }
   try{
@@ -169,7 +169,7 @@ test("v6 to v7 private note migration preserves previous data and historical v6 
     store.createRoomTask(f.room.roomId,f.owner,{title:"Existing task"});
     store.createAgentSession(f.room.roomId,f.owner,"local","Existing agent");
     store.close();store=undefined;
-    let db=new DatabaseSync(path);db.exec("DROP TABLE room_private_notes; DELETE FROM schema_migrations WHERE version>6");
+    let db=new DatabaseSync(path);db.exec("DROP TABLE room_reference_links; DROP TABLE room_private_notes; DELETE FROM schema_migrations WHERE version>6");
     assert.equal(platformSchemaVersion(db),6);assert.equal(matchesPlatformSchema(db,6),true);
     const prior=previous(db);db.close();
     assert.equal(createLocalSQLiteSnapshot(path,backup).schemaVersion,6);
@@ -180,7 +180,7 @@ test("v6 to v7 private note migration preserves previous data and historical v6 
     };
     assert.throws(()=>new SQLitePlatformStore(path),/synthetic interrupted private note migration/);DatabaseSync.prototype.exec=originalExec;
     db=new DatabaseSync(path);assert.equal(platformSchemaVersion(db),6);assert.equal(matchesPlatformSchema(db,6),true);assert.deepEqual(previous(db),prior);db.close();
-    store=new SQLitePlatformStore(path);assert.equal(platformSchemaVersion(store.database),7);assert.equal(matchesPlatformSchema(store.database),true);
+    store=new SQLitePlatformStore(path);assert.equal(platformSchemaVersion(store.database),8);assert.equal(matchesPlatformSchema(store.database),true);
     assert.deepEqual(previous(store.database),prior);assert.deepEqual(store.getRoomNote(f.room.roomId,f.owner),blank(f.room.roomId));
     assert.equal(store.updateRoomNote(f.room.roomId,f.owner,{expectedRevision:0,text:"New note"}).revision,1);
     assert.equal(validateLocalSQLiteSnapshot(backup).schemaVersion,6);

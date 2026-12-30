@@ -32,6 +32,10 @@ import type { HandoffExecutionLedger, PersistedHandoffExecution } from "./handof
 import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, validateRoomRepositoryRecords, type RoomRepositoryLink,
   type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
+import { ROOM_REFERENCE_LIMIT, GLOBAL_REFERENCE_LIMIT } from "./room-reference-shape.js";
+import { validateRoomReferenceRecords, type RoomReferenceLink, type RoomReferenceAddResult,
+  type RoomReferenceRemoveResult } from "./room-reference-contract.js";
+
 import { GLOBAL_ROOM_TASK_LIMIT, ROOM_TASK_LIMIT, validateRoomTaskRecords, type RoomTask } from "./room-task-contract.js";
 
 import { GLOBAL_ROOM_NOTE_LIMIT, ROOM_NOTE_PER_ROOM_LIMIT, ROOM_NOTE_PER_ACTOR_LIMIT,
@@ -74,8 +78,8 @@ function schemaSignature(database: DatabaseSync): string {
 }
 
 const canonicalSignatures = new Map<number, string>();
-export const PLATFORM_SCHEMA_VERSION = 7 as const;
-export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | typeof PLATFORM_SCHEMA_VERSION;
+export const PLATFORM_SCHEMA_VERSION = 8 as const;
+export type PlatformSchemaVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | typeof PLATFORM_SCHEMA_VERSION;
 
 /** Compare only schema objects. No database rows or paths enter the result. */
 export function matchesPlatformSchema(database: DatabaseSync, version: PlatformSchemaVersion = PLATFORM_SCHEMA_VERSION): boolean {
@@ -90,6 +94,7 @@ export function matchesPlatformSchema(database: DatabaseSync, version: PlatformS
       if (version >= 5) migrateSchemaV4ToV5(reference);
       if (version >= 6) migrateSchemaV5ToV6(reference);
       if (version >= 7) migrateSchemaV6ToV7(reference);
+      if (version >= 8) migrateSchemaV7ToV8(reference);
       canonicalSignature = schemaSignature(reference);
       canonicalSignatures.set(version, canonicalSignature);
     } finally {
@@ -126,7 +131,8 @@ function initializeSchema(database: DatabaseSync): void {
         (version >= 4 && !existing.has("room_profiles")) ||
         (version >= 5 && !existing.has("room_repository_links")) ||
         (version >= 6 && !existing.has("room_tasks")) ||
-        (version >= 7 && !existing.has("room_private_notes"))) {
+        (version >= 7 && !existing.has("room_private_notes")) ||
+        (version >= 8 && !existing.has("room_reference_links"))) {
       throw new Error("Incomplete SQLite schema version. Preserve it for recovery.");
     }
     if (!matchesPlatformSchema(database, version)) {
@@ -137,6 +143,7 @@ function initializeSchema(database: DatabaseSync): void {
     if(version>=5)validateRoomRepositoryCatalog(database);
     if(version>=6)validateRoomTaskCatalog(database);
     if(version>=7)validateRoomNoteCatalog(database);
+    if(version>=8)validateRoomReferenceCatalog(database);
   }
   database.exec(`
     PRAGMA trusted_schema = OFF;
@@ -157,6 +164,7 @@ function initializeSchema(database: DatabaseSync): void {
     if (version === undefined || version <= 4) migrateSchemaV4ToV5(database);
     if (version === undefined || version <= 5) migrateSchemaV5ToV6(database);
     if (version === undefined || version <= 6) migrateSchemaV6ToV7(database);
+    if (version === undefined || version <= 7) migrateSchemaV7ToV8(database);
     if (!matchesPlatformSchema(database)) throw new Error("Unexpected migrated SQLite schema.");
   });
 }
@@ -383,6 +391,44 @@ function migrateSchemaV6ToV7(database: DatabaseSync): void {
     INSERT INTO schema_migrations(version, applied_at) VALUES (7, datetime('now'));
   `);
 }
+/** Additive public-intended reference metadata; no content or network access. */
+function migrateSchemaV7ToV8(database:DatabaseSync):void{
+  database.exec(`
+    CREATE TABLE room_reference_links (
+      link_id TEXT PRIMARY KEY NOT NULL CHECK (typeof(link_id)='text' AND length(CAST(link_id AS BLOB))=36),
+      room_id TEXT NOT NULL REFERENCES rooms(room_id) ON DELETE CASCADE,
+      title TEXT NOT NULL CHECK (typeof(title)='text' AND length(title) BETWEEN 1 AND 120
+        AND length(CAST(title AS BLOB)) BETWEEN 1 AND 480),
+      url TEXT NOT NULL CHECK (typeof(url)='text' AND length(CAST(url AS BLOB)) BETWEEN 12 AND 1024
+        AND substr(url,1,8)='https://' AND instr(url,'?')=0 AND instr(url,'#')=0 AND instr(url,'@')=0),
+      created_at TEXT NOT NULL CHECK (typeof(created_at)='text' AND length(CAST(created_at AS BLOB))=24),
+      UNIQUE(room_id,url)
+    );
+    INSERT INTO schema_migrations(version, applied_at) VALUES (8, datetime('now'));
+  `);
+}
+function readRoomReferenceCatalog(database:DatabaseSync):RoomReferenceLink[]{
+  // Decode bounded UTF-8 bytes explicitly; malformed SQLite TEXT is never
+  // silently replaced or materialized into logs or response rows.
+  const rows=queryRows<{linkId:unknown;roomId:unknown;title:unknown;url:unknown;createdAt:unknown;roomExists:number}>(database,`SELECT
+    CASE WHEN typeof(link_id)='text' AND length(CAST(link_id AS BLOB))=36 THEN CAST(link_id AS BLOB) END AS linkId,
+    CASE WHEN typeof(room_id)='text' AND length(CAST(room_id AS BLOB))<=512 THEN CAST(room_id AS BLOB) END AS roomId,
+    CASE WHEN typeof(title)='text' AND length(CAST(title AS BLOB))<=480 THEN CAST(title AS BLOB) END AS title,
+    CASE WHEN typeof(url)='text' AND length(CAST(url AS BLOB))<=1024 THEN CAST(url AS BLOB) END AS url,
+    CASE WHEN typeof(created_at)='text' AND length(CAST(created_at AS BLOB))=24 THEN CAST(created_at AS BLOB) END AS createdAt,
+    EXISTS(SELECT 1 FROM rooms WHERE rooms.room_id=room_reference_links.room_id) AS roomExists
+    FROM room_reference_links LIMIT ${GLOBAL_REFERENCE_LIMIT+1}`);
+  if(rows.length>GLOBAL_REFERENCE_LIMIT||rows.some(row=>row.roomExists!==1))throw new Error("Invalid room reference catalog metadata.");
+  const decode=(value:unknown):string=>{
+    try{if(!(value instanceof Uint8Array))throw new Error();return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(value);}
+    catch{throw new Error("Invalid room reference catalog metadata.");}
+  };
+  const records=rows.map(row=>({linkId:decode(row.linkId),roomId:decode(row.roomId),title:decode(row.title),
+    url:decode(row.url),createdAt:decode(row.createdAt),verified:false}));
+  return validateRoomReferenceRecords(records,new Set(records.map(row=>row.roomId)));
+}
+export function validateRoomReferenceCatalog(database:DatabaseSync):void{readRoomReferenceCatalog(database);}
+
 function readRoomNoteCatalog(database: DatabaseSync): RoomNoteRecord[] {
   // Bound row count and byte sizes before materializing any private note text.
   const rows=queryRows<{roomIdBytes:unknown;actorIdBytes:unknown;textBytes:unknown;revision:unknown;updatedAtBytes:unknown;roomExists:number}>(database,`SELECT
@@ -573,7 +619,7 @@ function readPlatformSnapshot(database: DatabaseSync): PlatformStoreSnapshot {
 
   const roomProfiles = queryRows<{roomId: string; description: string; revision: number}>(database,
     "SELECT room_id AS roomId, description, revision FROM room_profiles");
-  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomTasks:readRoomTaskCatalog(database), roomNotes:readRoomNoteCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
+  return { workspaces, workspaceMembers, rooms, roomProfiles, roomRepositories:readRoomRepositoryCatalog(database), roomReferences:readRoomReferenceCatalog(database), roomTasks:readRoomTaskCatalog(database), roomNotes:readRoomNoteCatalog(database), roomMembers, sessions, messages, templateInstantiationRetries: readTemplateRetries(database) };
 }
 
 /** Caller must already own the membership/authority transaction. */
@@ -1031,6 +1077,44 @@ export class SQLitePlatformStore extends InMemoryPlatformStore implements Handof
       });
     } catch { throw new PlatformError("Repository link could not be removed; refresh and retry.",503); }
     return this.applyRoomRepositoryRemove(result);
+  }
+
+  override addRoomReference(roomId:string,actorUserId:string,input:unknown):RoomReferenceAddResult{
+    const result=this.prepareRoomReferenceAdd(roomId,actorUserId,input);
+    const link=result.link;
+    try{
+      if(!result.created){
+        // Exact duplicate must still correspond to the durable record; do not
+        // silently claim a replay if an unsupported external edit removed it.
+        const saved=this.database.prepare("SELECT 1 AS matched FROM room_reference_links WHERE link_id=? AND room_id=? AND title=? AND url=? AND created_at=?")
+          .get(link.linkId,link.roomId,link.title,link.url,link.createdAt);
+        if(saved?.matched!==1)throw new Error("Reference replay readback did not match.");
+        return result;
+      }
+      withTransaction(this.database,()=>{
+        this.database.prepare("INSERT INTO room_reference_links(link_id,room_id,title,url,created_at) VALUES(?,?,?,?,?)")
+          .run(link.linkId,link.roomId,link.title,link.url,link.createdAt);
+        const saved=this.database.prepare("SELECT 1 AS matched FROM room_reference_links WHERE link_id=? AND room_id=? AND title=? AND url=? AND created_at=?")
+          .get(link.linkId,link.roomId,link.title,link.url,link.createdAt);
+        const count=this.database.prepare("SELECT count(*) AS n FROM room_reference_links").get();
+        const roomCount=this.database.prepare("SELECT count(*) AS n FROM room_reference_links WHERE room_id=?").get(link.roomId);
+        if(saved?.matched!==1||typeof count?.n!=="number"||count.n>GLOBAL_REFERENCE_LIMIT||
+           typeof roomCount?.n!=="number"||roomCount.n>ROOM_REFERENCE_LIMIT)throw new Error("Reference readback did not match.");
+      });
+    }catch{throw new PlatformError("Room reference could not be saved; refresh before retrying.",503);}
+    return this.applyRoomReferenceAdd(result);
+  }
+  override removeRoomReference(roomId:string,actorUserId:string,rawLinkId:unknown):RoomReferenceRemoveResult{
+    const result=this.prepareRoomReferenceRemove(roomId,actorUserId,rawLinkId);
+    if(!result.removed)return result;
+    try{
+      withTransaction(this.database,()=>{
+        const removed=this.database.prepare("DELETE FROM room_reference_links WHERE room_id=? AND link_id=?").run(roomId.trim(),result.linkId);
+        if(Number(removed.changes)!==1||this.database.prepare("SELECT link_id FROM room_reference_links WHERE link_id=?").get(result.linkId)!==undefined)
+          throw new Error("Reference removal could not be confirmed.");
+      });
+    }catch{throw new PlatformError("Room reference could not be removed; refresh before retrying.",503);}
+    return this.applyRoomReferenceRemove(result);
   }
 
   private verifyRoomTaskWrite(task:RoomTask):void {

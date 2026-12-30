@@ -66,6 +66,14 @@ try{
  stored=(await api("GET",path)).tasks[0];assert.equal(stored.title,"Düzenlenmiş yerel görev");assert.equal(stored.revision,3);
  if(output)await page.screenshot({path:join(output,"manual-room-task-completed.png")});
  console.log("PASS real room task list without any AI; create, complete, edit, exact scope and readback");
+ await modal.getByRole("button",{name:"Kapat",exact:true}).click();await modal.waitFor({state:"detached"});
+ await page.locator("#home").click();
+ await page.locator(".checklist-overview").getByText("1 / 2 (%50)",{exact:true}).waitFor();
+ assert.doesNotMatch(await page.locator(".checklist-overview").textContent(),/Düzenlenmiş yerel görev|Foreign fixture/);
+ if(output)await page.screenshot({path:join(output,"manual-checklist-home-count.png")});
+ await page.locator("#rooms-page").click();await page.getByRole("button",{name:"Manual room yönetimi",exact:true}).click();
+ await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();await open();
+ console.log("PASS actual checklist change appears as scoped 1/2 completion on Home; no task title");
  await api("PATCH",path+"/"+stored.taskId,{expectedRevision:3,title:"Başka düzenleyici değişikliği"});
  await modal.getByRole("button",{name:"Düzenle: Düzenlenmiş yerel görev",exact:true}).click();
  await modal.getByRole("textbox",{name:"Görev adını düzenle: Düzenlenmiş yerel görev"}).fill("Eski sürüm");
@@ -99,7 +107,11 @@ try{
  assert.equal(hits("POST"),2);
  await modal.getByRole("button",{name:"Kapat",exact:true}).click();await modal.waitFor({state:"detached"});
  console.log("PASS local search, status filter, 12-row paging and no extra mutation");
- await connect(viewer);await open();
+ await connect(viewer);
+ await page.locator("#home").click();
+ await page.locator(".checklist-overview").getByText("1 / 16 (%6)",{exact:true}).waitFor();
+ await page.locator("#rooms-page").click();await page.getByRole("button",{name:"Manual room yönetimi",exact:true}).click();
+ await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();await open();
  assert.equal(await modal.locator("form").isVisible(),false);assert.equal(await modal.getByRole("button",{name:/Tamamla:|Yeniden aç:/}).count(),0);
  assert.equal(await modal.getByText("Başka düzenleyici değişikliği",{exact:true}).count(),1);
  assert.equal(await modal.getByText("Foreign fixture must not appear").count(),0);

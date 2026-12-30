@@ -2196,6 +2196,9 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))}) : null);
   };
 
+  const referenceAction = label => btn(label, repositoryScope() && globalThis.UapRoomReferences
+    ? () => globalThis.UapRoomReferences.open({api,scope:repositoryScope,
+        containsCredential:value=>Boolean(token&&value.toLowerCase().includes(token.toLowerCase()))}) : null);
   const choose = (id, value, next) => {
     if (pending || busy || dirtyIdentity()) return;
     $(id).value = value;
@@ -3924,8 +3927,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           mcpAction(marked("plugin", "Eklenti Kataloğu")),
           mcpRegistrationAction(marked("add", "Eklenti Ekle")),
           repositoryAction(marked("fork", "Fork / Repo Bağla"),"repo",true),
-          blockedRoomControl(marked("folder", "Diğer kaynak (desteklenmiyor)"),
-            "Repo/fork, dosya önizleme ve MCP ayrı işlemlerdir.", "room-other-resource-reason"),
+          referenceAction(marked("folder", "Kaynak bağlantıları")),
           blockedRoomControl(marked("rooms", "Oda türünü değiştir (desteklenmiyor)"),
             "Mevcut şablon kimliği değiştirilmez; yeni oda oluşturabilirsiniz.", "room-change-type-reason"),
           ...(canClone ? [btn(marked("copy", "Boş oda şablonu olarak kopyala"), () => cloneRoomDialog(room))] : []),
@@ -3962,6 +3964,17 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       const partial = overviewState === "partial" || (overviewState === "ready" && items.some((r) => !r.sessions || r.sessionsTruncated));
       const unavailable = overviewState === "idle" || overviewState === "loading" || overviewState === "failed" || (overviewState === "partial" && data.size === 0);
       const count = (n) => (unavailable ? "—" : partial ? "≥ " + n : String(n));
+      // Checklist completeness is independent from session truncation. Only
+      // show a ratio after every currently visible room was observed.
+      const taskScopeComplete=overviewState==="ready" && data.size===items.length &&
+        items.every(r=>Number.isSafeInteger(r.taskCount)&&Number.isSafeInteger(r.completedTaskCount));
+      const taskTotal=taskScopeComplete?items.reduce((sum,r)=>sum+r.taskCount,0):0;
+      const taskCompleted=taskScopeComplete?items.reduce((sum,r)=>sum+r.completedTaskCount,0):0;
+      const taskCountText=taskScopeComplete?String(taskTotal):"—";
+      const taskProgressText=taskScopeComplete?(taskTotal
+        ?taskCompleted+" / "+taskTotal+" (%"+Math.floor(taskCompleted/taskTotal*100)+")"
+        :"Görev yok"):"Doğrulanmadı";
+
       totals.replaceChildren(marked("bot", unavailable ? (overviewState === "idle" ? "Alan seçilmedi" : overviewState === "loading" ? "Özet yükleniyor…" : overviewState === "partial" ? "Özet kısmi" : "Özet alınamadı") : count(running.length) + " aktif AI"));
       const providers = [...new Set(["codex", "claude", "gemini", ...all.map((s) => s.provider)])];
       if (providers.length === 3) providers.push("Diğer AI");
@@ -4053,7 +4066,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
         ["rooms", "Alt oda", unavailable ? "—" : items.length],
         ["bot", "Çalışan AI", count(running.length)],
         ["screen", "Oturum", count(all.length)],
-        ["bolt", "Sağlayıcı", count(new Set(all.map((s) => s.provider)).size)],
+        ["plan", "Manuel görev", taskCountText],
       ];
       summary.replaceChildren(
         ...metrics.map(([i, k, n]) => line(box("glyph", symbol(i)), box("", title(String(n)), k))),
@@ -4066,10 +4079,13 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       system.replaceChildren(
         line(
           box("ring", unavailable || partial ? "— / —" : running.length + " / " + all.length),
-          box("stack", ...metrics.map(([, k, v]) => line(k, String(v)))),
+          box("stack", ...metrics.map(([, k, v]) => line(k, String(v))),
+            line("Sağlayıcı",count(new Set(all.map(s=>s.provider)).size))),
         ),
         meter,
         box("small", unavailable ? "Oturum sayıları doğrulanmadı" : partial ? "Görünen oturumlar · alt sınır, eksik veri. Genel oran bilinmiyor." : "Aktif / toplam oturum"),
+        box("checklist-overview",line("Manuel görev tamamlanması",taskProgressText),
+          box("small","Görünen odaların kontrol listesi; AI veya proje ilerlemesi değildir.")),
       );
       stats.replaceChildren(
         line("Ana oda", ws?.name || "—"),
@@ -4211,6 +4227,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               ),
               roomTasksAction(marked("task", "Görevler")),
               repositoryAction(marked("folder", "Kaynaklar")),
+              referenceAction(marked("folder", "Kaynak bağlantıları")),
               mcpAction(marked("plugin", "Eklentiler")),
               adminButton("members", "Üyeler", "users"),
               adminButton("grants", "İzinler", "shield"),
@@ -4235,7 +4252,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               repositoryAction(marked("fork", "Fork Bağla"),"fork",true),
               localFileAction(marked("folder", "Dosya önizle")),
               repositoryAction(marked("fork", "Repo Bağla"),"repo",true),
-              btn(marked("folder", "Diğer kaynak (desteklenmiyor)")),
+              referenceAction(marked("folder", "Kaynak bağlantısı")),
             ),
             panel(marked("pulse", "Aktivite · " + (room?.name || "—")), activity),
           ),
@@ -4289,6 +4306,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
               bulkStopButton(),
               roomTasksAction(marked("task", "Görevler ve plan")),
               repositoryAction(marked("folder", "Kaynaklar")),
+              referenceAction(marked("folder", "Kaynak bağlantıları")),
               mcpAction(marked("plugin", "Eklentiler")),
               mcpRegistrationAction(marked("add", "Yerel MCP ekle / kaldır")),
               adminButton("members", "Üyeler", "users"),
@@ -4420,7 +4438,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       if (expectedRooms.size !== rooms.length) throw new Error("Duplicate local room scope");
       const sessionsSeen = new Set();
       let offset = 0;
-      let pages = 0, sessionRows = 0, declaredSessions = 0, partial = false;
+      let pages = 0, sessionRows = 0, declaredSessions = 0, declaredTasks=0, partial = false;
       while (stamp === revision) {
         if (pages >= OVERVIEW_MAX_PAGES || data.size >= OVERVIEW_MAX_ROOMS) { partial = true; break; }
         if (actor !== expectedActor || ws.workspaceId !== expectedWorkspaceId || ws.selfRole !== expectedWorkspaceRole ||
@@ -4438,16 +4456,18 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
             (page.nextOffset !== null && (page.rooms.length !== OVERVIEW_PAGE_SIZE || page.nextOffset !== requestOffset + page.rooms.length || page.nextOffset <= requestOffset)))
           throw new Error("Invalid overview pagination progress");
         const pageRooms = new Set(),pageSessionIds=new Set();
-        let pageDeclaredSessions = 0;
+        let pageDeclaredSessions = 0, pageDeclaredTasks=0;
         for (const r of page.rooms) {
           if (!r || typeof r !== "object" || Array.isArray(r) ||
-              Object.keys(r).sort().join(",") !== "name,roomId,selfRole,sessionCount,sessions,sessionsTruncated,templateId,templateInCatalog" ||
+              Object.keys(r).sort().join(",") !== "completedTaskCount,name,roomId,selfRole,sessionCount,sessions,sessionsTruncated,taskCount,templateId,templateInCatalog" ||
               !safeId(r.roomId) || !safeName(r.name) ||
               !["owner", "editor", "viewer"].includes(r.selfRole) || expectedRooms.get(r.roomId)?.role !== r.selfRole ||
               expectedRooms.get(r.roomId)?.name!==r.name || expectedRooms.get(r.roomId)?.templateId!==r.templateId ||
               pageRooms.has(r.roomId) || data.has(r.roomId) ||
               !(r.templateId === null || safeId(r.templateId)) ||
               (r.templateId===null ? r.templateInCatalog!==null : typeof r.templateInCatalog!=="boolean") ||
+              !Number.isSafeInteger(r.taskCount) || r.taskCount < 0 || r.taskCount > 100 ||
+              !Number.isSafeInteger(r.completedTaskCount) || r.completedTaskCount < 0 || r.completedTaskCount > r.taskCount ||
               !Number.isSafeInteger(r.sessionCount) || r.sessionCount < 0 || r.sessionCount > OVERVIEW_MAX_DECLARED_SESSIONS ||
               typeof r.sessionsTruncated !== "boolean" || !Array.isArray(r.sessions) || r.sessions.length > 10 ||
               (r.sessionsTruncated ? r.sessions.length !== 10 || r.sessionCount <= r.sessions.length : r.sessionCount !== r.sessions.length))
@@ -4455,6 +4475,8 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           const localRoom = rooms.find((candidate) => candidate.roomId === r.roomId);
           if (!localRoom || localRoom.selfRole !== r.selfRole) throw new Error("Room role changed during overview read");
           pageDeclaredSessions += r.sessionCount;
+          pageDeclaredTasks+=r.taskCount;
+          if(declaredTasks+pageDeclaredTasks>5000)throw Error("Invalid global checklist count");
           if (declaredSessions + pageDeclaredSessions > OVERVIEW_MAX_DECLARED_SESSIONS) { partial = true; break; }
           for (const s of r.sessions) {
             if (!s || typeof s !== "object" || Array.isArray(s) ||
@@ -4476,6 +4498,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           sessionRows += r.sessions.length;
         }
         declaredSessions += pageDeclaredSessions;
+        declaredTasks += pageDeclaredTasks;
         pages++;
         if (page.nextOffset === null) {
           if (expectedRooms.size <= OVERVIEW_MAX_ROOMS && data.size !== expectedRooms.size)

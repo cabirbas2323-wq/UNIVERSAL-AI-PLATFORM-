@@ -103,6 +103,16 @@ try {
   run("absent-mode", ["--check"], {}, 1, /UAP_LOCAL_AUTH_JSON/);
   const temporaryCheck=run("temporary-owner-check",["--check","--temporary-owner"],{},0,/geçici veri/);
   assert.equal(/[A-Za-z0-9_-]{43}/.test(temporaryCheck.stdout+temporaryCheck.stderr),false,"temporary-owner check must not log token");
+  const profileEnv={UAP_DB_PATH:undefined,UAP_WORKSPACE_ROOT:undefined};
+  const newCheck=run("new-profile-check",["--check-new-profile"],profileEnv,0,/profil veya token oluşturulmadı/);
+  assert.equal(/[A-Za-z0-9_-]{43}/.test(newCheck.stdout+newCheck.stderr),false);
+  for(const extra of ["--check","--dev","--temporary-owner","--memory","--open-browser","--check-new-profile"]){
+    run("new-profile-check-exclusive",["--check-new-profile",extra],profileEnv,1,/seçenek/);
+  }
+  for(const env of [{UAP_STORAGE:"memory"},{UAP_DB_PATH:"unused"},{UAP_WORKSPACE_ROOT:"unused"},{UAP_LOCAL_AUTH_JSON:"[]"},
+      {UAP_ENABLE_INSECURE_DEV_AUTH:"true"}]){
+    run("new-profile-settings-conflict",["--check-new-profile"],{...profileEnv,...env},1,/Yerel profil ayrı/);
+  }
   run("temporary-owner-noninteractive",["--temporary-owner"],{},1,/etkileşimli yerel terminalde/);
   run("temporary-owner-persistent",["--temporary-owner"],{UAP_STORAGE:"sqlite"},1,/mevcut SQLite/);
 

@@ -265,6 +265,9 @@ export interface RoomOverviewPage {
     selfRole: RoomRole;
     templateId: string | null;
     templateInCatalog: boolean | null;
+    /** Explicit human checklist metadata; not AI/project progress. */
+    taskCount: number;
+    completedTaskCount: number;
     sessionCount: number;
     sessions: Pick<AgentSession, "sessionId" | "provider" | "status">[];
     sessionsTruncated: boolean;
@@ -401,6 +404,14 @@ export type LocalRoomRepositoryAddReceipt =
 export type LocalRoomRepositoryRemoveReceipt =
   | { readonly roomId:string; readonly linkId:string; readonly status:"verified"; readonly removed:boolean }
   | { readonly roomId:string; readonly linkId:string; readonly status:"unknown"; readonly removed:null };
+
+/** Local reference metadata readback only; never public reachability verification. */
+export type LocalRoomReferenceAddReceipt =
+  | {readonly roomId:string;readonly status:"verified";readonly link:import("../platform/room-reference-contract.js").RoomReferenceLink;readonly created:boolean}
+  | {readonly roomId:string;readonly status:"unknown";readonly link:null;readonly created:null};
+export type LocalRoomReferenceRemoveReceipt =
+  | {readonly roomId:string;readonly linkId:string;readonly status:"verified";readonly removed:boolean}
+  | {readonly roomId:string;readonly linkId:string;readonly status:"unknown";readonly removed:null};
 
 /** Verified is an immediate local catalog readback, not AI execution or remote sync.
  * Unknown means the explicit mutation may have committed: list before any new write. */

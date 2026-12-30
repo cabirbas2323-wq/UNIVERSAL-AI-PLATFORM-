@@ -118,7 +118,7 @@ test("SQLite tasks write before memory publication, survive reopen and backup, t
   let store=new SQLitePlatformStore(path);
   try {
     const {room,other}=fixture(store),r=room.roomId;
-    assert.equal(platformSchemaVersion(store.database),7);assert.equal(matchesPlatformSchema(store.database,7),true);
+    assert.equal(platformSchemaVersion(store.database),8);assert.equal(matchesPlatformSchema(store.database,8),true);
     const stable=store.captureActionAuthorityRevision(other.roomId,"alice");
     store.database.exec(`CREATE TRIGGER fail_task BEFORE INSERT ON room_tasks BEGIN SELECT RAISE(ABORT,'${marker}'); END;`);
     assert.throws(()=>store.createRoomTask(r,"alice",{title:"failed"}),e=>status(503)(e)&&!String(e).includes(marker));
@@ -143,7 +143,7 @@ test("SQLite tasks write before memory publication, survive reopen and backup, t
     const ws=store.getRoom(r,"alice").workspaceId;
     // Unrelated snapshot operations do not delete/overwrite dedicated task rows.
     store.createRoom(ws,"alice","third");store.updateRoomProfile(r,"alice",{expectedRevision:0,name:"Renamed",description:""});
-    validateRoomTaskCatalog(store.database);assert.equal(createLocalSQLiteSnapshot(path,backup).schemaVersion,7);store.close();
+    validateRoomTaskCatalog(store.database);assert.equal(createLocalSQLiteSnapshot(path,backup).schemaVersion,8);store.close();
     for(const location of [backup,path]) {
       store=new SQLitePlatformStore(location);
       assert.deepEqual(store.listRoomTasks(r,"carol").tasks,[saved]);
@@ -155,12 +155,12 @@ test("SQLite tasks write before memory publication, survive reopen and backup, t
   }finally{store.close();rmSync(dir,{recursive:true,force:true});}
 });
 
-test("v5 to v7 task migration is additive, interrupted migration rolls back, previous data and standalone v5 backup survive",()=>{
+test("v5 to v8 task migration is additive, interrupted migration rolls back, previous data and standalone v5 backup survive",()=>{
   const dir=mkdtempSync(join(tmpdir(),"uap-task-v5-")),path=join(dir,"store.sqlite"),backup=join(dir,"legacy.sqlite");
   let store:SQLitePlatformStore|undefined=new SQLitePlatformStore(path);
   const originalExec=DatabaseSync.prototype.exec;
   function priorData(db:DatabaseSync) {
-    const names=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations','room_tasks','room_private_notes') ORDER BY name").all();
+    const names=db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('schema_migrations','room_tasks','room_private_notes','room_reference_links') ORDER BY name").all();
     return names.map(({name})=>[name,db.prepare(`SELECT * FROM ${String(name)}`).all().map(x=>JSON.stringify(x)).sort()]);
   }
   try {
@@ -170,7 +170,7 @@ test("v5 to v7 task migration is additive, interrupted migration rolls back, pre
     store.createAgentSession(room.roomId,"alice","codex","Existing config");
     store.close();store=undefined;
     let db=new DatabaseSync(path);
-    db.exec("DROP TABLE room_private_notes; DROP TABLE room_tasks; DELETE FROM schema_migrations WHERE version>5");
+    db.exec("DROP TABLE room_reference_links; DROP TABLE room_private_notes; DROP TABLE room_tasks; DELETE FROM schema_migrations WHERE version>5");
     assert.equal(platformSchemaVersion(db),5);assert.equal(matchesPlatformSchema(db,5),true);
     const before=priorData(db);db.close();
     assert.equal(createLocalSQLiteSnapshot(path,backup).schemaVersion,5);
@@ -183,7 +183,7 @@ test("v5 to v7 task migration is additive, interrupted migration rolls back, pre
     DatabaseSync.prototype.exec=originalExec;
     db=new DatabaseSync(path);assert.equal(platformSchemaVersion(db),5);assert.equal(matchesPlatformSchema(db,5),true);
     assert.deepEqual(priorData(db),before);db.close();
-    store=new SQLitePlatformStore(path);assert.equal(platformSchemaVersion(store.database),7);assert.equal(matchesPlatformSchema(store.database),true);
+    store=new SQLitePlatformStore(path);assert.equal(platformSchemaVersion(store.database),8);assert.equal(matchesPlatformSchema(store.database),true);
     assert.deepEqual(priorData(store.database),before);assert.deepEqual(store.listRoomTasks(room.roomId,"alice").tasks,[]);
     assert.equal(store.createRoomTask(room.roomId,"alice",{title:"Migrated"}).revision,1);
     assert.equal(validateLocalSQLiteSnapshot(backup).schemaVersion,5);

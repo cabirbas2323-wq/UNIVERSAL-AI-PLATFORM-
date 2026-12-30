@@ -281,3 +281,29 @@ node scripts/peer-text-send-tool-live-smoke.mjs
 Bu komut yalnız ayrı sentetik test ortamında çalıştırılmalıdır; kişisel
 tarayıcı profili veya canlı hizmet kullanılmaz. Gerekirse yalnız izole
 ortamda `UAP_ISOLATED_CHROMIUM=1` seçeneği kullanılır.
+
+### Kısmi veya belirsiz grup gönderimi
+
+Normal Mesajlaşma → Grup Odası ve eski deneysel grup ekranında gönderim
+sonucu alıcı başına ayrı gösterilir. **Yerel taşıma kabul etti** ifadesi
+teslim veya okundu onayı değildir. Hata, eksik/çift/geçersiz sonuç ya da
+belirsiz taşıma yanıtı kesin gönderilmedi anlamına gelmez. Geçerli, tekil yerel
+kabulü olmayan alıcı için gönderilmiş mesaj geçmişe eklenmez; hata veya
+belirsizlik ayrı gösterilir. Tüm seçilen alıcılar için doğrulanmış yerel kabul
+varsa taslak temizlenir.
+
+Kısmi veya belirsiz sonuçta aynı grup ve önceki alıcı bağlantıları hâlâ
+mevcutsa gönderilmemiş/tekrar kullanılabilecek metin taslak olarak kalır,
+**tüm alıcı seçimleri kaldırılır**. Sonuçları inceleyip alıcıyı yeniden açıkça
+seçmek gerekir. Aynı mesajı tekrar göndermek mükerrer teslim oluşturabilir;
+arayüz bu riski seçim onayında belirtir, otomatik tekrar göndermez. Önceki
+alıcılardan biri terminal olarak kapanır/kaldırılırsa veya grup kapanırsa
+korunan taslak temizlenir; gecikmiş gönderim sonucu onu geri getirmez.
+Geçici bağlantı toparlanması tek başına önceki alıcıya otomatik gönderim
+yetkisi vermez.
+
+İzole gerçek Chromium/WebRTC ve yerel Workerd fixture'ında bir eş için
+kontrollü send-buffer doluluğu, gerçek gönderim sonrası sentetik eksik
+sonuç, ve bekleyen WebCrypto işlemi sırasında terminal kapatma sınandı.
+Bunlar yerel hata/geri dönüş davranışını doğrular; fiziksel WAN, canlı Worker
+veya uzaktaki teslim onayı değildir.

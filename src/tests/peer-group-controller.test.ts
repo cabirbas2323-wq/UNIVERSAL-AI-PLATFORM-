@@ -210,3 +210,85 @@ test("group initial authentication during outage clears invite but never enables
   await new Promise(resolve=>setTimeout(resolve,200));assert.equal(c.view.members[0].icePath,"relay-tls");assert.equal(reads,2);
  }finally{c.close();}
 });
+
+function sendProjectionFixture(send:(ids:readonly string[],text:string)=>Promise<unknown>){
+  const groups:{members:{memberId:string;state:"ready"}[];remove:(id:string)=>void}[]=[];
+  const c=new PeerGroupController({provider:()=>({}) as SignalingProvider,render:()=>{},createGroup:opts=>{
+    const members:{memberId:string;state:"ready"}[]=[];
+    const remove=(id:string)=>{
+      const index=members.findIndex(m=>m.memberId===id);if(index>=0)members.splice(index,1);
+      opts.onMemberState?.({memberId:id,state:"closed"});
+    };
+    groups.push({members,remove});
+    return {list:()=>members.slice(),invite:async memberId=>{
+      members.push({memberId,state:"ready"});
+      return {memberId,invite:{v:1,connectionId:"a".repeat(32),ticket:"T".repeat(43),invitation:"synthetic"},signalingExpiresAt:9999};
+    },send:async(ids,text)=>await send(ids,text) as Awaited<ReturnType<BrowserOwnerPeerGroup["send"]>>,
+    remove:async id=>{remove(id);return true;},close:async()=>{members.length=0;}};
+  }});
+  return {c,groups};
+}
+const allSelected=["misafir-1","misafir-2"] as const;
+const ok=(memberId:string)=>({memberId,status:"transport_accepted"});
+test("missing, duplicate, invalid or foreign peer result never becomes full acceptance; only unique valid rows enter local transcript",async()=>{
+  const a=ok(allSelected[0]),b=ok(allSelected[1]);
+  for(const [response,expected,history] of [
+    [[a],["transport_accepted","outcome_unknown"],[allSelected[0]]],
+    [[a,a,b],["outcome_unknown","transport_accepted"],[allSelected[1]]],
+    [[{...a,status:"delivered"},b],["outcome_unknown","transport_accepted"],[allSelected[1]]],
+    [[{...a,raw:"private"},b],["outcome_unknown","transport_accepted"],[allSelected[1]]],
+    [[a,ok("other-member")],["outcome_unknown","outcome_unknown"],[]],
+    [null,["outcome_unknown","outcome_unknown"],[]],
+  ] as const){
+    const {c}=sendProjectionFixture(async()=>response);
+    try{
+      await c.add(origin,token);await c.add(origin,token);
+      assert.equal(await c.send(allSelected,"synthetic local draft"),false);
+      assert.deepEqual(c.view.results.map(r=>r.status),expected);
+      assert.deepEqual(c.view.transcript.map(r=>r.memberId),history);
+      assert.match(c.view.error,/yerel gönderim onayı/);
+      assert.doesNotMatch(JSON.stringify(c.view.results),/other-member|private|delivered/);
+    }finally{c.close();}
+  }
+});
+test("transport exception is unknown for every current selected peer, not a definitive send failure; raw error never projected",async()=>{
+  const {c}=sendProjectionFixture(async()=>{throw Error("raw-private-transport-error");});
+  try{
+    await c.add(origin,token);await c.add(origin,token);
+    assert.equal(await c.send(allSelected,"synthetic private draft"),false);
+    assert.deepEqual(c.view.results,allSelected.map(memberId=>({memberId,status:"outcome_unknown"})));
+    assert.deepEqual(c.view.transcript,[]);
+    assert.match(c.view.error,/bazı kişilere ulaşmış olabilir/);
+    assert.doesNotMatch(JSON.stringify(c.view),/raw-private-transport-error|synthetic private draft/);
+  }finally{c.close();}
+});
+test("late accepted response for removed member or retired owner never republishes their private text or labels a fresh same-ID group",async()=>{
+  let settle!:(value:unknown)=>void;
+  const f=sendProjectionFixture(()=>new Promise(r=>settle=r)),c=f.c;
+  await c.add(origin,token);await c.add(origin,token);
+  const first=c.send(allSelected,"old peer text");
+  f.groups[0].remove(allSelected[0]);
+  settle(allSelected.map(ok));
+  assert.equal(await first,false);
+  assert.deepEqual(c.view.results,[ok(allSelected[1])]);
+  assert.deepEqual(c.view.transcript.map(r=>r.memberId),[allSelected[1]]);
+  const second=c.send([allSelected[1]],"old group secret");
+  c.close();
+  await c.add(origin,token);await c.add(origin,token);
+  settle([ok(allSelected[1])]);
+  assert.equal(await second,false);
+  assert.deepEqual(c.view.results,[]);assert.deepEqual(c.view.transcript,[]);
+  assert.equal(c.view.sending,false);assert.equal(c.view.active,true);c.close();
+});
+test("a refused new group attempt clears old receipt rows and never writes or relabels the previously accepted message",async()=>{
+  const f=fixture(),c=f.controller;
+  try{
+    await c.add(origin,token);f.entries[0].ready();await Promise.resolve();
+    assert.equal(await c.send(["misafir-1"],"previous accepted"),true);
+    assert.equal(c.view.results[0]?.status,"transport_accepted");
+    assert.equal(await c.send(["misafir-1","misafir-2"],"new undispatched"),false);
+    assert.deepEqual(c.view.results,[]);assert.match(c.view.error,/Gönderim başlatılmadı/);
+    assert.deepEqual(c.view.transcript.map(r=>r.text),["previous accepted"]);
+    assert.deepEqual(f.entries[0].sent,["previous accepted"]);
+  }finally{c.close();}
+});

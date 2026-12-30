@@ -27,16 +27,16 @@ test("explicit local profile backup and fresh-profile restore preserve database 
  try{
   const w=s.createWorkspace("Synthetic owner workspace","user_owner",{workspaceId:"fixture-ws"});
   s.createRoom(w.workspaceId,"user_owner","Synthetic saved room",{roomId:"fixture-room"});
-  assert.equal(command("validate",aPath).schemaVersion,7);
+  assert.equal(command("validate",aPath).schemaVersion,8);
   const before=digest(ap.databasePath);
   const result=command("backup",aPath,backup);
-  assert.equal(result.schemaVersion,7);assert.equal(result.authCopied,false);assert.equal(result.workspaceFilesCopied,false);assert.equal(result.databaseOnly,true);
+  assert.equal(result.schemaVersion,8);assert.equal(result.authCopied,false);assert.equal(result.workspaceFilesCopied,false);assert.equal(result.databaseOnly,true);
   assert.equal(digest(ap.databasePath),before);
   const bk=digest(backup);
   assert.throws(()=>command("backup",aPath,backup));assert.equal(digest(backup),bk);
   s.createRoom(w.workspaceId,"user_owner","Created after backup",{roomId:"after-backup"});
   const restore=command("restore-new-profile",backup,bPath);
-  assert.equal(restore.schemaVersion,7);assert.equal(restore.authCopied,false);
+  assert.equal(restore.schemaVersion,8);assert.equal(restore.authCopied,false);
   assert.equal(digest(backup),bk);
   assert.equal(digest(join(aPath,"owner-auth.json")),aHash);assert.equal(digest(join(bPath,"owner-auth.json")),bHash);
   assert.ok(!existsSync(bp.workspaceRoot));

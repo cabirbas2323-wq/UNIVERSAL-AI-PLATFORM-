@@ -7,7 +7,7 @@ import { runSetupGuide, setupChildSucceeded, setupFailureMessage } from "./local
 async function scenario(answers, { isTTY = true, executeResult = true } = {}) {
   const queue = [...answers], calls = [], output = { text: "", write(value) { this.text += value; } };
   const result = await runSetupGuide({ input: {}, output, isTTY, choose: async () => queue.shift(),
-    execute: async (script, args, stdio) => { calls.push({ script, args, stdio }); return executeResult; } });
+    execute: async (script, args, stdio) => { calls.push({ script, args, stdio }); return Array.isArray(executeResult) ? executeResult[calls.length-1] : executeResult; } });
   return { result, calls, output: output.text };
 }
 await assert.rejects(runSetupGuide({ input: {}, output: { write() {} }, isTTY: false, choose: async () => { throw new Error("must not prompt"); } }), /yalnız etkileşimli terminalde/);
@@ -27,16 +27,25 @@ const at = n => process.platform === "win32" ? "C:\\absolute\\" + n : "/absolute
 const existing = await scenario(["2", at("profile")]); assert.equal(existing.result, "launched_profile");
 assert.deepEqual(existing.calls.map(call => call.args), [["--check", "--profile", at("profile")], ["--profile", at("profile")]]);
 const prepared = await scenario(["3", at("new-profile"), "evet", "hayır"]);
-assert.equal(prepared.result, "prepared_only"); assert.equal(prepared.calls.length, 1);
-assert.match(prepared.calls[0].script, /local-owner-profile\.mjs$/);
-assert.deepEqual(prepared.calls[0].args, ["--init", at("new-profile")]);
+assert.equal(prepared.result, "prepared_only"); assert.equal(prepared.calls.length, 2);
+assert.deepEqual(prepared.calls[0].args, ["--check-new-profile"]);
+assert.match(prepared.calls[1].script, /local-owner-profile\.mjs$/);
+assert.deepEqual(prepared.calls[1].args, ["--init", at("new-profile")]);
 const opened = await scenario(["3", at("new-profile-2"), "evet", "evet"]);
 assert.equal(opened.result, "launched_profile"); assert.deepEqual(opened.calls.map(call => call.args), [
-  ["--init", at("new-profile-2")], ["--check", "--profile", at("new-profile-2")], ["--profile", at("new-profile-2")],
+  ["--check-new-profile"], ["--init", at("new-profile-2")], ["--check", "--profile", at("new-profile-2")], ["--profile", at("new-profile-2")],
 ]);
 const denied = await scenario(["3", at("new-profile-3"), "hayır"]);
 assert.equal(denied.result, "cancelled"); assert.deepEqual(denied.calls, []);
 const failedCheck = await scenario(["1"], { executeResult: false }); assert.equal(failedCheck.result, "preflight_failed"); assert.equal(failedCheck.calls.length, 1);
+const failedNew = await scenario(["3", at("new-profile"), "evet"], {executeResult:false});
+assert.equal(failedNew.result,"preflight_failed");
+assert.deepEqual(failedNew.calls.map(call=>call.args),[["--check-new-profile"]]);
+assert.match(failedNew.output,/Yeni profil veya token oluşturulmadı/);
+const failedAfterInit=await scenario(["3",at("new-profile"),"evet","evet"],{executeResult:[true,true,false]});
+assert.equal(failedAfterInit.result,"preflight_failed");
+assert.deepEqual(failedAfterInit.calls.map(call=>call.args),[["--check-new-profile"],["--init",at("new-profile")],["--check","--profile",at("new-profile")]]);
+assert.match(failedAfterInit.output,/Mevcut ayrı profil \(2\)/);
 await assert.rejects(scenario(["2","relative-path"]), /mutlak yerel/);
 await assert.rejects(scenario(["3","relative-path","evet"]), /mutlak yerel/);
 assert.equal(demo.output.includes("A".repeat(43)), false, "guide never prints a token value");

@@ -25,6 +25,10 @@ import { LOCAL_MEMBER_ID, MAX_MEMBER_PAGE, type LocalMembershipPage,
 import { GLOBAL_REPOSITORY_LIMIT, ROOM_REPOSITORY_LIMIT, parseRoomRepositoryInput, roomRepositoryLinkId,
   validateRoomRepositoryRecords, type RoomRepositoryLink, type RoomRepositoryAddResult, type RoomRepositoryRemoveResult } from "./room-repository-contract.js";
 
+import { ROOM_REFERENCE_LIMIT, GLOBAL_REFERENCE_LIMIT } from "./room-reference-shape.js";
+import { parseRoomReferenceInput, roomReferenceId, validateRoomReferenceRecords, type RoomReferenceLink,
+  type RoomReferenceAddResult, type RoomReferenceRemoveResult } from "./room-reference-contract.js";
+
 import { GLOBAL_ROOM_TASK_LIMIT, ROOM_TASK_LIMIT, parseRoomTaskCreate, parseRoomTaskUpdate, roomTaskId,
   roomTaskRoomId, validateRoomTaskRecords, type RoomTask, type RoomTaskList } from "./room-task-contract.js";
 
@@ -107,6 +111,7 @@ export interface RoomProfile {
 export interface PlatformStoreSnapshot {
   roomProfiles?: RoomProfile[];
   roomRepositories?: RoomRepositoryLink[];
+  roomReferences?: RoomReferenceLink[];
   roomTasks?: RoomTask[];
   /** Private local persistence/rollback only; never project across actors. */
   roomNotes?: RoomNoteRecord[];
@@ -177,6 +182,7 @@ export class InMemoryPlatformStore {
   private readonly rooms = new Map<string, Room>();
   private readonly roomProfiles = new Map<string, RoomProfile>();
   private readonly roomRepositories = new Map<string, RoomRepositoryLink>();
+  private readonly roomReferences = new Map<string, RoomReferenceLink>();
   private readonly roomTasks = new Map<string, RoomTask>();
   private readonly roomNotes = new Map<string, RoomNoteRecord>();
   private readonly roomMembers = new Map<string, Map<string, RoomRole>>();
@@ -231,6 +237,7 @@ export class InMemoryPlatformStore {
       ),
       roomProfiles: Array.from(this.roomProfiles.values(), item => ({ ...item })),
       roomRepositories: Array.from(this.roomRepositories.values(), item => ({ ...item })),
+      roomReferences: Array.from(this.roomReferences.values(), item => ({ ...item })),
       roomTasks: Array.from(this.roomTasks.values(), item => ({ ...item })),
       roomNotes: Array.from(this.roomNotes.values(), item => ({ ...item })),
       rooms: Array.from(this.rooms.values()).map((item) => ({ ...item })),
@@ -251,6 +258,7 @@ export class InMemoryPlatformStore {
   restoreSnapshot(snapshot: PlatformStoreSnapshot): void {
     const roomIds=new Set(snapshot.rooms.map(room=>room.roomId));
     const repositories = validateRoomRepositoryRecords(snapshot.roomRepositories === undefined ? [] : snapshot.roomRepositories, roomIds);
+    const references = validateRoomReferenceRecords(snapshot.roomReferences === undefined ? [] : snapshot.roomReferences, roomIds);
     const tasks = validateRoomTaskRecords(snapshot.roomTasks === undefined ? [] : snapshot.roomTasks, roomIds);
     const notes = validateRoomNoteRecords(snapshot.roomNotes === undefined ? [] : snapshot.roomNotes, roomIds);
     this.authorityGeneration = randomUUID();
@@ -262,6 +270,7 @@ export class InMemoryPlatformStore {
     this.rooms.clear();
     this.roomProfiles.clear();
     this.roomRepositories.clear();
+    this.roomReferences.clear();
     this.roomTasks.clear();
     this.roomNotes.clear();
     this.roomMembers.clear();
@@ -284,6 +293,7 @@ export class InMemoryPlatformStore {
       this.roomProfiles.set(profile.roomId, { ...profile });
     }
     for (const link of repositories) this.roomRepositories.set(link.linkId, link);
+    for (const link of references) this.roomReferences.set(link.linkId, link);
     for (const task of tasks) this.roomTasks.set(task.taskId, task);
     for (const note of notes) this.roomNotes.set(roomNoteKey(note.roomId,note.actorId),note);
     for (const item of snapshot.roomMembers) {
@@ -710,6 +720,57 @@ export class InMemoryPlatformStore {
     return this.applyRoomRepositoryRemove(this.prepareRoomRepositoryRemove(roomId,actorUserId,linkId));
   }
 
+  /** Public-intended metadata is deliberately room-shared, never fetched. */
+  private requireReferenceScope(roomId:string,actorUserId:string,write:boolean):Room {
+    const actor=requiredText("actor_user_id",actorUserId,128);
+    let room:Room;
+    try{room=this.getRoom(roomId,actor);}catch(error){if(error instanceof NotFoundError)throw new NotFoundError("Room not found.");throw error;}
+    this.requireWorkspaceRole(room.workspaceId,actor,write
+      ?new Set([WorkspaceRole.OWNER,WorkspaceRole.EDITOR]):new Set(Object.values(WorkspaceRole)));
+    if(write){
+      this.requireRoomRole(room.roomId,actor,new Set([RoomRole.OWNER]));
+      if(room.ownerUserId!==actor)throw new AccessDeniedError("Room owner is required to modify references.");
+    }
+    return room;
+  }
+  listRoomReferences(roomId:string,actorUserId:string):RoomReferenceLink[]{
+    const room=this.requireReferenceScope(roomId,actorUserId,false);
+    return [...this.roomReferences.values()].filter(link=>link.roomId===room.roomId)
+      .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.linkId.localeCompare(b.linkId)).map(link=>({...link}));
+  }
+  protected prepareRoomReferenceAdd(roomId:string,actorUserId:string,input:unknown):RoomReferenceAddResult{
+    const room=this.requireReferenceScope(roomId,actorUserId,true),{title,url}=parseRoomReferenceInput(input);
+    const links=[...this.roomReferences.values()].filter(link=>link.roomId===room.roomId);
+    const existing=links.find(link=>link.url===url);
+    if(existing){
+      if(existing.title!==title)throw new ConflictError("This reference URL already has a different title.");
+      return {link:{...existing},created:false};
+    }
+    if(links.length>=ROOM_REFERENCE_LIMIT||this.roomReferences.size>=GLOBAL_REFERENCE_LIMIT)
+      throw new PlatformError("Room reference capacity is full.",429);
+    const linkId=randomUUID();
+    if(this.roomReferences.has(linkId))throw new ConflictError("Could not allocate room reference id.");
+    return {link:{linkId,roomId:room.roomId,title,url,createdAt:nowIso(),verified:false},created:true};
+  }
+  protected applyRoomReferenceAdd(result:RoomReferenceAddResult):RoomReferenceAddResult{
+    if(result.created)this.roomReferences.set(result.link.linkId,{...result.link});
+    return {link:{...result.link},created:result.created};
+  }
+  addRoomReference(roomId:string,actorUserId:string,input:unknown):RoomReferenceAddResult{
+    return this.applyRoomReferenceAdd(this.prepareRoomReferenceAdd(roomId,actorUserId,input));
+  }
+  protected prepareRoomReferenceRemove(roomId:string,actorUserId:string,rawLinkId:unknown):RoomReferenceRemoveResult{
+    const room=this.requireReferenceScope(roomId,actorUserId,true),linkId=roomReferenceId(rawLinkId);
+    return {linkId,removed:this.roomReferences.get(linkId)?.roomId===room.roomId};
+  }
+  protected applyRoomReferenceRemove(result:RoomReferenceRemoveResult):RoomReferenceRemoveResult{
+    if(result.removed)this.roomReferences.delete(result.linkId);
+    return {...result};
+  }
+  removeRoomReference(roomId:string,actorUserId:string,linkId:unknown):RoomReferenceRemoveResult{
+    return this.applyRoomReferenceRemove(this.prepareRoomReferenceRemove(roomId,actorUserId,linkId));
+  }
+
   /** Room checklist is explicit human-entered metadata. It never authorizes
    * a provider, prepares a handoff, or transfers data to another device. */
   private requireTaskScope(roomId: string, actorUserId: string, write: boolean): Room {
@@ -731,6 +792,17 @@ export class InMemoryPlatformStore {
     const tasks=[...this.roomTasks.values()].filter(task=>task.roomId===room.roomId)
       .sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.taskId.localeCompare(b.taskId)).map(task=>({...task}));
     return {roomId:room.roomId,tasks};
+  }
+
+  /** Scoped checklist counts only; do not clone, sort or project task titles
+   * when calculating an overview. */
+  roomTaskCounts(roomId:string,actorUserId:string):{taskCount:number;completedTaskCount:number} {
+    const room=this.requireTaskScope(roomId,actorUserId,false);
+    let taskCount=0,completedTaskCount=0;
+    for(const task of this.roomTasks.values())if(task.roomId===room.roomId){
+      taskCount++;if(task.completed)completedTaskCount++;
+    }
+    return {taskCount,completedTaskCount};
   }
 
   protected prepareRoomTaskCreate(roomId:string,actorUserId:string,input:unknown):RoomTask {

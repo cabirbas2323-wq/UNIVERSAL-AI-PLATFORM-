@@ -257,3 +257,11 @@ Bu yerel prototip kanıtları başka kullanıcıların bilgisayarına/hesabına 
 ### Birleşik yerel geliştirme
 
 [Ürün kabul matrisi ve çalışma kılavuzu](docs/FULL_ROADMAP_TR.md), [oyun ortamı SDK’sı](docs/GAME_ENVIRONMENT_STREAM_TR.md) ve [ürün vizyonu](docs/PROJECT_VISION_TR.md).
+
+### Blender yerel 3B sahne SDK (deneysel)
+
+[Blender yapısal sahne adaptörü](docs/BLENDER_SCENE_SDK_TR.md), yalnız güvenilir host tarafından açıkça seçilen mesh nesnelerinin dünya sınırlarını, ayrı yetki ve taze kanıtla okur. Gerçek Blender başsız sentetik fixture ile doğrulanır; gerçek kullanıcı sahnesi, otomatik dosya keşfi, oyun durumunu yorumlama veya Blender komutları yoktur.
+
+### Oda kaynak bağlantıları ve manuel görev özeti
+
+[Oda kaynak bağlantıları](docs/ROOM_REFERENCES_TR.md) yalnız açık onayla yerel odaya eklenen başlık + HTTPS adresidir; ağ erişimi, bağlantıyı açma, dosya aktarımı veya gizli bilgi saklama özelliği değildir. V8 SQLite şemasına güvenli yerel geçiş ve oda/çalışma alanı yetkileri uygulanır. Ana ekranın manuel görev oranı tam doğrulanmış görünür oda kapsamındaki kullanıcı kontrol listesini sayar; AI veya genel proje ilerlemesi olarak sunulmaz.

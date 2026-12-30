@@ -20,3 +20,4 @@ export * from "../adapters/game-stream/publisher.js";
 export * from "../adapters/game-stream/protocol.js";
 export * from "./adapter-discovery.js";
 export * from "./context-explanation.js";
+export * from "../adapters/host-scene-3d.js";

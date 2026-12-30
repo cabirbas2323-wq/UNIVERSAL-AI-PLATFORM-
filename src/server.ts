@@ -101,6 +101,33 @@ app.patch("/api/rooms/:roomId/note",(req:Request,res:Response,next:NextFunction)
     next();
   });
 });
+// New reference catalog uses strict bounded JSON; duplicate member names,
+// malformed UTF-8, compressed or oversized bodies never reach the store/logs.
+const referenceBodyParser=express.raw({type:"application/json",limit:"4kb",inflate:false});
+function parseReferenceBody(req:Request,res:Response,next:NextFunction):void{
+  const hasBody=req.headers["transfer-encoding"]!==undefined||
+    (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0");
+  if(req.method==="DELETE"&&!hasBody)return next();
+  referenceBodyParser(req,res,(error?:unknown)=>{
+    if(error){
+      const large=typeof error==="object"&&error!==null&&"type" in error&&error.type==="entity.too.large";
+      return next(new PlatformError("Invalid or oversized room reference request.",large?413:400));
+    }
+    try{
+      if(!Buffer.isBuffer(req.body))throw new Error();
+      req.body=parseStrictJson(new TextDecoder("utf-8",{fatal:true}).decode(req.body));
+    }catch{return next(new ValidationError("Invalid room reference JSON."));}
+    next();
+  });
+}
+app.get("/api/rooms/:roomId/references",(req:Request,_res:Response,next:NextFunction)=>{
+  if(req.headers["transfer-encoding"]!==undefined||
+      (req.headers["content-length"]!==undefined&&req.headers["content-length"]!=="0"))
+    return next(new ValidationError("Room reference list accepts no body."));
+  next();
+});
+app.post("/api/rooms/:roomId/references",parseReferenceBody);
+app.delete("/api/rooms/:roomId/references/:linkId",parseReferenceBody);
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
@@ -221,6 +248,7 @@ app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), 
 app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
 app.get("/ui/mcp-room-register.js", (_req, res) => res.sendFile(uiFile("mcp-room-register.js"), { cacheControl: false }));
 app.get("/ui/room-repositories.js", (_req, res) => res.sendFile(uiFile("room-repositories.js"), { cacheControl: false }));
+app.get("/ui/room-references.js", (_req, res) => res.sendFile(uiFile("room-references.js"), { cacheControl: false }));
 
 // Standalone message-only peer prototype. The runtime serves only this exact
 // browser-safe module closure, never a directory or arbitrary dist path.
@@ -321,6 +349,9 @@ app.get("/", (req: Request, res: Response) => {
       "GET /api/rooms/:roomId/note",
       "PATCH /api/rooms/:roomId/note",
       "PATCH /api/rooms/:roomId/profile",
+      "GET /api/rooms/:roomId/references",
+      "POST /api/rooms/:roomId/references",
+      "DELETE /api/rooms/:roomId/references/:linkId",
       "GET /api/rooms/:roomId/repositories",
       "POST /api/rooms/:roomId/repositories",
       "DELETE /api/rooms/:roomId/repositories/:linkId",
@@ -594,10 +625,14 @@ app.get("/api/workspaces/:workspaceId/room-overview", (req: Request, res: Respon
     rooms: page.map(({ roomId, name, templateId }) => {
       const selfRole = store.requireRoomRole(roomId, actor, roles);
       const sessions = store.listRoomSessions(roomId, actor);
+      // Only aggregate the explicit room checklist, never task titles, notes,
+      // agent handoffs, provider output or an invented project percentage.
+      const checklist=store.roomTaskCounts(roomId,actor);
       return {
         roomId,
         name,
         selfRole,
+        ...checklist,
         templateId,
         templateInCatalog: templateId === null ? null : catalog.has(templateId),
         sessionCount: sessions.length,
@@ -735,6 +770,52 @@ app.delete("/api/rooms/:roomId/repositories/:linkId", (req: Request, res: Respon
       (!req.body || typeof req.body!=="object" || Array.isArray(req.body) || Object.keys(req.body).length)))
     throw new ValidationError("Repository removal accepts only the exact link id.");
   res.json(store.removeRoomRepository(param(req,"roomId"),actorFrom(req),param(req,"linkId")));
+});
+
+// Public-intended URL metadata only. Never visit, resolve, fetch or grant
+// access. Current identity comparison is mandatory for all catalog operations.
+function referenceActor(req:Request):string{
+  const actor=actorFrom(req),values:string[]=[];
+  for(let i=0;i<req.rawHeaders.length;i+=2)
+    if(req.rawHeaders[i].toLowerCase()==="x-uap-expected-actor")values.push(req.rawHeaders[i+1]);
+  if(values.length!==1||!LOCAL_MEMBER_ID.test(values[0])||values[0]!==actor)
+    throw new AccessDeniedError("Room reference identity precondition failed.");
+  return actor;
+}
+function assertReferenceCredentialFree(req:Request,value:unknown):void{
+  if(!localIdentity)return;
+  const token=/^Bearer ([A-Za-z0-9_-]{43})$/i.exec(req.get("authorization")??"")?.[1];
+  if(!token)throw new AccessDeniedError("Room reference credential unavailable.");
+  const text=JSON.stringify(value).toLowerCase();
+  if(text.includes(token.toLowerCase())||text.includes(localBearerFingerprint(token)))
+    throw new ValidationError("Room reference must not contain the local credential.");
+}
+app.get("/api/rooms/:roomId/references",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  const actor=referenceActor(req),roomId=param(req,"roomId");
+  if(Object.keys(req.query).length)throw new ValidationError("Room references accept no query parameters.");
+  assertReferenceCredentialFree(req,{roomId});
+  const result={links:store.listRoomReferences(roomId,actor)};
+  assertReferenceCredentialFree(req,result);
+  res.json(result);
+});
+app.post("/api/rooms/:roomId/references",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  const actor=referenceActor(req),roomId=param(req,"roomId");
+  if(Object.keys(req.query).length)throw new ValidationError("Room references accept no query parameters.");
+  assertReferenceCredentialFree(req,{roomId,input:req.body});
+  const result=store.addRoomReference(roomId,actor,req.body);
+  assertReferenceCredentialFree(req,result);
+  res.status(result.created?201:200).json(result);
+});
+app.delete("/api/rooms/:roomId/references/:linkId",(req:Request,res:Response)=>{
+  res.set("Cache-Control","no-store");
+  const actor=referenceActor(req),roomId=param(req,"roomId"),linkId=param(req,"linkId");
+  if(Object.keys(req.query).length||(req.body!==undefined&&
+     (!req.body||typeof req.body!=="object"||Array.isArray(req.body)||Object.keys(req.body).length)))
+    throw new ValidationError("Room reference removal accepts only the exact link id.");
+  assertReferenceCredentialFree(req,{roomId,linkId});
+  res.json(store.removeRoomReference(roomId,actor,linkId));
 });
 
 app.post("/api/rooms/:roomId/members", async (req: Request, res: Response) => {

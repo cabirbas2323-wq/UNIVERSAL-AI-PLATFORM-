@@ -37,6 +37,12 @@ import type { RoomRepositoryInput, RoomRepositoryLink, RoomRepositoryList, RoomR
   RoomRepositoryRemoveResult } from "../platform/room-repository-contract.js";
 import type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
 export type { LocalRoomRepositoryAddReceipt, LocalRoomRepositoryRemoveReceipt } from "./local-room-types.js";
+import type { RoomReferenceInput, RoomReferenceLink, RoomReferenceList, RoomReferenceAddResult,
+  RoomReferenceRemoveResult } from "../platform/room-reference-contract.js";
+import type { LocalRoomReferenceAddReceipt, LocalRoomReferenceRemoveReceipt } from "./local-room-types.js";
+export type { LocalRoomReferenceAddReceipt, LocalRoomReferenceRemoveReceipt } from "./local-room-types.js";
+import {validReferenceId} from "../platform/room-reference-shape.js";
+import {referenceInput,isReferenceList,isReferenceAdd,isReferenceRemove,sameReferenceLink,projectReferenceLink,parseReferenceWire} from "./local-room-reference-guards.js";
 import type { RoomNote, RoomNoteUpdate } from "../platform/room-note-contract.js";
 import type { LocalPrivateRoomNoteUpdateReceipt } from "./local-room-types.js";
 export type { RoomNote, RoomNoteUpdate } from "../platform/room-note-contract.js";
@@ -496,6 +502,72 @@ export class LocalRoomClient {
         return {roomId,linkId,status:"verified",removed:reply.removed};
       }
     }catch{/* Never replay a potentially committed deletion. */}
+    return unknown;
+  }
+
+  #referencePath(roomId:string):string{
+    if(typeof roomId!=="string"||roomId.trim()!==roomId||this.#transport.containsCredential(roomId))
+      throw new LocalRoomClientError("input");
+    return `/api/rooms/${localId(roomId)}/references`;
+  }
+  async #referenceActor():Promise<string>{
+    const actor=await this.#setupActor();
+    if(!LOCAL_MEMBER_ID.test(actor)||this.#transport.containsCredential(actor))throw new LocalRoomClientError("response");
+    return actor;
+  }
+  async #readReferences(roomId:string,path:string,actor:string):Promise<RoomReferenceLink[]>{
+    const reply=await this.#transport.call(path,
+      (value):value is RoomReferenceList=>isReferenceList(value,roomId)&&!this.#transport.containsCredential(JSON.stringify(value)),
+      undefined,"GET",undefined,200,parseReferenceWire,actor);
+    if(await this.#referenceActor()!==actor)throw new LocalRoomClientError("response");
+    return reply.links.map(projectReferenceLink);
+  }
+  /** Local metadata only. Never resolves DNS, visits or fetches the reference. */
+  async listRoomReferences(roomId:string):Promise<RoomReferenceLink[]>{
+    const path=this.#referencePath(roomId),actor=await this.#referenceActor();
+    return this.#readReferences(roomId,path,actor);
+  }
+  async addRoomReference(roomId:string,input:RoomReferenceInput):Promise<LocalRoomReferenceAddReceipt>{
+    const path=this.#referencePath(roomId),selected=referenceInput(input);
+    if(this.#transport.containsCredential(selected.title)||this.#transport.containsCredential(selected.url))
+      throw new LocalRoomClientError("input");
+    const actor=await this.#referenceActor();
+    const unknown:LocalRoomReferenceAddReceipt={roomId,status:"unknown",link:null,created:null};
+    let reply:RoomReferenceAddResult;
+    try{
+      reply=await this.#transport.call(path,(value,status):value is RoomReferenceAddResult=>
+        isReferenceAdd(value,roomId,selected,status)&&!this.#transport.containsCredential(JSON.stringify(value)),
+        selected,"POST",undefined,[200,201],parseReferenceWire,actor);
+    }catch(error){
+      if(error instanceof LocalRoomClientError&&error.code==="http"&&error.status!==undefined&&
+        [400,401,403,404,409,413,429].includes(error.status))throw error;
+      return unknown;
+    }
+    try{
+      if((await this.#readReferences(roomId,path,actor)).some(link=>sameReferenceLink(link,reply.link)))
+        return {roomId,status:"verified",link:projectReferenceLink(reply.link),created:reply.created};
+    }catch{/* Never replay a possibly committed write. */}
+    return unknown;
+  }
+  async removeRoomReference(roomId:string,linkId:string):Promise<LocalRoomReferenceRemoveReceipt>{
+    const path=this.#referencePath(roomId);
+    if(!validReferenceId(linkId)||this.#transport.containsCredential(linkId))throw new LocalRoomClientError("input");
+    const actor=await this.#referenceActor();
+    const unknown:LocalRoomReferenceRemoveReceipt={roomId,linkId,status:"unknown",removed:null};
+    let reply:RoomReferenceRemoveResult;
+    try{
+      reply=await this.#transport.call(path+"/"+linkId,
+        (value):value is RoomReferenceRemoveResult=>isReferenceRemove(value,linkId)&&!this.#transport.containsCredential(JSON.stringify(value)),
+        undefined,"DELETE",undefined,200,parseReferenceWire,actor);
+    }catch(error){
+      if(error instanceof LocalRoomClientError&&error.code==="http"&&error.status!==undefined&&
+        [400,401,403,404,409,413,429].includes(error.status))throw error;
+      return unknown;
+    }
+    try{
+      if(!(await this.#readReferences(roomId,path,actor)).some(link=>link.linkId===linkId))
+        return {roomId,linkId,status:"verified",removed:reply.removed};
+    }catch{/* Never replay a possibly committed deletion. */}
     return unknown;
   }
 

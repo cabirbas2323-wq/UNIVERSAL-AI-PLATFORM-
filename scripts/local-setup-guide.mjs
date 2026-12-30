@@ -31,7 +31,7 @@ const runChild = (script, args, io) => new Promise((resolve, reject) => {
   // handles and forward exactly one signal to the launcher, not its tools.
   // Windows keeps the same console, which delivers Ctrl+C itself.
   const child = spawn(process.execPath, [script, ...args], { cwd: root, stdio: io, shell: false, windowsHide: false, detached: posix });
-  const preparatory = script === initializer || args.includes("--check");
+  const preparatory = script === initializer || args.includes("--check") || args.includes("--check-new-profile");
   let forwarded = false, interrupted = false;
   const forward = signal => {
     interrupted = true;
@@ -83,10 +83,17 @@ export async function runSetupGuide({ input, output, isTTY, choose, execute = ru
     if (profile === "q") return "cancelled";
     if (!validProfileInput(profile)) throw new Error("Açık mutlak yerel profil yolu gerekli.");
     if (await choose("Yeni dizini oluşturup yalnız hash saklayan profili hazırlamayı onaylıyor musunuz? (evet/hayır): ") !== "evet") return "cancelled";
+    if (!await step("Yeni profil paket ve ayar ön kontrolü", launcher, ["--check-new-profile"])) {
+      output.write("Yeni profil veya token oluşturulmadı. Yukarıdaki bağımlılık/derleme ya da ayar hatasını giderip sihirbazı yeniden çalıştırın.\n");
+      return "preflight_failed";
+    }
     if (!await step("Yeni boş profil hazırlığı", initializer, ["--init", profile])) return "init_failed";
     output.write("Profil hazırlandı. Token yalnız terminalde bir kez gösterildi; parola kasanıza kaydettiyseniz açmak için evet yazın.\n");
     if (await choose("Şimdi bu profili aç? (evet/hayır): ") !== "evet") return "prepared_only";
-    if (!await step("Yeni profil ön kontrolü", launcher, ["--check", "--profile", profile])) return "preflight_failed";
+    if (!await step("Yeni profil ön kontrolü", launcher, ["--check", "--profile", profile])) {
+      output.write("Profil hazırlandı ancak açılmadı. Tokenınızı koruyun; hatayı düzelttikten sonra Mevcut ayrı profil (2) seçeneğiyle açın, yeni profil oluşturmayı tekrarlamayın.\n");
+      return "preflight_failed";
+    }
     return await step("Yeni profil", launcher, ["--profile", profile]) ? "launched_profile" : "launch_failed";
   }
   throw new Error("Seçim geçersiz; hiçbir işlem başlatılmadı.");

@@ -16,7 +16,8 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
     title = "",
     showing = "",
     pending = false,
-    groupIcePolicy, recoveryDraftMembers = null;
+    pendingAttempt = null,
+    groupIcePolicy, recoveryDraftMembers = null, partialDraft = false;
   back.href = "/messages";
   back.target = "_blank";
   back.rel = "noopener noreferrer";
@@ -101,8 +102,8 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
     const busy = view.adding || view.sending || pending;
     const names = [...selected].map(label).join(", ");
     targets.textContent = names
-      ? "Yalnızca → " + names
-      : recoveryDraftMembers ? "Taslak korundu. Göndermek için alıcıları yeniden açıkça seçin." : "Göndermek için hazır bir alıcı seçin";
+      ? "Yalnızca → " + names + (partialDraft ? " · Önceki denemenin sonuçlarını inceleyin; mesaj tekrar ulaşabilir." : "")
+      : recoveryDraftMembers ? (partialDraft ? "Taslak korundu. Kısmi veya belirsiz gönderimin sonuçlarını inceleyin; alıcıları yeniden açıkça seçin. Mesaj tekrar ulaşabilir." : "Taslak korundu. Göndermek için alıcıları yeniden açıkça seçin.") : "Göndermek için hazır bir alıcı seçin";
     message.disabled = busy || !selected.size;
     send.disabled = message.disabled || !message.value.trim();
     create.disabled = busy || view.members.length >= 8;
@@ -138,13 +139,15 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
     const unavailable=[...selected].filter(id=>!ready.some(m=>m.memberId===id));
     // Temporary outage keeps only the unsent draft, never the old recipient
     // set. A terminal close/removal of an original recipient clears it.
-    const recoveryTerminal=recoveryDraftMembers&&[...recoveryDraftMembers].some(id=>!memberFor(id)||memberFor(id).state==="closed");
-    if(!view.active||recoveryTerminal){
-      selected.clear();message.value="";recoveryDraftMembers=null;
+    const terminal=id=>!memberFor(id)||memberFor(id).state==="closed";
+    const recoveryTerminal=recoveryDraftMembers&&[...recoveryDraftMembers].some(terminal);
+    if(pendingAttempt&&(!view.active||[...pendingAttempt.members].some(terminal))){pendingAttempt.retired=true;pendingAttempt.text="";}
+    if(!view.active||recoveryTerminal||pendingAttempt?.retired){
+      selected.clear();message.value="";recoveryDraftMembers=null;partialDraft=false;
     }else if(unavailable.length){
       if(!pending&&message.value&&unavailable.every(id=>memberFor(id)?.state==="reconnecting")){
         recoveryDraftMembers=new Set([...(recoveryDraftMembers??[]),...selected]);selected.clear();
-      }else{selected.clear();message.value="";recoveryDraftMembers=null;}
+      }else{selected.clear();message.value="";recoveryDraftMembers=null;partialDraft=false;}
     }
     $("room-title").textContent = view.active ? title : "Çok kişili oda";
     $("subtitle").textContent = view.active
@@ -172,11 +175,12 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
         ),
       );
     const states = {
-      transport_accepted: "Yerel taşıma kabul etti",
-      busy: "Meşgul",
-      failed: "Başarısız",
-      not_ready: "Hazır değil",
-      closed: "Kapandı",
+      transport_accepted: "Yerel taşıma kabul etti · teslim doğrulanmadı",
+      busy: "Meşgul · yerel onay yok",
+      failed: "Gönderim hatası · sonuç doğrulanmadı",
+      not_ready: "Hazır değil · yerel onay yok",
+      closed: "Kapandı · sonuç doğrulanmadı",
+      outcome_unknown: "Gönderim sonucu belirsiz",
     };
     for (const m of view.members) {
       const id = m.memberId,
@@ -189,14 +193,14 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
         m.state !== "ready" || view.adding || view.sending || pending;
       choice.onchange = () => {
         if(message.value&&recoveryDraftMembers){
-          if(!confirm("Bağlantı değişti. Korunan taslak için alıcı seçimini açıkça değiştirmek istiyor musunuz?")){
+          if(!confirm(partialDraft?"Önceki denemede mesaj bazı alıcılara ulaşmış olabilir; yerel taşıma onayı teslim garantisi değildir. Aynı metin tekrar ulaşabilir. Korunan taslak için alıcı seçimini değiştirmek istiyor musunuz?":"Bağlantı değişti. Korunan taslak için alıcı seçimini açıkça değiştirmek istiyor musunuz?")){
             choice.checked=selected.has(id);return;
           }
         }else{
           if(message.value&&!confirm("Alıcı değişirse mevcut taslak silinir. Devam edilsin mi?")){
             choice.checked=selected.has(id);return;
           }
-          message.value="";recoveryDraftMembers=null;
+          message.value="";recoveryDraftMembers=null;partialDraft=false;
         }
         if (choice.checked) selected.add(id);
         else selected.delete(id);
@@ -249,7 +253,7 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
     const rows = view.transcript.map((item) => {
       const own = item.sender === "owner";
       const meta = own
-        ? "Siz → " + label(item.memberId)
+        ? "Siz → " + label(item.memberId) + " · yerel taşıma kabul etti"
         : label(item.memberId) + " → Siz";
       return node(
         "div",
@@ -312,7 +316,7 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
   };
   $("ice-mode").addEventListener("change", updateIceFields);
   updateIceFields();
-  message.oninput = ()=>{if(!message.value)recoveryDraftMembers=null;controls();};
+  message.oninput = ()=>{if(!message.value){recoveryDraftMembers=null;partialDraft=false;}controls();};
   message.onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
@@ -322,14 +326,24 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant }) 
   $("composer").onsubmit = async (e) => {
     e.preventDefault();
     if (send.disabled) return;
-    pending = true;
+    const recipients=[...selected],attempt={text:message.value,members:new Set([...(recoveryDraftMembers??[]),...recipients]),retired:false};
+    pendingAttempt=attempt;pending=true;
+    let accepted=false;
     try {
-      await controller.send([...selected], message.value);
-    } finally {
+      accepted=await controller.send(recipients,attempt.text)===true;
+    } catch { accepted=false; } finally {
       pending = false;
+      pendingAttempt=null;
       selected.clear();
-      message.value = "";recoveryDraftMembers=null;
-      render(controller.view);
+      // Keep exact text only for the same still-live group and recipients.
+      // A terminal event during the await latches retirement; never resurrect
+      // private text after the room/member close or a later same-ID room.
+      const current=controller.view;
+      const preserve=!accepted&&!attempt.retired&&current.active&&
+        [...attempt.members].every(id=>current.members.some(m=>m.memberId===id&&m.state!=="closed"));
+      message.value=preserve?attempt.text:"";
+      recoveryDraftMembers=preserve?attempt.members:null;partialDraft=preserve;
+      render(current);
       list.querySelector("input:enabled")?.focus();
     }
   };

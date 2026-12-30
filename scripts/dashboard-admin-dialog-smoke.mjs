@@ -156,7 +156,6 @@ try {
   assert.equal(await page.getByRole("button",{name:"Odayı sil (desteklenmiyor)"}).isDisabled(),true);
   for(const [name,reason] of [
     ["AI kaydını sil (desteklenmiyor)","room-delete-agent-reason"],
-    ["Diğer kaynak (desteklenmiyor)","room-other-resource-reason"],
     ["Oda türünü değiştir (desteklenmiyor)","room-change-type-reason"],
     ["Odayı sil (desteklenmiyor)","room-delete-reason"],
   ]) {
