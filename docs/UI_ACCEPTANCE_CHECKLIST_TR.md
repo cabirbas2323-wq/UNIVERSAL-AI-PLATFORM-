@@ -119,3 +119,32 @@ UAP_ACCEPTANCE_OUTPUT=/mutlak/test-cikti PLAYWRIGHT_MODULE=/mutlak/playwright/in
 
 Gerçek kullanıcı verisi, cihaz, AI hesabı veya dış ağ bu fixture için
 kullanılmaz. Geliştirme derlemesi ve güvenilir yerel araçlar önkoşuldur.
+
+## 31 Aralık: sentetik odalar ve dar ekran doğrulaması
+
+`dot/dec31-1800-web` dalında gerçek Chromium 156 ile mevcut
+`dashboard-clickability-acceptance-smoke.mjs` akışı, kendi test süreci
+içinde rastgele bir yerel Bearer ve geçici bellek deposu kullanılarak
+çalıştırıldı. Kimlik ortamı yalnız test sürecinde kuruldu; kalıcı profil,
+gerçek kullanıcı/AI hesabı veya Worker kullanılmadı. Ekranlar 320, 390 ve
+1280 CSS piksel genişlikte ölçüldü; belge/gövde genişliği hiçbirinde
+görüntü alanını aşmadı. Oda listesi 44, oda yönetimi 42 erişilebilir
+kontrol içerdi; ikisinde de etiketsiz kontrol gözlenmedi. Oda menüsü
+klavyeyle açılıp Escape ile kapandı, odak özet düğmesine döndü ve
+desteklenmeyen üç işlem açıklamalı/kapalı kaldı. Görev penceresinin boş
+hali ve sentetik HTTP 503 oda listesi hatası görüldü; yenileme sonrası
+liste geri geldi.
+
+Bulgu: 320 px’te oda aktivite durumu `#astra` genel karakter kırma
+kuralları ve yan yana flex yerleşimi nedeniyle bir harf sütununa daralıyordu.
+380 px ve altında durum satırı başlığın altına alındı. Gerçek Chromium
+sonrası ölçümde 320 px aktivite satırı 267 px genişlikte; mesaj okunur
+biçimde gösteriliyor. 390 px ve 1280 px yerleşimleri de yeniden ekran
+görüntüsü alınarak kontrol edildi.
+
+Kanıtlar `test-logs/room-ui-viewport-dec31/` altında: `rooms-320-before.png`
+ile `rooms-320-after.png` önce/sonra görüntüleri, üç genişlikte oda/oda
+yönetimi görüntüleri, sentetik hata ekranı ve erişilebilir kontrol envanteri.
+Denetim `UAP_ISOLATED_CHROMIUM=1`, `UAP_RTC_LOOPBACK=1`, Playwright ve
+`/usr/bin/chromium` ile yerel olarak çalıştırıldı; hata/fixture isteği
+dışında hiçbir dış origin isteği yapılmadı.

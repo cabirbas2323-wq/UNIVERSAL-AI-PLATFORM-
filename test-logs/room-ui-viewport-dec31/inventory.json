@@ -1,0 +1,2073 @@
+{
+  "inventory": {
+    "01-settings": [
+      {
+        "role": "link",
+        "name": "Ana içeriğe geç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ana Ekran",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Mesajlaşma",
+        "disabled": false,
+        "description": "Mesajlaşmaya geç"
+      },
+      {
+        "role": "button",
+        "name": "Ayarlar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel anahtar doğrulandı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Seçili odaya dön",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "searchbox",
+        "name": "Ayar ara",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Tema",
+        "disabled": false,
+        "description": "Sistem seçeneği bu tarayıcının açık/koyu görünümünü izler. Açık ve koyu tercihler aynı yerel tarayıcı profilinde saklanır; yalnız görünüm ayarı kaydedilir. Bu tarayıcıda kayıtlı"
+      },
+      {
+        "role": "button",
+        "name": "API durumu",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda denetim kayıtları",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda izinleri",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ortam adaptörleri",
+        "disabled": false,
+        "description": "Ortam adaptörlerini okuma yalnız ws_default platform sahibine açıktır; diğer kimliklerde düğme kapalıdır."
+      },
+      {
+        "role": "button",
+        "name": "MCP sunucuları",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "UAP kaynak ölçümünü oku",
+        "disabled": false,
+        "description": "UAP'ın kendi yerel Node sunucu süreci için tek seferlik anlık ölçüm. Yerel Bearer bağlantısı ve ws_default platform sahibi gerekir; geliştirme kimliği bu yetkiyi vermez. Otomatik izleme yoktur."
+      },
+      {
+        "role": "button",
+        "name": "Görünüm",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel bağlantı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Cihazlar ve paylaşım",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Alan ve oda",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI oturumları",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "İstemler ve izinler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Durum ve denetim",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ortam ve gizlilik",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Bağlantı yöntemi",
+        "disabled": false,
+        "description": "Terminaldeki 43 karakterlik anahtarı kullanın. Anahtar tarayıcıya kaydedilmez."
+      },
+      {
+        "role": "button",
+        "name": "Alanları yükle",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Bağlantıyı kes",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Deneysel iki cihaz mesajlaşması · ayrı sekme",
+        "disabled": false,
+        "description": "Yeni sekme kendiliğinden bağlantı kurmaz veya dosya göndermez. Bu panelde Cloudflare dağıtımı yok."
+      },
+      {
+        "role": "link",
+        "name": "Deneysel çoklu misafir P2P odası · ayrı sekme",
+        "disabled": false,
+        "description": "Yeni sekme kendiliğinden bağlantı kurmaz veya dosya göndermez. Bu panelde Cloudflare dağıtımı yok."
+      },
+      {
+        "role": "link",
+        "name": "Deneysel iki cihaz dosya paylaşımı · ayrı sekme, açık onay",
+        "disabled": false,
+        "description": "Yeni sekme kendiliğinden bağlantı kurmaz veya dosya göndermez. Bu panelde Cloudflare dağıtımı yok."
+      },
+      {
+        "role": "link",
+        "name": "Deneysel cihaz onayı ve kısa oda kodu · ayrı sekme",
+        "disabled": false,
+        "description": "Yeni sekme kendiliğinden bağlantı kurmaz veya dosya göndermez. Bu panelde Cloudflare dağıtımı yok."
+      },
+      {
+        "role": "button",
+        "name": "Alan, oda ve oturumları yenile",
+        "disabled": false,
+        "description": "Bu kimliğin alan, oda, oturum ve yetki kayıtlarını yeniden okur. API durumu, ortam adaptörleri veya UAP sunucu süreci ölçümünü yenilemez."
+      },
+      {
+        "role": "combobox",
+        "name": "Çalışma alanı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Yeni çalışma alanı adı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Alan oluştur",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Oda",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Yeni oda adı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda oluştur",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yazılım geliştirme için 3 hazır oda oluştur",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "AI kurulum kontrolü · yerel terminal",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oturumları yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Oturum seçin",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oturumu durdur",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Sağlayıcı oturumunu sürdür",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Mesajlaşmayı aç",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Özel olayları göster",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Mesaj geçmişi",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Yerel ACP sağlayıcısı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Oturum etiketi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yalnız yapılandırmayı ekle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel sağlayıcıyı başlat",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Mesaj alıcısı (aynı oda)",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Mesaj veya görev notu",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Mesajı gönder",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görev öner",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevleri göster",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Yapısal adaptör",
+        "disabled": false,
+        "description": "Yalnız Yerel Bearer ile doğrulanmış ws_default platform sahibi ve etkin bir yerel adaptör kullanabilir. Her düğme basışı tek bir gözlemdir; otomatik izleme yoktur. Etiket, sayfa başlığı, ekran görüntüsü veya ham ortam kaydı gösterilmez."
+      },
+      {
+        "role": "textbox",
+        "name": "Ortamın opak kimliği (environmentId)",
+        "disabled": false,
+        "description": "Ortam ve eleman kimlikleri etkin adaptörün sonucundan alınmalıdır. Kimlikleri tahmin etmeyin. İlk örnek karşılaştırma tabanıdır, sonrakiler fark üretir. Sunucudaki tabanı temizlemek için aynı kapsamda sıfırlama düğmesini kullanın."
+      },
+      {
+        "role": "textbox",
+        "name": "Tanı istenen opak eleman kimlikleri (her satırda bir, isteğe bağlı)",
+        "disabled": false,
+        "description": "Ortam ve eleman kimlikleri etkin adaptörün sonucundan alınmalıdır. Kimlikleri tahmin etmeyin. İlk örnek karşılaştırma tabanıdır, sonrakiler fark üretir. Sunucudaki tabanı temizlemek için aynı kapsamda sıfırlama düğmesini kullanın."
+      },
+      {
+        "role": "button",
+        "name": "Tek yapısal gözlem al",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Bu gözlem tabanını sıfırla",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Yerel anahtar (43 karakter)",
+        "disabled": true,
+        "description": "Terminaldeki 43 karakterlik anahtarı kullanın. Anahtar tarayıcıya kaydedilmez."
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Bağlantı ve gizlilik",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kataloğu getir",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Hazır oda şablonu ve sürümü",
+        "disabled": true,
+        "description": "Bağladığınız AI veya siz uygun şablonu seçebilirsiniz. Öneriler kendiliğinden hiçbir oda, ajan, kaynak bağlantısı veya izin oluşturmaz."
+      },
+      {
+        "role": "button",
+        "name": "Seçilen sürümün odalarını oluştur",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Yeteneklere göre oda önerisi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Bağlı MCP sunucusu metadata’sından oda önerisi",
+        "disabled": false,
+        "description": ""
+      }
+    ],
+    "02-home": [
+      {
+        "role": "link",
+        "name": "Ana içeriğe geç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ana Ekran",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Mesajlaşma",
+        "disabled": false,
+        "description": "Mesajlaşmaya geç"
+      },
+      {
+        "role": "button",
+        "name": "Ayarlar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel anahtar doğrulandı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yönet",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Codex · Oturumları gör",
+        "disabled": false,
+        "description": "Codex · Oturumları gör"
+      },
+      {
+        "role": "button",
+        "name": "Claude · Oturumları gör",
+        "disabled": false,
+        "description": "Claude · Oturumları gör"
+      },
+      {
+        "role": "button",
+        "name": "Gemini · Oturumları gör",
+        "disabled": false,
+        "description": "Gemini · Oturumları gör"
+      },
+      {
+        "role": "button",
+        "name": "Diğer AI · Oturumları gör",
+        "disabled": false,
+        "description": "Diğer AI · Oturumları gör"
+      },
+      {
+        "role": "button",
+        "name": "Tümünü gör",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Örnek araştırma Özel oda · Sahip Boş Oturum yok",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Örnek araştırma yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kabul denetimi · örnek oda Özel oda · Sahip Gemini Kayıtlı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kabul denetimi · örnek oda yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Genel İş Birliği Odası Özel oda · Sahip Boş Oturum yok",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Genel İş Birliği Odası yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI Odaları",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ortam Algısı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklentiler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Güvenlik",
+        "disabled": false,
+        "description": ""
+      }
+    ],
+    "03-rooms": [
+      {
+        "role": "link",
+        "name": "Ana içeriğe geç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ana Ekran",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Mesajlaşma",
+        "disabled": false,
+        "description": "Mesajlaşmaya geç"
+      },
+      {
+        "role": "button",
+        "name": "Ayarlar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel anahtar doğrulandı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda oluştur",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yazılım Geliştirme",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Hata Düzeltme",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Araştırma",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Video Düzenleme",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Tasarım",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oyun Geliştirme",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Test",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Proje Yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "searchbox",
+        "name": "Ana oda ara",
+        "disabled": false,
+        "description": "1 oda"
+      },
+      {
+        "role": "button",
+        "name": "Ana oda aramasını temizle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Varsayılan Çalışma Alanı Sahip",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Genel Bakış",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Alt Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kaynaklar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklentiler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Üyeler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "İzinler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Alt Oda Ekle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "searchbox",
+        "name": "Alt oda ara",
+        "disabled": false,
+        "description": "3 oda"
+      },
+      {
+        "role": "button",
+        "name": "Alt oda aramasını temizle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Alt oda durumu",
+        "disabled": false,
+        "description": "Yalnız yerel oturum kayıtları; çalışan süreç, hesap bağlantısı veya oda kapanışı garantisi değildir. Belirsiz kayıtlar etkin olmayan odalar olarak gösterilmez. 3 oda"
+      },
+      {
+        "role": "button",
+        "name": "AI Ekle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklentiler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Fork Bağla",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Dosya önizle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Repo Bağla",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kaynak bağlantısı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ana oda üyeleri",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ayarlar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Örnek araştırma Özel oda · Sahip Boş Etkin kayıt yok",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Örnek araştırma yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kabul denetimi · örnek oda Özel oda · Sahip Gemini Kayıtlı · etkin yok",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kabul denetimi · örnek oda yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Genel İş Birliği Odası Özel oda · Sahip Boş Etkin kayıt yok",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Genel İş Birliği Odası yönetimi",
+        "disabled": false,
+        "description": ""
+      }
+    ],
+    "04-room-detail": [
+      {
+        "role": "link",
+        "name": "Ana içeriğe geç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ana Ekran",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Mesajlaşma",
+        "disabled": false,
+        "description": "Mesajlaşmaya geç"
+      },
+      {
+        "role": "button",
+        "name": "Ayarlar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel anahtar doğrulandı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Alt oda",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI ve ajan yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Seçili AI'ları durdur",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevler ve plan",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kaynaklar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklentiler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel MCP ekle / kaldır",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Üyeler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "İzinler ve erişim",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda Ayarları",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Manifest önizle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Çalışma Alanı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kod / Dosyalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Git / Fork",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklentiler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Geçmiş",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ortamı incele",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda görevlerini aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevleri yenile",
+        "disabled": true,
+        "description": "Görev aktarımı için kendi etkin ve iletişim izni açık AI oturumunuz ile oda yazma yetkiniz gerekir."
+      },
+      {
+        "role": "button",
+        "name": "Ajan görevi öner",
+        "disabled": true,
+        "description": "Görev aktarımı için kendi etkin ve iletişim izni açık AI oturumunuz ile oda yazma yetkiniz gerekir."
+      },
+      {
+        "role": "button",
+        "name": "Gemini Örnek AI (başlatılmadı)",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "AI istemi",
+        "disabled": true,
+        "description": "Seçili AI henüz çalışmıyor. Kurulumunu ve oturum durumunu kontrol edin."
+      },
+      {
+        "role": "button",
+        "name": "Gönder",
+        "disabled": true,
+        "description": "Seçili AI henüz çalışmıyor. Kurulumunu ve oturum durumunu kontrol edin."
+      },
+      {
+        "role": "button",
+        "name": "İzinler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "İptal",
+        "disabled": true,
+        "description": "Bu kapsamda kullanılamıyor"
+      },
+      {
+        "role": "button",
+        "name": "Ajan iletişimini aç",
+        "disabled": true,
+        "description": "Bu kapsamda kullanılamıyor"
+      },
+      {
+        "role": "button",
+        "name": "Kayıtlı AI'yı başlat",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI etiketini düzenle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Model seçeneğini oku",
+        "disabled": true,
+        "description": "Bu kapsamda kullanılamıyor"
+      },
+      {
+        "role": "button",
+        "name": "AI yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Bağlantılar · MCP",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Özel oda notunu aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Oda işlemleri",
+        "disabled": false,
+        "description": ""
+      }
+    ],
+    "04b-room-menu": [
+      {
+        "role": "link",
+        "name": "Ana içeriğe geç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ana Ekran",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Mesajlaşma",
+        "disabled": false,
+        "description": "Mesajlaşmaya geç"
+      },
+      {
+        "role": "button",
+        "name": "Ayarlar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel anahtar doğrulandı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Alt oda",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI ve ajan yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Seçili AI'ları durdur",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevler ve plan",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kaynaklar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklentiler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yerel MCP ekle / kaldır",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Üyeler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "İzinler ve erişim",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda Ayarları",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Manifest önizle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Çalışma Alanı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kod / Dosyalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Git / Fork",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklentiler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Geçmiş",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Ortamı incele",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda görevlerini aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görevleri yenile",
+        "disabled": true,
+        "description": "Görev aktarımı için kendi etkin ve iletişim izni açık AI oturumunuz ile oda yazma yetkiniz gerekir."
+      },
+      {
+        "role": "button",
+        "name": "Ajan görevi öner",
+        "disabled": true,
+        "description": "Görev aktarımı için kendi etkin ve iletişim izni açık AI oturumunuz ile oda yazma yetkiniz gerekir."
+      },
+      {
+        "role": "button",
+        "name": "Gemini Örnek AI (başlatılmadı)",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "AI istemi",
+        "disabled": true,
+        "description": "Seçili AI henüz çalışmıyor. Kurulumunu ve oturum durumunu kontrol edin."
+      },
+      {
+        "role": "button",
+        "name": "Gönder",
+        "disabled": true,
+        "description": "Seçili AI henüz çalışmıyor. Kurulumunu ve oturum durumunu kontrol edin."
+      },
+      {
+        "role": "button",
+        "name": "İzinler",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "İptal",
+        "disabled": true,
+        "description": "Bu kapsamda kullanılamıyor"
+      },
+      {
+        "role": "button",
+        "name": "Ajan iletişimini aç",
+        "disabled": true,
+        "description": "Bu kapsamda kullanılamıyor"
+      },
+      {
+        "role": "button",
+        "name": "Kayıtlı AI'yı başlat",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI etiketini düzenle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Model seçeneğini oku",
+        "disabled": true,
+        "description": "Bu kapsamda kullanılamıyor"
+      },
+      {
+        "role": "button",
+        "name": "AI yönetimi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Bağlantılar · MCP",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Özel oda notunu aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Oda işlemleri",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odayı düzenle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI Ekle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI etiketini düzenle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI Durdur",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI yapılandırmasını taşı",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "AI kaydını sil (desteklenmiyor)",
+        "disabled": true,
+        "description": "Silme kapalı; oturum geçmişi ve izin kayıtları korunur."
+      },
+      {
+        "role": "button",
+        "name": "Eklenti Kataloğu",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Eklenti Ekle",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Fork / Repo Bağla",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Kaynak bağlantıları",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda türünü değiştir (desteklenmiyor)",
+        "disabled": true,
+        "description": "Mevcut şablon kimliği değiştirilmez; yeni oda oluşturabilirsiniz."
+      },
+      {
+        "role": "button",
+        "name": "Boş oda şablonu olarak kopyala",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odayı sil (desteklenmiyor)",
+        "disabled": true,
+        "description": "Silme kapalı; oda üyeleri, oturumlar ve geçmiş korunur."
+      }
+    ],
+    "05-tasks-empty": [
+      {
+        "role": "button",
+        "name": "Kapat",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Listeyi yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Önceki görevler",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Sonraki görevler",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görev oluştur",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "searchbox",
+        "name": "Görev ara",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Durum",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Yeni görev adı",
+        "disabled": false,
+        "description": ""
+      }
+    ],
+    "06-task-complete": [
+      {
+        "role": "button",
+        "name": "Kapat",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Listeyi yenile",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Önceki görevler",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Sonraki görevler",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Görev oluştur",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "searchbox",
+        "name": "Görev ara",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Durum",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Düzenle: Sentetik kabul görevi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yeniden aç: Sentetik kabul görevi",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Yeni görev adı",
+        "disabled": false,
+        "description": ""
+      }
+    ],
+    "07-messages": [
+      {
+        "role": "link",
+        "name": "Sohbete geç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Ana Ekran",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Odalar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Mesajlaşma",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Ayarlar",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Güvenilir sinyal adresi ayarla",
+        "disabled": false,
+        "description": "Henüz güvenilir sinyal adresi ayarlanmadı"
+      },
+      {
+        "role": "combobox",
+        "name": "Tema",
+        "disabled": false,
+        "description": "Bu tarayıcıda kayıtlı"
+      },
+      {
+        "role": "button",
+        "name": "Oda aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odalarım",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "DM (Özel)",
+        "disabled": true,
+        "description": "Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda."
+      },
+      {
+        "role": "button",
+        "name": "Davete katıl",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Yalnızca bağlı odaları göster",
+        "disabled": false,
+        "description": "Yalnızca bağlı odaları göster"
+      },
+      {
+        "role": "button",
+        "name": "Sesli arama",
+        "disabled": true,
+        "description": "Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda."
+      },
+      {
+        "role": "button",
+        "name": "Görüntülü arama",
+        "disabled": true,
+        "description": "Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda."
+      },
+      {
+        "role": "button",
+        "name": "Ekran paylaşımı",
+        "disabled": true,
+        "description": "Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda."
+      },
+      {
+        "role": "button",
+        "name": "Odadan ayrıl",
+        "disabled": true,
+        "description": "Odadan ayrıl"
+      },
+      {
+        "role": "searchbox",
+        "name": "Oda veya katılımcı ara",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Aktif Odalar (0)",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Katılımcılar (0)",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "DisclosureTriangle",
+        "name": "Diğer oda türleri · deneysel",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Oda aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Davete katıl",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Dosya gönderme",
+        "disabled": true,
+        "description": "Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda."
+      },
+      {
+        "role": "button",
+        "name": "Dosya veya görseli yalnızca cihazda önizle",
+        "disabled": false,
+        "description": "Bu cihazda önizle · gönderilmez"
+      },
+      {
+        "role": "button",
+        "name": "Sesli mesaj",
+        "disabled": true,
+        "description": "Bu sohbet yalnız P2P metin. DM, ses, video, ekran ve sohbet içi dosya ekleme desteklenmiyor. Önizleme yalnızca bu cihazda."
+      },
+      {
+        "role": "button",
+        "name": "Gönder",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Mesaj",
+        "disabled": true,
+        "description": ""
+      },
+      {
+        "role": "link",
+        "name": "Ayrı dosya aktarımı (yeni sekme)",
+        "disabled": false,
+        "description": "Deneysel 1:1 · Yeni sekmede ayrı bir eş kurulur; bu metin veya grup odası değişmez."
+      }
+    ],
+    "08-message-create": [
+      {
+        "role": "button",
+        "name": "Kapat",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Odayı aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Oda adı · yalnızca bu cihazda",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Doğruladığınız HTTPS sinyal adresi",
+        "disabled": false,
+        "description": "Sinyal servisi cihazları tanıştırır, sohbet metnini taşımaz. Kaydedilmiş güvenilir adres yoksa sahibin veya operatörün güvenli kanaldan verdiği adresi ayrıca doğrulayın. Bu form gönderilmeden bağlantı kurulmaz."
+      },
+      {
+        "role": "checkbox",
+        "name": "Bu adresi bu cihazda güvenilir olarak kaydet",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Tek kullanımlık oda açma kodu",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Onaylı cihazdan kısa kod al",
+        "disabled": true,
+        "description": "Önce “Sinyal adresi ayarla” ile adresi güvenilir olarak kaydedin. Yalnız o adreste, daha önce operatör tarafından onaylanan aynı tarayıcı ve etkin deneysel cihaz özelliğiyle çalışır. Kod alındığında oda otomatik açılmaz."
+      },
+      {
+        "role": "link",
+        "name": "Deneysel cihaz onayını ayrı sekmede aç",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "combobox",
+        "name": "Ağ yolu",
+        "disabled": false,
+        "description": "Aynı yerel ağda ilk deneme; dış bağlantı servisi kullanılmaz. Farklı ağlarda bağlantı garanti değildir. STUN seçilirse dış servis bağlantı IP adayınızı görebilir. Her cihaz kendi geçici TURN bilgisini girer; bu ayarlar davete veya sinyal servisine eklenmez. Sayfa kapanınca temizlenir. Röle sağlayıcısının erişimini ve ücretini kendiniz doğrulayın."
+      }
+    ],
+    "09-message-join": [
+      {
+        "role": "button",
+        "name": "Kapat",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "button",
+        "name": "Davete katıl",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Doğruladığınız HTTPS sinyal adresi",
+        "disabled": false,
+        "description": "Sinyal servisi cihazları tanıştırır, sohbet metnini taşımaz. Kaydedilmiş güvenilir adres yoksa sahibin veya operatörün güvenli kanaldan verdiği adresi ayrıca doğrulayın. Bu form gönderilmeden bağlantı kurulmaz."
+      },
+      {
+        "role": "checkbox",
+        "name": "Bu adresi bu cihazda güvenilir olarak kaydet",
+        "disabled": false,
+        "description": ""
+      },
+      {
+        "role": "textbox",
+        "name": "Oda sahibinin verdiği özel davet kodu",
+        "disabled": false,
+        "description": "Misafir hesabı veya operatör anahtarı gerekmez. Kodu yalnız oda sahibinden güvenli kanalla alın."
+      },
+      {
+        "role": "combobox",
+        "name": "Ağ yolu",
+        "disabled": false,
+        "description": "Aynı yerel ağda ilk deneme; dış bağlantı servisi kullanılmaz. Farklı ağlarda bağlantı garanti değildir. STUN seçilirse dış servis bağlantı IP adayınızı görebilir. Her cihaz kendi geçici TURN bilgisini girer; bu ayarlar davete veya sinyal servisine eklenmez. Sayfa kapanınca temizlenir. Röle sağlayıcısının erişimini ve ücretini kendiniz doğrulayın."
+      }
+    ]
+  },
+  "observations": [
+    {
+      "action": "Ayarlar: yerel güvenli kimlik",
+      "detail": "Bearer bağlı; yalnız sentetik profil"
+    },
+    {
+      "action": "Ayarlar: tema",
+      "detail": "gerçek class değişti ve geri döndü"
+    },
+    {
+      "action": "Ayarlar: arama/Esc",
+      "detail": "liste filtrelendi ve geri geldi"
+    },
+    {
+      "action": "Ana ekran: sağlayıcı kartları",
+      "detail": "4 farklı erişilebilir ad; klavyeyle tam sağlayıcı filtresi açıldı"
+    },
+    {
+      "action": "Odalar: alt oda filtresi",
+      "detail": "eşleşmeyen kart gizlendi ve filtre temizlenince geri geldi"
+    },
+    {
+      "action": "Odalar: hata ve toparlanma",
+      "detail": "sentetik HTTP 503 hata duyuruldu, yerel yenileme sonrası oda listesi geri yüklendi"
+    },
+    {
+      "action": "Odalar → Oda yönetimi",
+      "detail": "doğru sentetik oda başlığı açık"
+    },
+    {
+      "action": "Oda üç nokta",
+      "detail": "klavye ile aç/kapat, 3 desteklenmeyen işlem disabled ve açıklamalı"
+    },
+    {
+      "action": "Oda: Kaynaklar / Kod-Dosyalar / AI ekle",
+      "detail": "üç ayrı gerçek pencere açılıp kapandı; dosya seçimi, AI başlatma veya kayıt değişikliği yok"
+    },
+    {
+      "action": "Oda görevi oluştur/tamamla",
+      "detail": "gerçek yerel HTTP geri okuma: false→true"
+    },
+    {
+      "action": "Oda görev penceresi",
+      "detail": "kapatma çalıştı"
+    },
+    {
+      "action": "Ana ekran: kontrol listesi",
+      "detail": "1/1 manuel görev; proje/AI yüzdesi değil"
+    },
+    {
+      "action": "Mesajlaşma: Yeni oda/Katıl",
+      "detail": "form açıldı, Escape oda/katıl düğmesine odağı geri verdi; ağ işlemi yok"
+    },
+    {
+      "action": "Mesajlaşma: tema",
+      "detail": "gerçek görünüm değişti"
+    },
+    {
+      "action": "Ağ/yazma sınırları",
+      "detail": "yalnız iki sentetik görev yazması, dış istek veya başka yazma yok"
+    }
+  ],
+  "requests": [
+    {
+      "method": "GET",
+      "path": "/"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/dashboard.css"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/mcp-room-admin.js"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/mcp-room-register.js"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/room-repositories.js"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/room-references.js"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/appearance.js"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/dashboard.js"
+    },
+    {
+      "method": "GET",
+      "path": "/api/identity"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/rooms"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_default/sessions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/room-overview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/room-overview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_default/audit"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/room-overview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/rooms"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_default/sessions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/room-overview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_default/audit"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/sessions"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/room-overview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/profile"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/audit"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/room-overview"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/profile"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/audit"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/tasks"
+    },
+    {
+      "method": "POST",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/tasks"
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/tasks/499256dc-a563-4248-b77d-e566a0e39919"
+    },
+    {
+      "method": "GET",
+      "path": "/api/rooms/room_67328dad0fe545e8b779d31039249835/tasks"
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/ws_default/room-overview"
+    },
+    {
+      "method": "GET",
+      "path": "/messages"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/dashboard.css"
+    },
+    {
+      "method": "GET",
+      "path": "/messages.css"
+    },
+    {
+      "method": "GET",
+      "path": "/messages.js"
+    },
+    {
+      "method": "GET",
+      "path": "/ui/appearance.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-ice-config.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-room-controller.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-sdk.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/http-signaling.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/device-proof-vault.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/device-grant-client.js"
+    },
+    {
+      "method": "GET",
+      "path": "/internal-navigation-guard.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-browser-room.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-owner-group.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-ice-path.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/http-signaling-protocol.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/device-provisioning-proof.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-webcrypto.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-browser-session.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-negotiation.js"
+    },
+    {
+      "method": "GET",
+      "path": "/peer-sdk/peer-sdp.js"
+    }
+  ],
+  "errors": [],
+  "external": [],
+  "blocked": []
+}

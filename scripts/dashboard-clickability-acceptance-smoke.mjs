@@ -41,6 +41,22 @@ try{
    await p.screenshot({path:join(out,name+".png"),fullPage:true});
    console.log("INVENTORY "+name+" "+inventory[name].length+" controls; "+inventory[name].filter(n=>n.disabled).length+" disabled; "+inventory[name].filter(n=>!n.name.trim()).length+" unnamed");
  }
+ async function roomViewportSweep(name){
+   const results=[];
+   for(const width of [320,390,1280]){
+     await page.setViewportSize({width,height:880});
+     const measure=await page.evaluate(()=>({viewport:innerWidth,document:document.documentElement.scrollWidth,body:document.body.scrollWidth,
+       screen:document.querySelector("#screen")?.getBoundingClientRect().width,
+       activity:document.querySelector("#screen .glow>.line+.panel .feed")?.getBoundingClientRect().width??null}));
+     assert.ok(measure.document<=width&&measure.body<=width,name+" has horizontal overflow at "+width+"px");
+     if(name==="03-rooms-viewport"&&width<=380)
+       assert.ok(measure.activity>=width*.8,"Room activity status should use a full readable row at "+width+"px");
+     results.push({width,...measure});
+     await page.screenshot({path:join(out,name+"-"+width+".png"),fullPage:true});
+   }
+   console.log("VIEWPORT "+name+" "+JSON.stringify(results));
+   return results;
+ }
  await page.goto(origin+"/#settings");
  await page.locator("#auth-mode").selectOption("bearer");await page.locator("#token").fill(token);await page.locator("#connect").click();
  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));mark("Ayarlar: yerel güvenli kimlik","Bearer bağlı; yalnız sentetik profil");
@@ -61,13 +77,25 @@ try{
  mark("Ana ekran: sağlayıcı kartları","4 farklı erişilebilir ad; klavyeyle tam sağlayıcı filtresi açıldı");
 
  await page.locator("#rooms-page").click();await page.getByRole("button",{name:"Kabul denetimi · örnek oda yönetimi",exact:true}).waitFor();await snapshot(page,"03-rooms");
+ const roomsViewport=await roomViewportSweep("03-rooms-viewport");
  const filter=page.getByRole("searchbox",{name:"Alt oda ara",exact:true});await filter.fill("Kabul denetimi");
  assert.equal(await page.getByRole("button",{name:"Örnek araştırma yönetimi",exact:true}).isVisible(),false);
  await page.getByRole("button",{name:"Alt oda filtrelerini temizle",exact:true}).click();
  assert.equal(await page.getByRole("button",{name:"Örnek araştırma yönetimi",exact:true}).isVisible(),true);
  mark("Odalar: alt oda filtresi","eşleşmeyen kart gizlendi ve filtre temizlenince geri geldi");
 
+ const roomsEndpoint="**/api/workspaces/ws_default/rooms";
+ await page.route(roomsEndpoint,route=>route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:"Synthetic room-list outage"})}));
+ await page.getByRole("button",{name:"Yenile",exact:true}).click();
+ await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("503: Synthetic room-list outage"));
+ await page.setViewportSize({width:320,height:880});await page.screenshot({path:join(out,"03-room-list-error-320.png"),fullPage:true});
+ await page.unroute(roomsEndpoint);
+ await page.getByRole("button",{name:"Yenile",exact:true}).click();
+ await page.getByRole("button",{name:"Kabul denetimi · örnek oda yönetimi",exact:true}).waitFor();
+ mark("Odalar: hata ve toparlanma","sentetik HTTP 503 hata duyuruldu, yerel yenileme sonrası oda listesi geri yüklendi");
+
  await page.getByRole("button",{name:"Kabul denetimi · örnek oda yönetimi",exact:true}).click();await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();mark("Odalar → Oda yönetimi","doğru sentetik oda başlığı açık");
+ const detailViewport=await roomViewportSweep("04-room-detail-viewport");
  await page.getByRole("button",{name:/Örnek AI \(başlatılmadı\)/}).click();await snapshot(page,"04-room-detail");
  const disclosure=page.locator("#screen details.menu summary");assert.equal(await disclosure.getAttribute("aria-label"),"Oda işlemleri");
  await disclosure.focus();await page.keyboard.press("Enter");assert.equal(await disclosure.evaluate(e=>e.parentElement.open),true);
