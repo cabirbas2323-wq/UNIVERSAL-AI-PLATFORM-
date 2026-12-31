@@ -68,7 +68,8 @@ jobs:
             set +e
             android/gradlew --no-daemon -p android connectedDebugAndroidTest
             test_status=$?
-            adb logcat -d -t 2000 -v threadtime '*:E' > "$RUNNER_TEMP/uap-android-logcat.txt"
+            adb logcat -d -t 2000 -v threadtime '*:W' > "$RUNNER_TEMP/uap-android-logcat.txt"
+            cat "$RUNNER_TEMP/uap-android-logcat.txt"
             exit "$test_status"
       - name: Save emulator first-launch screenshot
         run: |
