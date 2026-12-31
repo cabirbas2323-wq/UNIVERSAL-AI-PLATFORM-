@@ -10,3 +10,5 @@ workspaces/
 .DS_Store
 .idea/
 .vscode/
+packaging/desktop/windows/bin/
+packaging/desktop/windows/obj/

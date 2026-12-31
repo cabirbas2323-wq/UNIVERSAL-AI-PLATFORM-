@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const usage = [
   "Universal AI Platform · yerel başlatma",
-  "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner | --profile DIZIN] [--memory] [--port N] [--open-browser]",
+  "  node scripts/launch-local.mjs [--check] [--dev | --temporary-owner | --profile DIZIN] [--memory] [--port N] [--open-browser] [--desktop-host]",
   "  node scripts/launch-local.mjs --check-new-profile",
   "  node scripts/launch-local.mjs --help",
   "",
@@ -24,6 +24,7 @@ const usage = [
   "--check: ön kontrol; DB açmaz, sunucu/proses başlatmaz.",
   "--check-new-profile: yeni ayrı profil için salt okunur paket/ayar kontrolü; profil/token üretmez.",
   "--open-browser: yalnız etkileşimli yerel başlatmada gerçek 127.0.0.1 adresini normal sistem tarayıcısına açmayı ister.",
+  "--desktop-host: yalnız WebView2 masaüstü kabuğu için mevcut profili açar; stdin üzerinden sabit UAP_DESKTOP_CLOSE_V1 satırı temiz kapanışı ister.",
   "HOST yalnız 127.0.0.1, localhost veya ::1; PORT varsayılan 3000.",
 ].join("\n");
 
@@ -59,7 +60,7 @@ export function launchConfiguration(args, env) {
   const newProfileCheck = args.length === 1 && args[0] === "--check-new-profile";
   for (let i = 0; i < args.length; i++) {
     const option = args[i];
-    if ((!(newProfileCheck && option === "--check-new-profile") && !["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port", "--open-browser"].includes(option)) || seen.has(option)) {
+    if ((!(newProfileCheck && option === "--check-new-profile") && !["--dev", "--temporary-owner", "--profile", "--memory", "--check", "--port", "--open-browser", "--desktop-host"].includes(option)) || seen.has(option)) {
       bad("Bilinmeyen, tekrar eden veya eksik seçenek. --help ile bakın.");
     }
     seen.add(option);
@@ -85,6 +86,10 @@ export function launchConfiguration(args, env) {
   }
   const dev = seen.has("--dev");
   const temporaryOwner = seen.has("--temporary-owner");
+  const desktopHost = seen.has("--desktop-host");
+  if (desktopHost && (!profilePath || portRaw !== "0" || dev || temporaryOwner || seen.has("--memory") || seen.has("--check") || seen.has("--open-browser") || newProfileCheck)) {
+    bad("Masaüstü kabuğu yalnız mevcut ayrı profil ve otomatik loopback portuyla başlatılabilir.");
+  }
   const hasBearer = env.UAP_LOCAL_AUTH_JSON !== undefined;
   if (env.UAP_ENABLE_INSECURE_DEV_AUTH !== undefined &&
       !["true", "false"].includes(env.UAP_ENABLE_INSECURE_DEV_AUTH)) {
@@ -112,6 +117,7 @@ export function launchConfiguration(args, env) {
     host: host === "localhost" ? "127.0.0.1" : host,
     port: portRaw,
     dev, temporaryOwner,
+    ...(desktopHost?{desktopHost:true}:{}),
     ...(profilePath?{profilePath}:{}),
     check: seen.has("--check") || newProfileCheck,
     ...(newProfileCheck?{newProfileCheck:true}:{}),
@@ -377,7 +383,34 @@ async function main() {
     (config.port === "0" ? "otomatik-port" : config.port) +
     " · gerçek dinleyici adresini sonraki sunucu satırından alın.");
   const stopWatching=watchLocalBrowserReady(config);
-  try { await import(pathToFileURL(entry).href); } catch(error) { stopWatching();throw error; }
+  let desktopCloseRequested=false, desktopServerImported=false;
+  if(config.desktopHost) {
+    // This exact one-line stdin control is private to the desktop wrapper.
+    // It invokes the server's existing SIGTERM drain path; no port or remote
+    // control endpoint is added. Ignore every other input and cap buffering.
+    let buffered="",closed=false;
+    process.stdin.setEncoding("utf8");
+    process.stdin.on("data",chunk=>{
+      if(closed)return;
+      buffered+=chunk;
+      if(buffered.length>128){buffered="";return;}
+      const end=buffered.indexOf("\n");
+      if(end<0)return;
+      const line=buffered.slice(0,end).replace(/\r$/u,"");
+      buffered=buffered.slice(end+1);
+      if(line==="UAP_DESKTOP_CLOSE_V1"){
+        closed=true;
+        process.stdin.destroy();
+        desktopCloseRequested=true;
+        if(desktopServerImported)process.emit("SIGTERM");
+      }
+    });
+  }
+  try {
+    await import(pathToFileURL(entry).href);
+    desktopServerImported=true;
+    if(desktopCloseRequested)process.emit("SIGTERM");
+  } catch(error) { stopWatching();throw error; }
 }
 
 function invokedDirectly() {
