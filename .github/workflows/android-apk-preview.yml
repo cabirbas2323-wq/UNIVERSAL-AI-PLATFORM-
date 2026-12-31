@@ -1,0 +1,48 @@
+name: Android APK preview
+
+on:
+  push:
+    branches: [dot/android-app-preview]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'public/messages.html'
+      - 'public/messages.js'
+      - '.github/workflows/android-apk-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Install locked Node dependencies
+        run: npm ci
+      - name: Build debug APK
+        run: android/gradlew --no-daemon -p android assembleDebug
+      - name: Write APK checksum
+        shell: bash
+        run: sha256sum android/app/build/outputs/apk/debug/app-debug.apk > android/app/build/outputs/apk/debug/SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: UAP-Mesajlasma-debug
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30
