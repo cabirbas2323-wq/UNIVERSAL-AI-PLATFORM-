@@ -965,7 +965,12 @@ on("connect", async () => {
     } catch (error) {
       if (started === generation) {
         resetIdentity();
-        status("Bağlantı başarısız. Kimliği ve sunucu modunu kontrol edin.");
+        const detail = error instanceof Error && error.message.includes("Development identity mode is disabled.")
+          ? "Sunucu güvensiz geliştirme kimliğini kapatmış. Yerel Bearer anahtarı kullanın veya yalnızca yalıtılmış geliştirme ortamında bu modu açın."
+          : error instanceof Error && error.message.trim()
+            ? error.message
+            : "Sunucudan okunabilir bir hata açıklaması alınamadı.";
+        status("Bağlantı kurulamadı: " + detail);
       }
       throw error;
     }
