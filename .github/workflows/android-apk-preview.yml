@@ -17,9 +17,9 @@ permissions:
 
 jobs:
   build-debug-apk:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
-      ANDROID_I_WANT_MY_TCG: yes
+      ANDROID_I_WANT_MY_TCG: 'yes'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -52,6 +52,9 @@ jobs:
         run: npm ci
       - name: Build debug APK
         run: android/gradlew --no-daemon -p android assembleDebug
+      - name: Write APK checksum
+        shell: bash
+        run: sha256sum android/app/build/outputs/apk/debug/app-debug.apk > android/app/build/outputs/apk/debug/SHA256SUMS.txt
       - name: Launch Android emulator and run first-launch tests
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -59,22 +62,20 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu off -noaudio -no-boot-anim
           disable-animations: true
           script: android/gradlew --no-daemon -p android connectedDebugAndroidTest
       - name: Save emulator first-launch screenshot
         run: |
           mkdir -p "$RUNNER_TEMP/uap-android-capture"
           adb exec-out run-as com.cabirbas.uap.mobile.debug cat cache/android-first-launch.png > "$RUNNER_TEMP/uap-android-capture/android-first-launch.png"
-      - name: Write APK checksum
-        shell: bash
-        run: sha256sum android/app/build/outputs/apk/debug/app-debug.apk > android/app/build/outputs/apk/debug/SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: UAP-Mesajlasma-debug
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/debug/SHA256SUMS.txt
             ${{ runner.temp }}/uap-android-capture/android-first-launch.png
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
