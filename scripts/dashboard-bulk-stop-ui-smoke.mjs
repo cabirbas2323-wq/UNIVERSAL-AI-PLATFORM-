@@ -177,7 +177,7 @@ try{
  await status.getByText(/Durdurma isteği gönderilmedi/).waitFor();assert.equal(posts.length,7);assert.equal(await row().count(),0);await close();
  // Narrow light theme, keyboard, explicit 50-target cap, no select-all.
  await page.locator("#settings").click();await page.locator("#disconnect").click();await connect(actor);
- await page.getByLabel("Tema · bu sayfa").selectOption("light");await page.setViewportSize({width:320,height:900});
+ await page.getByLabel("Tema").selectOption("light");await page.setViewportSize({width:320,height:900});
  await openRoom("Many fixture room");await open(51);
  for(let i=0;i<50;i++)await row().nth(i).locator("input").check();
  assert.equal(await modal.locator(".bulk-stop-choice input:checked").count(),50);assert.ok(await row().nth(50).locator("input").isDisabled());

@@ -109,7 +109,7 @@ try{
   await delay(150);
   assert.deepEqual(await visible(),[]);await state.selectOption("active_or_unknown");assert.deepEqual(await visible(),all);
   await page.locator("#bar").getByRole("button",{name:"Yenile",exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan ve oda yetkileri yenilendi"));
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan, oda, oturum ve yetkiler yenilendi"));
   await settled();
   assert.equal(await state.inputValue(),"active_or_unknown");
   assert.deepEqual(await visible(),expected(ready,connecting,truncated,truncatedActive));
@@ -120,14 +120,14 @@ try{
   const shared=store.createRoom(first.workspaceId,admin,"Paylaşılan Oda");
   store.addRoomMember(shared.roomId,admin,owner,RoomRole.EDITOR);
   await page.locator("#bar").getByRole("button",{name:"Yenile",exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan ve oda yetkileri yenilendi"));
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan, oda, oturum ve yetkiler yenilendi"));
   await settled();
   const expanded=[...all,shared.name].sort();
   assert.deepEqual(await visible(),expanded);
   await childSearch.fill("paylaşılan");await state.selectOption("inactive");
   store.addRoomMember(shared.roomId,admin,owner,RoomRole.VIEWER);
   await page.locator("#bar").getByRole("button",{name:"Yenile",exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan ve oda yetkileri yenilendi"));
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan, oda, oturum ve yetkiler yenilendi"));
   await settled();
   assert.equal(await state.inputValue(),"all");assert.equal(await childSearch.inputValue(),"");
   assert.deepEqual(await visible(),expanded);
@@ -135,7 +135,7 @@ try{
   await childSearch.fill("oyun");await state.selectOption("inactive");
   store.addWorkspaceMember(first.workspaceId,admin,owner,WorkspaceRole.VIEWER);
   await page.locator("#bar").getByRole("button",{name:"Yenile",exact:true}).click();
-  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan ve oda yetkileri yenilendi"));
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan, oda, oturum ve yetkiler yenilendi"));
   await settled();
   assert.equal(await state.inputValue(),"all");assert.equal(await childSearch.inputValue(),"");
   assert.deepEqual(await visible(),expanded);

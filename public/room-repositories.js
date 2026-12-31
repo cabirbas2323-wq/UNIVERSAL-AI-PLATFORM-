@@ -44,6 +44,17 @@
     const info=el("p", "Oda: "+roomName+". Bu kayıt yalnız seçilen yerel odanın mevcut üyelerine görünür. GitHub hesabına bağlanmaz, repo açmaz veya kod çekmez.","small");
     const feedback=el("p","Bağlantılar yükleniyor…","notice");feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");feedback.setAttribute("aria-atomic","true");
     const list=el("section","","stack");list.setAttribute("aria-label","Odadaki repo ve fork kayıtları");
+    const search=el("input");search.type="search";search.maxLength=160;search.autocomplete="off";search.setAttribute("aria-label","Repo ve fork kayıtlarında ara");search.placeholder="Adres içinde ara";
+    const kindFilter=el("select");kindFilter.setAttribute("aria-label","Repo veya fork türüne göre filtrele");
+    kindFilter.append(new Option("Tüm türler","all"),new Option("Repo","repo"),new Option("Fork","fork"));
+    const resultCount=el("p","","small");resultCount.setAttribute("role","status");resultCount.setAttribute("aria-live","polite");
+    const pageInfo=el("span","","small");
+    let pageIndex=0;
+    const pagePrev=button("Önceki kayıtlar",()=>{if(pageIndex>0){pageIndex--;render();}});
+    const pageNext=button("Sonraki kayıtlar",()=>{pageIndex++;render();});
+    const pageNav=el("div","","line");pageNav.append(pagePrev,pageInfo,pageNext);
+    const catalogTools=el("div","","resource-catalog-controls");catalogTools.append(field("Repo veya fork ara",search),field("Tür",kindFilter),resultCount,pageNav);
+    catalogTools.hidden=true;
     const form=el("fieldset","","stack");form.hidden=!owner;form.append(el("legend","Odaya bağlantı ekle"));
     const url=el("input");url.type="url";url.maxLength=159;url.autocomplete="off";url.spellcheck=false;url.placeholder="https://github.com/kullanici/depo";
     const kind=el("select");kind.append(new Option("Repo (beyan)","repo"),new Option("Fork (beyan)","fork"));kind.value=kinds.has(initialKind)?initialKind:"repo";
@@ -53,7 +64,7 @@
     const refreshBtn=button("Yeniden oku",()=>void refresh(true));
     const closeBtn=button("Kapat",()=>modal.close(),"dismiss");
     const controls=el("div","","line");controls.append(refreshBtn,closeBtn);
-    modal.append(heading,info,feedback,list,form,confirmation,controls);
+    modal.append(heading,info,feedback,catalogTools,list,form,confirmation,controls);
 
     let links=[],prepared=null,loaded=false,writing=false,reading=false,closed=false,invalidated=false,controller=null;
     let confirmBtn=null,cancelBtn=null;
@@ -69,6 +80,7 @@
     function updateControls(){
       const locked=closed||invalidated||reading||writing||!loaded;
       url.disabled=kind.disabled=add.disabled=locked||!owner;
+      search.disabled=kindFilter.disabled=pagePrev.disabled=pageNext.disabled=locked;
       refreshBtn.disabled=closed||invalidated||reading||writing;closeBtn.disabled=writing&&!invalidated;
       if(confirmBtn)confirmBtn.disabled=locked||!owner;if(cancelBtn)cancelBtn.disabled=writing;
       for(const n of list.querySelectorAll("button"))n.disabled=locked||!owner;
@@ -76,9 +88,20 @@
     function render(){
       if(!check())return;
       list.replaceChildren();
+      catalogTools.hidden=!loaded;
       if(!loaded){updateControls();return;}
-      if(!links.length)list.append(el("p","Henüz bağlantı kaydı yok.","small"));
-      for(const link of links){
+      const query=search.value.trim().toLocaleLowerCase("tr");
+      const matching=links.filter(link=>(kindFilter.value==="all"||link.kind===kindFilter.value)&&
+        (!query||link.url.toLocaleLowerCase("tr").includes(query)));
+      const pageSize=10;
+      pageIndex=Math.max(0,Math.min(pageIndex,Math.ceil(matching.length/pageSize)-1));
+      const shown=matching.slice(pageIndex*pageSize,(pageIndex+1)*pageSize);
+      resultCount.textContent=links.length?links.length+" kayıt · "+matching.length+" eşleşme":"Henüz repo veya fork kaydı yok.";
+      pageInfo.textContent=matching.length?(pageIndex*pageSize+1)+"–"+Math.min((pageIndex+1)*pageSize,matching.length)+" / "+matching.length:"0 eşleşme";
+      pagePrev.disabled=reading||writing||pageIndex===0;pageNext.disabled=reading||writing||(pageIndex+1)*pageSize>=matching.length;
+      if(!links.length)list.append(el("p","Henüz bağlantı kaydı yok. Yetkiniz varsa bu penceredeki formdan açık onayla ekleyin.","small"));
+      else if(!matching.length)list.append(el("p","Bu aramada eşleşen kayıt yok. Arama metnini veya tür filtresini değiştirin.","small"));
+      for(const link of shown){
         const row=el("div","","repository-link-row");
         const text=el("div","","stack");
         const value=el("span",link.url,"repository-url");value.tabIndex=0;
@@ -89,6 +112,8 @@
       }
       updateControls();
     }
+    search.addEventListener("input",()=>{pageIndex=0;render();});
+    kindFilter.addEventListener("change",()=>{pageIndex=0;render();});
     async function request(method,path,body){
       if(!check())throw Error("Stale scope");
       const current=new AbortController();controller=current;

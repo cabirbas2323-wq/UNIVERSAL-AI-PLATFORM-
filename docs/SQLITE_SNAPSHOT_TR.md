@@ -19,10 +19,11 @@ mevcut canlı veritabanını değiştirme veya silme yapılmaz. Hedefin SQLite
 yan dosyaları (`-wal/-shm/-journal`) kalmışsa da reddedilir. Restore,
 yedekten yeni bağımsız veritabanı oluşturur; kaynak ve yedek korunur.
 
-SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1/v2/v3/v4/v5/v6 veritabanını
-atomik olarak güncel v8'e geçirir. Önce bağımsız yedek almanız önerilir.
-Snapshot/restore işlemleri veritabanını yükseltmez; v1–v8 yedeği kendi özgün
-şema sürümünde korunur. V2, oda şablonunun tekrar anahtarlarını (30 dakika,
+SQLite çalışma zamanı, yalnız birebir doğrulanmış eski v1–v7 veritabanını
+atomik olarak güncel v8'e geçirir; özellikle v7 veritabanı v8'e yükseltilir.
+Önce bağımsız yedek almanız önerilir. Snapshot/restore işlemleri veritabanını
+yükseltmez: validate/backup/restore kaynak şema sürümünü aynen korur; v1–v8
+dosyası kendi özgün şema sürümünde kalır. V2, oda şablonunun tekrar anahtarlarını (30 dakika,
 1024 kayıt); v3, görev yürütme tekrar önleme/terminal metadata'sını; v4 ise
 oda açıklaması ve revision bilgisini; v5, oda bazında sınırlı repo/fork bağlantı metadatasını; v6, kullanıcıların oda içinde açıkça oluşturduğu görev listesini (başlık, tamamlanma, kayıt sürümü) ekler; v7, oda ve yerel kullanıcıya özel kişisel notları; v8 ise açıkça girilen oda referans bağlantılarının yalnız başlık/URL metadatasını ekler. AI aktarım görevi metni/sağlayıcı sonucu v3
 ledger'ına yazılmaz.
@@ -63,9 +64,41 @@ korur, yerel proje dosyalarını/eklenti çalıştırma ortamını taşımaz.
 Var olan DB, writer lease yan dosyası, çalışma dizini veya başka dosya
 bulunan hedef profil reddedilir. Kaynak ve eski profil aynen korunur.
 Linux/macOS'ta da aynı Node komutları, gerçek mutlak yerel yollarla
-kullanılır. Paylaşımlı/ağ diski, senkronize dizin, güvenilmeyen yerel
-süreç veya aynı OS hesabındaki kötü amaçlı değişiklikler karşısında sandbox
+kullanılır. Paylaşımlı/ağ diski, senkronize dizin, güvenilmeyen yerel süreç
+veya aynı OS hesabındaki kötü amaçlı değişiklikler karşısında sandbox
 değildir. Native Windows ACL/physical disk doğrulaması yoktur.
+
+### Windows taşınabilir ZIP'inde
+
+Taşınabilir ZIP'in kök dizininde PowerShell açıp aşağıdaki yolları kullanın.
+`runtime\node.exe` paketin içindeki Node'dur; ayrıca Node/Bun kurmak veya PATH
+ayarlamak gerekmez. Profil ve yedek için ZIP/`app` klasörünün dışında güvenilir,
+özel ve yerel bir kullanıcı dizini seçin. `Start-UAP-Portable.cmd` çalışıyorsa
+önce terminalinde Ctrl+C ile durdurun.
+
+```powershell
+$paket = (Get-Location).Path
+$node = Join-Path $paket 'runtime\node.exe'
+$yardimci = Join-Path $paket 'app\scripts\local-profile-snapshot.mjs'
+$profil = Join-Path $env:LOCALAPPDATA 'UAP-Local-Profile'
+$yedek = Join-Path $env:LOCALAPPDATA 'UAP-Local-Backup.sqlite'
+& $node $yardimci validate $profil
+& $node $yardimci backup $profil $yedek
+```
+
+Yeni profille kurtarma için henüz bulunmayan ayrı bir hedef dizin seçip:
+
+```powershell
+$yeniProfil = Join-Path $env:LOCALAPPDATA 'UAP-Restored-Profile'
+$olustur = Join-Path $paket 'app\scripts\local-owner-profile.mjs'
+$baslatici = Join-Path $paket 'app\scripts\launch-local.mjs'
+& $node $olustur --init $yeniProfil
+& $node $yardimci restore-new-profile $yedek $yeniProfil
+& $node $baslatici --check --profile $yeniProfil
+```
+
+Yardımcılar offline çalışır; yalnız veritabanını taşır. Token, dosyalar, AI/MCP
+hesapları ve çalışan süreçler kopyalanmaz. Hedef profil mevcutsa üzerine yazılmaz.
 
 ## Doğrulama ve tutarlılık
 
@@ -85,7 +118,11 @@ değildir. Native Windows ACL/physical disk doğrulaması yoktur.
   POSIX dosya erişimi 0600; file fsync sonrasında doğrulanmış dosya aynı
   dosya sisteminde atomic hard-link ile yayımlanır. Böylece mevcut hedef
   hiçbir zaman overwrite olmaz. Hard-link desteklemeyen depolamada hata
-  verir; overwrite ile fallback yapmaz. Staging normal/hata yolunda silinir.
+  verir; overwrite ile fallback yapmaz. Staging normal/hata yolunda temizlenmeye
+  çalışılır. Temizlik hatası yayınlamadan sonra oluşursa genel CLI hata kodu
+  hedefin yayımlanmış olabileceğini ayırt etmez. Bu durumda komutu körlemesine
+  tekrarlama; yalnız açıkça seçtiğin hedef varsa offline `validate` ile
+  doğrula. Silme veya mevcut hedefin üstüne yazma önerilmez.
 - Güç kesintisi/crash sonrasında dizin metadata'sının kalıcılığı için özel
   garanti yok; ani kill staging klasörü bırakabilir. Yalnız güvenilir,
   kullanıcıya ait yerel klasörlerde kullanın. Eşzamanlı kötü niyetli

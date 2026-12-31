@@ -100,7 +100,7 @@ try{
  assert.equal((await read())[0].completed,true);await snapshot(page,"06-task-complete");mark("Oda görevi oluştur/tamamla","gerçek yerel HTTP geri okuma: false→true");
  await tasks.getByRole("button",{name:"Kapat",exact:true}).click();await tasks.waitFor({state:"detached"});mark("Oda görev penceresi","kapatma çalıştı");
  await page.locator("#home").click();await page.locator(".checklist-overview").getByText("1 / 1 (%100)",{exact:true}).waitFor();mark("Ana ekran: kontrol listesi","1/1 manuel görev; proje/AI yüzdesi değil");
- const popupPromise=page.waitForEvent("popup");await page.locator("#messages-link").click();const messages=await popupPromise;
+ const messages=page;messages.once("dialog",dialog=>dialog.accept());await messages.locator("#messages-link").click();await messages.waitForURL("**/messages");
  messages.on("pageerror",e=>errors.push(e.message));await messages.waitForFunction(()=>document.querySelector("#rooms")?.textContent.includes("Henüz bir oda açmadınız"));await snapshot(messages,"07-messages");
  assert.ok(await messages.locator("#send").isDisabled());assert.ok(await messages.locator("#message").isDisabled());
  await messages.locator("#create").click();await messages.locator("#setup").waitFor();await snapshot(messages,"08-message-create");
@@ -108,7 +108,7 @@ try{
  await messages.locator("#join").click();await messages.locator("#setup").waitFor();await snapshot(messages,"09-message-join");await messages.keyboard.press("Escape");await messages.locator("#setup").waitFor({state:"hidden"});assert.equal(await messages.evaluate(()=>document.activeElement.id),"join");
  mark("Mesajlaşma: Yeni oda/Katıl","form açıldı, Escape oda/katıl düğmesine odağı geri verdi; ağ işlemi yok");
  const msgOld=await messages.locator("body").evaluate(el=>el.classList.contains("light"));
- await messages.locator("#theme").click();assert.equal(await messages.locator("body").evaluate(el=>el.classList.contains("light")),!msgOld);mark("Mesajlaşma: tema","gerçek görünüm değişti");
+ await messages.locator("#theme").selectOption(msgOld?"dark":"light");assert.equal(await messages.locator("body").evaluate(el=>el.classList.contains("light")),!msgOld);mark("Mesajlaşma: tema","gerçek görünüm değişti");
  assert.deepEqual(external,[]);assert.deepEqual(blocked,[]);assert.deepEqual(errors,[]);
  assert.equal(requests.filter(r=>r.method!=="GET").length,2);mark("Ağ/yazma sınırları","yalnız iki sentetik görev yazması, dış istek veya başka yazma yok");
 }finally{

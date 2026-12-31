@@ -10,6 +10,7 @@ import { join,dirname,relative } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { supportsNode, launchConfiguration } from "./launch-local.mjs";
+import { initializeLocalOwnerProfile, readLocalOwnerProfile } from "./local-owner-profile.mjs";
 import { copyPortableFixtureTree, verifyPortableExpress } from "./portable-fixture-copy.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
@@ -104,6 +105,13 @@ try {
   const temporaryCheck=run("temporary-owner-check",["--check","--temporary-owner"],{},0,/geçici veri/);
   assert.equal(/[A-Za-z0-9_-]{43}/.test(temporaryCheck.stdout+temporaryCheck.stderr),false,"temporary-owner check must not log token");
   const profileEnv={UAP_DB_PATH:undefined,UAP_WORKSPACE_ROOT:undefined};
+  const profilePath=join(fixture,"synthetic-profile-for-preflight");
+  initializeLocalOwnerProfile(profilePath);
+  const profile=readLocalOwnerProfile(profilePath),sentinel=Buffer.from("synthetic invalid sqlite; preflight must not inspect this file");
+  writeFileSync(profile.databasePath,sentinel);
+  const profileCheck=run("profile-check",["--check","--profile",profilePath],profileEnv,0,/SQLite DB açılmadı, bütünlük\/şema doğrulanmadı/);
+  assert.deepEqual(readFileSync(profile.databasePath),sentinel,"profile preflight must not open or rewrite the synthetic SQLite file");
+  assert.equal(existsSync(profile.workspaceRoot),false,"profile preflight must not create its workspaces directory");
   const newCheck=run("new-profile-check",["--check-new-profile"],profileEnv,0,/profil veya token oluşturulmadı/);
   assert.equal(/[A-Za-z0-9_-]{43}/.test(newCheck.stdout+newCheck.stderr),false);
   for(const extra of ["--check","--dev","--temporary-owner","--memory","--open-browser","--check-new-profile"]){

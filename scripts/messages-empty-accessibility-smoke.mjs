@@ -37,19 +37,40 @@ try{
   }
   async function enter(page,opener,expected){
     await page.locator("#"+opener).focus();await page.keyboard.press("Enter");await page.locator("#setup").waitFor();
+    await page.waitForFunction(expected=>document.activeElement?.id===expected,expected);
     assert.equal(await activeId(page),expected);
     assert.equal(await page.locator("#setup").evaluate(el=>el.contains(document.activeElement)),true);
   }
   async function escape(page,opener){
     await page.keyboard.press("Escape");await page.locator("#setup").waitFor({state:"hidden"});
     assert.equal(await activeId(page),opener);
+    await page.waitForFunction(()=>document.querySelector("#guest-code")?.value===""&&document.querySelector("#token")?.value==="");
     assert.equal(await page.locator("#guest-code").inputValue(),"");
     assert.equal(await page.locator("#token").inputValue(),"");
   }
   const clean=await open("/messages",1280);
-  await enter(clean.page,"create","label");await escape(clean.page,"create");
-  await enter(clean.page,"join","label");
-  assert.ok(await clean.page.locator("#origin-field").isVisible());await escape(clean.page,"join");
+  assert.equal(await clean.page.locator("#create").innerText(),"Oda aç");
+  assert.equal(await clean.page.locator("#join").innerText(),"Davete katıl");
+  await enter(clean.page,"create","label");
+  assert.equal(await clean.page.locator("label[for=token]").innerText(),"Tek kullanımlık oda açma kodu");
+  assert.match(await clean.page.locator("#owner-fields").innerText(),/global operatör anahtarı değildir/i);
+  await escape(clean.page,"create");
+  await enter(clean.page,"join","origin");
+  assert.equal(await clean.page.locator("#setup-title").innerText(),"Davete katıl");
+  assert.equal(await clean.page.locator("#start").innerText(),"Davete katıl");
+  assert.ok(await clean.page.locator("#origin-field").isVisible());
+  assert.ok(await clean.page.locator("#room-name-field").isHidden());
+  assert.match(await clean.page.locator("#origin-role-help").innerText(),/ayrıca doğrulayın/);
+  await clean.page.locator("#start").click();
+  assert.match(await clean.page.locator("#origin").evaluate(el=>el.validationMessage),/Doğruladığınız HTTPS sinyal adresini girin/);
+  assert.equal(await activeId(clean.page),"origin");
+  await clean.page.locator("#origin").fill("http://untrusted.fixture.invalid");
+  await clean.page.locator("#start").click();
+  assert.match(await clean.page.locator("#guest-code").evaluate(el=>el.validationMessage),/Oda sahibinin size verdiği özel davet kodunu girin/);
+  await clean.page.locator("#guest-code").fill("synthetic-invalid-fixture");await clean.page.locator("#start").click();
+  assert.match(await clean.page.locator("#origin").evaluate(el=>el.validationMessage),/Yalnızca doğruladığınız HTTPS origin adresini girin/);
+  assert.equal(await clean.page.locator("#setup").isVisible(),true);
+  await escape(clean.page,"join");
   await clean.context.close();
 
   const trusted=await open("/messages",320,true);
@@ -58,12 +79,12 @@ try{
   assert.ok(await trusted.page.locator("#origin-field").isHidden());
   assert.ok(await trusted.page.locator("#guest-fields").isVisible());
   // Real keyboard focus remains on the visible, labeled invite textarea.
-  assert.equal(await trusted.page.locator("#guest-code").evaluate(el=>el.labels[0]?.textContent),"Özel davet kodu");
+  assert.equal(await trusted.page.locator("#guest-code").evaluate(el=>el.labels[0]?.textContent),"Oda sahibinin verdiği özel davet kodu");
   if(output)await trusted.page.screenshot({path:join(output,"trusted-join-focused-320.png")});
   await escape(trusted.page,"join");
   assert.ok(await trusted.page.locator("#message").isDisabled());assert.ok(await trusted.page.locator("#send").isDisabled());
   const before=await noOverflow(trusted.page);assert.equal(before,true);
-  await trusted.page.locator("#theme").focus();await trusted.page.keyboard.press("Enter");
+  await trusted.page.locator("#theme").selectOption("light");
   assert.ok(await trusted.page.locator("body").evaluate(el=>el.classList.contains("light")));
   await enter(trusted.page,"join","guest-code");await escape(trusted.page,"join");
   assert.equal(await noOverflow(trusted.page),true);
@@ -73,7 +94,7 @@ try{
     const {context,page}=await open("/messages-group",width);
     assert.equal(await page.locator("#directory").getByText("Henüz davet edilen misafir yok.",{exact:true}).count(),1);
     assert.match(await page.locator("#directory").innerText(),/Bu ekran oda sahibi içindir/);
-    const back=page.getByRole("link",{name:"Misafir katılma ekranı (yeni sekme)"});
+    const back=page.getByRole("link",{name:"Mesajlaşmayı ayrı sekmede aç"});
     assert.equal(await back.getAttribute("href"),"/messages");
     assert.equal(await back.getAttribute("target"),"_blank");
     const hint=page.locator("#targets");
@@ -87,7 +108,7 @@ try{
       assert.ok(await hint.isVisible());
       if(output)await page.screenshot({path:join(output,"group-empty-"+width+"-"+theme+".png"),fullPage:true});
       await enter(page,"create","label");await escape(page,"create");
-      await page.locator("#theme").focus();await page.keyboard.press("Enter");
+      await page.locator("#theme").selectOption(theme);
     }
     await context.close();
   }

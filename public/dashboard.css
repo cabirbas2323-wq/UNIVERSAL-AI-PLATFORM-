@@ -138,8 +138,10 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 .metrics,.split,#astra .subrooms {grid-template-columns:1fr 1fr;gap:.65em}
 .metrics>.line {justify-content:start;background:linear-gradient(130deg,#9725fd22,var(--card));border-color:#9440bc}
 .metrics>.line:nth-child(2){border-color:#217fcc}.metrics>.line:nth-child(3){border-color:#04a383}.metrics>.line:last-child{border-color:#cd8521}
-.ring,.dial {display:grid;place-content:center;aspect-ratio:1;width:43%;border-radius:50%;background:linear-gradient(var(--card),var(--card)) padding-box,conic-gradient(#4ae2ff,#1ef0d0,#ca54ff,#4ae2ff) border-box;border:.5em solid transparent;font-size:1.55em;font-weight:800}
-.dial {width:22%;font-size:.82em;border-width:.28em}
+.ring,.dial {display:grid;place-content:center;aspect-ratio:1;width:43%;border-radius:50%;border:.5em solid transparent;font-size:1.55em;font-weight:800}
+.ring {background:linear-gradient(var(--card),var(--card)) padding-box,conic-gradient(from -90deg,var(--ring-active,#07866f) 0 var(--ring-fill,0%),var(--ring-track,#89939d) var(--ring-fill,0%) 100%) border-box}
+.ring-neutral {--ring-fill:0%;--ring-active:var(--ring-track,#89939d)}
+.dial {width:22%;font-size:.82em;border-width:.28em;background:linear-gradient(var(--card),var(--card)) padding-box,conic-gradient(#4ae2ff,#1ef0d0,#ca54ff,#4ae2ff) border-box}
 .system progress {width:100%;accent-color:#975aff;margin-top:1em}
 .roomrow {display:flex;align-items:center;gap:.35em}
 .roomrow button:first-child {flex:1;text-align:left}
@@ -154,6 +156,7 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 #astra .banner {overflow:visible;padding:1em;background:radial-gradient(ellipse at 62% 100%,#313398,transparent 54%),linear-gradient(125deg,#040619,#154980 55%,#080723 85%)}
 .banner:before {display:none}
 .banner h2 {font-size:1.55em!important}
+.banner .room-detail-title {font-size:1.55em;margin:0}
 .manage {grid-template-columns:19% 1fr 24%;font-size:.95em}
 .manage .panel,.manage .stack,.manage .line,.manage .banner {gap:.48em;padding:.55em}
 .manage .line {padding:0}
@@ -291,6 +294,7 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 #astra .roomsLayout>.panel button.chosen {box-shadow:0 0 0 2px #7c32fc,0 0 14px #7c32fc55}
 #astra .glow {padding:.4em;gap:.48em}
 #astra .glow .layout {grid-template-columns:2.15fr 1fr;gap:.55em}
+#astra .glow .layout > .panel:last-child {align-self:start}
 #astra .glow .panel {padding:.72em;gap:.6em}
 #astra .glow .panel h2 {font-size:1.12em}
 #astra .glow .banner {padding:.92em}
@@ -509,6 +513,15 @@ dialog:is(.room-create,.room-edit-admin) :is(input,textarea)::placeholder {
 .room-repository-admin :is(input,select):enabled {border-color:var(--room-control-stroke,var(--stroke))}
 .room-repository-admin :focus-visible {outline:3px solid var(--room-focus-ring,#00cfff);outline-offset:2px}
 .room-repository-admin label > :is(input,select) {margin-top:.45em}
+.resource-catalog-controls {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,auto);align-items:end;gap:.5rem}
+.resource-catalog-controls[hidden] {display:none!important}
+.resource-catalog-controls label {min-width:0;display:grid;gap:.25rem;font-weight:650}
+.resource-catalog-controls input {width:100%;min-width:0}
+.resource-catalog-controls > p {grid-column:1/-1;margin:.1em 0}
+.resource-catalog-controls > .line {grid-column:1/-1;justify-content:space-between;align-items:center;flex-wrap:wrap}
+.resource-catalog-controls > .line > span {min-width:6em;text-align:center;overflow-wrap:anywhere}
+.resource-catalog-controls :focus-visible {outline:3px solid var(--room-focus-ring,#00cfff);outline-offset:2px}
+@media(max-width:380px){.resource-catalog-controls {grid-template-columns:minmax(0,1fr)}}
 @media(max-width:590px){.room-repository-admin .repository-link-row {grid-template-columns:1fr}}
 @media(max-width:590px){.room-plugin-preview .plugin-preview-summary {grid-template-columns:1fr;gap:.1em}.room-plugin-preview .plugin-preview-summary dd {margin-bottom:.4em}}
 @media(forced-colors:active){.room-repository-admin :focus-visible{outline:3px solid Highlight}}
@@ -591,8 +604,8 @@ body[data-view=settings] .pref-preview {
 body[data-view=settings] .pref-preview div {background:var(--stroke);border-radius:.2em}
 body[data-view=settings] .pref-preview div:first-child {grid-row:span 2;background:var(--key)}
 body[data-view=settings] .pref-preview div:last-child{width:68%}
-body[data-view=settings] #astra .theme {display:grid;gap:.38em;margin:0;font-size:.94em}
-body[data-view=settings] #astra .theme select {background:var(--card);border-color:var(--edge);color:var(--ink);cursor:pointer}
+body[data-view=settings] #console-panel .theme {display:grid;gap:.38em;margin:0;font-size:.94em}
+body[data-view=settings] #console-panel .theme select {background:var(--card);border-color:var(--edge);color:var(--ink);cursor:pointer}
 body[data-view=settings] #console-panel {padding:0 0 4rem}
 body[data-view=settings] #main-content {display:grid;align-items:start;grid-template-columns:15.5em minmax(0,1fr);gap:1.5rem}
 #console-panel #pref-index {position:sticky;top:1rem;max-height:calc(100dvh - 2rem);overflow:auto;padding:.4em .45em}
@@ -606,6 +619,8 @@ body[data-view=settings] #main-content {display:grid;align-items:start;grid-temp
 #console-panel #pref-results button[aria-current=location]{font-weight:750;border-inline-start:3px solid currentColor}
 #pref-match {color:var(--soft);font-size:.9em}
 #pref-match:empty {display:none}
+#console-panel #pref-view-status {margin:.75em 0 .35em;padding:.55em .7em;border-inline-start:3px solid var(--accent);background:var(--tint);color:var(--ink);font-size:.88em}
+#console-panel #pref-show-all {width:100%;justify-content:flex-start;text-align:left;background:var(--surface);color:var(--ink);border-color:var(--edge);font-weight:650}
 #console-panel .pref-body>section {margin:0 0 1rem;padding:1.35em 1.5em;background:var(--surface);border-radius:1em}
 #console-panel .pref-body h2 {display:flex;align-items:center;gap:.65em;margin:0 0 .55em;font-size:1.16em;scroll-margin-block:6rem}
 #console-panel .pref-body h2 .icon {color:var(--accent);font-size:1.15em}

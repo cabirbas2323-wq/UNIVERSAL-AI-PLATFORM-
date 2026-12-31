@@ -37,21 +37,27 @@ try{
   const focused=()=>page.evaluate(()=>document.activeElement.id||document.activeElement.tagName);
   const press=async(selector,key="Enter")=>{await page.locator(selector).focus();await page.keyboard.press(key);};
   await page.goto(origin+"/");await page.locator("#astra").waitFor();
-  await press("#settings");assert.equal(await focused(),"screen");
-  // Skip the navigation/toolbar but preserve the first settings control.
-  await press(".skip-link");assert.equal(await focused(),"screen");
-  await page.keyboard.press("Tab");assert.equal(await focused(),"theme-choice");
-  assert.equal(await page.getByRole("combobox",{name:"Tema · bu sayfa"}).count(),1);
-  assert.match(await page.locator("#screen").ariaSnapshot(),/heading "Görünüm".*\n[\s\S]*combobox "Tema · bu sayfa"/);
+  await press("#settings");assert.equal(await focused(),"main-content");
+  // Skip the navigation and land at the settings content navigator.
+  await press(".skip-link");assert.equal(await focused(),"main-content");
   await page.keyboard.press("Tab");assert.equal(await focused(),"pref-search");
   assert.equal(await page.getByRole("searchbox",{name:"Ayar ara"}).count(),1);
+  assert.equal(await page.getByRole("combobox",{name:"Tema"}).count(),1);
+  assert.match(await page.locator("#main-content").ariaSnapshot(),/navigation "Ayar bölümleri".*\n[\s\S]*heading "Görünüm".*\n[\s\S]*combobox "Tema"/);
+  await page.keyboard.press("Tab");assert.equal(await page.locator("#pref-results button").first().evaluate(el=>el===document.activeElement),true);
+  assert.equal(await page.getByRole("searchbox",{name:"Ayar ara"}).count(),1);
   assert.equal(await page.locator("#pref-results button").count(),8);
+  await page.locator("#pref-search").focus();
   await page.keyboard.type("olmayan-fixture");assert.equal(await page.locator("#pref-results button").count(),0);
   assert.match(await page.locator("#pref-match").textContent(),/Eşleşme yok/);
   await page.keyboard.press("Escape");assert.equal(await page.locator("#pref-results button").count(),8);
   await page.keyboard.type("izin");await page.keyboard.press("Enter");
   assert.equal(await focused(),"prompt-title");assert.equal(await page.locator("#pref-results [aria-current=location]").textContent(),"İstemler ve izinler");
+  assert.equal(await page.locator("#pref-show-all").isVisible(),true,"Selecting a category enters the focused section view");
+  assert.equal(await page.locator("#theme-choice").isVisible(),false,"Other sections are intentionally hidden in focused view");
   assert.equal(await page.evaluate(()=>getComputedStyle(document.activeElement).outlineStyle),"solid");
+  await page.locator("#pref-show-all").click();assert.equal(await focused(),"prompt-title");
+  assert.equal(await page.locator("#theme-choice").isVisible(),true,"Show-all restores the full settings view");
   for(const palette of ["light","dark"]){
    await page.locator("#theme-choice").selectOption(palette);
    await page.waitForFunction(value=>document.body.classList.contains("light")===(value==="light"),palette);

@@ -4,7 +4,7 @@ Bu modül platforma görev planlayan yeni bir AI eklemez. Kullanıcının bağla
 
 ## Şablonlar
 
-`GET /api/room-templates` sürümlü şablon kataloğunu verir. Yazılım geliştirme v1 eskisiyle aynı kaldı; altı yeni iş akışı eklendi:
+`GET /api/room-templates` sürümlü şablon kataloğunu verir. Yazılım geliştirme v1 korunmuştur; katalogda ayrıca yedi iş akışı vardır:
 
 | Şablon kimliği | Örnek odalar | Beyan edilmesi gereken kaynaklar |
 |---|---|---|
@@ -15,6 +15,7 @@ Bu modül platforma görev planlayan yeni bir AI eklemez. Kullanıcının bağla
 | design@1 | Design Studio, Design Review | design-brief |
 | testing@1 | Test Planning, Test Execution | test-target, acceptance-criteria |
 | administration@1 | Planning, Status Review | work-brief |
+| game-development@1 | Yazılım Odası, Tasarım Odası, Test Odası, Hata Düzeltme Odası | yok |
 
 Katalogdaki yetenek ipuçları (`capabilityHints`) bir araç izni değil açıklayıcı etiketlerdir. Bir şablonu örneğin `POST /api/workspaces/ws_default/room-templates/video-editing@1/instantiate` yoluyla açıkça seçmek mümkündür. Geriye uyumlu olarak sürüm eki olmadan en güncel şablon sürümü seçilir. Bilinmeyen sürüm 404 döndürür. Oda oluşturma için çalışma alanı sahibi veya editörü olmak gerekir. Kaynaklar bağlanmaz, ajanlar başlatılmaz ve yetki verilmez.
 
@@ -50,4 +51,6 @@ curl -X POST http://127.0.0.1:3000/api/workspaces/ws_default/room-template-recom
 
 Bu işlev eklentinin doğal dil açıklamasını veya kodunu yorumlamaz. Araçların gerçekten mevcut olduğunu, bildirilen yetenekleri sağladığını veya kaynakların gerçekten erişilebilir olduğunu kanıtlamaz. Bir eklenti metadata beyanında bulunabilir; kullanıcı/AI bu beyanı inceleyip kabul etmelidir. Bu çağrı MCP aracını yürütmez veya sunucu kaydetmez. Bir şablonu örneklemek de hiçbir yetkiye veya dosya erişimine yol açmaz; mevcut oda ve araç izin kuralları ayrıca uygulanır.
 
-Henüz gerçek eklenti kataloglarından otomatik, güvenilir yetenek eşlemesi/çıkarımı, kaynak bağlama ve UI'da katalog seçicisi yoktur. Yetkili araç kayıtları ile öneri akışının tam entegrasyonu ve gerçek video/tasarım eklentilerinin doğrulanması sonraki adımlardır.
+Yerel yönetim arayüzünde sürümlü hazır oda seçicisi, açık oda oluşturma düğmesi, kullanıcı beyanından öneri ve seçili odanın bağlı MCP sunucularından metadata önerisi vardır. Bunlar eklenti kurmaz, kaynak bağlamaz ve araç çalıştırmaz. MCP listesinde yalnız seçili odada kayıtlı ve şu anda bağlı sunucular görünür; kurulu fakat bağlı olmayan sunucular listelenmez. Bir sunucunun bağlı olması, her aracının kurulu, güvenilir veya doğrulanmış olduğunu kanıtlamaz. Araç adları/yetenek eşleşmeleri öneridir; izin vermek için mevcut yetki akışı ayrıca gerekir.
+
+Katalog okunurken, boş döndüğünde veya okuma başarısız olduğunda arayüz ayrı durum gösterir. Başarılı şablon listesi oluşturulmuş oda değildir; seçilen sürümün odaları ancak kullanıcı ayrıca oluştur düğmesine bastığında oluşturulur. Öneriler otomatik oda ya da izin oluşturmaz. Gerçek dış eklenti kataloglarıyla güvenilir yetenek çıkarımı ve gerçek sağlayıcı/eklenti çalışabilirliğinin doğrulanması bu prototipin kapsamı dışındadır.

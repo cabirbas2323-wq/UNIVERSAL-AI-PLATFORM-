@@ -87,3 +87,29 @@ The existing ACP runtime likewise invokes externally installed provider bridges 
 5. Treat every external tool response, repository document, page, and model output as untrusted data.
 6. Keep adapter capability discovery separate from user authorization.
 7. Never introduce an external coordinator that silently becomes a mandatory platform planner.
+
+## Later fixture evidence and limits — 2026-12-30
+
+The earlier review entries above are historical screening records. The
+Touchpoint table's “live Windows UIA smoke test remains pending” describes the
+status at that review point; a later hosted own-window fixture is documented
+in [DESKTOP_TOUCHPOINT_SETUP.md](DESKTOP_TOUCHPOINT_SETUP.md) under “28 Aralık
+2026: gerçek native Windows fixture kanıtı” and run
+[52293989263](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52293989263).
+It verified the pinned Touchpoint 0.3.0 read-only projection for an isolated
+WinForms window owned by the test. It did not inspect a user's desktop or
+arbitrary native apps, and the sidecar remains optional and disabled by
+default. See also the current [desktop integration boundary](INTEGRATIONS.md#touchpoint-native-desktop-sidecar).
+
+The optional [Playwright MCP fixture](PLAYWRIGHT_MCP_FIXTURE_TR.md) later
+verified `@playwright/mcp` 0.0.88 with a local synthetic stdio/Chromium setup.
+That version and fixture are external optional test inputs, not a UAP runtime
+dependency. Its local navigation and accessibility snapshot do not verify a
+real provider result, user browser profile, general network sandbox, or
+Windows host. No upstream Playwright MCP source was copied into UAP.
+
+The current main CI checkpoint is
+[run 52827107165](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52827107165)
+(4/4 Node 22/24 Linux/Windows jobs). Other run links in older paragraphs are
+historical evidence for the exact checkpoint and scope named there, not the
+current main result.

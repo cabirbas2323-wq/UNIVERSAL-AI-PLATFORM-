@@ -9,6 +9,7 @@ if(output)mkdirSync(output,{recursive:true});
 const {chromium}=await import(pathToFileURL(mp).href);
 process.env.NODE_ENV="test";process.env.UAP_STORAGE="memory";delete process.env.UAP_LOCAL_AUTH_JSON;
 const {app,store,acpManager,mcpManager}=await import("../dist/server.js");
+const {SessionStatus}=await import("../dist/platform/models.js");
 const actor="overview_owner_fixture";
 const ws=store.createWorkspace("Overview multi-page fixture",actor),other=store.createWorkspace("Empty overview fixture",actor);
 const rooms=Array.from({length:21},(_,i)=>store.createRoom(ws.workspaceId,actor,`Room fixture ${i}`));
@@ -16,6 +17,21 @@ const otherRoom=store.createRoom(other.workspaceId,actor,"Empty room");
 const ordered=store.listRooms(ws.workspaceId,actor);
 for(let i=0;i<13;i++)store.createAgentSession(ordered[0].roomId,actor,"codex",`Session ${i}`);
 store.createAgentSession(ordered[1].roomId,actor,"claude","Second room session");
+const mixed=store.createRoom(ws.workspaceId,actor,"Mixed session status fixture");
+for(const [label,status] of [["first stopped",SessionStatus.STOPPED],["ready",SessionStatus.READY],["busy",SessionStatus.BUSY],["connecting",SessionStatus.CONNECTING]]){
+ const session=store.createAgentSession(mixed.roomId,actor,"codex",label);store.updateAgentSessionStatus(session.sessionId,actor,SessionStatus.CONNECTING);
+ if(status!==SessionStatus.CONNECTING){if(status===SessionStatus.BUSY)store.updateAgentSessionStatus(session.sessionId,actor,SessionStatus.READY);store.updateAgentSessionStatus(session.sessionId,actor,status);}
+}
+const statusRooms=[];
+for(const [name,status] of [["Ready fixture",SessionStatus.READY],["Busy fixture",SessionStatus.BUSY],["Connecting fixture",SessionStatus.CONNECTING],["Stopped fixture",SessionStatus.STOPPED]]){
+ const workspace=store.createWorkspace(name+" workspace",actor),room=store.createRoom(workspace.workspaceId,actor,name),session=store.createAgentSession(room.roomId,actor,"codex",name);
+ store.updateAgentSessionStatus(session.sessionId,actor,SessionStatus.CONNECTING);
+ if(status!==SessionStatus.CONNECTING){if(status===SessionStatus.BUSY)store.updateAgentSessionStatus(session.sessionId,actor,SessionStatus.READY);store.updateAgentSessionStatus(session.sessionId,actor,status);}
+ statusRooms.push({workspace,room,status});
+}
+const partialWorkspace=store.createWorkspace("Partial status workspace",actor),partialRoom=store.createRoom(partialWorkspace.workspaceId,actor,"Partial status fixture");
+for(let i=0;i<13;i++)store.createAgentSession(partialRoom.roomId,actor,"codex","Partial session "+i);
+statusRooms.push({workspace:partialWorkspace,room:partialRoom,status:"partial"});
 const completed=store.createRoomTask(ordered[0].roomId,actor,{title:"Synthetic checklist private title"});
 store.updateRoomTask(ordered[0].roomId,actor,completed.taskId,{expectedRevision:completed.revision,completed:true});
 store.createRoomTask(ordered[20].roomId,actor,{title:"Synthetic task second page"});
@@ -56,6 +72,24 @@ try{
  const page=await context.newPage();page.on("pageerror",e=>errors.push(e.message));
  await page.goto(origin+"/#settings");await page.locator("#actor").fill(actor);await page.locator("#connect").click();
  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
+ const settingsSearch=page.getByRole("searchbox",{name:"Ayar ara"});
+ for(const [query,chapter] of [["Bağlantıyı kes","Yerel bağlant"],["Alanları yükle","Yerel bağlant"],["API durumu","Durum ve denetim"]]){
+   await settingsSearch.fill(query);await page.waitForFunction(name=>document.querySelector("#pref-results").textContent.includes(name),chapter);
+   await page.getByRole("button",{name:chapter}).click();assert.equal(await page.locator("#pref-results button").count(),1);
+ }
+ await page.locator("#pref-search").fill("olmayan-fixture");assert.match(await page.locator("#pref-match").textContent(),/Eşleşme yok/);
+ const historyLength=await page.evaluate(()=>history.length);await page.locator("#home").click();
+ assert.equal(new URL(page.url()).hash,"#home");assert.equal(await page.evaluate(()=>history.length),historyLength);
+ await page.getByRole("button",{name:/Güvenlik/}).click();
+ assert.equal(await page.locator("#pref-search").inputValue(),"");assert.equal(await page.locator("#pref-results button").count(),8);
+ assert.equal(await page.evaluate(()=>document.activeElement.id),"auth-mode");assert.equal(new URL(page.url()).hash,"#settings");
+ await page.reload();assert.equal(await page.getAttribute("#screen","aria-label"),"Tema");
+ await page.locator("#rooms-page").click();assert.equal(new URL(page.url()).hash,"#rooms");
+ await page.reload();assert.equal(await page.getAttribute("#screen","aria-label"),"Odalar");
+ assert.equal(await page.getByRole("button",{name:"Tümünü gör"}).count(),0);
+ await page.locator("#home").click();await page.reload();assert.equal(await page.getAttribute("#screen","aria-label"),"Ana Ekran");
+ await page.getByRole("button",{name:/Güvenlik/}).click();await page.locator("#actor").fill(actor);await page.locator("#connect").click();await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));await page.locator("#home").click();
+ console.log("PASS Home/Rooms/Settings reload restores the selected top-level section with replaceState; Home security jump clears stale search and focuses the target");
  const gotoWorkspace=async id=>{
    await page.locator("#settings").click();await page.locator("#workspace").selectOption(id);
    await page.waitForFunction(()=>!document.querySelector("#refresh-scope").disabled);
@@ -63,7 +97,21 @@ try{
  };
  await gotoWorkspace(ws.workspaceId);
  await page.locator(".system").getByText(/alt sınır, eksik veri/).waitFor();
- assert.match(await page.locator(".metrics").textContent(),/≥ 11/);
+ for(const {workspace,room,status} of statusRooms){
+   await gotoWorkspace(workspace.workspaceId);
+   const label={ready:"Hazır",busy:"Çalışıyor",connecting:"Bağlanıyor",stopped:"Durduruldu",partial:"Kısmi durum"}[status];
+   const row=page.locator(".recent .roomrow").filter({hasText:room.name});await row.waitFor();
+   assert.match(await row.innerText(),new RegExp(label),`${room.name} should report its sole session status: ${await row.innerText()}`);
+ }
+ console.log("PASS Home distinguishes ready, busy, connecting, stopped and partial states; mixed session ordering remains explicitly ambiguous");
+ await gotoWorkspace(ws.workspaceId);
+ const mixedRow=page.locator(".recent .roomrow").filter({hasText:mixed.name});
+ await mixedRow.getByText("Karışık durum",{exact:true}).waitFor();
+ assert.match(await page.locator(".metrics").innerText(),/1\s*İşlemdeki AI/);
+ assert.equal(await page.locator(".metrics").getByText("Çalışan AI",{exact:true}).count(),0);
+ assert.equal(await page.getByText("Son oluşturulan alt odalar",{exact:true}).count(),1);
+ assert.equal(await page.getByText("Seçili alan özeti",{exact:true}).count(),1);
+ assert.match(await page.locator(".metrics").textContent(),/≥ 1\s*İşlemdeki AI/);
  assert.equal(await page.locator(".system progress").isHidden(),true);
  assert.equal(await page.locator(".system .ring").textContent(),"— / —");
  assert.ok(reads.some(([p,o])=>p.includes(ws.workspaceId)&&o===20));
@@ -82,10 +130,12 @@ try{
  console.log("PASS eleven malformed/ambiguous/foreign/duplicate/omitted/count cases rejected; no stale badge, false zero or invented task ratio");
  mode="delayed";await page.locator("#home").click();await page.locator(".cards").getByText(/özeti doğrulanıyor/).waitFor();
  await gotoWorkspace(other.workspaceId);
- await page.locator(".system").getByText("Aktif / toplam oturum",{exact:true}).waitFor();
- assert.equal(await page.locator(".system .ring").textContent(),"0 / 0");
+ const emptyOverview=page.locator(".system .ring");
+ await page.locator(".system").getByText("Yerel oturum kaydı yok; etkinlik oranı hesaplanamaz.",{exact:true}).waitFor();
+ assert.equal(await emptyOverview.textContent(),"0 / 0");
+ assert.equal(await emptyOverview.getAttribute("aria-label"),"0 / 0 yerel oturum; etkinlik oranı hesaplanamaz.");
  assert.match(await page.locator(".checklist-overview").textContent(),/Görev yok/);
- await new Promise(r=>setTimeout(r,750));assert.equal(await page.locator(".system .ring").textContent(),"0 / 0");
+ await new Promise(r=>setTimeout(r,750));assert.equal(await emptyOverview.textContent(),"0 / 0");
  assert.equal(await page.locator("#workspace").inputValue(),other.workspaceId);
  assert.equal(await page.locator(".recent").getByText("Empty room",{exact:true}).count(),1);
  assert.equal(writes,0);assert.deepEqual(errors,[]);

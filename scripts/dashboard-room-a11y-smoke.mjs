@@ -25,12 +25,20 @@ const release=()=>{held=false;releaseOverview?.();};
 try {
   browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath});
   const context=await browser.newContext({viewport:{width:1280,height:900},serviceWorkers:"block"});
-  let holdPromise;
+  let holdPromise, failSessions=false, holdSessions=false, sessionRelease, sessionEntered;
   await context.route("**/*",async route=>{
     const req=route.request(),url=req.url();
     if(!url.startsWith(origin+"/")){errors.push("unexpected external request");return route.abort();}
     const p=new URL(url).pathname;
     requests.push([req.method(),p]);
+    if(req.method()==="GET"&&p.endsWith("/sessions")&&failSessions){
+      return route.fulfill({status:503,contentType:"application/json",body:JSON.stringify({error:"synthetic session read failure"})});
+    }
+    if(req.method()==="GET"&&p.endsWith("/sessions")&&holdSessions){
+      const response=await route.fetch();sessionEntered?.();
+      await new Promise(resolve=>sessionRelease=resolve);
+      holdSessions=false;await route.fulfill({response});await response.dispose();return;
+    }
     if(held&&req.method()==="GET"&&p.endsWith("/room-overview")){
       const response=await route.fetch();overviewStarted?.();
       await holdPromise;
@@ -126,10 +134,11 @@ try {
   await names("Home disconnected");
   await page.locator("#settings").click();
   await page.locator(".skip-link").focus();await page.keyboard.press("Enter");
-  observe("Settings skip reaches actual visible appearance region",(await focus()).id==="screen"&&
-    await page.locator(".skip-link").getAttribute("href")==="#screen",{focus:await focus()});
+  observe("Settings skip reaches the visible settings content",(await focus()).id==="main-content"&&
+    await page.locator(".skip-link").getAttribute("href")==="#main-content",{focus:await focus()});
   await page.keyboard.press("Tab");
-  observe("Settings skip includes theme choice",(await focus()).id==="theme-choice"&&(await focus()).visible,{focus:await focus()});
+  observe("Settings content starts at the category search",(await focus()).id==="pref-search"&&(await focus()).visible,{focus:await focus()});
+  observe("Theme remains visible in the selected settings column",await page.locator("#theme-choice").isVisible(),{themeVisible:await page.locator("#theme-choice").isVisible()});
   await page.locator("#actor").fill(owner);await page.locator("#connect").click();
   await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
   if(await page.locator("#room").inputValue()!==room.roomId){
@@ -152,7 +161,12 @@ try {
   await Promise.race([enteredPromise,delay(5000).then(()=>{throw Error("overview not entered");})]);
   const roomCard=page.locator("#screen .roomrow button").filter({hasText:"Oyun geliştirme fixture"}).first();
   const tabbed=await tabTo(roomCard);
-  const before=await focus();release();
+  const before=await focus();
+  const loadingRoomState=await roomCard.innerText();
+  observe("Pending room overview is labelled as loading, not a read error",
+    loadingRoomState.includes("Oturum durumu yükleniyor")&&loadingRoomState.includes("Yükleniyor…")&&!loadingRoomState.includes("Bilgi alınamadı"),
+    {loadingRoomState});
+  release();
   await Promise.race([completePromise,delay(5000).then(()=>{throw Error("overview not released");})]);
   // Verify the new overview actually repopulated the other room before
   // accepting the focus result; a slow browser cannot pass on old DOM.
@@ -171,6 +185,18 @@ try {
   observe("Keyboard opens labeled room creation and focuses input",reached&&(await focus()).id==="room-create-name",{focus:await focus()});
   await names("Room creation light");
   await contrastSample(input,"Light create input",{placeholder:true,labelGap:true});
+  const postsBeforeInvalidName=requests.filter(([method,path])=>method==="POST"&&path==="/api/workspaces/"+ws.workspaceId+"/rooms").length;
+  await input.fill("   ");
+  const invalidSubmit=creation.getByRole("button",{name:"Oda oluştur",exact:true});
+  const invalidNameState={disabled:await invalidSubmit.isDisabled(),ariaInvalid:await input.getAttribute("aria-invalid"),
+    describedBy:await input.getAttribute("aria-describedby"),feedback:await creation.locator("#room-create-feedback").textContent(),
+    described:await input.evaluate(el=>el.getAttribute("aria-describedby").split(/\s+/).every(id=>!!document.getElementById(id))),
+    postsAfterInvalidName:requests.filter(([method,path])=>method==="POST"&&path==="/api/workspaces/"+ws.workspaceId+"/rooms").length};
+  observe("Whitespace-only room name explains the validation and blocks POST",
+    invalidNameState.disabled&&invalidNameState.ariaInvalid==="true"&&invalidNameState.feedback.includes("yalnız boşluk")&&
+      invalidNameState.described&&invalidNameState.postsAfterInvalidName===postsBeforeInvalidName,
+    {...invalidNameState,postsBeforeInvalidName});
+  await input.fill("");
   await screenshot("light-create-keyboard");
   await page.keyboard.press("Tab");
   observe("Tab moves to cancel while empty submit disabled",(await focus()).name==="Vazgeç",{focus:await focus()});
@@ -198,6 +224,48 @@ try {
   await axStatus("Room creation completion");
   await names("Room detail dark");
 
+  const detailBanner=page.locator("#screen .banner");
+  await page.locator("#settings").click();
+  holdSessions=true;let enteredSessionRead;const sessionReadStarted=new Promise(resolve=>enteredSessionRead=resolve);
+  sessionEntered=enteredSessionRead;
+  await page.locator("#refresh-sessions").click();
+  await Promise.race([sessionReadStarted,delay(5000).then(()=>{throw Error("held session read not entered");})]);
+  const loadingChoice=await page.locator("#session option").first().textContent();
+  observe("Pending session read has an explicit loading choice",loadingChoice==="Oturumlar yükleniyor…",{loadingChoice});
+  sessionRelease?.();sessionEntered=undefined;
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("İşlem tamamlandı."));
+
+  failSessions=true;
+  await page.locator("#refresh-sessions").click();
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("İşlem başarısız"));
+  const failedChoice=await page.locator("#session option").first().textContent();
+  observe("Failed session read explains why no sessions are shown",failedChoice.includes("Oturum bilgisi alınamadı"),{failedChoice});
+  await page.locator("#rooms-page").click();
+  await page.locator("#screen .roomrow button").filter({hasText:"Keyboard created fixture"}).first().click();
+  await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();
+  const failedSessionLabel=await detailBanner.innerText();
+  observe("Failed session read is not presented as an empty room",
+    failedSessionLabel.includes("Oturum bilgisi alınamadı")&&!failedSessionLabel.includes("Oturum yok"),
+    {failedSessionLabel});
+
+  failSessions=false;
+  await page.locator("#settings").click();
+  await page.locator("#refresh-sessions").click();
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("İşlem tamamlandı."));
+  await page.locator("#rooms-page").click();
+  await page.locator("#screen .roomrow button").filter({hasText:"Keyboard created fixture"}).first().click();
+  await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();
+  const emptySessionLabel=await detailBanner.innerText();
+  observe("Successful empty session read is named as empty",
+    emptySessionLabel.includes("Oturum yok")&&!emptySessionLabel.includes("alınamadı"),{emptySessionLabel});
+
+  await page.locator("#rooms-page").click();
+  await page.locator("#screen .roomrow button").filter({hasText:"Oyun geliştirme fixture"}).first().click();
+  await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();
+  const readySessionLabel=await detailBanner.innerText();
+  observe("Selected room displays its loaded local session state",
+    readySessionLabel.includes("Gemini")&&readySessionLabel.includes("Kayıtlı"),{readySessionLabel});
+
   const summary=page.locator("#screen .menu summary");
   const reachedMenu=await tabTo(summary);
   await page.keyboard.press("Enter");
@@ -218,7 +286,7 @@ try {
     {focus:afterEdit,open:await summary.evaluate(el=>el.parentElement.open)});
 
   // Narrow geometry + dark room creation: reference colors remain unchanged.
-  await page.locator("#settings").click();await page.locator("#screen select").selectOption("dark");
+  await page.locator("#settings").click();await page.locator("#theme-choice").selectOption("dark");
   await page.locator("#rooms-page").click();await page.waitForTimeout(100);
   await page.setViewportSize({width:390,height:844});
   await page.locator("#screen").focus();await tabTo(create);
@@ -230,7 +298,7 @@ try {
   await page.keyboard.press("Escape");await creation.waitFor({state:"detached"});
 
   // Force the light theme on room detail as a second focus/keyboard proof.
-  await page.locator("#settings").click();await page.locator("#screen select").selectOption("light");
+  await page.locator("#settings").click();await page.locator("#theme-choice").selectOption("light");
   await page.locator("#rooms-page").click();await page.waitForTimeout(100);
   const rowDots=page.locator("#screen").getByRole("button",{name:"Keyboard created fixture yönetimi",exact:true});
   await page.locator("#screen").focus();const reachedDots=await tabTo(rowDots);

@@ -21,7 +21,7 @@ store.addWorkspaceMember(w.workspaceId,owner,viewer,WorkspaceRole.VIEWER);store.
 store.addRoomRepository(other.roomId,owner,{url:"https://github.com/secret/other-room-fixture",kind:"repo"});
 const server=app.listen(0,"127.0.0.1");await new Promise((r,j)=>{server.once("listening",r);server.once("error",j);});
 const origin="http://127.0.0.1:"+server.address().port,base="/api/rooms/"+room.roomId+"/repositories";
-const requests=[],errors=[];let browser,drop="",holdRolePath=null,roleReadEntered,releaseRoleRead;
+const requests=[],errors=[];let browser,drop="",failRead=false,holdRolePath=null,roleReadEntered,releaseRoleRead;
 const roleReadArrived=new Promise(resolve=>{roleReadEntered=resolve;});
 try{
  browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:exe});
@@ -32,6 +32,7 @@ try{
   if(drop===q.method()&&path.startsWith(base)){
    drop="";const result=await r.fetch();assert.ok(result.ok(),"fixture write actually committed");await result.dispose();return r.abort("failed");
   }
+  if(failRead&&q.method()==="GET"&&path===base){failRead=false;return r.fulfill({status:503,contentType:"application/json",body:'{"error":"fixture"}'});}
   if(q.method()==="GET"&&holdRolePath===path){
    holdRolePath=null;const response=await r.fetch();roleReadEntered();await new Promise(resolve=>{releaseRoleRead=resolve;});
    try{return await r.fulfill({response});}catch{return;}
@@ -65,6 +66,15 @@ try{
   await url.fill(value);await add.click();await approve.waitFor();await approve.click();
  }
  await connect(owner);await choose();await waitNotice("0 bağlantı kaydı doğrulandı");
+ assert.equal(await dlg.getByRole("button",{name:"Kapat",exact:true}).evaluate(el=>el===document.activeElement),true,"dialog begins on its close control");
+ for(const width of [320,768,1440]){
+  await page.setViewportSize({width,height:844});
+  const shape=await dlg.evaluate(el=>({width:el.getBoundingClientRect().width,scroll:el.scrollWidth,client:el.clientWidth,document:document.documentElement.scrollWidth,inner:innerWidth}));
+  assert.ok(shape.width<=width&&shape.scroll<=shape.client+1&&shape.document<=shape.inner+1,"repository dialog fits viewport "+width+": "+JSON.stringify(shape));
+ }
+ await page.setViewportSize({width:1280,height:900});
+ const search=dlg.getByRole("searchbox",{name:"Repo ve fork kayıtlarında ara",exact:true}),kindFilter=dlg.getByRole("combobox",{name:"Repo veya fork türüne göre filtrele",exact:true});
+ await search.waitFor({state:"visible"});assert.equal(await search.isEnabled(),true,"search enabled after successful readback");
  assert.equal(await dlg.locator("a").count(),0);
  await url.fill("https://github.com/example/repo?token=synthetic-fixture");await add.click();
  await waitNotice("biçimindeki temiz GitHub adresi");assert.equal(count("POST"),0);
@@ -93,6 +103,27 @@ try{
  await dlg.getByRole("button",{name:"Yeniden oku"}).click();await waitNotice("Önceki işlem doğrulanamamıştı");
  assert.ok(!store.listRoomRepositories(room.roomId,owner).some(x=>x.linkId===next.linkId));assert.equal(count("DELETE"),1);
  console.log("PASS exact stale delete cannot remove re-add; committed lost DELETE unknown, no replay; absence verified");
+ for(let i=0;i<22;i++)store.addRoomRepository(room.roomId,owner,{url:"https://github.com/example/repo-"+String(i).padStart(2,"0"),kind:i%2?"fork":"repo"});
+ await dlg.getByRole("button",{name:"Yeniden oku",exact:true}).click();
+ await page.waitForFunction(()=>{const n=document.querySelector(".room-repository-admin .resource-catalog-controls > p");return Boolean(n?.getClientRects().length&&n.textContent.includes("23 kayıt")&&document.querySelectorAll(".repository-link-row").length===10);});
+ await search.fill("repo-21");assert.equal(await dlg.locator(".repository-link-row").count(),1);
+ assert.match(await dlg.locator(".repository-link-row").innerText(),/repo-21/);
+ await kindFilter.selectOption("repo");assert.equal(await dlg.locator(".repository-link-row").count(),0);
+ assert.match(await dlg.locator("section[aria-label='Odadaki repo ve fork kayıtları']").innerText(),/Bu aramada eşleşen kayıt yok/);
+ await kindFilter.selectOption("all");assert.equal(await dlg.locator(".repository-link-row").count(),1);
+ await search.fill("");assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ await dlg.getByRole("button",{name:"Sonraki kayıtlar",exact:true}).click();assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ await dlg.getByRole("button",{name:"Sonraki kayıtlar",exact:true}).click();assert.equal(await dlg.locator(".repository-link-row").count(),3);
+ await dlg.getByRole("button",{name:"Önceki kayıtlar",exact:true}).click();assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ assert.equal(count("POST"),2,"local search, type filter and page controls never write");
+ console.log("PASS accessible local repo/fork search, type filter, no-match state, 10-row paging; no API writes");
+ failRead=true;await dlg.getByRole("button",{name:"Yeniden oku",exact:true}).click();await waitNotice("Bağlantılar doğrulanamadı");
+ assert.equal(await dlg.locator(".repository-link-row").count(),0);assert.equal(await dlg.getByText("https://github.com/example/repo-21",{exact:true}).count(),0);
+ assert.equal(await search.isVisible(),false,"failed catalog read hides stale filters and rows");
+ await dlg.getByRole("button",{name:"Yeniden oku",exact:true}).click();
+ await page.waitForFunction(()=>{const n=document.querySelector(".room-repository-admin .resource-catalog-controls > p");return Boolean(n?.getClientRects().length&&n.textContent.includes("23 kayıt"));});
+ assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ console.log("PASS failed catalog read clears old rows and filters; explicit successful reload restores current list");
  await dlg.getByRole("button",{name:"Kapat"}).click();await dlg.waitFor({state:"detached"});
  await page.setViewportSize({width:390,height:844});await page.locator("#rooms-page").click();await page.locator("#screen").getByRole("button",{name:"Fork Bağla",exact:true}).click();await dlg.waitFor();
  const shape=await dlg.evaluate(n=>({w:n.getBoundingClientRect().width,scroll:n.scrollWidth,client:n.clientWidth}));
@@ -100,7 +131,8 @@ try{
  assert.equal(await dlg.getByLabel("Bağlantı türü").inputValue(),"fork");
  if(output)await page.screenshot({path:join(output,"repo-narrow-fork.png")});
  await dlg.getByRole("button",{name:"Kapat"}).click();await page.setViewportSize({width:1280,height:900});
- await connect(viewer);await choose();await waitNotice("1 bağlantı kaydı doğrulandı");
+ await connect(viewer);await choose();await waitNotice("23 bağlantı kaydı doğrulandı");
+ await dlg.getByRole("searchbox",{name:"Repo ve fork kayıtlarında ara",exact:true}).fill("lost");
  assert.equal(await dlg.getByText("https://github.com/example/lost",{exact:true}).count(),1);
  assert.ok(!await url.isVisible());assert.equal(await dlg.getByRole("button",{name:"Bağlantıyı kaldır"}).count(),0);
  if(output)await page.screenshot({path:join(output,"repo-viewer.png")});

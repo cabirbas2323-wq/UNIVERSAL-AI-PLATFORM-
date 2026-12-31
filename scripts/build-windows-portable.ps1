@@ -49,6 +49,14 @@ Universal AI Platform · Windows x64 taşınabilir yerel sürüm
 3. Geçici demo veya profil seçeneğini izleyin. Yeni kalıcı profil yalnız açık onayla hazırlanır.
 4. İsterseniz başlatma öncesi varsayılan tarayıcıyı açmayı seçin.
 
+Başlatıcı terminali açık tutar ve yerel adresi (127.0.0.1) orada gösterir.
+Tarayıcıda Ayarlar > Bağlantı bölümünde Yerel Bearer modunu seçip yalnız bu
+terminalde gösterilen tokenı yerel parola alanına girin; tokenı URL'ye,
+başlatıcı argümanına veya başka bir yere kopyalamayın/paylaşmayın. Geçici
+demo tokenı yalnız o çalıştırma içindir. Kalıcı profil tokenı ilk kurulumda
+terminalde bir kez gösterilir; güvenli yerel parola kasasına kaydedin.
+Sunucuyu durdurmak için başlatıcı terminalinde Ctrl+C kullanın.
+
 Node.js uygulamayla gelir; Node, Bun veya yönetici kurulumu gerekmez. Uygulama yalnız loopback arayüzünü açar. PORTABLE-MANIFEST.json paket dosyalarının SHA-256 değerlerini listeler; yayıncı imzası değildir.
 Ana ekran, Odalar, Ayarlar ve Mesajlaşma aynı sekmede gezinir; etkin oda/davet/taslak varken ayrılma onay ister. Bağımsız dosya, grup oturumu ve cihaz akışları açıkça ayrı sekmede açılabilir. Ayrıntılar app/docs/UI_NAVIGATION_TR.md içindedir.
 '@ | Set-Content -LiteralPath (Join-Path $Out 'README-PORTABLE-TR.txt') -Encoding utf8

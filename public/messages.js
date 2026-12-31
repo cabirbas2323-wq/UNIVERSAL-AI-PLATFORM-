@@ -1,3 +1,4 @@
+import "/ui/appearance.js";
 import { capturePeerIcePolicy } from "/peer-sdk/peer-ice-config.js";
 import { PeerRoomController, selectedIcePathSummary } from "/peer-sdk/peer-room-controller.js";
 import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/peer-sdk.js";
@@ -82,10 +83,28 @@ function symbol(name) {
 }
 
 for (const item of document.querySelectorAll("[data-icon]")) item.prepend(symbol(item.dataset.icon));
-$("theme").onclick = () => {
-  const light = document.body.classList.toggle("light");
-  $("theme").replaceChildren(symbol(light ? "moon" : "sun"), light ? "Koyu tema" : "Açık tema");
-};
+const themePicker = $("theme"), themeStatus = $("theme-status");
+let theme = "system", themeVersion = 0;
+function applyTheme(notice) {
+  document.body.classList.toggle("light", UapAppearance.isLight(theme));
+  themePicker.value = theme;
+  themeStatus.textContent = notice;
+}
+function readTheme() {
+  UapAppearance.read().then(value => {
+    if (!themeVersion) { theme=value;applyTheme("Bu tarayıcıda kayıtlı"); }
+  }).catch(() => { if(!themeVersion)applyTheme("Sistem teması kullanılıyor; kayıtlı tercih okunamadı."); });
+}
+UapAppearance.subscribe(() => { if(theme==="system")applyTheme("Sistem teması uygulandı."); });
+applyTheme("Sistem teması uygulanıyor…");
+readTheme();
+themePicker.addEventListener("change", async () => {
+  const next=themePicker.value;
+  if(!["system","light","dark"].includes(next))return;
+  theme=next;const version=++themeVersion;applyTheme("Kaydediliyor…");
+  try { await UapAppearance.write(theme);if(themeVersion===version)applyTheme("Bu tarayıcıda kaydedildi"); }
+  catch { if(themeVersion===version)applyTheme("Bu sekmede geçerli; bu tarayıcıda kaydedilemedi."); }
+});
 function syncTrustedOrigin() {
   trustedOrigin = readTrustedOrigin();
   updateTrustedOriginButton();
@@ -208,9 +227,22 @@ $("device-grant-request").addEventListener("click", async () => {
 $("origin").addEventListener("input",()=>{
   invalidateDeviceGrant();$("token").value="";$("origin").setCustomValidity("");updateGrantControls();
 });
+$("origin").addEventListener("invalid",()=>{
+  $("origin").setCustomValidity($("origin").value.trim()
+    ? "Yalnızca doğruladığınız HTTPS origin adresini girin (yol, sorgu veya kullanıcı bilgisi olmadan)."
+    : "Doğruladığınız HTTPS sinyal adresini girin.");
+});
 $("token").addEventListener("input",()=>{
   if(deviceGrantAttempt||deviceGrant)invalidateDeviceGrant();
+  $("token").setCustomValidity("");
   updateGrantControls();
+});
+$("token").addEventListener("invalid",()=>{
+  $("token").setCustomValidity("Operatörden aldığınız kısa süreli, tek kullanımlık oda kodunu girin; global operatör anahtarını girmeyin.");
+});
+$("guest-code").addEventListener("input",()=>$("guest-code").setCustomValidity(""));
+$("guest-code").addEventListener("invalid",()=>{
+  $("guest-code").setCustomValidity("Oda sahibinin size verdiği özel davet kodunu girin.");
 });
 
 function readIcePolicy() {
@@ -249,13 +281,18 @@ function configureConnectDialog(asOwner, currentSerial) {
   connectionDialogSerial = currentSerial;
   connectOriginSnapshot = trustedOrigin;
   $("connect").reset();
+  $("origin").setCustomValidity("");
+  $("token").setCustomValidity("");
+  $("guest-code").setCustomValidity("");
   $("origin-change-notice").hidden = true;
   $("origin-change-notice").textContent = "";
   $("label").setCustomValidity("");
   $("label").value = "Oda " + (currentSerial + 1);
   const guestHasTrustedOrigin = !asOwner && !!trustedOrigin;
-  $("room-name-field").hidden = guestHasTrustedOrigin;
-  $("label").required = !guestHasTrustedOrigin;
+  $("room-name-field").hidden = groupView ? guestHasTrustedOrigin : !asOwner;
+  // Only the room owner chooses a local room name. An untrusted-origin guest
+  // should be prompted for the address and invite, not blocked by this field.
+  $("label").required = groupView ? !guestHasTrustedOrigin : asOwner;
   $("origin-field").hidden = guestHasTrustedOrigin;
   $("origin").required = asOwner || !guestHasTrustedOrigin;
   $("origin").value = trustedOrigin;
@@ -265,8 +302,12 @@ function configureConnectDialog(asOwner, currentSerial) {
   $("guest-fields").hidden = asOwner;
   $("token").required = asOwner;
   $("guest-code").required = !asOwner;
-  $("setup-title").textContent = asOwner ? "Yeni Oda" : "Davet koduyla katıl";
-  $("start").textContent = asOwner ? "Oda oluştur" : "Katıl";
+  $("setup-title").textContent = groupView
+    ? (asOwner ? "Yeni Oda" : "Davet koduyla katıl")
+    : (asOwner ? "Oda aç" : "Davete katıl");
+  $("start").textContent = groupView
+    ? (asOwner ? "Davet oluştur" : "Katıl")
+    : (asOwner ? "Odayı aç" : "Davete katıl");
   updateIceFields();
   updateGrantControls();
 }
@@ -597,24 +638,35 @@ function draw() {
     const content = node("div", "content", meta, node("div", "bubble", m.text));
     return node("div", "post" + (mine ? " self" : ""), ...(mine ? [] : [avatar(m.sender)]), content);
   });
-  if (!rows.length)
-    rows.push(
+  if (!rows.length) {
+    const empty = node(
+      "div",
+      "empty",
+      symbol("chat"),
       node(
-        "div",
-        "empty",
-        symbol("chat"),
-        node(
-          "strong",
-          "",
-          isReady(selected) ? "İlk mesajınızı yazın" : selected ? "Henüz mesaj yok" : "Özel bir oda açın",
-        ),
-        node(
-          "span",
-          "soft",
-          selected ? "Geçmiş bu sekmede tutulur." : "Yeni Oda veya Davet koduyla katıl seçeneğini kullanın.",
-        ),
+        "strong",
+        "",
+        isReady(selected) ? "İlk mesajınızı yazın" : selected ? "Henüz mesaj yok" : "Bir odayla başlayın",
+      ),
+      node(
+        "span",
+        "soft",
+        selected ? "Geçmiş bu sekmede tutulur." : "Mevcut bir davet koduyla katılabilir veya yeni bir oda açabilirsiniz.",
       ),
     );
+    if (!selected) {
+      const actions = node("div", "empty-actions");
+      const create = node("button", "primary", "Oda aç");
+      create.type = "button";
+      create.onclick = () => $("create").click();
+      const join = node("button", "", "Davete katıl");
+      join.type = "button";
+      join.onclick = () => $("join").click();
+      actions.append(create, join);
+      empty.append(actions);
+    }
+    rows.push(empty);
+  }
   if (
     !switched &&
     transcript.length > 1 &&
@@ -632,10 +684,16 @@ function openDialog(asOwner) {
   syncTrustedOrigin();
   configureConnectDialog(asOwner, serial);
   $("setup").showModal();
-  // A trusted-origin guest has no visible room-name field. Keep keyboard
-  // focus on the actual first input rather than the modal's close button.
-  if (!asOwner && connectOriginSnapshot) $("guest-code").focus();
-  else { $("label").focus(); $("label").select(); }
+  // Keep keyboard focus on the first actionable input after the native dialog
+  // finishes its own initial focus pass.
+  if (!asOwner && !groupView) {
+    // Let the native dialog finish its initial focus pass before choosing the
+    // first useful guest field (address first when this device has none).
+    requestAnimationFrame(() => {
+      if ($("setup").open) (connectOriginSnapshot ? $("guest-code") : $("origin")).focus();
+    });
+  } else if (asOwner || !connectOriginSnapshot) { $("label").focus(); $("label").select(); }
+  else $("guest-code").focus();
 }
 $("create").onclick = () => openDialog(true);
 $("join").onclick = () => openDialog(false);
@@ -651,13 +709,21 @@ $("connect").onsubmit = (e) => {
     return;
   }
   trustedOrigin = latestTrustedOrigin;
-  const name = owner || !trustedOrigin ? $("label").value.trim() : "Davet edilen oda " + (serial + 1);
+  const name = owner || (groupView && !trustedOrigin)
+    ? $("label").value.trim()
+    : "Davet edilen oda " + (serial + 1);
   if (rooms.size >= 8) return;
   if (!name || [...rooms].some((item) => searchText(item.name) === searchText(name))) {
     $("label").setCustomValidity("Bu sekmede kullanılmayan bir oda adı girin.");
     $("label").reportValidity();
     return;
   }
+  if (!owner && !$("guest-code").value.trim()) {
+    $("guest-code").setCustomValidity("Oda sahibinin size verdiği özel davet kodunu girin.");
+    $("guest-code").reportValidity();
+    return;
+  }
+  $("guest-code").setCustomValidity("");
   const origin = owner || !trustedOrigin ? $("origin").value : trustedOrigin;
   const saveOrigin = !trustedOrigin && $("remember-origin").checked;
   const normalizedOrigin = normalizeTrustedOrigin(origin);

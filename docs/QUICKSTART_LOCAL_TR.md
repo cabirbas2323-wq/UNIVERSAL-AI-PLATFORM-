@@ -164,7 +164,7 @@ bilgisi bu sayfa ve bağlı yerel kimlik açıkken bellektedir, tarayıcı
 yeniden açıldığında veya kimlik değiştirildiğinde korunmaz. Böyle bir
 durumda yeniden kayıt eklemeden önce mevcut oda listesini kontrol edin.
 Bu akış AI süreci başlatmaz veya başka cihazla paylaşım yapmaz.
-Ana Ekran'da **AI Oturumları / Bağlı Yapay Zekâlar → Yönet** veya
+Ana Ekran'da **Yerel sağlayıcı oturum kayıtları → Yönet** veya
 sağlayıcı kartındaki **Oturumları gör** ile ayarlara gitmeden seçili
 çalışma alanının alt odalarını inceleyebilirsiniz. Alt oda seçip
 **Oturumları getir** düğmesine basın. Sağlayıcı ve durum filtreleri
@@ -206,7 +206,10 @@ node scripts/launch-local.mjs --profile "$profil"
   başlatıldığında aynı dizinde `workspace.sqlite` kullanılır. ACP/MCP yerel
   çalışma kökü o profilin `workspaces` alt dizinidir. Veriler bu ayrı profilde
   kalır, eski varsayılan UAP veritabanı otomatik taşınmaz veya açılmaz.
-- `--check` kimlik dosyasını ve başlatma gereksinimlerini okur, DB oluşturmaz.
+- `--check --profile` profil kimlik dosyasını ve başlatma gereksinimlerini okur;
+  SQLite DB'yi açmaz ve bütünlük/şema kontrolü yapmaz. DB sağlığını ayrıca
+  doğrulamak için [offline profil yedekleme kılavuzundaki](SQLITE_SNAPSHOT_TR.md)
+  `validate` komutunu kullan. Bu kontrol DB oluşturmaz veya değiştirmez.
   Başlatırken URL'yi terminalden al; Yerel Bearer modunda kendi tokenını gir.
   Sonraki açılışlarda sadece `--profile "$profil"` kullan. Aynı anda aynı profili
   birden fazla süreçle açma.
@@ -219,8 +222,13 @@ node scripts/launch-local.mjs --profile "$profil"
   klasör, paylaşılan/başkasının yazabildiği konum kullanma. POSIX'te 0700 dizin,
   0600 kimlik dosyası doğrulanır; Windows ACL davranışı doğrulanmadı ve bu
   önizleme fiziksel yerellik veya her türlü yarışa karşı kesin garanti vermez.
-  Kayıp token durumunda eski verileri silme; bağımsız yeni profil açabilirsin,
-  mevcut profile kurtarma ancak bilinçli ayrı yönetim süreci ile yapılmalıdır.
+  Kayıp token geri gösterilemez; eski verileri silme. Token özeti eski profilde
+  saklandığı için kurtarma, yalnız offline `local-profile-snapshot.mjs`
+  yordamıyla veritabanını yeni, ayrı ve boş profile kopyalayarak yapılabilir.
+  Bu işlem yeni profil/token oluşturur; token, yerel dosyalar, AI/MCP hesapları
+  veya çalışan süreçler yedekten taşınmaz. Var olan profile veya yedek dosyasına
+  yazılmaz. Adımlar için [yedekleme ve yeni profil kurtarma](SQLITE_SNAPSHOT_TR.md)
+  bölümünü kullan.
 
 Yerel doğrulama: POSIX PTY ve iki ayrı gerçek SQLite runtime açılışıyla
 ilk token oluşturma, ön kontrolün DB açmaması, 401/200 kimlik kontrolü,

@@ -343,6 +343,7 @@ async function main() {
   console.log("Yerel ön kontrol geçti · Node " + process.version +
     " · " + (config.dev ? "açık güvensiz geliştirme kimliği" : "yapılandırılmış yerel Bearer kimliği") +
     " · " + (config.memory ? "geçici veri" : "yerel SQLite"));
+  if(profile&&config.check) console.log("Profil kimliği ve başlatma gereksinimleri okundu; SQLite DB açılmadı, bütünlük/şema doğrulanmadı.");
   if (config.dev) console.log("DİKKAT: --dev gerçek kimlik doğrulama değildir. Yalnız izole yerel denemede kullanın.");
   if (config.check) {
     temporary=undefined;

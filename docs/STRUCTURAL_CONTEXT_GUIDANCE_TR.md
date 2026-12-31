@@ -64,6 +64,14 @@ sunulan yapısal kanıtın kendi iç tutarlılığını denetler. Bir görsel mo
 otomatik ekran görüntüsü alma sistemi, yeni güven yüzdesi veya eylem
 yürütücüsü eklenmemiştir.
 
+Dashboard sonucu her başarılı örnekte gözlem kimliğini, yakalama zamanını
+ve örnek sırasını gösterir. Bu değerler yalnızca hangi örneğin gösterildiğini
+bulmaya yarayan referanstır; bağımsız kanıt, başarı veya hedefin gerçekliği
+doğrulaması değildir. Dashboard isteği seçili öğe geometrisi taşımıyorsa
+öğe koordinatı, frame, başlangıç noktası ve birim `bilinmiyor` olarak kalır;
+görünürlük veya tıklanabilirlik bunlardan çıkarılmaz. Ayrı hedef-durumu
+seçeneği yalnız viewport/pencere ölçüsü döndürür; öğe koordinatı üretmez.
+
 ## Bir hedefin çoklu kanıta dayalı açıklaması
 
 `explainStructuralTarget` öneri seçmez; aynı mevcut örnekte bir hedefin

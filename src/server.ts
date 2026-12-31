@@ -284,6 +284,7 @@ function param(req: Request, name: string): string {
 const uiFile = (name: string) => fileURLToPath(new URL("../public/" + name, import.meta.url));
 app.get("/ui/dashboard.css", (_req, res) => res.sendFile(uiFile("dashboard.css"), { cacheControl: false }));
 app.get("/ui/dashboard.js", (_req, res) => res.sendFile(uiFile("dashboard.js"), { cacheControl: false }));
+app.get("/ui/appearance.js", (_req, res) => res.sendFile(uiFile("appearance.js"), { cacheControl: false }));
 app.get("/ui/mcp-room-admin.js", (_req, res) => res.sendFile(uiFile("mcp-room-admin.js"), { cacheControl: false }));
 app.get("/ui/mcp-room-register.js", (_req, res) => res.sendFile(uiFile("mcp-room-register.js"), { cacheControl: false }));
 app.get("/ui/room-repositories.js", (_req, res) => res.sendFile(uiFile("room-repositories.js"), { cacheControl: false }));
@@ -656,30 +657,27 @@ app.get("/api/workspaces/:workspaceId/rooms", (req: Request, res: Response) => {
 app.get("/api/workspaces/:workspaceId/room-overview", (req: Request, res: Response) => {
   const workspaceId = param(req, "workspaceId").trim();
   const actor = actorFrom(req);
-  const rooms = store.listRooms(workspaceId, actor);
   const rawOffset = req.query.offset;
   if (rawOffset !== undefined && (typeof rawOffset !== "string" ||
       !/^(?:0|[1-9][0-9]{0,15})$/.test(rawOffset) || !Number.isSafeInteger(Number(rawOffset)))) {
     throw new ValidationError("Room overview offset must be a nonnegative safe integer.");
   }
   const offset = Number(rawOffset ?? 0);
-  const page = rooms.slice(offset, offset + 20);
-  const roles = new Set(Object.values(RoomRole));
+  const page = store.readRoomOverviewPage(workspaceId,actor,offset,20);
   const catalog = new Set(listRoomTemplates().map((template) => `${template.templateId}@${template.version}`));
   res.json({
     workspaceId,
     source: "local-platform-registry",
-    rooms: page.map(({ roomId, name, templateId }) => {
-      const selfRole = store.requireRoomRole(roomId, actor, roles);
-      const sessions = store.listRoomSessions(roomId, actor);
+    rooms: page.rooms.map(({ room, selfRole, sessions, taskCount, completedTaskCount }) => {
+      const {roomId,name,templateId}=room;
       // Only aggregate the explicit room checklist, never task titles, notes,
       // agent handoffs, provider output or an invented project percentage.
-      const checklist=store.roomTaskCounts(roomId,actor);
       return {
         roomId,
         name,
         selfRole,
-        ...checklist,
+        taskCount,
+        completedTaskCount,
         templateId,
         templateInCatalog: templateId === null ? null : catalog.has(templateId),
         sessionCount: sessions.length,
@@ -687,7 +685,7 @@ app.get("/api/workspaces/:workspaceId/room-overview", (req: Request, res: Respon
         sessionsTruncated: sessions.length > 10,
       };
     }),
-    nextOffset: offset + page.length < rooms.length ? offset + page.length : null,
+    nextOffset: page.nextOffset,
   });
 });
 

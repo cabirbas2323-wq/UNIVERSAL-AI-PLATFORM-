@@ -1,22 +1,34 @@
 # Mesajlaşma
 
-Ana menüden Mesajlaşma bağlantısını açın. /messages ayrı sekmede çalışır. Yeni Oda için güvenilir HTTPS sinyalleşme adresi ve operatörün sağladığı oluşturma anahtarı gerekir. Anahtarı yalnızca doğruladığınız hizmetle kullanın. Daveti güvenli bir kanaldan paylaşın. Katılan kişi hizmet adresini bağımsız olarak doğrulayıp Davet koduyla katıl seçeneğini kullanır. Adres uyuşmazsa bağlantı reddedilir.
+Ana menüdeki **Mesajlaşma** normal uygulama sayfasını aynı sekmede açar. İlk ekranda iki yol vardır: oda sahibi **Oda aç**, davet alan kişi **Davete katıl** seçer. Sayfa açılınca oda veya ağ bağlantısı kurulmaz; işlem yalnız formu geçerli bilgilerle gönderdiğinizde başlar.
+
+## Oda aç
+
+1. Güvenilir kaynaktan aldığınız HTTPS sinyal adresini girip doğrulayın. Sinyal hizmeti cihazları tanıştırır; sohbet metnini taşımaz. Adresi bu cihazda güvenilir olarak kaydetmek isteğe bağlı bir yerel tercihtir.
+2. Operatörden ayrı ve güvenli kanalla aldığınız **kısa süreli, tek kullanımlık oda oluşturma kodunu** girin. Bu kod global operatör sırrı değildir; global sır bu forma yazılmaz. Daha önce operatörce onaylanmış cihaz özelliği etkinse, yalnızca o cihazdaki yerel onayı kullanıp kısa kod istemek de isteğe bağlıdır. Bu seçenek yeni cihaz onayı oluşturmaz.
+3. Oda açılınca uygulamanın verdiği özel davet kodunu yalnız katılacak kişiyle güvenli bir kanaldan paylaşın. Davet kodu oda oluşturma kodundan ayrıdır.
+
+## Davete katıl
+
+Misafir hesabı, oda adı veya operatör anahtarı kullanmaz. Oda sahibinden gelen özel davet kodunu girer. Bu cihazda daha önce güvenilir adres kaydedilmemişse, sahibin verdiği HTTPS sinyal adresini ayrıca doğrulayıp forma girin; daha önce doğrulanıp kaydedilmiş adres otomatik kullanılır. Yanlış adresle bağlantı reddedilir. Davet kodu veya mesajlar tarayıcı depolamasına kaydedilmez.
 
 Şifreli bağlantı hazır olduğunda Enter gönderir, Shift+Enter yeni satır ekler. Sınır 4000 karakterdir. Her odada bir kurucu ve bir konuk bulunur. Sekmede en çok sekiz bağımsız oda açılabilir. Çok konuklu mevcut akış /peer-group adresindedir. Roller bağlantı durumunu gösterir, kimlik doğrulaması sağlamaz. Saatler yerel cihazdan gelir. Oda adları, taslaklar, sabitleme ve geçmiş yereldir. Oturumu kapatınca geçmiş kaybolur.
 
-WebRTC ve WebCrypto mevcut protokolü kullanır. Sinyalleşme hizmetine sohbet metni gönderilmez. JPEG ve PNG için 5 MB'a kadar, metin, Markdown ve JSON için ilk 4 KB yerel önizleme sağlanır. Dosya aktarımı, DM, ses, görüntülü arama ve ekran paylaşımı kapalıdır.
+WebRTC ve WebCrypto mevcut protokolü kullanır. Sinyalleşme hizmetine sohbet metni gönderilmez. Mesaj geçmişi, oda adı ve taslaklar bu sekmede tutulur; sekme kapanınca kaybolur. Tema tercihi ayrı, aynı kökene ait görünüm kaydıdır ve kimlik, oda, davet veya mesaj saklamaz. JPEG ve PNG için 5 MB'a kadar, metin, Markdown ve JSON için ilk 4 KB yerel önizleme sağlanır. Dosya aktarımı, DM, ses, görüntülü arama ve ekran paylaşımı kapalıdır.
 
 ## Doğrulama
 
 Bun 1.5.0 ile frozen lockfile kurulumu, Node 24.24 ile npm run check, npm test ve npm run build geçti. HTTP testleri güvenlik başlıklarını, ilk gönderim durumunu ve erişim kısıtlarını içerir. Önceki üç ekranın Chromium regresyon kaydı regression/chromium.log dosyasındadır. Karşılaştırma görsellerinde solda özgün referans, sağda geçici test verileriyle uygulama vardır.
 
-Derleme sonrası node scripts/messages-live-smoke.mjs çalıştırılır. PLAYWRIGHT_MODULE ve MINIFLARE_MODULE ilgili modüllerin giriş dosyalarına, CHROMIUM_EXECUTABLE_PATH tarayıcıya, UAP_MESSAGES_OUTPUT ayrılmış çıktı dizinine işaret eder. Yerel testte UAP_RTC_LOOPBACK=1 ve yalnızca yalıtılmış test ortamında UAP_ISOLATED_CHROMIUM=1 kullanıldı. İkinci seçenek tarayıcı sandbox korumasını devre dışı bırakır.
+Normal form, boş durum ve klavye akışları için `node scripts/messages-empty-accessibility-smoke.mjs` yerel Chromium ile çalışır. Tam sentetik WebRTC/Worker denemesi istenirse `node scripts/messages-live-smoke.mjs` kullanılır; `PLAYWRIGHT_MODULE`, `MINIFLARE_MODULE`, `CHROMIUM_EXECUTABLE_PATH` ve `UAP_MESSAGES_OUTPUT` fixture ortamını gösterir. Yerel testlerde `UAP_RTC_LOOPBACK=1` gerekir. `UAP_ISOLATED_CHROMIUM=1` yalnızca yalıtılmış test ortamında tarayıcı sandbox korumasını devre dışı bırakır.
+
+Eski Chromium/Miniflare/workerd sonuçları tarihsel sentetik fixture kayıtlarıdır. Güncel ilk kullanım doğrulamasında yalnız yerel sayfa/loopback akışı test edilir; Miniflare olmadan gerçek P2P sonucu iddia edilmez. Gerçek hesap, WAN, TURN veya canlı Cloudflare dağıtımı bu testlerin parçası değildir.
 
 Chromium 158 ve yerel Miniflare/workerd ile üç tarayıcı bağlamında iki bağımsız bağlantı kuruldu. HTTPS istekleri yerel test hizmetine yönlendirildi. Paketli başsız tarayıcıda sentetik mikrofon izni olmadan ilk davet 15 saniyede oluşmadı. Yerel ağ adaylarını toplamak için sahte cihaz ve test bağlamı izni kullanıldı. Gerçek mikrofon kullanılmadı. Uygulamanın kamera ve mikrofon kısıtları korunur. Gerçek WAN, TURN, Cloudflare dağıtımı, fiziksel telefon ve ekran okuyucu denenmedi.
 
 ## Çok kişili oda
 
-Mesajlaşma içindeki Çok kişili oda aç bağlantısı /messages-group ekranını ayrı sekmede açar. Kurucu her konuk için ayrı davet oluşturur. İlk davette sinyal adresi sabitlenir. Her davette operatör anahtarı yeniden girilir. Konuk kendi Mesajlaşma ekranındaki Davet koduyla katıl düğmesini kullanır.
+Normal **Mesajlaşma** sayfasındaki çok kişili oda bağlantısı `/messages-group` ekranını bilerek ayrı sekmede açar. Bu ayrı akışta kurucu her konuk için ayrı davet oluşturur. İlk davette sinyal adresi sabitlenir. Her davet için de operatörün ayrı verdiği kısa ömürlü oluşturma kodu kullanılır; global operatör sırrı davet formuna yazılmaz. Konuk normal Mesajlaşma ekranındaki **Davete katıl** yolunu kullanır.
 
 Mevcut PeerGroupController ile bir sahip ve en çok sekiz bağımsız konuk bağlantısı yönetilir. Konuk yalnızca sahibi görür ve ona yazar. Sahip her gönderimde hazır alıcıları açıkça seçer. Kullanıcı numaraları yalnızca bağlantıları ayırt eder. Gönderim denemesinden sonra taslak ve seçim temizlenir. Yerel taşıma kabulü okundu veya teslim edildi anlamına gelmez. Kaldır işlemi ilgili bağlantı ve geçmişi, grubu kapat işlemi tüm yerel grubu temizler. Karşı tarafın önceden kaydettiği kopyalar geri alınamaz.
 
