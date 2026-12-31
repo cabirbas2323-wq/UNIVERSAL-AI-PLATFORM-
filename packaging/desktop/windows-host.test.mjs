@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once } from 'node:events';
@@ -10,6 +10,27 @@ import { fileURLToPath } from 'node:url';
 
 const cwd=fileURLToPath(new URL('../../',import.meta.url));
 const launcher=['scripts/launch-local.mjs'];
+const desktopInit=new URL('./windows/profile-init.mjs',import.meta.url);
+
+test('desktop first-run initializer reuses UAP profile safeguards and emits only the one-time user token',()=>{
+  const root=mkdtempSync(join(tmpdir(),'uap-desktop-profile-init-'));
+  try {
+    const app=join(root,'app'),desktop=join(root,'desktop'),scripts=join(root,'app','scripts');
+    mkdirSync(scripts,{recursive:true});mkdirSync(desktop);
+    copyFileSync(fileURLToPath(desktopInit),join(desktop,'profile-init.mjs'));
+    copyFileSync(join(cwd,'scripts/local-owner-profile.mjs'),join(scripts,'local-owner-profile.mjs'));
+    const profile=join(root,'profiles','first profile');mkdirSync(join(root,'profiles'));
+    const created=spawnSync(process.execPath,[join(desktop,'profile-init.mjs'),'--init',profile],{cwd:app,encoding:'utf8'});
+    assert.equal(created.status,0,created.stderr);
+    const token=created.stdout.trim();assert.match(token,/^[A-Za-z0-9_-]{40,60}$/u);
+    const identity=JSON.parse(readFileSync(join(profile,'owner-auth.json'),'utf8'));
+    assert.equal(identity.length,1);assert.equal(identity[0].actorId,'user_owner');
+    assert.notEqual(identity[0].sha256,token);assert.equal(existsSync(join(profile,'workspace.sqlite')),false);
+    const repeated=spawnSync(process.execPath,[join(desktop,'profile-init.mjs'),'--init',profile],{cwd:app,encoding:'utf8'});
+    assert.equal(repeated.status,1);assert.equal(repeated.stdout,'');assert.match(repeated.stderr,/UAP_DESKTOP_PROFILE_INIT_FAILED/u);
+    assert.equal(readFileSync(join(profile,'owner-auth.json'),'utf8'),JSON.stringify(identity)+'\n');
+  } finally {rmSync(root,{recursive:true,force:true});}
+});
 
 test('desktop host requires existing profile and ephemeral loopback port',()=>{
   const root=mkdtempSync(join(tmpdir(),'uap-desktop-config-'));
