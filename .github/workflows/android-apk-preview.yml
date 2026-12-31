@@ -18,8 +18,6 @@ permissions:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
-    env:
-      ANDROID_HOME: ${{ runner.temp }}/android-sdk
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -32,6 +30,8 @@ jobs:
           java-version: '17'
       - name: Install official Android command line tools and SDK packages
         shell: bash
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
         run: |
           mkdir -p "$ANDROID_HOME/cmdline-tools" "$RUNNER_TEMP/android-cli"
           curl --fail --location --silent --show-error https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip --output "$RUNNER_TEMP/android-cli.zip"
