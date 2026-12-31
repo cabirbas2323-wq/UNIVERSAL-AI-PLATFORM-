@@ -21,7 +21,7 @@ APK: `android/app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Kurulum ve imza
 
-Bu teslimat `debug` varyantıdır ve Android Gradle Plugin'in yerel debug imza anahtarıyla imzalanır; kişisel release anahtarı eklenmemiştir. Telefonunda APK'yı açıp Android'in istediği uygulama kaynağına yükleme iznini verebilirsiniz. Release dağıtımı için kendi korunan release anahtarınız ve ayrıca imzalı release derlemesi gerekir. Bu derlemede fiziksel telefon testi yapılmadı.
+Bu APK `debug` varyantıdır; Android Gradle Plugin'in Android Debug sertifikasıyla imzalıdır ve kişisel release anahtarı içermez. Android 8.0/API 26 ve üzeri cihazlar manifest düzeyinde desteklenir. Kurmak için APK'yı telefona alın, Dosyalar/İndirilenler içinden açın ve Android isterse yalnızca kullandığınız dosya uygulamasına “bilinmeyen uygulama yükleme” izni verin. Kurulumdan sonra bu izni kapatabilirsiniz. Paket kimliği `com.cabirbas.uap.mobile.debug`, görünen adı `UAP Mesajlaşma`dır. Bu bir debug önizlemesidir; Play Store/release dağıtımı değildir. Fiziksel telefon kurulumu ve açılışı test edilmedi.
 
 ## Sinyal servisi sınırı
 
@@ -31,4 +31,6 @@ Mevcut Worker uygulaması tek ve tam eşleşen `Origin` ayarını kabul ediyor. 
 
 ## Doğrulama durumu
 
-Yerelde `assembleDebug` ve `assembleDebugAndroidTest` başarılıdır; gerçek emulator bulunmadığı için UI testi burada çalıştırılamadı. PR workflow'u Android API 35 emulator'da ilk açılış, 48px dokunmatik hedef, ilk katılım, geri düğmesi, pause/resume ve sentetik ilk ekran görüntüsü testlerini çalıştıracak şekilde ayarlanmıştır. Workflow sonucu henüz gözlenmedi. APK ile SHA-256 emülatör başarısız olsa da Actions artifact'ine yüklenir; emulator screenshot yalnız test tamamlanırsa eklenir. Artifact 30 gün tutulur; bu yayın veya dağıtım değildir. Gerçek telefon ve Windows-host/Android-guest mesajlaşma/oda kapanma testleri yapılmadı.
+Yerelde `assembleDebug` ve `assembleDebugAndroidTest` derlemeleri başarılıdır. APK ZIP bütünlüğü, package/manifest, iki DEX dosyası, temel yerel UI/peer SDK assetleri ve v2 debug imzası doğrulandı. Güncel yerel debug APK SHA-256: `9e9f2c3195542987286dd7b9cf1a35625580e13d48f79460af47e7c6c01d5ad5`.
+
+Genel PR CI `52963525703` dört işi geçti. API 35 Android workflow'unda APK derlemesi/checksum başarılıdır; hosted runner emülatörü boot timeout verdi. Başka bir API 35 koşusunda instrumentation “0 tests” sonrasında process crash oldu; AndroidRuntime stack'i elde edilemedi. Runner'da KVM/donanım hızlandırma yoktu; TCG ve GPU kapatma ile tekrar denemede de boot tamamlanmadı. Bu nedenle ilk açılış/touch/back/lifecycle instrumentation testleri başarılı sayılmaz ve ekran görüntüsü yoktur. API 34 için tek başına workflow dispatch yetkili bağlantıda yok; yeni commit tam API 35 workflow'unu da tekrar çalıştıracağından ayrı API 34 koşusu yapılmadı. Son APK + checksum Actions artifact `18330530822` içinde, 30 gün tutulur; artifact'in CI içindeki checksum dosyası ayrıca byte-byte karşılaştırılmadı. Artifact yayın/release değildir. Windows-host/Android-guest mesajlaşma/oda kapanma ve gerçek telefon testleri yapılmadı.
