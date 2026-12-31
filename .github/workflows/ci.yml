@@ -94,6 +94,41 @@ jobs:
         if: runner.os == 'Windows'
         run: node scripts/windows-wrapper-smoke.mjs
 
+      - name: Native Windows UAP desktop synthetic fixture
+        if: runner.os == 'Windows'
+        run: node --test packaging/desktop/window.test.mjs packaging/desktop/windows-host.test.mjs
+
+      - name: Set up .NET 10 for Windows desktop host
+        if: runner.os == 'Windows' && matrix.node-version == 24
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.405
+
+      - name: Build and validate Windows WebView2 desktop package
+        if: runner.os == 'Windows' && matrix.node-version == 24
+        shell: pwsh
+        run: |
+          $output = Join-Path $env:RUNNER_TEMP 'UAP-Windows-x64-Desktop'
+          ./packaging/desktop/windows/build-portable.ps1 -OutputDirectory $output
+          $exe = Join-Path $output 'desktop/UAP.DesktopHost.exe'
+          $bytes = [IO.File]::ReadAllBytes($exe)
+          if ($bytes.Length -lt 512 -or $bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a) { throw 'Desktop host is not a valid DOS/PE executable.' }
+          $peOffset = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ($peOffset -lt 64 -or $peOffset + 6 -gt $bytes.Length -or [Text.Encoding]::ASCII.GetString($bytes, $peOffset, 4) -ne "PE`0`0") { throw 'Desktop host PE signature is invalid.' }
+          $machine = [BitConverter]::ToUInt16($bytes, $peOffset + 4)
+          if ($machine -ne 0x8664) { throw ('Desktop host is not x64; PE machine=0x{0:x4}' -f $machine) }
+          Write-Output ('WINDOWS_DESKTOP_PE_MACHINE=0x{0:x4}' -f $machine)
+          Write-Output ('WINDOWS_DESKTOP_EXE_SHA256=' + (Get-FileHash -Algorithm SHA256 $exe).Hash.ToLowerInvariant())
+
+      - name: Retain verified Windows WebView2 desktop package
+        if: runner.os == 'Windows' && matrix.node-version == 24
+        uses: actions/upload-artifact@v4
+        with:
+          name: UAP-Windows-x64-Desktop
+          path: ${{ runner.temp }}/UAP-Windows-x64-Desktop.zip
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Native Windows ACP npm shim fixture
         if: runner.os == 'Windows'
         run: node scripts/acp-windows-shim-smoke.mjs
