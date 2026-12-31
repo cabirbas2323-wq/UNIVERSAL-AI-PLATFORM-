@@ -115,6 +115,12 @@ try {
   await game.click(); await template.locator("input[type=checkbox]").first().waitFor();
   assert.equal(await template.locator("input[type=checkbox]").count(),4);
   assert.equal(await template.locator("input[type=checkbox]:disabled").count(),4);
+  const gamePreview=await template.innerText();
+  assert.match(gamePreview,/Yalnız oda ve rol önerileri eklenir/);
+  assert.match(gamePreview,/tanımlı kaynak gereksinimi yok; bu, kaynakların bağlı olduğu anlamına gelmez/);
+  assert.match(gamePreview,/Önerilen rol: Oynanış geliştiricisi/);
+  assert.match(gamePreview,/Yetenek önerileri \(erişim sağlamaz\): Oynanış tasarlama \(gameplay.design\)/);
+  assert.match(gamePreview,/Yazılım odası/);
   await template.getByRole("button",{name:"Seçilen odaları oluştur"}).click(); await template.waitFor({state:"detached"});
   assert.equal(postCount(gamePath),1);
   assert.equal(store.listRooms(ws,owner).filter(item=>item.templateId==="game-development@1").length,4);

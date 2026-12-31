@@ -170,6 +170,26 @@ doğrulandı. Son Node 24 `npm test` koşusu 905/905 geçti; `npm run check`,
 hedefli kimlik regresyon testi ve kabul betiği sözdizim kontrolü geçti.
 Node 22 yerel ortamda kurulu değildi ve denenmedi.
 
+## Hazır oda kataloğu: Türkçe seçim özeti
+
+Gerçek Chromium 156 sentetik profilde 8 hazır oda kategorisinin kısa Türkçe
+özetleri görünür; düğme erişilebilir adı kategori adı olarak kalır ve özet
+`aria-describedby` ile açıklanır. Araştırma ve Oyun Geliştirme şablonlarında
+katalog açıklaması, Türkçe oda amaçları, önerilen rol ve yetenekler açıkça
+öneri olarak gösterilir. Gerekli kaynak türleri insana dönük Türkçe adla ve
+ham katalog anahtarıyla görünür; bunların bu seçimle bağlanmadığı ve
+mevcudiyetlerinin kontrol edilmediği belirtilir. Kaynak gereksinimi olmayan
+şablon da kaynak varmış gibi sunulmaz. Var olan metadata, katalog sürümleri,
+izinler ve API değişmedi.
+
+320/390/1280 px kategori ve 320/390/1280 px modal yerleşimleri Chromium'da
+doğrulandı; yatay taşma yok ve dar ekranda modal kendi içinde kayabiliyor.
+`npm run check`, build, `src/tests/catalog-dashboard.test.ts` 6/6,
+`dashboard-first-template-smoke.mjs` ve `dashboard-room-create-smoke.mjs`
+geçti. `dashboard-room-a11y-smoke.mjs` klavye, oda oluşturma ve modal dahil
+45/45 kontrolle geçti. Ekran kanıtları `UAP-Ready-Room-Catalog-Evidence`
+Library arşivinde.
+
 Yeni ekranlar ve önceki oda ekranları Library teslim paketinde birlikte
 toplandı; kaynak kanıtları `test-logs/dec31-settings-home-final/` ve
 `test-logs/room-ui-viewport-dec31/` altında yer alır. Gerçek kullanıcı,

@@ -88,6 +88,11 @@ test("dashboard shows versioned catalogue and declared recommendation, creates e
   await get("catalog-template").fire("change");
   assert.match(get("catalog-detail").textContent,/Video düzenleme/);
   assert.match(get("catalog-detail").textContent,/media-files/);
+  assert.match(get("catalog-detail").textContent,/Gerekli kaynak türleri \(bu seçimde bağlı değil\)/);
+  assert.match(get("catalog-detail").textContent,/Bu şablon kaynakların varlığını denetlemez/);
+  assert.match(get("catalog-detail").textContent,/Önerilen rol: Düzenleyici/);
+  assert.match(get("catalog-detail").textContent,/Yetenek önerileri \(doğrulanmadı\)/);
+  assert.match(get("catalog-detail").textContent,/Medya okuma \(media.read\)/);
   get("recommend-input").value = JSON.stringify({tools:[
     {toolId:"editor:render",capabilities:["video.edit","video.render"]},
     {toolId:"editor:inspect",capabilities:["media.inspect","media.read"]},

@@ -435,10 +435,10 @@ pre:focus-visible { box-shadow: inset 0 0 0 3px #93c5fd; }
 .room-description {white-space:pre-wrap;max-height:8em;overflow:auto;border-left:3px solid var(--accent);padding-left:.75em}
 
 /* Ready-room preview remains a real native dialog, with scoped room choices. */
-.admin.room-template-create {width:min(620px,94vw)}
+.admin.room-template-create {width:min(620px,94vw);max-height:90dvh;box-sizing:border-box;overflow:auto}
 .admin .template-room-choice {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start;gap:.65em;margin:0;padding:.6em;border:1px solid var(--stroke);border-radius:.6em;background:var(--surface)}
 .admin .template-room-choice input {width:auto;margin:.25em 0 0;accent-color:#6941db}
-.admin .template-room-choice .small {margin-top:.2em;font-weight:400;color:var(--soft)}
+.admin .template-room-choice .small {margin-top:.2em;font-weight:400;color:var(--soft);overflow-wrap:anywhere}
 
 /* Direct task handoff cards mirror the technical controller without a second state store. */
 .direct-handoffs{list-style:none;padding:0;margin:.5rem 0;min-width:0}
