@@ -98,7 +98,7 @@ try{
   await own.page.locator("#room").evaluate(node=>{node.value="";node.dispatchEvent(new Event("change"));});
   await own.page.waitForFunction(()=>document.querySelector("dialog.room-local-folder [role=status]")?.textContent.includes("Yerel yol temizlendi"));
   assert.equal(await field.inputValue(),"");assert.ok(await copy.isDisabled());assert.equal(requests.length,beforeCopy);
-  await dlg.getByRole("button",{name:"Kapat",exact:true}).click();assert.equal(await dlg.count(),0);await own.context.close();
+  await dlg.getByRole("button",{name:"Kapat",exact:true}).click();await dlg.waitFor({state:"detached"});assert.equal(await dlg.count(),0);await own.context.close();
   const readOnly=await pageFor(viewer);const viewerFeature=readOnly.hub.getByRole("button",{name:"Yerel çalışma klasörü",exact:true});
   assert.ok(await viewerFeature.isDisabled());assert.equal(requests.some(r=>r.actor===viewer),false);await readOnly.context.close();
   assert.deepEqual(errors,[]);assert.equal(requests.length,8);

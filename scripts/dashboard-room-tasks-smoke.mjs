@@ -53,6 +53,15 @@ try{
  }
  await connect(actor);assert.equal(store.listRoomSessions(room.roomId,actor).length,0);
  await open();assert.equal(await create.isDisabled(),true);
+ assert.equal(await modal.getByRole("button",{name:"Kapat",exact:true}).evaluate(el=>el===document.activeElement),true,"task dialog keeps focus on an available control during initial read");
+ for(const width of [320,768,1440]){
+  await page.setViewportSize({width,height:844});
+  const shape=await modal.evaluate(el=>({width:el.getBoundingClientRect().width,scroll:el.scrollWidth,client:el.clientWidth,document:document.documentElement.scrollWidth,inner:innerWidth}));
+  assert.ok(shape.width<=width&&shape.scroll<=shape.client+1&&shape.document<=shape.inner+1,"task dialog fits viewport "+width+": "+JSON.stringify(shape));
+ }
+ await page.setViewportSize({width:1280,height:900});
+ assert.equal(await modal.getByRole("searchbox",{name:"Görev ara",exact:true}).isVisible(),true);
+ assert.equal(await modal.getByRole("combobox",{name:"Durum",exact:true}).isVisible(),true);
  await field.fill("   ");assert.equal(await create.isDisabled(),true);
  await field.fill("İlk yerel görev");await create.click();await feedback.getByText(/güncel odada doğrulandı/).waitFor();
  const initial=(await api("GET",path)).tasks[0];assert.ok(initial);assert.equal(initial.title,"İlk yerel görev");assert.equal(initial.completed,false);assert.equal(initial.revision,1);
@@ -78,11 +87,14 @@ try{
  await modal.getByRole("button",{name:"Düzenle: Düzenlenmiş yerel görev",exact:true}).click();
  await modal.getByRole("textbox",{name:"Görev adını düzenle: Düzenlenmiş yerel görev"}).fill("Eski sürüm");
  await modal.getByRole("button",{name:"Adı kaydet",exact:true}).click();
- await feedback.getByText(/tekrar gönderilmedi/).waitFor();assert.equal((await api("GET",path)).tasks[0].title,"Başka düzenleyici değişikliği");
+ await feedback.getByText(/başka bir düzenleyici tarafından değiştirildi.*uygulanmadı/i).waitFor();
+ assert.equal((await api("GET",path)).tasks[0].title,"Başka düzenleyici değişikliği");
  await modal.getByRole("button",{name:"Listeyi yenile",exact:true}).click();
- await feedback.getByText(/Önceki yazma sonucu belirsiz/).waitFor();assert.ok(await create.isDisabled());
- await modal.getByRole("button",{name:"Yeni işleme geç",exact:true}).click();
- console.log("PASS stale revision cannot overwrite concurrent edit; explicit verified reload and new-operation confirmation");
+ await feedback.getByText("Oda görevleri doğrulandı.",{exact:true}).waitFor();
+ assert.equal(await modal.getByRole("button",{name:"Yeni işleme geç",exact:true}).isVisible(),false);
+ assert.equal(await api("GET",path).then(result=>result.tasks[0].title),"Başka düzenleyici değişikliği");
+ await field.fill("Çakışma sonrası yeni görev");assert.equal(await create.isDisabled(),false);await field.fill("");
+ console.log("PASS definite stale-revision rejection is distinguished from uncertain writes; verified refresh unlocks new work without replay");
  await field.fill("Kayıp yanıt görevi");loseCreate=true;await create.click();
  await feedback.getByText(/tekrar gönderilmedi/).waitFor();assert.equal(hits("POST"),2);
  assert.equal((await api("GET",path)).tasks.length,2);

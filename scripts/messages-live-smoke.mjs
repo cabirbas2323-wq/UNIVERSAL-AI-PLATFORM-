@@ -275,8 +275,15 @@ try {
     await owner.fill("#message","");
     console.log("PASS controlled synthetic outage event on real local WebRTC: misleading ready/path removed, send disabled, draft retained, recovered fresh path without new signaling");
   }
+  await owner.selectOption("#theme", "dark");
   await owner.screenshot({ path: join(output, "messages-dark.png") });
-  await owner.click("#theme");
+  await owner.fill("#message", "theme-draft-fixture");
+  const p2pBeforeTheme = await owner.textContent("#connection"), requestsBeforeTheme = workerRequests.length;
+  await owner.selectOption("#theme", "light");
+  assert.equal(await owner.inputValue("#message"), "theme-draft-fixture");
+  assert.equal(await owner.textContent("#connection"), p2pBeforeTheme);
+  assert.equal(workerRequests.length, requestsBeforeTheme, "Appearance changes do not touch P2P/signaling");
+  await owner.fill("#message", "");
   await owner.screenshot({ path: join(output, "messages-light.png") });
   await guest.fill("#message", "<img src=x> Sadece metin");
   await guest.click("#send");
@@ -589,8 +596,8 @@ try {
   await group.check("#select-misafir-1");
   await group.check("#select-misafir-2");
   for (const theme of ["dark", "light"]) {
+    await group.selectOption("#theme", theme);
     await group.screenshot({ path: join(output, "group-" + theme + ".png") });
-    await group.click("#theme");
   }
   await group.setViewportSize({ width: 360, height: 800 });
   assert.ok(

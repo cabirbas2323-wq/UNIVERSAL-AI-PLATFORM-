@@ -21,7 +21,7 @@ store.addWorkspaceMember(w.workspaceId,owner,viewer,WorkspaceRole.VIEWER);store.
 store.addRoomReference(other.roomId,owner,{url:"https://docs.example.com/other-room-fixture",title:"Hidden fixture"});
 const server=app.listen(0,"127.0.0.1");await new Promise((r,j)=>{server.once("listening",r);server.once("error",j);});
 const origin="http://127.0.0.1:"+server.address().port,base="/api/rooms/"+room.roomId+"/references";
-const requests=[],errors=[];let browser,drop="",holdRolePath=null,roleReadEntered,releaseRoleRead;
+const requests=[],errors=[];let browser,drop="",failRead=false,holdRolePath=null,roleReadEntered,releaseRoleRead;
 const roleReadArrived=new Promise(resolve=>{roleReadEntered=resolve;});
 try{
  browser=await chromium.launch({headless:true,chromiumSandbox:process.env.UAP_ISOLATED_CHROMIUM!=="1",executablePath:exe});
@@ -34,6 +34,7 @@ try{
   if(drop===q.method()&&path.startsWith(base)){
    drop="";const result=await r.fetch();assert.ok(result.ok(),"fixture write actually committed");await result.dispose();return r.abort("failed");
   }
+  if(failRead&&q.method()==="GET"&&path===base){failRead=false;return r.fulfill({status:503,contentType:"application/json",body:'{"error":"fixture"}'});}
   if(q.method()==="GET"&&holdRolePath===path){
    holdRolePath=null;const response=await r.fetch();roleReadEntered();await new Promise(resolve=>{releaseRoleRead=resolve;});
    try{return await r.fulfill({response});}catch{return;}
@@ -84,6 +85,15 @@ try{
   await title.fill(name);await url.fill(value);await add.click();await approve.waitFor();await approve.click();
  }
  await connect(owner);await choose(true);await waitNotice("0 bağlantı kaydı doğrulandı");
+ assert.equal(await dlg.getByRole("button",{name:"Kapat",exact:true}).evaluate(el=>el===document.activeElement),true,"dialog begins on close control");
+ for(const width of [320,768,1440]){
+  await page.setViewportSize({width,height:844});
+  const shape=await dlg.evaluate(el=>({width:el.getBoundingClientRect().width,scroll:el.scrollWidth,client:el.clientWidth,document:document.documentElement.scrollWidth,inner:innerWidth}));
+  assert.ok(shape.width<=width&&shape.scroll<=shape.client+1&&shape.document<=shape.inner+1,"reference dialog fits viewport "+width+": "+JSON.stringify(shape));
+ }
+ await page.setViewportSize({width:1280,height:900});
+ const search=dlg.getByRole("searchbox",{name:"Kaynak bağlantılarında ara",exact:true});
+ await search.waitFor({state:"visible"});assert.equal(await search.isEnabled(),true);
  assert.equal(await dlg.locator("a").count(),0);
  await title.fill("Safe public fixture");
  for(const invalid of ["https://docs.example.com/X?token=synthetic-fixture","https://localhost/","https://127.0.0.1/X","https://x.nip.io/","https://docs.example.com/../X","https://docs.example.com/%2f"]){
@@ -120,16 +130,37 @@ try{
  await dlg.getByRole("button",{name:"Yeniden oku"}).click();await waitNotice("Önceki işlem doğrulanamamıştı");
  assert.ok(!store.listRoomReferences(room.roomId,owner).some(x=>x.linkId===next.linkId));assert.equal(count("DELETE"),1);
  console.log("PASS exact stale delete cannot remove re-add; committed lost DELETE unknown, no replay; absence verified");
+ for(let i=0;i<22;i++)store.addRoomReference(room.roomId,owner,{url:"https://docs.example.com/reference-"+String(i).padStart(2,"0"),title:"Reference fixture "+String(i).padStart(2,"0")});
+ await dlg.getByRole("button",{name:"Yeniden oku",exact:true}).click();
+ await page.waitForFunction(()=>{const n=document.querySelector(".room-reference-admin .resource-catalog-controls > p");return Boolean(n?.getClientRects().length&&n.textContent.includes("23 kayıt")&&document.querySelectorAll(".repository-link-row").length===10);});
+ await search.fill("Reference fixture 21");assert.equal(await dlg.locator(".repository-link-row").count(),1);
+ assert.match(await dlg.locator(".repository-link-row").innerText(),/reference-21/);
+ await search.fill("no-such-local-reference");assert.equal(await dlg.locator(".repository-link-row").count(),0);
+ assert.match(await dlg.locator("section[aria-label='Odadaki kaynak bağlantıları']").innerText(),/Bu aramada eşleşen kayıt yok/);
+ await search.fill("");assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ await dlg.getByRole("button",{name:"Sonraki kayıtlar",exact:true}).click();assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ await dlg.getByRole("button",{name:"Sonraki kayıtlar",exact:true}).click();assert.equal(await dlg.locator(".repository-link-row").count(),3);
+ await dlg.getByRole("button",{name:"Önceki kayıtlar",exact:true}).click();assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ assert.equal(count("POST"),2,"local search and paging never write");
+ console.log("PASS accessible local reference search, no-match state and 10-row paging; no API writes");
+ failRead=true;await dlg.getByRole("button",{name:"Yeniden oku",exact:true}).click();await waitNotice("Bağlantılar doğrulanamadı");
+ assert.equal(await dlg.locator(".repository-link-row").count(),0);assert.equal(await dlg.getByText("https://docs.example.com/reference-21",{exact:true}).count(),0);
+ assert.equal(await search.isVisible(),false,"failed catalog read hides stale filters and rows");
+ await dlg.getByRole("button",{name:"Yeniden oku",exact:true}).click();
+ await page.waitForFunction(()=>{const n=document.querySelector(".room-reference-admin .resource-catalog-controls > p");return Boolean(n?.getClientRects().length&&n.textContent.includes("23 kayıt"));});
+ assert.equal(await dlg.locator(".repository-link-row").count(),10);
+ console.log("PASS failed catalog read clears old rows and filters; explicit successful reload restores current list");
  await dlg.getByRole("button",{name:"Kapat"}).click();await dlg.waitFor({state:"detached"});
  await page.locator("#settings").click();await page.locator("#theme-choice").selectOption("light");
  await page.setViewportSize({width:390,height:844});await page.locator("#rooms-page").click();await page.locator("#screen").getByRole("button",{name:"Kaynak bağlantısı",exact:true}).click();await dlg.waitFor();
- await waitNotice("1 bağlantı kaydı doğrulandı");assert.ok(await dlg.getByRole("button",{name:"Adresi kopyala",exact:true}).isEnabled());
+ await waitNotice("23 bağlantı kaydı doğrulandı");assert.ok(await dlg.getByRole("button",{name:"Adresi kopyala",exact:true}).first().isEnabled());
  const shape=await dlg.evaluate(n=>({w:n.getBoundingClientRect().width,scroll:n.scrollWidth,client:n.clientWidth}));
  assert.ok(shape.w<=390&&shape.scroll<=shape.client+1);
  assert.ok(await dlg.getByLabel("Kaynak başlığı").isVisible());
  if(output)await page.screenshot({path:join(output,"reference-narrow.png")});
  await dlg.getByRole("button",{name:"Kapat"}).click();await page.setViewportSize({width:1280,height:900});
- await connect(viewer);await choose();await waitNotice("1 bağlantı kaydı doğrulandı");
+ await connect(viewer);await choose();await waitNotice("23 bağlantı kaydı doğrulandı");
+ await dlg.getByRole("searchbox",{name:"Kaynak bağlantılarında ara",exact:true}).fill("lost");
  assert.equal(await dlg.getByText("https://docs.example.com/lost",{exact:true}).count(),1);
  assert.ok(!await url.isVisible());assert.equal(await dlg.getByRole("button",{name:"Bağlantıyı kaldır"}).count(),0);
  assert.ok(await dlg.getByRole("button",{name:"Adresi kopyala",exact:true}).isEnabled());

@@ -112,6 +112,9 @@ try{
   await observe.click();await page.waitForFunction(()=>document.querySelector(".direct-context-result").textContent.includes("İlk örnek"));
   assert.equal(observationCalls().length,1);assert.equal(listCalls().length,beforeOpen+2);
   assert.deepEqual(observationCalls()[0].body,{adapterId:"chromium-cdp-browser",environmentId:chosen,diagnoseElementIds:[]});
+  assert.match(await result.textContent(),/Gözlem kaydı: .+ · \d{4}-\d{2}-\d{2}T.+Z · sıra 1/);
+  assert.match(await result.textContent(),/Seçili öğe koordinatı\/çerçevesi: bu yanıtta geometri yok; bilinmiyor\./);
+  assert.match(await result.textContent(),/bağımsız kanıt veya başarı doğrulaması değildir/);
   assert.doesNotMatch(await result.textContent(),/PRIVATE|private-path|private-query/);
   console.log("PASS explicit discovery, real target choice, fresh exact target, first structural baseline with no titles or labels");
   await observed.evaluate(()=>{document.querySelector("#test").style.left="180px";});
@@ -224,9 +227,12 @@ try{
   assert.equal(observationCalls().length,15);assert.doesNotMatch(await dialog.textContent(),/PRIVATE-CONTROL-FIXTURE/);
   await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});
   console.log("PASS real checkbox chosen by opaque catalog ID; false to true AX state, malformed state rejected without leaking label or extra observation");
-  await connect("fixture_outsider");await open();await adapter.selectOption("chromium-cdp-browser");await list.click();
-  await page.waitForFunction(()=>document.querySelector(".direct-context-status").textContent.includes("yalnız platform sahibi"));
-  assert.equal(await observe.isDisabled(),true);assert.equal(await target.inputValue(),"");
+  await connect("fixture_outsider");
+  const deniedContextButton=page.locator("#screen").getByRole("button",{name:"Ortam Algısı",exact:true});
+  assert.equal(await deniedContextButton.isDisabled(),true);
+  const beforeDeniedContext=calls.length;await deniedContextButton.evaluate(el=>el.click());
+  assert.equal(await page.locator("dialog.direct-context-dialog").count(),0);
+  assert.equal(calls.length,beforeDeniedContext,"non-owner cannot enumerate targets or create a context dialog");
   assert.equal(observationCalls().length,15);
   assert.deepEqual(errors,[]);
   console.log("PASS separate non-owner is denied before any observation, no raw errors or external requests");

@@ -57,6 +57,17 @@ export interface CreatedAgentSessionMove {
   session: AgentSession;
 }
 
+export interface RoomOverviewPageRead {
+  readonly rooms: ReadonlyArray<{
+    readonly room: Room;
+    readonly selfRole: RoomRole;
+    readonly sessions: ReadonlyArray<AgentSession>;
+    readonly taskCount: number;
+    readonly completedTaskCount: number;
+  }>;
+  readonly nextOffset: number | null;
+}
+
 /** Internal removal receipt; session IDs are used for scoped runtime cleanup. */
 export interface RoomMemberRemoval {
   roomId: string;
@@ -915,6 +926,36 @@ export class InMemoryPlatformStore {
       }
     }
     return result.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.roomId.localeCompare(b.roomId));
+  }
+
+  /** Read one authorized local overview page, aggregating sessions and checklist
+   * counts once per page. The small-page path reuses the established queries. */
+  readRoomOverviewPage(workspaceId:string,requestedBy:string,offset:number,limit:number):RoomOverviewPageRead {
+    if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>100)
+      throw new ValidationError("Room overview page bounds are invalid.");
+    const all=this.listRooms(workspaceId,requestedBy),page=all.slice(offset,offset+limit);
+    const nextOffset=offset+page.length<all.length?offset+page.length:null;
+    if(page.length<=1){
+      return {rooms:page.map(room=>({
+        room,selfRole:this.requireRoomRole(room.roomId,requestedBy,new Set(Object.values(RoomRole))),
+        sessions:this.listRoomSessions(room.roomId,requestedBy),
+        ...this.roomTaskCounts(room.roomId,requestedBy),
+      })),nextOffset};
+    }
+    const rows=new Map(page.map(room=>[room.roomId,{
+      room,selfRole:this.requireRoomRole(room.roomId,requestedBy,new Set(Object.values(RoomRole))),
+      sessions:[] as AgentSession[],taskCount:0,completedTaskCount:0,
+    }]));
+    // Validate the same task-read scope before aggregating the selected page.
+    for(const room of page)this.requireTaskScope(room.roomId,requestedBy,false);
+    for(const session of this.sessions.values()){
+      const row=rows.get(session.roomId);if(row)row.sessions.push(session);
+    }
+    for(const task of this.roomTasks.values()){
+      const row=rows.get(task.roomId);if(row){row.taskCount++;if(task.completed)row.completedTaskCount++;}
+    }
+    for(const row of rows.values())row.sessions.sort((a,b)=>a.createdAt.localeCompare(b.createdAt)||a.sessionId.localeCompare(b.sessionId));
+    return {rooms:[...rows.values()],nextOffset};
   }
 
   createAgentSession(

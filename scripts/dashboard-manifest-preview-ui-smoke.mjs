@@ -114,7 +114,7 @@ try {
   await dialog().getByRole("button", { name: "Kapat" }).click();
 
   await page.locator("#settings").click();
-  await page.getByLabel("Tema · bu sayfa").selectOption("light");
+  await page.getByLabel("Tema").selectOption("light");
   await openRoom(); await opener().click(); await dialog().waitFor();
   const light = await dialog().evaluate(node => getComputedStyle(node).backgroundColor);
   assert.notEqual(light, dark, "dialog follows the dashboard theme variables");

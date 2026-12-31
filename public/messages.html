@@ -21,19 +21,25 @@
 <div id="stage">
   <div id="bar">
     <div class="row"><span class="brand-icon" data-icon="chat"></span><div><h1>Mesajlaşma</h1>Gerçek kullanıcılarla oda kodu üzerinden güvenli iletişim.</div></div>
-    <div class="row"><span class="pill" id="connection" role="status">P2P bekliyor</span><span id="total" class="pill">0 kullanıcı</span><button type="button" id="origin-settings" data-icon="settings">Sinyal adresi</button><button type="button" id="theme" data-icon="sun">Açık tema</button></div>
+    <div class="row"><span class="pill" id="connection" role="status">P2P bekliyor</span><span id="total" class="pill">0 kullanıcı</span><button type="button" id="origin-settings" data-icon="settings">Sinyal adresi</button><label class="theme-control" for="theme">Tema</label><select id="theme" aria-describedby="theme-status"><option value="system">Sistem</option><option value="light">Açık</option><option value="dark">Koyu</option></select><span id="theme-status" role="status" aria-live="polite"></span></div>
   </div>
   <main>
     <aside id="directory">
-      <div class="spread"><h2 data-icon="chat">Mesajlaşma</h2><button class="primary" id="create" data-icon="add">Yeni Oda</button></div>
+      <div class="spread"><h2 data-icon="chat">Mesajlaşma</h2><button class="primary" id="create" data-icon="add">Oda aç</button></div>
+      <small id="first-use-help">Oda sahibi kısa süreli oluşturma koduyla oda açar. Misafir, sahibinden aldığı ayrı davet koduyla katılır; hesap veya operatör anahtarı gerekmez.</small>
       <div class="tabs"><button class="primary" id="mine" data-icon="users" aria-pressed="true">Odalarım</button><button disabled aria-describedby="limits" data-icon="user">DM (Özel)</button></div>
-      <button id="join" data-icon="key">Davet koduyla katıl</button>
+      <button id="join" data-icon="key">Davete katıl</button>
       <div class="row"><label class="search" data-icon="search"><input type="search" id="search" autocomplete="off" placeholder="Oda veya katılımcı ara…" aria-label="Oda veya katılımcı ara"></label><button id="filter" aria-label="Yalnızca bağlı odaları göster" aria-pressed="false" title="Yalnızca bağlı odaları göster" data-icon="filter"></button></div>
       <details open><summary id="active">Aktif Odalar (0)</summary><div id="rooms"></div></details>
       <details open><summary id="people">Katılımcılar (0)</summary><div id="members"></div></details>
-      <a id="group-link" href="/messages-group" target="_blank" rel="noopener noreferrer" data-icon="users">Çok kişili oda · ayrı sekme</a>
-      <a href="/messages-trio" target="_blank" rel="noopener noreferrer">Üç kişilik ortak sohbet · ayrı deneysel oturum, yeni sekme</a>
-      <small>Her oda bir sahip ve bir misafir içindir. Bu sekmede en çok 8 oda açabilirsiniz. <a href="/peer-group" target="_blank" rel="noopener noreferrer">Klasik grup yönetimi · ayrı sekme</a></small>
+      <small>Bu sekmede en çok 8 bire bir oda açabilirsiniz.</small>
+      <details id="other-room-types" class="experimental-options">
+        <summary>Diğer oda türleri · deneysel</summary>
+        <small>Bu bağlantılar ayrı sekmede ve ayrı oturum açar; buradaki bire bir odaları değiştirmez.</small>
+        <a id="group-link" href="/messages-group" target="_blank" rel="noopener noreferrer" data-icon="users">Çok kişili oda · ayrı sekme</a>
+        <a href="/messages-trio" target="_blank" rel="noopener noreferrer">Üç kişilik ortak sohbet · ayrı deneysel oturum, yeni sekme</a>
+        <a href="/peer-group" target="_blank" rel="noopener noreferrer">Klasik grup yönetimi · ayrı sekme</a>
+      </details>
     </aside>
     <article id="chat" tabindex="-1" aria-label="Oda mesajları">
       <div class="spread chat-head"><div class="identity"><span data-icon="chat" class="orb"></span><div><h2 id="room-title">Bir oda seçin</h2><div id="subtitle" class="soft">Oda oluşturun veya özel bir davetle katılın.</div></div></div>
@@ -69,12 +75,12 @@
     <div class="spread"><h2 id="setup-title"></h2><button type="button" id="cancel" data-icon="x" aria-label="Kapat"></button></div>
     <p id="origin-change-notice" role="status" aria-live="polite" hidden></p>
     <div id="room-name-field"><label for="label">Oda adı · yalnızca bu cihazda</label><input id="label" maxlength="60" required></div>
-    <div id="origin-field"><label for="origin">Güvendiğiniz HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false" aria-describedby="origin-role-help"><small id="origin-role-help">Sinyal servisi (örneğin Cloudflare) cihazları tanıştırır; sohbet içeriğini taşımaz.</small><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
+    <div id="origin-field"><label for="origin">Doğruladığınız HTTPS sinyal adresi</label><input id="origin" type="url" maxlength="2048" placeholder="https://…" spellcheck="false" aria-describedby="origin-role-help"><small id="origin-role-help">Sinyal servisi cihazları tanıştırır, sohbet metnini taşımaz. Kaydedilmiş güvenilir adres yoksa sahibin veya operatörün güvenli kanaldan verdiği adresi ayrıca doğrulayın. Bu form gönderilmeden bağlantı kurulmaz.</small><label class="remember-origin"><input type="checkbox" id="remember-origin"> Bu adresi bu cihazda güvenilir olarak kaydet</label></div>
     <p id="selected-origin" class="selected-origin" hidden></p>
     <div id="owner-fields">
-      <label for="token">Tek oda için kısa ömürlü create kodu</label>
+      <label for="token">Tek kullanımlık oda açma kodu</label>
       <input id="token" type="password" autocomplete="new-password" minlength="49" maxlength="49" spellcheck="false">
-      <small>Yetkili operatörden güvenli kanalla alın; 5 dakika içinde bir kez kullanılır. Global operator secret'ını bu ekrana yazmayın.</small>
+      <small>Operatörden güvenli kanalla alın; 5 dakika içinde bir kez kullanılır. Bu, global operatör anahtarı değildir.</small>
       <div class="approved-device-grant">
         <button type="button" id="device-grant-request" aria-describedby="device-grant-help device-grant-status">Onaylı cihazdan kısa kod al</button>
         <small id="device-grant-help">Önce “Sinyal adresi ayarla” ile adresi güvenilir olarak kaydedin. Yalnız o adreste, daha önce operatör tarafından onaylanan aynı tarayıcı ve etkin deneysel cihaz özelliğiyle çalışır. Kod alındığında oda otomatik açılmaz.</small>
@@ -82,7 +88,7 @@
         <p id="device-grant-status" role="status" aria-live="polite"></p>
       </div>
     </div>
-    <div id="guest-fields"><label for="guest-code">Özel davet kodu</label><textarea id="guest-code" maxlength="2048" autocapitalize="off" rows="4" autocomplete="off" spellcheck="false"></textarea></div>
+    <div id="guest-fields"><label for="guest-code">Oda sahibinin verdiği özel davet kodu</label><textarea id="guest-code" maxlength="2048" autocapitalize="off" rows="4" autocomplete="off" spellcheck="false" aria-describedby="guest-code-help"></textarea><small id="guest-code-help">Misafir hesabı veya operatör anahtarı gerekmez. Kodu yalnız oda sahibinden güvenli kanalla alın.</small></div>
     <fieldset id="ice-fields" aria-describedby="ice-help"><legend>Bağlantı yolu · isteğe bağlı</legend>
       <label for="ice-mode">Ağ yolu</label><select id="ice-mode" aria-describedby="ice-mode-explanation ice-help"><option value="host-only" selected>Yalnız yerel ağ · varsayılan</option><option value="direct-preferred">Doğrudan + isteğe bağlı STUN / TLS TURN</option><option value="relay-only">Yalnız TLS TURN rölesi</option></select>
       <p id="ice-mode-explanation" class="selected-origin" role="status" aria-live="polite">Aynı yerel ağda ilk deneme; dış bağlantı servisi kullanılmaz. Farklı ağlarda bağlantı garanti değildir.</p>

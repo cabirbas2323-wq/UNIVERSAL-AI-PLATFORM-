@@ -67,13 +67,24 @@ yolu doğru kullandığını sınar.
 Navigation-fix dalındaki workflow ayrıca Playwright Chromium'u kurup yerel
 loopback browser fixture'ını çalıştırır; fixture dış hostlara istekleri engeller.
 
-CI çıktısı `UAP-Windows-x64-Portable.zip`. Kullanıcı akışı:
+CI'nin kullanıcıya verdiği Actions artifact'i dış bir ZIP'tir. Dış ZIP,
+`UAP-Windows-x64-Portable.zip` adındaki gerçek uygulama ZIP'ini içerir.
+Kullanıcı akışı:
 
-1. ZIP artifact'ini indirip normal kullanıcı klasörüne çıkar.
-2. `Start-UAP-Portable.cmd` dosyasına çift tıkla.
-3. Geçici demo veya profil menüsünü seç; yeni kalıcı profil için ayrı
+1. Actions run sayfasından artifact ZIP'ini indir.
+2. Dış ZIP'i çıkar; içindeki `UAP-Windows-x64-Portable.zip` dosyasını yeni,
+   normal kullanıcı klasörüne çıkar.
+3. Klasör kökündeki `Start-UAP-Portable.cmd` dosyasına çift tıkla.
+4. Geçici demo veya profil menüsünü seç; yeni kalıcı profil için ayrı
    onayları ver.
-4. İsterse açılış öncesi tarayıcı seçimine `evet` de.
+5. İstersen açılış öncesi tarayıcı seçimine `evet` de.
+
+Başlatıcı terminalde yerel `127.0.0.1` adresini gösterir. Dashboard'da
+Ayarlar > Bağlantı bölümünden **Yerel Bearer** modunu seçin ve tokenı yalnız
+UAP'ın yerel parola alanına girin. Tokenı URL, launcher argümanı veya loga
+koymayın. Geçici demo tokenı yalnız o çalıştırmada yaşar; yeni kalıcı profil
+tokenı terminalde bir kez gösterilir, güvenli parola kasasına kaydedin.
+Terminali UAP çalışırken açık tutun; kapatmak için orada Ctrl+C kullanın.
 
 Başlatıcı PATH'i sadece kendi child process'i için runtime klasörüne ekler.
 Windows ayarı yazmaz, admin istemez, kurulum yapmaz. Mevcut profil yolu
@@ -87,14 +98,19 @@ Node Release Team imzasıyla doğrulanmıştır.
   doğrulandı.
 - Frozen lock'tan Express-only üretim kurulumu, 65 paket ve lisans dosyaları
   Linux sandbox'ında kontrol edildi.
-- [Windows portable build run](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52799727392)
-  native Windows hosted runner'da paketi, `cmd.exe` fixture'ını ve gerçek
-  Chromium yerel gezinme fixture'ını geçti. Artifact adı
-  `UAP-Windows-x64-Portable.zip`; indirmek için workflow run sayfasındaki
-  Artifacts bölümünü kullanın.
-- Ana CI [run 52801087974](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52801087974)
-  Node 22/24 Linux/Windows matrisinde 4/4 geçti; ana test paketi Node 22 ve
-  24 üzerinde 905/905 sonuç verdi. Otomatik mock ve sentetik fixture'lar gerçek
+- [Windows portable build run 52799727392](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52799727392)
+  tarihsel doğrulama noktasıdır: artifact `18261306919`, üretim commit'i
+  `39b7e5a554a60b4338d97aeb124cbac8f976dff7`, sona erme
+  `2027-01-29 17:13:22 UTC`. Actions dış ZIP SHA-256
+  `b6f25575b97e27bba856aff503904258a564eccff66e8163da33386c59731edc`;
+  onun içindeki uygulama ZIP'i SHA-256
+  `b28c4f46e2ff67d5efa6f61ded330131f3a692e81b9da33b7f7d6b463b9b8b05`.
+  Hosted Windows runner'da portable assembler, `cmd.exe` fixture'ı ve
+  Chromium yerel gezinme fixture'ı geçti; bu güncel main build'i değildir.
+- Güncel main CI [run 52827107165](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52827107165)
+  Node 22/24 Linux/Windows matrisinde 4/4 geçti. Run 52801087974 önceki
+  tarihsel checkpoint'tir. Ana test paketi Node 22 ve 24 üzerinde 905/905
+  sonuç verdi. Otomatik mock ve sentetik fixture'lar gerçek
   hesap, WAN veya canlı Cloudflare kabulü değildir.
 - Gerçek yerel Chromium'da Ana ekran → Mesajlaşma → Odalar → Ayarlar → Ana
   ekran akışında istemsiz popup sayısı 0 oldu. Etkin oda/davet/taslak için

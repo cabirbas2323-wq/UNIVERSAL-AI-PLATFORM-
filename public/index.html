@@ -9,6 +9,7 @@
   <script src="/ui/mcp-room-register.js" defer></script>
   <script src="/ui/room-repositories.js" defer></script>
   <script src="/ui/room-references.js" defer></script>
+  <script src="/ui/appearance.js" defer></script>
   <script src="/ui/dashboard.js" defer></script>
 </head>
 <body>
@@ -63,6 +64,8 @@
       <input id="pref-search" type="search" aria-controls="pref-results" placeholder="Örn. izin, tema, cihaz" autocomplete="off" maxlength="80">
       <div id="pref-results"></div>
       <p id="pref-match" role="status"></p>
+      <p id="pref-view-status" role="status" aria-live="polite">Tüm ayar bölümleri görünür.</p>
+      <button id="pref-show-all" type="button" aria-controls="console-panel" hidden>Tüm bölümleri göster</button>
     </nav>
     <div class="pref-body">
     <p id="status" role="status" aria-live="polite">Alanlarınıza erişmek için yerel bağlantı kurun.</p>
@@ -106,7 +109,8 @@
       <p class="hint pref-need">Alan seçmek veya oluşturmak için önce yerel bağlantı kurun.</p>
       <fieldset id="navigation">
         <legend>Seçim ve yetkiler</legend>
-        <button id="refresh-scope" type="button">Alan ve oda yetkilerini yenile</button>
+        <button id="refresh-scope" type="button" aria-describedby="scope-refresh-help">Alan, oda ve oturumları yenile</button>
+        <p id="scope-refresh-help" class="hint">Bu kimliğin alan, oda, oturum ve yetki kayıtlarını yeniden okur. API durumu, ortam adaptörleri veya UAP sunucu süreci ölçümünü yenilemez.</p>
         <p id="scope-role" class="hint" role="status" aria-live="polite">Alan veya oda seçilmedi.</p>
         <div class="grid">
           <div>
@@ -124,6 +128,7 @@
           <h3 id="catalog-title">Sürümlü hazır oda kataloğu</h3>
           <p id="catalog-hint" class="hint">Bağladığınız AI veya siz uygun şablonu seçebilirsiniz. Öneriler kendiliğinden hiçbir oda, ajan, kaynak bağlantısı veya izin oluşturmaz.</p>
           <button id="catalog-load" type="button">Kataloğu getir</button>
+          <p id="catalog-load-status" class="hint" role="status" aria-live="polite">Henüz şablon kataloğu alınmadı.</p>
           <label for="catalog-template">Hazır oda şablonu ve sürümü</label>
           <select id="catalog-template" aria-describedby="catalog-hint"><option value="">Önce kataloğu getirin</option></select>
           <pre id="catalog-detail" aria-label="Seçili şablon ayrıntıları" aria-live="polite" tabindex="0">Şablon seçilmedi.</pre>
@@ -136,10 +141,11 @@
           <p class="hint" id="recommend-status" role="status" aria-live="polite">Henüz öneri alınmadı.</p>
           <pre id="recommend-output" aria-label="Beyanlara dayalı oda önerileri" tabindex="0">Öneriler burada gösterilecek.</pre>
           </details>
-          <details><summary>Kayıtlı MCP sunucusundan oda önerisi</summary>
-          <p id="mcp-catalog-hint" class="hint">Yalnız seçili odada zaten kayıtlı sunucular listelenir. Katalog okuması araç çalıştırmaz. İsim ve yetenek eşleşmeleri doğrulanmamış adaylardır.</p>
-          <button id="mcp-catalog-load" type="button">Odanın kayıtlı MCP sunucularını getir</button>
-          <label for="mcp-catalog-server">Kayıtlı MCP sunucusu</label>
+          <details><summary>Bağlı MCP sunucusu metadata’sından oda önerisi</summary>
+          <p id="mcp-catalog-hint" class="hint">Yalnız seçili odada kayıtlı ve şu anda bağlı MCP sunucuları listelenir; kurulu olup bağlı olmayanlar görünmez. Sunucu bağlantısı, araçların yüklenmiş veya doğrulanmış olduğu anlamına gelmez. Katalog okuması araç çalıştırmaz; isim ve yetenek eşleşmeleri doğrulanmamış adaylardır.</p>
+          <button id="mcp-catalog-load" type="button">Odanın bağlı MCP sunucularını getir</button>
+          <p id="mcp-catalog-load-status" class="hint" role="status" aria-live="polite">Henüz bağlı MCP sunucuları alınmadı.</p>
+          <label for="mcp-catalog-server">Bağlı MCP sunucusu</label>
           <select id="mcp-catalog-server" aria-describedby="mcp-catalog-hint"><option value="">Önce sunucuları getirin</option></select>
           <label for="mcp-catalog-input">İsteğe bağlı açık araç/yetenek ve kaynak beyanı (JSON)</label>
           <textarea id="mcp-catalog-input" aria-describedby="mcp-declaration-hint" rows="4" maxlength="131072" spellcheck="false" autocomplete="off" placeholder='{"declarations":[{"toolName":"custom-editor","capabilities":["video.edit"]}],"resources":["editing-brief"]}'></textarea>
@@ -157,8 +163,9 @@
       <details id="provider-doctor-ui" class="catalog-panel">
         <summary>AI kurulum kontrolü · yerel terminal</summary>
         <p class="hint">Bu kontrol yalnız güvendiğiniz yerel PATH ve bağlantı hedeflerinde komut dosyası adaylarını inceler. Sağlayıcıyı başlatmaz, hesap girişi yapmaz ve UAP kendi başına bilgisayarınızda arama yapmaz.</p>
-        <label for="provider-doctor-command">UAP klasöründe terminale kopyalanacak komut</label>
-        <div class="row"><input id="provider-doctor-command" readonly value="node scripts/acp-provider-doctor.mjs --trusted-local-path --json"><button id="provider-doctor-select" type="button">Komutu seç</button></div>
+        <label for="provider-doctor-command">UAP klasöründe terminalde çalıştırılacak komut</label>
+        <div class="row"><input id="provider-doctor-command" aria-describedby="provider-doctor-command-help" readonly value="node scripts/acp-provider-doctor.mjs --trusted-local-path --json"><button id="provider-doctor-select" type="button">Komutu kopyala</button></div>
+        <p id="provider-doctor-command-help" class="hint">UAP kaynak klasöründeki terminale yapıştırın. Bu komut yalnız yerel PATH adaylarını listeler; sağlayıcıyı veya hesabınızı çalıştırmaz. Çıkan tek JSON satırını aşağıya yapıştırın.</p>
         <label for="provider-doctor-report">Yalnız komutun tek satırlık JSON çıktısı</label>
         <textarea id="provider-doctor-report" rows="3" maxlength="4096" spellcheck="false" autocomplete="off" placeholder="Komut çıktısını buraya yapıştırın; parola veya API anahtarı girmeyin."></textarea>
         <div class="row"><button id="provider-doctor-check" type="button">Raporu yerelde incele</button><button id="provider-doctor-clear" type="button">Temizle</button></div>
@@ -216,8 +223,9 @@
     </section>
     <section aria-labelledby="inspection-title">
       <h2 id="inspection-title">Durum ve denetim</h2>
-      <div class="row"><button id="health" type="button">API durumu</button><button id="audit" type="button">Oda denetim kayıtları</button><button id="grants" type="button">Oda izinleri</button><button id="adapters" type="button">Ortam adaptörleri</button><button id="mcp" type="button">MCP sunucuları</button></div>
-      <p id="local-process-hint" class="hint">UAP'ın kendi yerel sunucu süreci için anlık ölçüm. Yalnız doğrulanmış yerel platform sahibi okuyabilir; otomatik izleme yoktur.</p>
+      <div class="row"><button id="health" type="button">API durumu</button><button id="audit" type="button">Oda denetim kayıtları</button><button id="grants" type="button">Oda izinleri</button><button id="adapters" type="button" aria-describedby="adapter-owner-hint">Ortam adaptörleri</button><button id="mcp" type="button">MCP sunucuları</button></div>
+      <p id="adapter-owner-hint" class="hint">Ortam adaptörlerini okuma yalnız ws_default platform sahibine açıktır; diğer kimliklerde düğme kapalıdır.</p>
+      <p id="local-process-hint" class="hint">UAP'ın kendi yerel Node sunucu süreci için tek seferlik anlık ölçüm. Yerel Bearer bağlantısı ve ws_default platform sahibi gerekir; geliştirme kimliği bu yetkiyi vermez. Otomatik izleme yoktur.</p>
       <button id="local-process-read" type="button" aria-describedby="local-process-hint" disabled>UAP kaynak ölçümünü oku</button>
       <pre id="output" aria-label="API çıktısı" tabindex="0">İşlem çıktısı burada görünecek.</pre>
     </section>

@@ -191,7 +191,7 @@ try{
   await sendText(owner,guest,syntheticMessages[0]);
   const darkContrast=await linkContrast(owner);
   await checkViewport(owner,1600,"01-messages-dark.png");
-  await owner.locator("#theme").click();
+  await owner.locator("#theme").selectOption("light");
   const lightContrast=await linkContrast(owner);
   await checkViewport(owner,1600,"02-messages-light.png");
   for(const width of [320,390,768,1024])await checkViewport(owner,width,width===390?"04-messages-narrow.png":undefined);

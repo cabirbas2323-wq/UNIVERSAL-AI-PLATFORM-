@@ -37,7 +37,7 @@ try{
  const dialog=page.getByRole("dialog",{name:"UAP sunucu süreci kaynak ölçümü"});
  const count=()=>requests.filter(([m,p])=>m==="GET"&&p===endpoint).length;
  async function connect(value){await page.locator("#auth-mode").selectOption("bearer");await page.locator("#token").fill(value);await page.locator("#connect").click();await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));}
- async function close(){await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});}
+ async function close(){await dialog.getByRole("button",{name:"Kapat",exact:true}).click();await dialog.waitFor({state:"detached"});await page.waitForFunction(()=>!document.querySelector("dialog.local-process-resources"));}
  assert.equal(await button.isDisabled(),true);assert.equal(count(),0);
  await connect(token);assert.equal(await button.isEnabled(),true);assert.equal(count(),0);
  await button.click();await dialog.getByText(/Ölçüm okundu/).waitFor();assert.equal(count(),1);

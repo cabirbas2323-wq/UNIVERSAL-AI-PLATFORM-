@@ -9,17 +9,35 @@ import { tmpdir } from "node:os";
 import { dirname,join,relative,resolve,sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { copyPortableFixtureTree } from "./portable-fixture-copy.mjs";
+import { initializeLocalOwnerProfile, readLocalOwnerProfile } from "./local-owner-profile.mjs";
+import { SQLitePlatformStore } from "../dist/platform/sqlite.js";
 const root=fileURLToPath(new URL("../",import.meta.url)),fixture=mkdtempSync(join(tmpdir(),"uap-prebuilt-smoke-"));
 const entry=join(root,"scripts","stage-local-preview.mjs"),marker="PRIVATE_STAGE_FIXTURE_NEVER_COPIED";
+const portableWrapper=readFileSync(join(root,"packaging","windows-portable","Start-UAP-Portable.cmd"),"utf8");
+assert.match(portableWrapper,/cd \/d "%~dp0app"/i);
+assert.match(portableWrapper,/docs\\LOCAL_SETUP_GUIDE_TR\.md/);
+assert.doesNotMatch(portableWrapper,/app\\docs\\LOCAL_SETUP_GUIDE_TR\.md/);
+const portableBuilder=readFileSync(join(root,"scripts","build-windows-portable.ps1"),"utf8");
+for(const text of ["127.0.0.1","Yerel Bearer","Ctrl+C","URL'ye","parola kasasına"])
+ assert.ok(portableBuilder.includes(text),"generated portable README misses first-run instruction: "+text);
+console.log("PASS portable launcher failure help is relative to app CWD; generated README explains loopback URL, local Bearer, token handling and Ctrl+C");
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
 const env={PATH:process.env.PATH,HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,SystemRoot:process.env.SystemRoot,
  TMPDIR:process.env.TMPDIR,TEMP:process.env.TEMP,TMP:process.env.TMP,PATHEXT:process.env.PATHEXT,NODE_ENV:"development",HOST:"127.0.0.1",PORT:"0"};
-function invoke(script,args,expected,code,extra={}){
+function invoke(script,args,expected,code,extra={},readJson=false){
  const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,env:{...env,...extra},encoding:"utf8",timeout:180000});
  const output=(result.stdout||"")+(result.stderr||"");
+ assert.ifError(result.error);
  assert.equal(output.includes(marker),false,"private fixture marker exposed");
  assert.equal(result.status,expected,"unexpected stage/launcher exit; "+(code||"expected success"));
  if(code)assert.ok(output.includes("UAP-PREVIEW:"+code),"expected fixed failure category absent: "+code);
+ if(readJson){
+  const diagnostics=result.stderr.trim().split(/\r?\n/).filter(line=>line &&
+   !/^\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time$/.test(line) &&
+   !/^\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)$/.test(line));
+  assert.equal(diagnostics.length,0,"unexpected snapshot CLI stderr");
+  return JSON.parse(result.stdout);
+ }
  return output;
 }
 const verify=(release,digest)=>invoke(join(release,"scripts","stage-local-preview.mjs"),["--verify",release,"--expect-manifest-sha256",digest],0);
@@ -41,7 +59,7 @@ try{
  for(const path of ["src","node_modules",".git",".env","profiles","test-logs","dist/tests","data.sqlite","config.json","tsconfig.json"])
   assert.equal(existsSync(join(release,path)),false,"excluded path unexpectedly created");
  verify(release,digest);
- for(const path of ["Start-UAP-Setup.cmd","Start-UAP-Setup.sh","Start-UAP-Browser.cmd","Start-UAP-Browser.sh","scripts/local-setup-guide.mjs","docs/LOCAL_SETUP_GUIDE_TR.md"])
+ for(const path of ["Start-UAP-Setup.cmd","Start-UAP-Setup.sh","Start-UAP-Browser.cmd","Start-UAP-Browser.sh","scripts/local-setup-guide.mjs","scripts/local-profile-snapshot.mjs","docs/LOCAL_SETUP_GUIDE_TR.md","docs/WINDOWS_PORTABLE_SETUP_TR.md"])
   assert.ok(manifest.files.some(f=>f.path===path)&&existsSync(join(release,path)),"required setup asset not staged");
  const guide=join(release,"scripts","local-setup-guide.mjs");
  assert.match(invoke(guide,["--help"],0),/etkileşimli terminalde/);
@@ -54,7 +72,7 @@ try{
   assert.doesNotMatch(readFileSync(join(release,name),"utf8"),/--open-browser/);
 
  for(const path of ["docs/BLENDER_SCENE_SDK_TR.md","docs/ROOM_REFERENCES_TR.md","docs/ROOM_REPOSITORIES_TR.md","docs/ROOM_REPOSITORY_SDK_TR.md","docs/MCP_HOST_BRIDGE_TR.md","docs/MCP_HOST_REPOSITORIES_TR.md","docs/LOCAL_BEARER_IDENTITY_TR.md","docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
-   "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md","scripts/signaling-device-admin.mjs","scripts/acp-initialize-probe.mjs","public/room-references.js",
+   "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/WINDOWS_PORTABLE_SETUP_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md","scripts/signaling-device-admin.mjs","scripts/acp-initialize-probe.mjs","public/room-references.js",
    "dist/platform/session-label-contract.js","dist/platform/room-note-contract.js","dist/collaboration/device-enrollment-invite.js","dist/environment/browser-viewport-verification.js","dist/environment/context-control-states.js","dist/environment/context-game-state.js","dist/environment/game-destination-verification.js","dist/environment/local-game-context-tool.js","dist/environment/context-explanation.js","dist/collaboration/peer-text-send-tool.js","public/device-setup.html"])
    assert.ok(manifest.files.some(f=>f.path===path)&&existsSync(join(release,path)),"required current functionality/guide not staged");
  const listedDocs=new Set(JSON.parse(readFileSync(join(release,"PREVIEW-MANIFEST.json"),"utf8")).files.map(row=>row.path));
@@ -89,6 +107,26 @@ try{
  // Local installed dependencies are deliberately NOT in the staged package.
  // Copy them only in this disposable same-platform fixture to launch it.
  copyPortableFixtureTree(join(root,"node_modules"),join(release,"node_modules"));
+ const profileCli=join(release,"scripts","local-profile-snapshot.mjs");
+ const syntheticProfile=join(fixture,"synthetic backup source profile"),syntheticRestored=join(fixture,"synthetic restored profile"),syntheticBackup=join(fixture,"synthetic offline backup.sqlite");
+ initializeLocalOwnerProfile(syntheticProfile);initializeLocalOwnerProfile(syntheticRestored);
+ const syntheticSource=readLocalOwnerProfile(syntheticProfile),syntheticTarget=readLocalOwnerProfile(syntheticRestored);
+ const syntheticStore=new SQLitePlatformStore(syntheticSource.databasePath);
+ try {
+  const workspace=syntheticStore.createWorkspace("Synthetic offline snapshot fixture","user_owner",{workspaceId:"staged-snapshot-workspace"});
+  syntheticStore.createRoom(workspace.workspaceId,"user_owner","Synthetic offline room",{roomId:"staged-snapshot-room"});
+ } finally { syntheticStore.close(); }
+ const stagedValidate=invoke(profileCli,["validate",syntheticProfile],0,undefined,{},true);
+ assert.equal(stagedValidate.schemaVersion,8);assert.equal(stagedValidate.databaseOnly,true);assert.equal(stagedValidate.authCopied,false);
+ const stagedBackup=invoke(profileCli,["backup",syntheticProfile,syntheticBackup],0,undefined,{},true);
+ assert.equal(stagedBackup.databaseOnly,true);assert.equal(stagedBackup.workspaceFilesCopied,false);
+ const stagedRestore=invoke(profileCli,["restore-new-profile",syntheticBackup,syntheticRestored],0,undefined,{},true);
+ assert.equal(stagedRestore.databaseOnly,true);assert.equal(stagedRestore.authCopied,false);assert.equal(existsSync(syntheticTarget.databasePath),true);
+ const restoredStore=new SQLitePlatformStore(syntheticTarget.databasePath);
+ try { assert.deepEqual(restoredStore.listRooms("staged-snapshot-workspace","user_owner").map(row=>row.roomId),["staged-snapshot-room"]); }
+ finally { restoredStore.close(); }
+ assert.equal(existsSync(join(syntheticProfile,"owner-auth.json")),true,"backup must preserve original profile identity file");
+ console.log("PASS staged profile-snapshot helper validates, backs up and restores only disposable offline SQLite into a new synthetic profile");
  verify(release,digest);
  const token=randomBytes(32).toString("base64url"),fingerprint=hash(token);
  const auth=JSON.stringify([{actorId:"user_owner",sha256:fingerprint}]);
@@ -119,11 +157,11 @@ try{
  const source=join(fixture,"synthetic source");mkdirSync(source);
  for(const dir of ["src","dist","public","node_modules"])copyPortableFixtureTree(join(root,dir),join(source,dir));
  for(const path of ["LICENSE","README-ONIZLEME.md","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh","Start-UAP-Browser.cmd","Start-UAP-Browser.sh",
-  "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
+  "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-profile-snapshot.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
   "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/acp-initialize-probe.mjs","scripts/signaling-device-admin.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
   "docs/SQLITE_SNAPSHOT_TR.md","docs/UI_NAVIGATION_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/ACP_MODEL_SELECTOR_TR.md","docs/ACP_PLAN_COUNTS_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md","docs/LOCAL_PROCESS_RESOURCES_TR.md",
   "docs/BLENDER_SCENE_SDK_TR.md","docs/ROOM_REFERENCES_TR.md","docs/ROOM_REPOSITORIES_TR.md","docs/ROOM_REPOSITORY_SDK_TR.md","docs/MCP_HOST_BRIDGE_TR.md","docs/MCP_HOST_REPOSITORIES_TR.md","docs/LOCAL_BEARER_IDENTITY_TR.md","docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
-  "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md"]){
+  "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/WINDOWS_PORTABLE_SETUP_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md"]){
   const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,...path.split("/")),target);
  }
  for(const path of [".env",".git/config","profile/auth.json","data.sqlite","test-logs/private.log","config.json"]){

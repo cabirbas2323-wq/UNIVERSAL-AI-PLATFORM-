@@ -56,6 +56,14 @@
     const info=el("p", "Oda: "+roomName+". Başlık ve adres seçilen odanın mevcut üyelerine görünür. Herkese açık olması amaçlanan HTTPS kaynaklarını ekleyin. Adreslerin erişilebilirliği veya DNS konumu doğrulanmaz; içerik indirilmez, sayfa açılmaz, AI erişim izni verilmez.","small");
     const feedback=el("p","Bağlantılar yükleniyor…","notice");feedback.setAttribute("role","status");feedback.setAttribute("aria-live","polite");feedback.setAttribute("aria-atomic","true");
     const list=el("section","","stack");list.setAttribute("aria-label","Odadaki kaynak bağlantıları");
+    const search=el("input");search.type="search";search.maxLength=160;search.autocomplete="off";search.setAttribute("aria-label","Kaynak bağlantılarında ara");search.placeholder="Başlık veya adres içinde ara";
+    const resultCount=el("p","","small");resultCount.setAttribute("role","status");resultCount.setAttribute("aria-live","polite");
+    const pageInfo=el("span","","small");let pageIndex=0;
+    const pagePrev=button("Önceki kayıtlar",()=>{if(pageIndex>0){pageIndex--;render();}});
+    const pageNext=button("Sonraki kayıtlar",()=>{pageIndex++;render();});
+    const pageNav=el("div","","line");pageNav.append(pagePrev,pageInfo,pageNext);
+    const catalogTools=el("div","","resource-catalog-controls");catalogTools.append(field("Kaynak ara",search),resultCount,pageNav);
+    catalogTools.hidden=true;
     const form=el("fieldset","","stack");form.hidden=!owner;form.append(el("legend","Odaya kaynak bağlantısı ekle"));
     const url=el("input");url.type="url";url.maxLength=1024;url.autocomplete="off";url.spellcheck=false;url.placeholder="https://developer.mozilla.org/";
     const title=el("input");title.type="text";title.maxLength=240;title.autocomplete="off";title.placeholder="Örnek: API belgeleri";
@@ -65,7 +73,7 @@
     const refreshBtn=button("Yeniden oku",()=>void refresh(true));
     const closeBtn=button("Kapat",()=>modal.close(),"dismiss");
     const controls=el("div","","line");controls.append(refreshBtn,closeBtn);
-    modal.append(heading,info,feedback,list,form,confirmation,controls);
+    modal.append(heading,info,feedback,catalogTools,list,form,confirmation,controls);
 
     let links=[],prepared=null,loaded=false,writing=false,reading=false,closed=false,invalidated=false,controller=null;
     let confirmBtn=null,cancelBtn=null;
@@ -81,6 +89,7 @@
     function updateControls(){
       const locked=closed||invalidated||reading||writing||!loaded;
       url.disabled=title.disabled=add.disabled=locked||!owner;
+      search.disabled=pagePrev.disabled=pageNext.disabled=locked;
       refreshBtn.disabled=closed||invalidated||reading||writing;closeBtn.disabled=writing&&!invalidated;
       if(confirmBtn)confirmBtn.disabled=locked||!owner;if(cancelBtn)cancelBtn.disabled=writing;
       for(const n of list.querySelectorAll("button"))n.disabled=locked||(!owner&&n.dataset.copy!=="true");
@@ -88,9 +97,19 @@
     function render(){
       if(!check())return;
       list.replaceChildren();
+      catalogTools.hidden=!loaded;
       if(!loaded){updateControls();return;}
-      if(!links.length)list.append(el("p","Henüz bağlantı kaydı yok.","small"));
-      for(const link of links){
+      const query=search.value.trim().toLocaleLowerCase("tr");
+      const matching=links.filter(link=>!query||link.title.toLocaleLowerCase("tr").includes(query)||link.url.toLocaleLowerCase("tr").includes(query));
+      const pageSize=10;
+      pageIndex=Math.max(0,Math.min(pageIndex,Math.ceil(matching.length/pageSize)-1));
+      const shown=matching.slice(pageIndex*pageSize,(pageIndex+1)*pageSize);
+      resultCount.textContent=links.length?links.length+" kayıt · "+matching.length+" eşleşme":"Henüz kaynak bağlantısı yok.";
+      pageInfo.textContent=matching.length?(pageIndex*pageSize+1)+"–"+Math.min((pageIndex+1)*pageSize,matching.length)+" / "+matching.length:"0 eşleşme";
+      pagePrev.disabled=reading||writing||pageIndex===0;pageNext.disabled=reading||writing||(pageIndex+1)*pageSize>=matching.length;
+      if(!links.length)list.append(el("p","Henüz kaynak bağlantısı yok. Yetkiniz varsa herkese açık olması amaçlanan HTTPS kaydını açık onayla ekleyin.","small"));
+      else if(!matching.length)list.append(el("p","Bu aramada eşleşen kayıt yok. Arama metnini değiştirin.","small"));
+      for(const link of shown){
         const row=el("div","","repository-link-row");
         const text=el("div","","stack");
         const value=el("span",link.url,"repository-url");value.tabIndex=0;
@@ -104,6 +123,7 @@
       }
       updateControls();
     }
+    search.addEventListener("input",()=>{pageIndex=0;render();});
     async function copyAddress(link){
       // Explicit click only; never read the clipboard or open the URL.
       if(!check()||!loaded||writing||reading||!links.some(x=>same(x,link)))return;

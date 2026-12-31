@@ -2,17 +2,27 @@
 
 ## Windows: easiest local start
 
-Download the **`UAP-Windows-x64-Portable.zip`** artifact from the
-[verified Windows portable build](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52799727392)
-and extract it to a new local folder. Open **`Start-UAP-Portable.cmd`**.
-The ZIP includes its Node.js runtime and locked production dependencies, so
-you do not need to install Node or Bun or change PATH. In the menu, choose a
-temporary demo or an existing/new local profile; the normal browser is an
-optional, explicit choice. Keep the terminal open while using UAP. See the
-[Turkish portable guide](docs/WINDOWS_PORTABLE_SETUP_TR.md) for artifact,
-integrity and first-run details. GitHub workflow artifacts expire after
-30 days; use the latest successful portable-build run when this artifact is
-no longer available.
+Download the outer GitHub Actions artifact from
+[portable build run 52799727392](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52799727392),
+then extract that ZIP once to get the inner `UAP-Windows-x64-Portable.zip`;
+extract the inner ZIP to a new local folder and open **`Start-UAP-Portable.cmd`**.
+That historical build was produced from commit
+`39b7e5a554a60b4338d97aeb124cbac8f976dff7`, not current main. Its Actions
+artifact ID is `18261306919`, expires `2027-01-29 17:13:22 UTC`, and has an
+outer-archive SHA-256 of
+`b6f25575b97e27bba856aff503904258a564eccff66e8163da33386c59731edc`.
+The nested UAP ZIP SHA-256 is
+`b28c4f46e2ff67d5efa6f61ded330131f3a692e81b9da33b7f7d6b463b9b8b05`.
+The package includes Node.js and locked production dependencies, so no Node,
+Bun or PATH setup is needed. Choose a temporary demo or a profile; opening the
+browser is optional and explicitly prompted. The terminal shows the local
+`127.0.0.1` address and (for the temporary demo or first profile setup) its
+Bearer token. In the local app, choose **Yerel Bearer** and enter that token
+only in its local password field. Never put it in a URL, launcher argument or
+shared log. Keep the terminal open; press Ctrl+C there to stop UAP. See the
+[Turkish portable guide](docs/WINDOWS_PORTABLE_SETUP_TR.md) for the exact
+artifact and verification scope. Actions artifacts expire; use a current,
+verified run if the historical artifact is no longer available.
 
 For source checkout/build instructions, see
 [local development quickstart](docs/QUICKSTART_LOCAL_TR.md). Source installs
@@ -30,7 +40,7 @@ separate tab. See [navigation behavior](docs/UI_NAVIGATION_TR.md).
 
 The platform is not another foundation model and has no platform-owned planner or visual interpretation model. The user selects the AI systems (for example Codex, Claude, or Gemini); those AIs decide how to plan and coordinate. Universal AI Platform supplies sessions, rooms, permission boundaries, integrations, and environment observations.
 
-> **Status: local prototype; not production-ready.** The main branch has 905/905 automated tests passing on Node 22 and 24, and the current main CI run [52801087974](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52801087974) passed all four Linux/Windows matrix jobs. Synthetic fixtures are not real AI accounts or WAN acceptance. Physical Windows first-run, real-account/WAN behavior, live Cloudflare state, and a signed native installer have not been verified. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for scope and limits.
+> **Status: local prototype; not production-ready.** At the recorded main checkpoint, the automated suite had 905/905 tests passing on Node 22 and 24, and CI run [52827107165](https://github.com/cabirbas2323-wq/UNIVERSAL-AI-PLATFORM-/actions/runs/52827107165) passed all four Linux/Windows matrix jobs. These are dated checkpoints, not a fresh CI claim for this branch. Synthetic fixtures are not real AI accounts or WAN acceptance. Physical Windows first-run, real-account/WAN behavior, live Cloudflare state, and a signed native installer have not been verified. Review the [verification matrix](#verification-scope-at-recorded-december-checkpoints) and [roadmap](docs/ROADMAP.md) for scope and limits.
 
 ## Current source layout
 
@@ -95,7 +105,7 @@ The platform is not another foundation model and has no platform-owned planner o
 - Owner-only active prompt cancellation via the local API and dashboard: the request is not treated as confirmed until the provider's original prompt response reports cancellation. Browser submissions correlate a fresh request nonce with the server run ID.
 - Separate process per session and working directories confined to `UAP_WORKSPACE_ROOT`.
 - Active session records are marked failed after restart because the old provider processes cannot be assumed to still exist.
-- Versioned SQLite schema migration (exact v1 to v2), foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
+- Canonical versioned SQLite schema migrations through v8, foreign-key constraints, transaction-backed writes, and indexed room/session lookups.
 - Coordinate-frame definitions that distinguish viewport/window/screen/game-world spaces and refuse guessed mappings.
 - Adapter registration and capability discovery; discovery does not grant permission.
 - Explicit host-side [plugin manifest review/import](docs/PLUGIN_MANIFEST_IMPORT_TR.md), strict bounded UTF-8 JSON, exact byte hash and current catalog revision. Metadata remains declared and does not install, execute, grant access or create rooms. [Selected-room read-only API/SDK preview](docs/PLUGIN_MANIFEST_PREVIEW_TR.md) requires room and workspace write roles and matches the exact locally computed descriptor and recommendations.
@@ -171,7 +181,7 @@ npm test
 npm run build
 ~~~
 
-The current main CI matrix targets Node.js 22 and 24 on Linux and Windows; run 52801087974 passed all four jobs. These results cover automated checks and fixtures, not physical Windows desktop use, real provider accounts, WAN or live Cloudflare deployment.
+The recorded main CI matrix run 52827107165 targeted Node.js 22 and 24 on Linux and Windows and passed all four jobs. Run 52801087974 is an earlier checkpoint. These results cover automated checks and fixtures, not physical Windows desktop use, real provider accounts, WAN or live Cloudflare deployment.
 
 ## Offline smoke test (Linux or WSL)
 
