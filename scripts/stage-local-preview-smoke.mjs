@@ -24,12 +24,20 @@ console.log("PASS portable launcher failure help is relative to app CWD; generat
 const hash=bytes=>createHash("sha256").update(bytes).digest("hex");
 const env={PATH:process.env.PATH,HOME:process.env.HOME,USERPROFILE:process.env.USERPROFILE,SystemRoot:process.env.SystemRoot,
  TMPDIR:process.env.TMPDIR,TEMP:process.env.TEMP,TMP:process.env.TMP,PATHEXT:process.env.PATHEXT,NODE_ENV:"development",HOST:"127.0.0.1",PORT:"0"};
-function invoke(script,args,expected,code,extra={}){
+function invoke(script,args,expected,code,extra={},readJson=false){
  const result=spawnSync(process.execPath,[script,...args],{cwd:fixture,env:{...env,...extra},encoding:"utf8",timeout:180000});
  const output=(result.stdout||"")+(result.stderr||"");
+ assert.ifError(result.error);
  assert.equal(output.includes(marker),false,"private fixture marker exposed");
  assert.equal(result.status,expected,"unexpected stage/launcher exit; "+(code||"expected success"));
  if(code)assert.ok(output.includes("UAP-PREVIEW:"+code),"expected fixed failure category absent: "+code);
+ if(readJson){
+  const diagnostics=result.stderr.trim().split(/\r?\n/).filter(line=>line &&
+   !/^\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time$/.test(line) &&
+   !/^\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)$/.test(line));
+  assert.equal(diagnostics.length,0,"unexpected snapshot CLI stderr");
+  return JSON.parse(result.stdout);
+ }
  return output;
 }
 const verify=(release,digest)=>invoke(join(release,"scripts","stage-local-preview.mjs"),["--verify",release,"--expect-manifest-sha256",digest],0);
@@ -108,11 +116,11 @@ try{
   const workspace=syntheticStore.createWorkspace("Synthetic offline snapshot fixture","user_owner",{workspaceId:"staged-snapshot-workspace"});
   syntheticStore.createRoom(workspace.workspaceId,"user_owner","Synthetic offline room",{roomId:"staged-snapshot-room"});
  } finally { syntheticStore.close(); }
- const stagedValidate=JSON.parse(invoke(profileCli,["validate",syntheticProfile],0));
+ const stagedValidate=invoke(profileCli,["validate",syntheticProfile],0,undefined,{},true);
  assert.equal(stagedValidate.schemaVersion,8);assert.equal(stagedValidate.databaseOnly,true);assert.equal(stagedValidate.authCopied,false);
- const stagedBackup=JSON.parse(invoke(profileCli,["backup",syntheticProfile,syntheticBackup],0));
+ const stagedBackup=invoke(profileCli,["backup",syntheticProfile,syntheticBackup],0,undefined,{},true);
  assert.equal(stagedBackup.databaseOnly,true);assert.equal(stagedBackup.workspaceFilesCopied,false);
- const stagedRestore=JSON.parse(invoke(profileCli,["restore-new-profile",syntheticBackup,syntheticRestored],0));
+ const stagedRestore=invoke(profileCli,["restore-new-profile",syntheticBackup,syntheticRestored],0,undefined,{},true);
  assert.equal(stagedRestore.databaseOnly,true);assert.equal(stagedRestore.authCopied,false);assert.equal(existsSync(syntheticTarget.databasePath),true);
  const restoredStore=new SQLitePlatformStore(syntheticTarget.databasePath);
  try { assert.deepEqual(restoredStore.listRooms("staged-snapshot-workspace","user_owner").map(row=>row.roomId),["staged-snapshot-room"]); }
