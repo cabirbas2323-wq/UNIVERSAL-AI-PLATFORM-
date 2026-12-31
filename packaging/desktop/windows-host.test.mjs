@@ -11,6 +11,18 @@ import { fileURLToPath } from 'node:url';
 const cwd=fileURLToPath(new URL('../../',import.meta.url));
 const launcher=['scripts/launch-local.mjs'];
 const desktopInit=new URL('./windows/profile-init.mjs',import.meta.url);
+const desktopHostSource=readFileSync(new URL('./windows/Program.cs',import.meta.url),'utf8');
+
+test('desktop preflight errors remain visible until acknowledgement and explain recovery',()=>{
+  assert.match(desktopHostSource,/MessageBox\.Show\(this, "UAP açılamadı\./u);
+  assert.doesNotMatch(desktopHostSource,/Task\.Delay\(1800\)/u);
+  for(const guidance of [
+    'UAP paket dosyaları veya yerel sunucu bağımlılığı eksik. ZIP\'i temiz bir klasöre yeniden çıkarın.',
+    'Microsoft Edge WebView2 Runtime bulunamadı. Windows için resmi Evergreen Runtime kurulumunu denetleyin.',
+    'Seçilen klasörde geçerli owner-auth.json bulunamadı.',
+    'Yerel sunucu 45 saniye içinde hazır olmadı.'
+  ]) assert.ok(desktopHostSource.includes(guidance),`missing startup guidance: ${guidance}`);
+});
 
 test('desktop first-run initializer reuses UAP profile safeguards and emits only the one-time user token',()=>{
   const root=mkdtempSync(join(tmpdir(),'uap-desktop-profile-init-'));

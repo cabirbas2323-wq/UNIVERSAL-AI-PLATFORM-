@@ -73,9 +73,12 @@ internal sealed class MainWindow : Form
         }
         catch (Exception ex)
         {
-            SetStatus("UAP açılamadı. " + SafeMessage(ex));
-            if (_server is not null && !_server.HasExited) await StopServerAsync();
-            await Task.Delay(1800);
+            if (_server is not null && !_server.HasExited) {
+                SetStatus("Başlatma tamamlanamadı; yerel sunucu kapatılıyor…");
+                await StopServerAsync();
+            }
+            MessageBox.Show(this, "UAP açılamadı.\n\n" + SafeMessage(ex),
+                "UAP başlatılamadı", MessageBoxButtons.OK, MessageBoxIcon.Error);
             _closing = true; Close();
         }
     }
