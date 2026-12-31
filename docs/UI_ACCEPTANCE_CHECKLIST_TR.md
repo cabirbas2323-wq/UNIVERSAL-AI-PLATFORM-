@@ -148,3 +148,29 @@ yönetimi görüntüleri, sentetik hata ekranı ve erişilebilir kontrol envante
 Denetim `UAP_ISOLATED_CHROMIUM=1`, `UAP_RTC_LOOPBACK=1`, Playwright ve
 `/usr/bin/chromium` ile yerel olarak çalıştırıldı; hata/fixture isteği
 dışında hiçbir dış origin isteği yapılmadı.
+
+## 31 Aralık: Ayarlar ve Ana Ekran
+
+Aynı gerçek Chromium 156 sentetik kabul profiliyle bağlantısız başlangıç
+durumları, yerel Bearer bağlantılı Ayarlar/Ana Ekran, 320/390/1280 px
+yerleşimi, tema kaydetme ve yenileme sonrası geri yükleme, ayar araması,
+Enter/Escape ve odak dönüşü gözlendi. Bağlantısız Ana Ekran 14, bağlantısız
+Ayarlar 31 erişilebilir kontrol içerdi; ikisinde de adsız kontrol yoktu.
+Bağlantılı Ayarlar 68, Ana Ekran 23 kontrol gösterdi; arama, tema seçimi,
+bağlantı düğmesi ve ana gezinme kontrolleri görünür ve görüntü alanı
+sınırları içindeydi. Tema tercihi geçici Chromium profilindeki IndexedDB
+üzerinden korundu ve reload sonrası tekrar okundu. Ayarların mevcut sade
+görsel düzeninde veya Ana Ekran’da yeni, önemli bir kullanılabilirlik hatası
+kanıtlanmadı; ürün kodu değişmedi. Bu turdaki ek değişiklikler test ve
+kanıt kapsamıdır. Oda listesinde sentetik gecikmeli yanıtla bekleme durumu,
+yenileme düğmesinin devre dışı kalması, sentetik HTTP 503 hata durumu ve yerel
+yenilemeyle toparlanma da gözlendi. Oda ayrıntısı menüsü klavyeyle açılıp
+kapatıldı; boş görev durumu ve manuel görev tamamlanması yerel HTTP üzerinden
+doğrulandı. Son Node 24 `npm test` koşusu 905/905 geçti; `npm run check`,
+hedefli kimlik regresyon testi ve kabul betiği sözdizim kontrolü geçti.
+Node 22 yerel ortamda kurulu değildi ve denenmedi.
+
+Yeni ekranlar ve önceki oda ekranları Library teslim paketinde birlikte
+toplandı; kaynak kanıtları `test-logs/dec31-settings-home-final/` ve
+`test-logs/room-ui-viewport-dec31/` altında yer alır. Gerçek kullanıcı,
+AI hesabı, sağlayıcı çalıştırma veya dış ağ kullanılmadı.

@@ -81,7 +81,7 @@ try{
   assert.equal(await focused(),"pref-search");
   await press("#disconnect");
   await page.locator("#actor").fill("");await press("#connect");
-  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Bağlantı başarısız"));
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Bağlantı kurulamadı"));
   assert.equal(await focused(),"identity-title","Failed connection keeps focus in its section");
   assert.deepEqual(errors,[]);
   console.log("PASS "+viewport.width+"x"+viewport.height+": named theme/search controls, skip to first setting, search empty/Escape/jump, focus ring, both themes, focus recovery and no focus stealing during in-flight identity read");

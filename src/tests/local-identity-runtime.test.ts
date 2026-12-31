@@ -249,7 +249,7 @@ test("dashboard token mode derives identity from real local API and rejects stal
     await get("disconnect").fire("click");
     get("token").value = unknown;
     await get("connect").fire("click");
-    assert.match(get("status").textContent, /Bağlantı başarısız/);
+    assert.match(get("status").textContent, /Bağlantı kurulamadı/);
     assert.equal(get("token").value, "");
     hold = true;
     get("token").value = owner;

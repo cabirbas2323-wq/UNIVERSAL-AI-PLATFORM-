@@ -57,16 +57,48 @@ try{
    console.log("VIEWPORT "+name+" "+JSON.stringify(results));
    return results;
  }
- await page.goto(origin+"/#settings");
- await page.locator("#auth-mode").selectOption("bearer");await page.locator("#token").fill(token);await page.locator("#connect").click();
+ async function appViewportSweep(name,selectors){
+   const results=[];
+   for(const width of [320,390,1280]){
+     await page.setViewportSize({width,height:880});
+     const measure=await page.evaluate(ids=>({viewport:innerWidth,document:document.documentElement.scrollWidth,body:document.body.scrollWidth,
+       elements:ids.map(id=>{const element=document.querySelector(id),rect=element?.getBoundingClientRect();return {id,visible:!!element&&!element.hidden,width:rect?.width??null,left:rect?.left??null,right:rect?.right??null};})}),selectors);
+     assert.ok(measure.document<=width&&measure.body<=width,name+" has horizontal overflow at "+width+"px");
+     for(const element of measure.elements)if(element.visible)
+       assert.ok(element.left>=-1&&element.right<=width+1,name+" element "+element.id+" is outside the viewport at "+width+"px");
+     results.push({width,...measure});
+     await page.screenshot({path:join(out,name+"-"+width+".png"),fullPage:true});
+   }
+   console.log("VIEWPORT "+name+" "+JSON.stringify(results));
+   return results;
+ }
+ await page.goto(origin+"/");await page.getByRole("main",{name:"Ana Ekran"}).waitFor();
+ assert.match(await page.locator("#screen").innerText(),/önce bu bilgisayardaki yerel bağlantıyı kurun/);await snapshot(page,"00-home-disconnected");
+ await page.locator("#settings").click();await page.locator("#identity-detail").waitFor();
+ assert.equal(await page.locator("#identity-detail").innerText(),"Bağlı kimlik yok.");await snapshot(page,"00-settings-disconnected");
+ await page.locator("#auth-mode").selectOption("bearer");await page.locator("#token").fill(token);
+ await page.locator("#connect").click();
  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));mark("Ayarlar: yerel güvenli kimlik","Bearer bağlı; yalnız sentetik profil");
  await snapshot(page,"01-settings");
- const old=await page.locator("body").evaluate(el=>el.classList.contains("light"));
- await page.locator("#theme-choice").selectOption(old?"dark":"light");await page.waitForFunction(v=>document.body.classList.contains("light")===v,!old);
- await page.locator("#theme-choice").selectOption(old?"light":"dark");await page.waitForFunction(v=>document.body.classList.contains("light")===v,old);mark("Ayarlar: tema","gerçek class değişti ve geri döndü");
- const search=page.locator("#pref-search");await search.fill("olmayan-denetim");assert.equal(await page.locator("#pref-results button").count(),0);
- await search.press("Escape");assert.ok(await page.locator("#pref-results button").count()>0);mark("Ayarlar: arama/Esc","liste filtrelendi ve geri geldi");
+ await page.locator("#theme-choice").selectOption("light");await page.getByText("Bu tarayıcıda kaydedildi",{exact:true}).waitFor();
+ await page.reload();await page.locator("#theme-choice").waitFor();
+ assert.equal(await page.locator("#theme-choice").inputValue(),"light");assert.equal(await page.locator("body").evaluate(el=>el.classList.contains("light")),true);
+ const search=page.locator("#pref-search");await search.fill("tema");await search.press("Enter");
+ assert.equal(await page.evaluate(()=>document.activeElement.id),"theme-choice");assert.match(await page.locator("#pref-view-status").innerText(),/Odaklı görünüm: Görünüm/);
+ await page.getByRole("button",{name:"Tüm bölümleri göster",exact:true}).focus();await page.keyboard.press("Enter");
+ assert.equal(await page.evaluate(()=>document.activeElement.id),"theme-choice");assert.equal(await page.locator("#pref-show-all").isVisible(),false);
+ await page.locator("#theme-choice").selectOption("system");await page.getByText("Bu tarayıcıda kaydedildi",{exact:true}).waitFor();
+ await page.reload();await page.locator("#theme-choice").waitFor();assert.equal(await page.locator("#theme-choice").inputValue(),"system");
+ await page.locator("#auth-mode").selectOption("bearer");await page.locator("#token").fill(token);await page.locator("#connect").click();
+ await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
+ await page.locator("#pref-search").fill("olmayan-denetim");assert.equal(await page.locator("#pref-results button").count(),0);
+ await page.locator("#pref-search").press("Escape");assert.ok(await page.locator("#pref-results button").count()>0);
+ const settingsViewport=await appViewportSweep("01-settings-viewport",["#pref-search","#pref-results","#theme-choice","#connect"]);
+ mark("Ayarlar: tema, arama ve odak","IndexedDB tema tercihi reload sonrası korundu; arama/Enter, Escape ve tüm bölümleri göster klavyeyle çalıştı");
  await page.locator("#home").click();await page.getByRole("main",{name:"Ana ekran"}).waitFor();await snapshot(page,"02-home");
+ const homeViewport=await appViewportSweep("02-home-viewport",["#bar","#screen"]);
+ await page.locator("#settings").focus();await page.keyboard.press("Enter");await page.getByRole("heading",{name:"Ayarlar",exact:true}).waitFor();
+ await page.locator("#home").focus();await page.keyboard.press("Enter");await page.getByRole("main",{name:"Ana ekran"}).waitFor();mark("Ana Ekran/Ayarlar dar ekran gezinmesi","320/390/1280 px taşmasız; menü düğmeleri Enter ile sayfa değiştirdi");
  const manager=page.locator("dialog.provider-session-dialog");
  for(const [key,name] of [["codex","Codex"],["claude","Claude"],["gemini","Gemini"],["__other__","Diğer AI"]]){
    const action=page.getByRole("button",{name:name+" · Oturumları gör",exact:true});
@@ -93,6 +125,15 @@ try{
  await page.getByRole("button",{name:"Yenile",exact:true}).click();
  await page.getByRole("button",{name:"Kabul denetimi · örnek oda yönetimi",exact:true}).waitFor();
  mark("Odalar: hata ve toparlanma","sentetik HTTP 503 hata duyuruldu, yerel yenileme sonrası oda listesi geri yüklendi");
+ let releasePendingRooms,signalPendingRooms;
+ const pendingRoomsGate=new Promise(resolve=>releasePendingRooms=resolve),pendingRoomsSeen=new Promise(resolve=>signalPendingRooms=resolve);
+ await page.route(roomsEndpoint,async route=>{signalPendingRooms();await pendingRoomsGate;await route.continue();});
+ await page.getByRole("button",{name:"Yenile",exact:true}).click();await pendingRoomsSeen;
+ await page.waitForFunction(()=>document.querySelector("#status").textContent.startsWith("İşlem sürüyor"));
+ assert.equal(await page.locator("#refresh-scope").isDisabled(),true);
+ await page.setViewportSize({width:320,height:880});await page.screenshot({path:join(out,"03-room-list-pending-320.png"),fullPage:true});
+ releasePendingRooms();await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Alan, oda, oturum ve yetkiler yenilendi"));
+ await page.unroute(roomsEndpoint);mark("Odalar: bekleme durumu","yenileme beklerken durum duyuruldu ve yenileme kapalı kaldı; yanıt sonrası açıldı");
 
  await page.getByRole("button",{name:"Kabul denetimi · örnek oda yönetimi",exact:true}).click();await page.getByRole("main",{name:"Oda yönetimi"}).waitFor();mark("Odalar → Oda yönetimi","doğru sentetik oda başlığı açık");
  const detailViewport=await roomViewportSweep("04-room-detail-viewport");
