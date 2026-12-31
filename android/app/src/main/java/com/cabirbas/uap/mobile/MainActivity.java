@@ -40,6 +40,8 @@ public final class MainActivity extends Activity {
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
         webView.setWebViewClient(new LocalClient());
+        webView.setFocusable(true);
+        webView.setFocusableInTouchMode(true);
         setContentView(webView);
         webView.loadUrl("https://" + HOST + "/messages");
     }
@@ -48,6 +50,7 @@ public final class MainActivity extends Activity {
         assets.put("/messages", "messages.html");
         assets.put("/messages.html", "messages.html");
         assets.put("/messages.css", "messages.css");
+        assets.put("/android-mobile.css", "android-mobile.css");
         assets.put("/messages.js", "messages.js");
         assets.put("/internal-navigation-guard.js", "internal-navigation-guard.js");
         assets.put("/ui/dashboard.css", "dashboard.css");
@@ -67,7 +70,11 @@ public final class MainActivity extends Activity {
     private final class LocalClient extends WebViewClient {
         @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
             android.net.Uri uri = request.getUrl();
-            if (!"https".equals(uri.getScheme()) || !HOST.equals(uri.getHost())) return blocked();
+            if (!"https".equals(uri.getScheme())) return blocked();
+            // Let the WebView's normal fetch+CORS path handle explicitly selected
+            // HTTPS signaling origins. The page CSP still limits network access
+            // to HTTPS, and top-level navigation is separately denied below.
+            if (!HOST.equals(uri.getHost())) return null;
             String path = uri.getPath();
             String asset = assets.get(path);
             if (asset == null) asset = "mobile-unavailable.html";
@@ -110,14 +117,31 @@ public final class MainActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) webView.goBack();
-        else super.onBackPressed();
+        if (webView == null) { super.onBackPressed(); return; }
+        if (webView.canGoBack()) { webView.goBack(); return; }
+        webView.evaluateJavascript("(()=>{const d=document.querySelector('dialog[open]');if(!d)return false;d.close();return true;})()", result -> {
+            if (isFinishing() || isDestroyed()) return;
+            if ("true".equals(result)) return;
+            if (webView != null && webView.canGoBack()) webView.goBack();
+            else finish();
+        });
+    }
+
+    @Override protected void onPause() {
+        if (webView != null) webView.onPause();
+        super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (webView != null) webView.onResume();
     }
 
     @Override protected void onDestroy() {
         if (webView != null) {
-            webView.loadUrl("about:blank");
             webView.stopLoading();
+            webView.setWebViewClient(null);
+            webView.loadUrl("about:blank");
             webView.removeAllViews();
             webView.destroy();
             webView = null;

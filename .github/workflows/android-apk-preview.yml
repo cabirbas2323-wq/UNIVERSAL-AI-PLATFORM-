@@ -18,6 +18,8 @@ permissions:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: ${{ runner.temp }}/android-sdk
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -30,8 +32,6 @@ jobs:
           java-version: '17'
       - name: Install official Android command line tools and SDK packages
         shell: bash
-        env:
-          ANDROID_HOME: ${{ runner.temp }}/android-sdk
         run: |
           mkdir -p "$ANDROID_HOME/cmdline-tools" "$RUNNER_TEMP/android-cli"
           curl --fail --location --silent --show-error https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip --output "$RUNNER_TEMP/android-cli.zip"
@@ -41,12 +41,27 @@ jobs:
           set +o pipefail
           yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
           set -o pipefail
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0'
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo "$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
       - name: Install locked Node dependencies
         run: npm ci
       - name: Build debug APK
         run: android/gradlew --no-daemon -p android assembleDebug
+      - name: Launch Android emulator and run first-launch tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          disable-animations: true
+          script: android/gradlew --no-daemon -p android connectedDebugAndroidTest
+      - name: Save emulator first-launch screenshot
+        run: |
+          mkdir -p "$RUNNER_TEMP/uap-android-capture"
+          adb exec-out run-as com.cabirbas.uap.mobile.debug cat cache/android-first-launch.png > "$RUNNER_TEMP/uap-android-capture/android-first-launch.png"
       - name: Write APK checksum
         shell: bash
         run: sha256sum android/app/build/outputs/apk/debug/app-debug.apk > android/app/build/outputs/apk/debug/SHA256SUMS.txt
@@ -56,5 +71,6 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/debug/SHA256SUMS.txt
+            ${{ runner.temp }}/uap-android-capture/android-first-launch.png
           if-no-files-found: error
           retention-days: 30

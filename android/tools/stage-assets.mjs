@@ -1,4 +1,4 @@
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const repo = process.argv[2];
@@ -16,6 +16,13 @@ for (const name of publicFiles) {
     : resolve(repo, 'public', name);
   await cp(source, resolve(destination, name));
 }
+await cp(resolve(repo, 'android/mobile.css'), resolve(destination, 'android-mobile.css'));
+const pagePath = resolve(destination, 'messages.html');
+const page = await readFile(pagePath, 'utf8');
+if (!page.includes('<body class="shell">')) throw new Error('Existing messaging page body marker not found');
+await writeFile(pagePath, page
+  .replace('<link rel="stylesheet" href="/messages.css">', '<link rel="stylesheet" href="/messages.css"><link rel="stylesheet" href="/android-mobile.css">')
+  .replace('<body class="shell">', '<body class="shell android-wrapper">'));
 await mkdir(resolve(destination, 'peer-sdk'), { recursive: true });
 const peerModules = [
   'peer-room-controller.js', 'peer-browser-room.js', 'peer-browser-session.js', 'peer-webcrypto.js',
