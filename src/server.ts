@@ -5,6 +5,8 @@ import { randomUUID } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { fileURLToPath } from "node:url";
 import { resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { LocalWorkRecordPreferences } from "./platform/work-record-preference.js";
 import { inspectDefaultRoomFolder } from "./platform/default-room-folder.js";
 import express, { NextFunction, Request, Response } from "express";
 import { ACPPlatformSessionManager, listProviderCommands, publicExistingAcpStartupDiagnostic } from "./adapters/acp.js";
@@ -162,14 +164,33 @@ app.get("/api/rooms/:roomId/local-work-folder",(req:Request,_res:Response,next:N
     return next(new ValidationError("Local work folder accepts an exact GET with no body."));
   next();
 });
+// A preference changes instructions sent to the user's AI. Accept exactly
+// one explicit Boolean, not duplicate keys or caller-provided actor metadata.
+const workRecordParser = express.raw({type:"application/json",limit:"1kb",inflate:false});
+app.put("/api/settings/work-record-instruction",(req:Request,res:Response,next:NextFunction)=>{
+  workRecordParser(req,res,(error?:unknown)=>{
+    if(error) return next(new ValidationError("Invalid work-record preference request."));
+    try{
+      if(!Buffer.isBuffer(req.body))throw new Error();
+      req.body=parseStrictJson(new TextDecoder("utf-8",{fatal:true}).decode(req.body));
+    }catch{return next(new ValidationError("Invalid work-record preference JSON."));}
+    next();
+  });
+});
 app.use(express.json({ limit: "256kb" }));
 
 // Tests use an isolated in-memory store. Normal local development persists to SQLite.
 const useMemoryStore =
   process.env.NODE_ENV === "test" || process.env.UAP_STORAGE === "memory";
+const databasePath = process.env.UAP_DB_PATH ?? "./data/universal-ai-platform.sqlite";
 export const store = useMemoryStore
   ? new InMemoryPlatformStore()
-  : new SQLitePlatformStore(process.env.UAP_DB_PATH ?? "./data/universal-ai-platform.sqlite");
+  : new SQLitePlatformStore(databasePath);
+// Preference metadata only, adjacent to the already opened local profile DB.
+// Never store the user's AI note file or read its path/content.
+const workRecordPreferences = new LocalWorkRecordPreferences(
+  useMemoryStore || databasePath === ":memory:" ? undefined : realpathSync(databasePath) + ".work-record-preference.json"
+);
 export const policy =
   store instanceof SQLitePlatformStore
     ? new SQLiteActionPolicy(store, store.database)
@@ -180,7 +201,8 @@ const defaultAcpWorkspaceRoot=resolve(configuredAcpWorkspaceRoot);
 // A UNC/device-like configuration must never become a printable local hint
 // via platform path normalization. ACP launch semantics stay unchanged.
 const defaultAcpHintRoot=/^(?:\/\/|\\\\)/.test(configuredAcpWorkspaceRoot)? "" : defaultAcpWorkspaceRoot;
-export const acpManager = new ACPPlatformSessionManager(store,{workspaceRoot:defaultAcpWorkspaceRoot});
+export const acpManager = new ACPPlatformSessionManager(store,{workspaceRoot:defaultAcpWorkspaceRoot,
+  workRecordEnabled: actor => workRecordPreferences.enabledForPrompt(actor)});
 export const mcpManager = new McpPlatformManager(store);
 const handoffs = new TaskHandoffQueue(store, id => acpManager.assertNotStopping(id), Date.now, task => {
   const owner = store.getSessionInternal(task.recipientSessionId)?.ownerUserId;
@@ -340,7 +362,10 @@ function servePeerAsset(route: string, file: string, mime: string, page = false)
       "Content-Type": mime + "; charset=utf-8",
     });
     if (page) {
-      res.set("Content-Security-Policy", peerCsp);
+      // Only the messaging document may mount the same-origin dashboard; all
+      // peer pages themselves remain non-embeddable, including messaging.
+      const messaging = route === "/messages" || route === "/messages-group";
+      res.set("Content-Security-Policy", peerCsp + (messaging ? "; frame-src 'self'" : ""));
       res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     }
     res.sendFile(file, { cacheControl: false, acceptRanges: false, lastModified: false }, err => {
@@ -359,6 +384,23 @@ for (const name of peerModules) {
   const file = fileURLToPath(new URL("../dist/collaboration/" + name, import.meta.url));
   servePeerAsset("/peer-sdk/" + name, file, "text/javascript");
 }
+
+// An exact same-origin frame endpoint preserves the existing messaging page
+// across local dashboard views. Standalone dashboard and peer pages retain
+// frame-ancestors 'none'. The frame does not receive any peer secret or text.
+app.get("/ui/dashboard-frame", (req: Request, res: Response) => {
+  if (req.originalUrl !== "/ui/dashboard-frame") { res.sendStatus(404); return; }
+  if (req.header("sec-fetch-site") !== "same-origin" || req.header("sec-fetch-dest") !== "iframe") {
+    res.sendStatus(403); return;
+  }
+  res.set({
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; frame-src 'none'; form-action 'none'",
+    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  });
+  res.sendFile(uiFile("index.html"), { cacheControl: false });
+});
 
 app.get("/", (req: Request, res: Response) => {
   if (req.accepts("html") && !req.is("application/json")) {
@@ -432,6 +474,8 @@ app.get("/", (req: Request, res: Response) => {
       "POST /api/adapters/:adapterId/health",
       "POST /api/coordinates/convert",
       "GET /api/acp/providers",
+      "GET /api/settings/work-record-instruction",
+      "PUT /api/settings/work-record-instruction",
       "GET /api/rooms/:roomId/mcp/catalog",
       "GET /api/rooms/:roomId/mcp/servers/:serverId/catalog",
       "GET /api/rooms/:roomId/mcp/servers",
@@ -1773,6 +1817,23 @@ app.post("/api/acp/sessions/:sessionId/start", async (req: Request, res: Respons
     }
     throw error;
   }
+});
+
+// Only the local operator may opt in to an instruction for their own AI.
+app.get("/api/settings/work-record-instruction", (req: Request, res: Response) => {
+  const actor = platformOwnerFrom(req);
+  if (req.method !== "GET" || Object.keys(req.query).length || req.headers["transfer-encoding"] !== undefined ||
+      (req.headers["content-length"] !== undefined && req.headers["content-length"] !== "0"))
+    throw new ValidationError("Work-record preference accepts no query or body.");
+  res.json({ enabled: workRecordPreferences.read(actor) });
+});
+app.put("/api/settings/work-record-instruction", (req: Request, res: Response) => {
+  const actor = platformOwnerFrom(req);
+  const body = req.body;
+  if (Object.keys(req.query).length || !body || typeof body !== "object" || Array.isArray(body) ||
+      Object.keys(body).length !== 1 || !Object.hasOwn(body, "enabled") ||
+      typeof body.enabled !== "boolean") throw new ValidationError("enabled must be a boolean.");
+  res.json({ enabled: workRecordPreferences.set(actor, body.enabled) });
 });
 
 app.post("/api/acp/sessions/:sessionId/prompt", async (req: Request, res: Response) => {

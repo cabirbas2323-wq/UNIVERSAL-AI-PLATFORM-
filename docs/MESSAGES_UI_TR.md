@@ -14,6 +14,8 @@ Misafir hesabı, oda adı veya operatör anahtarı kullanmaz. Oda sahibinden gel
 
 Şifreli bağlantı hazır olduğunda Enter gönderir, Shift+Enter yeni satır ekler. Sınır 4000 karakterdir. Her odada bir kurucu ve bir konuk bulunur. Sekmede en çok sekiz bağımsız oda açılabilir. Çok konuklu mevcut akış /peer-group adresindedir. Roller bağlantı durumunu gösterir, kimlik doğrulaması sağlamaz. Saatler yerel cihazdan gelir. Oda adları, taslaklar, sabitleme ve geçmiş yereldir. Oturumu kapatınca geçmiş kaybolur.
 
+Yerel masaüstü web uygulamasında açık oda varken Ana Ekran, Odalar veya Ayarlar'a geçmek artık bağlantıyı kapatmaz. Mesajlaşma sekmesi bellekte açık kalır; yönetim ekranındayken gelen yeni mesaj sayısı menüde görünür. Geri dönünce taslak ve geçmiş korunur. Sekmeyi kapatmak, gerçek yenileme veya odadan ayrılmak bağlantıyı sonlandırır. Bu davranış mobil mesajlaşma-only APK için geçerli değildir.
+
 WebRTC ve WebCrypto mevcut protokolü kullanır. Sinyalleşme hizmetine sohbet metni gönderilmez. Mesaj geçmişi, oda adı ve taslaklar bu sekmede tutulur; sekme kapanınca kaybolur. Tema tercihi ayrı, aynı kökene ait görünüm kaydıdır ve kimlik, oda, davet veya mesaj saklamaz. JPEG ve PNG için 5 MB'a kadar, metin, Markdown ve JSON için ilk 4 KB yerel önizleme sağlanır. Dosya aktarımı, DM, ses, görüntülü arama ve ekran paylaşımı kapalıdır.
 
 ## Doğrulama

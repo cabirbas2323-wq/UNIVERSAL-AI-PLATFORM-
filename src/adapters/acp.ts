@@ -31,6 +31,7 @@ import { InMemoryPlatformStore, requiredText } from "../platform/store.js";
 import { decodeRpcEnvelope, type RpcId } from "./json-rpc-shape.js";
 import { parseStrictJson } from "../mcp-host/strict-json.js";
 import { isAcpStopReason } from "./acp-stop-reason.js";
+import { workRecordInstruction, WORK_RECORD_DISABLED } from "../platform/work-record-preference.js";
 
 export interface ProviderCommand {
   readonly providerId: string;
@@ -144,6 +145,8 @@ interface ManagedSession {
   readonly processId: number | null;
   acpSessionId: string;
   canLoadSession: boolean;
+  readonly workRecordKey: string;
+  workRecordWasEnabled: boolean;
   modelSelector: string|null;
   planCounts: AcpPlanCounts|null;
   modelAuthority: string|null;
@@ -166,6 +169,7 @@ export interface ACPPlatformSessionManagerOptions {
   readonly providerCommands?: Readonly<Record<string, ProviderCommand>>;
   readonly maxSessions?: number;
   readonly maxSessionsPerRoom?: number;
+  readonly workRecordEnabled?: (actorUserId: string) => boolean;
 }
 
 interface AcpStdioClientHandlers {
@@ -888,6 +892,8 @@ interface ResumeGrant {
   acpSessionId: string;
   workingDirectory: string;
   expiresAt: number;
+  workRecordKey: string;
+  workRecordWasEnabled: boolean;
   // Bind to the committed STOPPED state and continuous room authority.
   authority: string;
 }
@@ -1083,6 +1089,8 @@ export class ACPPlatformSessionManager {
         processId: child.pid ?? null,
         acpSessionId: "",
         canLoadSession: false,
+        workRecordKey: grant?.workRecordKey ?? randomUUID(),
+        workRecordWasEnabled: grant?.workRecordWasEnabled ?? false,
         modelSelector:null,modelAuthority:null,planCounts:null,
         busy: false,
         promptAccepting: false,
@@ -1280,6 +1288,12 @@ export class ACPPlatformSessionManager {
       throw new ConflictError(`session '${sessionId}' is not ready to receive a prompt`);
     }
 
+    // Only the authenticated session owner's setting applies, including approved
+    // handoffs through this same path. No extra unsolicited provider turn.
+    const recordEnabled = this.options.workRecordEnabled?.(actorUserId) === true;
+    const instruction = recordEnabled ? workRecordInstruction(managed.workRecordKey) :
+      managed.workRecordWasEnabled ? WORK_RECORD_DISABLED : "";
+    const providerText = instruction ? instruction + "\n\nUser task:\n" + text.trim() : text.trim();
     const promptRunId = randomUUID();
     this.store.updateAgentSessionStatus(sessionId, actorUserId, SessionStatus.BUSY);
     managed.planCounts=null;
@@ -1291,9 +1305,12 @@ export class ACPPlatformSessionManager {
     managed.cancelRequested = false;
     managed.responseText = "";
     try {
+      // Once enabled guidance may have reached the provider, retain the
+      // state until a successful disabled reminder (including ambiguous errors).
+      if (recordEnabled) managed.workRecordWasEnabled = true;
       const result = await managed.client.prompt(
         managed.acpSessionId,
-        text.trim(),
+        providerText,
         this.options.promptTimeoutMs ?? 10 * 60 * 1000
       );
       this.assertNotStopping(sessionId);
@@ -1310,6 +1327,8 @@ export class ACPPlatformSessionManager {
         actorUserId,
         SessionStatus.READY
       );
+      if (!recordEnabled && instruction && !managed.cancelRequested && result.stopReason === "end_turn")
+        managed.workRecordWasEnabled = false;
       return {
         session: ready,
         acpSessionId: managed.acpSessionId,
@@ -1470,6 +1489,8 @@ export class ACPPlatformSessionManager {
             acpSessionId: managed.acpSessionId,
             workingDirectory: managed.workingDirectory,
             expiresAt: Date.now() + 30 * 60_000,
+            workRecordKey: managed.workRecordKey,
+            workRecordWasEnabled: managed.workRecordWasEnabled,
           };
         }
       } catch { /* Cannot verify resume continuity. */ }
