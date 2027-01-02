@@ -23,9 +23,18 @@ permissions:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-24.04
-    env:
-      ANDROID_I_WANT_MY_TCG: 'yes'
     steps:
+      - name: Verify x64 and grant this hosted runner access to KVM
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm || { echo "::error::Hosted VM has no KVM device"; exit 1; }
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -53,6 +62,11 @@ jobs:
           echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Require usable KVM before launching Android
+        shell: bash
+        run: |
+          "$ANDROID_HOME/emulator/emulator" -accel-check 2>&1 | tee "$RUNNER_TEMP/accel-check.txt"
+          grep -Ei 'KVM.*installed and usable' "$RUNNER_TEMP/accel-check.txt"
       - name: Install locked Node dependencies
         run: npm ci
       - name: Build debug APK
@@ -67,7 +81,8 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -gpu swiftshader_indirect -skin 480x800 -noaudio -no-boot-anim
+          disable-linux-hw-accel: false
+          emulator-options: -accel on -no-window -gpu swiftshader_indirect -skin 480x800 -noaudio -no-boot-anim
           emulator-boot-timeout: 1500
           disable-animations: true
           script: bash android/tools/run-first-launch.sh
