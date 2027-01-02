@@ -67,11 +67,33 @@ public final class FirstLaunchTest {
 
     // Independent probes so a failed control cannot suppress the packaged result.
     @Test public void plainHtmlCallback() throws Exception {
-        scenario.onActivity(a -> webView.loadDataWithBaseURL(
-                "https://appassets.androidplatform.net/probe",
-                "<!doctype html><title>Control</title><p>Local WebView control</p>",
-                "text/html", "UTF-8", null));
-        probe("plain", "Control");
+        WebView packaged = webView;
+        try {
+            scenario.onActivity(a -> {
+                WebView control = new WebView(a);
+                webView = control;
+                control.getSettings().setBlockNetworkLoads(true);
+                control.getSettings().setAllowFileAccess(false);
+                control.getSettings().setAllowContentAccess(false);
+                control.getSettings().setJavaScriptEnabled(true);
+                control.setWebViewClient(new android.webkit.WebViewClient());
+                a.setContentView(control);
+                control.loadData("<!doctype html><html><head><title>Control</title></head>"
+                        + "<body><p id='fixture'>UAP local control 7351</p></body></html>",
+                        "text/html", "UTF-8");
+            });
+            probe("plain", "Control");
+            assertEquals("true", js("document.getElementById('fixture').textContent === 'UAP local control 7351'"));
+        } finally {
+            scenario.onActivity(a -> {
+                if (webView == packaged) return;
+                WebView control = webView;
+                webView = packaged;
+                control.stopLoading();
+                a.setContentView(packaged);
+                control.destroy();
+            });
+        }
     }
 
     @Test public void packagedCallback() throws Exception {
