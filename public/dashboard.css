@@ -816,3 +816,5 @@ body[data-view=settings] :is(#console-panel,#astra) :focus-visible {
 #work-record-preference label { display:flex; align-items:center; gap:.65rem; cursor:pointer; }
 #console-panel #work-record-enabled { width:1.2rem; height:1.2rem; min-height:0; flex:none; padding:0; margin:0; accent-color:#6941db; }
 #console-panel #work-record-enabled:disabled { cursor:not-allowed; }
+
+#messages-link .uap-message-unread { font-size: .78em; font-weight: 700; color: var(--accent); }

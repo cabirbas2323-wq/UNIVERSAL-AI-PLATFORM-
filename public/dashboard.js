@@ -1985,9 +1985,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     if (r.templateId === "game-development@1") return [gameArt.get(r.name) || "game", "Oyun Geliştirme"];
     return templates.find((t) => t[2] === r.templateId?.split("@")[0]) || ["rooms", "Özel oda"];
   };
+  const embeddedDashboard = location.pathname === "/ui/dashboard-frame" && window.parent !== window;
+  let parentSelectedRoute = false;
+  const notifyMessagingShell = (type, fields = {}) => {
+    if (embeddedDashboard) window.parent.postMessage({ type, ...fields }, location.origin);
+  };
   const go = (next, id) => {
     if (next === "home" || next === "rooms" || next === "settings")
       window.history.replaceState(window.history.state, "", "#" + next);
+    if (!parentSelectedRoute && ["home", "rooms", "settings"].includes(next))
+      notifyMessagingShell("uap-local-dashboard-route", { view: next });
     view = next;
     render();
     const target = $(id || (next === "settings" ? "main-content" : "screen"));
@@ -5536,9 +5543,43 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
   new MutationObserver(() => render()).observe($("identity-detail"), { childList: true });
   $("messages-link").addEventListener("click", event => {
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    if (embeddedDashboard) {
+      event.preventDefault();
+      notifyMessagingShell("uap-local-dashboard-return");
+      return;
+    }
     const activeSession = sessions.some(item => ["ready", "busy"].includes(item.status));
     if (!(token || actor || busy || pending || pendingPrompt || pendingHandoff || activeSession)) return;
     if (!window.confirm("Bu sayfadan çıkarsanız geçici yerel kimlik ve form alanları silinir. Çalışan AI veya oda süreçleri sunucuda sürebilir. Devam etmek için Tamam, bu sayfada kalmak için İptal'i seçin.")) event.preventDefault();
   });
   render();
+  if (embeddedDashboard) {
+    const count = document.createElement("span");
+    count.className = "uap-message-unread";
+    count.hidden = true;
+    count.setAttribute("aria-live", "polite");
+    $("messages-link").append(count);
+    window.addEventListener("message", event => {
+      if (event.origin !== location.origin || event.source !== window.parent ||
+        !event.data || typeof event.data !== "object") return;
+      if (event.data.type === "uap-local-dashboard-select" &&
+        ["home", "rooms", "settings"].includes(event.data.view)) {
+        parentSelectedRoute = true;
+        try { if (view !== event.data.view) go(event.data.view); }
+        finally { parentSelectedRoute = false; }
+        const version = themeVersion;
+        UapAppearance.read().then(value => {
+          if (version === themeVersion && palettes.has(value)) {
+            theme = value;
+            applyPalette("Bu tarayıcıda kayıtlı");
+          }
+        }).catch(() => {});
+      } else if (event.data.type === "uap-local-dashboard-unread" &&
+        Number.isSafeInteger(event.data.count) && event.data.count >= 0 && event.data.count <= 999) {
+        count.hidden = event.data.count === 0;
+        count.textContent = event.data.count ? " · " + event.data.count + " yeni" : "";
+      }
+    });
+    notifyMessagingShell("uap-local-dashboard-ready");
+  }
 }

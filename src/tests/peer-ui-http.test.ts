@@ -209,7 +209,17 @@ test("messaging page uses isolated peer headers and the existing controller in s
   for (const runtime of [source, compiled as typeof source]) await withServer(runtime, async (base, port) => {
     const page = await fetch(base + "/messages");
     checkHeaders(page,/text\/html/);
-    assert.equal(page.headers.get("content-security-policy"), (await fetch(base+"/peer-room")).headers.get("content-security-policy"));
+    const isolatedCsp = (await fetch(base+"/peer-room")).headers.get("content-security-policy");
+    assert.equal(page.headers.get("content-security-policy"), isolatedCsp + "; frame-src 'self'");
+    assert.equal((await fetch(base+"/messages-group")).headers.get("content-security-policy"), isolatedCsp + "; frame-src 'self'");
+    assert.equal(await rawStatus(port, "/ui/dashboard-frame"), 403);
+    assert.equal(await rawStatus(port, "/ui/dashboard-frame", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "iframe"}), 403);
+    assert.equal(await rawStatus(port, "/ui/dashboard-frame?unexpected=1", {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "iframe"}), 404);
+    const frame = await fetch(base+"/ui/dashboard-frame", { headers: {"Sec-Fetch-Site": "same-origin", "Sec-Fetch-Dest": "iframe"} });
+    checkHeaders(frame, /text\/html/);
+    assert.match(frame.headers.get("content-security-policy") ?? "", /frame-ancestors 'self'; frame-src 'none'/);
+    assert.doesNotMatch(frame.headers.get("content-security-policy") ?? "", /connect-src[^;]*https:/);
+    assert.match((await fetch(base+"/")).headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
     assert.match(page.headers.get("permissions-policy") || "", /camera=\(\), microphone=\(\)/);
     const html = await page.text();
     assert.match(html,/href="\/" data-icon="home"/);

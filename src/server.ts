@@ -362,7 +362,10 @@ function servePeerAsset(route: string, file: string, mime: string, page = false)
       "Content-Type": mime + "; charset=utf-8",
     });
     if (page) {
-      res.set("Content-Security-Policy", peerCsp);
+      // Only the messaging document may mount the same-origin dashboard; all
+      // peer pages themselves remain non-embeddable, including messaging.
+      const messaging = route === "/messages" || route === "/messages-group";
+      res.set("Content-Security-Policy", peerCsp + (messaging ? "; frame-src 'self'" : ""));
       res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
     }
     res.sendFile(file, { cacheControl: false, acceptRanges: false, lastModified: false }, err => {
@@ -381,6 +384,23 @@ for (const name of peerModules) {
   const file = fileURLToPath(new URL("../dist/collaboration/" + name, import.meta.url));
   servePeerAsset("/peer-sdk/" + name, file, "text/javascript");
 }
+
+// An exact same-origin frame endpoint preserves the existing messaging page
+// across local dashboard views. Standalone dashboard and peer pages retain
+// frame-ancestors 'none'. The frame does not receive any peer secret or text.
+app.get("/ui/dashboard-frame", (req: Request, res: Response) => {
+  if (req.originalUrl !== "/ui/dashboard-frame") { res.sendStatus(404); return; }
+  if (req.header("sec-fetch-site") !== "same-origin" || req.header("sec-fetch-dest") !== "iframe") {
+    res.sendStatus(403); return;
+  }
+  res.set({
+    "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; frame-src 'none'; form-action 'none'",
+    "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+  });
+  res.sendFile(uiFile("index.html"), { cacheControl: false });
+});
 
 app.get("/", (req: Request, res: Response) => {
   if (req.accepts("html") && !req.is("application/json")) {
