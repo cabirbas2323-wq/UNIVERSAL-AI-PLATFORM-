@@ -62,3 +62,7 @@ başlatıcı argümanına veya log'a koymayın.
 - Otomatik test matrisi: Node 22 ve 24'te toplam 905/905 test.
 - Gerçek yerel Chromium gezinme fixture'ı: normal iç sayfa akışında istemsiz popup yok; oda/davet/taslak uyarısı ve açık ayrı sekme bağlantıları kontrol edildi. Gerçek P2P oturumu veya gerçek kullanıcı hesabı değildir.
 - [Kaynak hızlı başlangıç](docs/QUICKSTART_LOCAL_TR.md), [önceden derlenmiş staged preview](docs/PREBUILT_PREVIEW_TR.md) ve [yerel sihirbaz](docs/LOCAL_SETUP_GUIDE_TR.md).
+
+### Otomatik çalışma kaydı talimatı
+
+İsteğe bağlı olarak Ayarlar → İstemler ve izinler bölümünde açılır. Yerel ACP görevlerine kısa kayıt talimatı ekler; kayıt dosyasını UAP değil, kullanıcının kendi AI'sı yönetir. Sağlayıcının iç alt ajanlarının talimatı uygulaması garanti edilmez. Ayrıntılar: [Çalışma kaydı talimatı](docs/WORK_RECORD_INSTRUCTION_TR.md).

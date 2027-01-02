@@ -295,7 +295,9 @@ function configureConnectDialog(asOwner, currentSerial) {
   $("label").required = groupView ? !guestHasTrustedOrigin : asOwner;
   $("origin-field").hidden = guestHasTrustedOrigin;
   $("origin").required = asOwner || !guestHasTrustedOrigin;
-  $("origin").value = trustedOrigin;
+  // Suggest the user-provided pilot address without treating it as trusted.
+  // Users still need to verify and explicitly save its origin on this device.
+  $("origin").value = trustedOrigin || "https://uap-signaling-pilot.cabirbas2323.workers.dev";
   $("selected-origin").hidden = !guestHasTrustedOrigin;
   $("selected-origin").textContent = guestHasTrustedOrigin ? "Onaylı sinyal adresi · " + trustedOrigin : "";
   $("owner-fields").hidden = !asOwner;

@@ -1,0 +1,95 @@
+name: Android APK preview
+
+on:
+  push:
+    branches: [dot/android-app-preview]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'public/messages.html'
+      - 'public/messages.js'
+      - '.github/workflows/android-apk-preview.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-24.04
+    env:
+      ANDROID_I_WANT_MY_TCG: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install official Android command line tools and SDK packages
+        shell: bash
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools" "$RUNNER_TEMP/android-cli"
+          curl --fail --location --silent --show-error https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip --output "$RUNNER_TEMP/android-cli.zip"
+          unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$RUNNER_TEMP/android-cli"
+          mv "$RUNNER_TEMP/android-cli/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Install locked Node dependencies
+        run: npm ci
+      - name: Build debug APK
+        run: android/gradlew --no-daemon -p android assembleDebug
+      - name: Write APK checksum
+        shell: bash
+        run: sha256sum android/app/build/outputs/apk/debug/app-debug.apk > android/app/build/outputs/apk/debug/SHA256SUMS.txt
+      - name: Launch Android emulator and run first-launch tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu off -noaudio -no-boot-anim
+          disable-animations: true
+          script: |
+            set +e
+            android/gradlew --no-daemon -p android connectedDebugAndroidTest
+            test_status=$?
+            # Capture diagnostics before the emulator-runner action shuts down
+            # the emulator, including when instrumentation fails. Retain original
+            # test exit code; missing screenshots cannot turn failure into success.
+            mkdir -p "$RUNNER_TEMP/uap-android-capture"
+            adb logcat -d -t 2000 -v threadtime 'UapProbe:I' '*:W' > "$RUNNER_TEMP/uap-android-logcat.txt"
+            cat "$RUNNER_TEMP/uap-android-logcat.txt"
+            for image in android-first-launch.png plain-before-js.png packaged-before-js.png; do
+              dest="$RUNNER_TEMP/uap-android-capture/$image"
+              if ! adb exec-out run-as com.cabirbas.uap.mobile.debug cat "cache/$image" > "$dest" 2>/dev/null || ! python3 -c 'import sys; f=open(sys.argv[1],"rb"); sys.exit(0 if f.read(8)==bytes.fromhex("89504e470d0a1a0a") else 1)' "$dest"; then
+                rm -f "$dest"
+                echo "Screenshot unavailable: $image"
+              fi
+            done
+            exit "$test_status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: UAP-Mesajlasma-debug
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/SHA256SUMS.txt
+            ${{ runner.temp }}/uap-android-capture/*.png
+            ${{ runner.temp }}/uap-android-logcat.txt
+          if-no-files-found: warn
+          retention-days: 30

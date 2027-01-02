@@ -1,9 +1,11 @@
 /** Real first-use templates through the dashboard. Local disposable data, no AI. */
 import assert from 'node:assert/strict';
-import {isAbsolute} from 'node:path';
+import {isAbsolute,join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const modulePath=process.env.PLAYWRIGHT_MODULE, executablePath=process.env.CHROMIUM_EXECUTABLE_PATH;
 if (!modulePath || !executablePath || !isAbsolute(modulePath) || !isAbsolute(executablePath) || process.env.UAP_RTC_LOOPBACK !== '1') throw Error('Trusted browser paths and explicit loopback fixture required');
+const output=process.env.UAP_FIRST_TEMPLATE_OUTPUT;
+if(output&&!isAbsolute(output))throw Error('Optional output directory must be absolute');
 const {chromium}=await import(pathToFileURL(modulePath).href);
 process.env.NODE_ENV='test';process.env.UAP_STORAGE='memory';delete process.env.UAP_LOCAL_AUTH_JSON;
 const {app,store,acpManager,mcpManager}=await import('../dist/server.js');
@@ -42,7 +44,18 @@ try {
   const shelf=screen.getByRole('button',{name:'Araştırma',exact:true});
   const create=page.locator('dialog.room-create'),template=page.locator('dialog.room-template-create');
   await page.locator('#rooms-page').click();assert.equal(await shelf.isDisabled(),true);
-  await connect(actor);assert.equal(await page.locator('#workspace').inputValue(),'');
+  assert.equal(await shelf.isEnabled(),false);
+  await connect(actor);
+  for(const width of [320,390,1280]){
+    await page.setViewportSize({width,height:844});
+    const shape=await page.locator('#screen').evaluate(el=>({viewport:innerWidth,document:document.documentElement.scrollWidth,
+      shelf:el.querySelector('.shelf').getBoundingClientRect().width,button:el.querySelector('.shelf button[aria-describedby]')?.getBoundingClientRect().width}));
+    assert.ok(shape.document<=shape.viewport+1&&shape.shelf<=shape.viewport&&shape.button>0,'template categories fit '+width+': '+JSON.stringify(shape));
+    if(output)await page.screenshot({path:join(output,'ready-room-categories-'+width+'.png')});
+  }
+  assert.equal(await shelf.getAttribute('aria-describedby'),'room-template-summary-research');
+  assert.match(await page.locator('#room-template-summary-research').textContent(),/Kaynak toplama, doğrulama ve sentez/);
+  assert.equal(await page.locator('#workspace').inputValue(),'');
   await shelf.click();await create.waitFor();
   assert.match(await create.textContent(),/Sonraki adımda şablonun alt odalarını ayrıca seçip onaylayacaksınız/);
   await page.keyboard.press('Escape');await create.waitFor({state:'detached'});assert.equal(writes.length,0);
@@ -58,9 +71,22 @@ try {
   console.log('PASS disconnected shelf disabled, guided parent cancel is write-free, explicit workspace creation opens preview only; cancelling template creates no rooms');
   await shelf.click();await template.locator('input[type=checkbox]').first().waitFor();
   const checks=template.locator('input[type=checkbox]');assert.equal(await checks.count(),2);
+  const previewText=await template.innerText();
+  assert.match(previewText,/Kaynak toplama, kaynak doğrulama ve kanıt sentezini ayrı odalarda düzenler/);
+  assert.match(previewText,/Gerekli kaynak türleri \(bu seçimde bağlı değil\): Araştırma sorusu \(research-question\)/);
+  assert.match(previewText,/kaynakların varlığını denetlemez/);
+  assert.match(previewText,/Önerilen rol: Araştırmacı/);
+  assert.match(previewText,/Yetenek önerileri \(erişim sağlamaz\): Web’de arama \(web.search\)/);
+  assert.match(previewText,/Kaynak araştırması/);
   await checks.last().uncheck();
+  for(const width of [320,390,1280]){
+    await page.setViewportSize({width,height:844});
+    const shape=await template.evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,
+      viewport:innerWidth,scrollWidth:el.scrollWidth,clientWidth:el.clientWidth,document:document.documentElement.scrollWidth};});
+    assert.ok(shape.left>=-1&&shape.right<=width+1&&shape.top>=-1&&shape.bottom<=844+1&&
+      shape.scrollWidth<=shape.clientWidth+1&&shape.document<=width+1,'template dialog fits '+width+': '+JSON.stringify(shape));
+  }
   await page.setViewportSize({width:390,height:844});
-  assert.equal(await template.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
   await template.getByRole('button',{name:'Seçilen odaları oluştur'}).click();await template.waitFor({state:'detached'});
   const rooms=store.listRooms(ws,actor);assert.equal(rooms.length,1);
   assert.equal(store.listRoomSessions(rooms[0].roomId,actor).length,0);

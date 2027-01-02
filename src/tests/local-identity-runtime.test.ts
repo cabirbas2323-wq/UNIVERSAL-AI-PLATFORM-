@@ -191,6 +191,8 @@ test("dashboard token mode derives identity from real local API and rejects stal
       hidden = false;
       children: Element[] = [];
       listeners = new Map<string, () => unknown>();
+      attributes = new Map<string, string>();
+      setAttribute(name: string, value: string) { this.attributes.set(name, value); }
       constructor(public readonly select = false) {}
       addEventListener(name: string, listener: () => unknown) { this.listeners.set(name, listener); }
       replaceChildren(...children: Element[]) { this.children = children; if (this.select) this.value = ""; }
@@ -249,7 +251,8 @@ test("dashboard token mode derives identity from real local API and rejects stal
     await get("disconnect").fire("click");
     get("token").value = unknown;
     await get("connect").fire("click");
-    assert.match(get("status").textContent, /Bağlantı başarısız/);
+    assert.match(get("status").textContent, /Bağlantı kurulamadı/);
+    assert.equal(get("status").attributes.get("data-error"), "true");
     assert.equal(get("token").value, "");
     hold = true;
     get("token").value = owner;
@@ -263,6 +266,7 @@ test("dashboard token mode derives identity from real local API and rejects stal
     assert.equal(get("token").value, "");
     assert.match(get("identity-detail").textContent, /Bağlı kimlik yok/);
     assert.match(get("status").textContent, /Kimlik modu değişti/);
+    assert.equal(get("status").attributes.get("data-error"), "false");
     for (const element of elements.values()) {
       assert.equal(element.value.includes(owner) || element.value.includes(guest), false);
       assert.equal(element.textContent.includes(owner) || element.textContent.includes(guest), false);

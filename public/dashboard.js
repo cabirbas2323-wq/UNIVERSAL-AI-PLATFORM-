@@ -6,6 +6,7 @@ const dirtyIdentity = () => !actor || (mode() === "bearer" ? !token : Boolean(to
 const STALE = Symbol("stale identity scope");
 let actor = "", workspaces = [], rooms = [], sessions = [], catalog = [], busy = false, pending = false;
 let sessionsLoadState = "idle";
+let workRecordKnown = false, workRecordLoading = false;
 let lastControlsRenderKey = null;
 const OVERVIEW_PAGE_SIZE = 20, OVERVIEW_MAX_PAGES = 100, OVERVIEW_MAX_ROOMS = OVERVIEW_PAGE_SIZE * OVERVIEW_MAX_PAGES;
 const OVERVIEW_MAX_SESSIONS = 10_000, OVERVIEW_MAX_DECLARED_SESSIONS = 100_000;
@@ -37,6 +38,71 @@ const templateTitles = new Map([
   ["research", "Araştırma"], ["video-editing", "Video düzenleme"], ["design", "Tasarım"],
   ["testing", "Test"], ["administration", "Yönetim"], ["game-development", "Oyun geliştirme"],
 ]);
+const templateSummaries = new Map([
+  ["software-development", "Geliştirme, inceleme ve hata düzeltme"],
+  ["troubleshooting", "Tanı, düzeltme planı ve doğrulama"],
+  ["research", "Kaynak toplama, doğrulama ve sentez"],
+  ["video-editing", "Medya hazırlama, düzenleme ve inceleme"],
+  ["design", "Tasarım üretimi ve erişilebilirlik incelemesi"],
+  ["testing", "Test planı, yürütme ve raporlama"],
+  ["administration", "Görev planı ve durum incelemesi"],
+  ["game-development", "Oyun tasarımı, test ve hata incelemesi"],
+]);
+const templateDescriptions = new Map([
+  ["software-development", "Geliştirme, test ve inceleme ile hata düzeltmeyi ayrı çalışma alanlarında düzenler. Hangi ajanların çalışacağını ve koordinasyonu bağlı AI belirler."],
+  ["troubleshooting", "Tanı, düzeltme planı ve doğrulamayı ayırır. Şablon tek başına değişiklik yapmaz."],
+  ["research", "Kaynak toplama, kaynak doğrulama ve kanıt sentezini ayrı odalarda düzenler."],
+  ["video-editing", "Özgün veya kullanımına izin verilen medyayı hazırlama, ayrı kopyada düzenleme ve dışa aktarımları inceleme akışıdır."],
+  ["design", "Brief üzerinden tasarım fikirleri üretme ve erişilebilirlik ile kaliteyi inceleme akışıdır."],
+  ["testing", "Kontrolleri planlama, yalnız onaylanmış testleri çalıştırma ve sonuçları kaydetme akışıdır."],
+  ["administration", "Özel hesapları paylaşmadan veya otomatik mesaj göndermeden görevleri planlama ve durumu inceleme akışıdır."],
+  ["game-development", "Oyun mekaniği, tasarım, test ve hata düzeltme için dört alt oda oluşturur. Yalnız oda ve rol önerileri eklenir."],
+]);
+const templateRoomCopy = new Map([
+  ["software-development:development", ["Geliştirme", "Onaylanmış değişiklikleri uygula ve işi atanmış kod deposuyla sınırla.", "Uygulayıcı"]],
+  ["software-development:test-review", ["Test ve inceleme", "Kontrolleri çalıştır, değişiklikleri incele ve bağımsız gözden geçir.", "İnceleyici"]],
+  ["software-development:bug-fix", ["Hata düzeltme", "Sorunu yeniden üret, nedenini ayır ve odaklı düzeltme hazırla.", "Hata ayıklayıcı"]],
+  ["troubleshooting:diagnosis", ["Tanı", "Onaylanmış kanıtları incele ve sorunu yeniden üret.", "Tanı uzmanı"]],
+  ["troubleshooting:remediation", ["Düzeltme planı", "Odaklı düzeltmeler öner ve yalnız onaylanmış değişiklikleri doğrula.", "Hata ayıklayıcı"]],
+  ["research:research", ["Kaynak araştırması", "Onaylanmış erişim sınırları içinde ilgili kaynakları topla.", "Araştırmacı"]],
+  ["research:synthesis", ["Kanıt incelemesi", "Kaynakları denetle ve kesin olmayan bilgileri kesinmiş gibi sunmadan sentezle.", "İnceleyici"]],
+  ["video-editing:assets", ["Medya varlıkları", "Onaylanmış medya varlıklarını incele ve düzenle.", "Medya inceleyicisi"]],
+  ["video-editing:editing", ["Video düzenleme", "Yalnız verilen izinler kapsamında düzenleme hazırla ve dışa aktarımı önizle.", "Düzenleyici"]],
+  ["video-editing:review", ["Dışa aktarım incelemesi", "Zamanlamayı, kadrajı ve dışa aktarım kalitesini doğrula.", "İnceleyici"]],
+  ["design:design", ["Tasarım stüdyosu", "Brief’e göre fikir ve tasarım üret.", "Tasarımcı"]],
+  ["design:review", ["Tasarım incelemesi", "Tasarım ve erişilebilirlik kanıtlarını değerlendir.", "İnceleyici"]],
+  ["testing:test-planning", ["Test planı", "Bağımsız kabul kontrolleri ve test düzenekleri tanımla.", "Test planlayıcı"]],
+  ["testing:execution", ["Test yürütme", "Yalnız açıkça izin verilmiş test işlemlerini çalıştır.", "Test uzmanı"]],
+  ["administration:planning", ["Planlama", "Atanmış işleri düzenle; koordinasyonu bağlı AI yürütür.", "Koordinatör"]],
+  ["administration:review", ["Durum incelemesi", "İzin verilen durumu gözden geçir ve rapor hazırla.", "Raporlayıcı"]],
+  ["game-development:gameplay", ["Yazılım odası", "Oyun döngüsü ve hareket kurallarını tanımla; onaylı değişiklikler için kabul ölçütleri yaz.", "Oynanış geliştiricisi"]],
+  ["game-development:game-design", ["Tasarım odası", "Özgün bölüm yapısını, kontrolleri ve erişilebilir arayüz akışını tasarla.", "Oyun tasarımcısı"]],
+  ["game-development:playtest", ["Test odası", "Tekrarlanabilir oynanış senaryoları hazırla; beklenen ve gözlenen sonuçları ayrı kaydet.", "Oyun testçisi"]],
+  ["game-development:game-debug", ["Hata düzeltme odası", "Bildirilmiş hataları yeniden üretme adımlarını yaz ve düzeltme sonrası denetimleri belirle.", "Oyun hata ayıklayıcısı"]],
+]);
+const resourceLabels = new Map([
+  ["repository", "Kod deposu"], ["problem-report", "Sorun bildirimi"], ["diagnostic-evidence", "Tanı kanıtları"],
+  ["research-question", "Araştırma sorusu"], ["media-files", "Medya dosyaları"], ["editing-brief", "Düzenleme brief’i"],
+  ["design-brief", "Tasarım brief’i"], ["test-target", "Test hedefi"], ["acceptance-criteria", "Kabul ölçütleri"],
+  ["work-brief", "İş brief’i"],
+]);
+const capabilityLabels = new Map([
+  ["repository.read", "Depo okuma"], ["repository.write", "Depo değişikliği önerisi"], ["test.run", "Test çalıştırma"],
+  ["diff.review", "Değişiklik inceleme"], ["issue.read", "Sorun kaydı okuma"], ["diagnostics.read", "Tanı bilgisi okuma"],
+  ["logs.read", "Günlük okuma"], ["web.search", "Web’de arama"], ["document.read", "Belge okuma"],
+  ["citation.verify", "Kaynak doğrulama"], ["media.read", "Medya okuma"], ["media.inspect", "Medya inceleme"],
+  ["video.edit", "Video düzenleme"], ["video.render", "Video dışa aktarımı hazırlama"], ["audio.edit", "Ses düzenleme"],
+  ["video.preview", "Video önizleme"], ["design.create", "Tasarım üretme"], ["image.edit", "Görsel düzenleme"],
+  ["design.inspect", "Tasarım inceleme"], ["accessibility.review", "Erişilebilirlik inceleme"], ["test.plan", "Test planlama"],
+  ["test.report", "Test raporlama"], ["task.read", "Görev okuma"], ["task.plan", "Görev planlama"],
+  ["report.prepare", "Rapor hazırlama"], ["gameplay.design", "Oynanış tasarlama"], ["gameplay.implement", "Oynanış uygulama önerisi"],
+  ["level.design", "Bölüm tasarlama"], ["gameplay.balance", "Oynanış dengesi"], ["gameplay.test", "Oynanış testi"],
+  ["gameplay.inspect", "Oynanış inceleme"], ["gameplay.debug", "Oynanış hata ayıklama"], ["gameplay.replay", "Hata tekrarını inceleme"],
+]);
+const templateDescription = item => templateDescriptions.get(item.templateId) || item.description;
+const templateRoomDetails = (templateId, room) => templateRoomCopy.get(templateId + ":" + room.key) || [room.name, room.purpose, room.recommendedAgentRole];
+const resourceLabel = value => (resourceLabels.get(value) || value) + " (" + value + ")";
+const capabilityLabel = value => (capabilityLabels.get(value) || value) + " (" + value + ")";
 const templateLabel = item => (templateTitles.get(item.templateId) || item.name) + " · " + item.versionId;
 
 
@@ -74,7 +140,7 @@ function syncShellStatus() {
   const text = $("status").textContent;
   if (live.textContent !== text) live.textContent = text;
 }
-function status(text) { $("status").textContent = text; $("status").setAttribute?.("data-error", String(/başarısız|doğrulanamadı|geçersiz/i.test(text))); syncShellStatus(); }
+function status(text, isError = /başarısız|doğrulanamadı|geçersiz/i.test(text)) { $("status").textContent = text; $("status").setAttribute?.("data-error", String(isError)); syncShellStatus(); }
 function text(id) {
   const value = $(id).value.trim();
   if (!value) throw new Error("Lütfen gerekli alanı doldurun.");
@@ -93,6 +159,11 @@ function hasGameBatch(choice) {
 }
 function controls() {
   const dirty = dirtyIdentity();
+  const prefEligible = !dirty && isPlatformOwner() && !busy && !pending && !workRecordLoading;
+  if ($("work-record-enabled")) {
+    $("work-record-enabled").disabled = !prefEligible || !workRecordKnown;
+    $("work-record-refresh").disabled = !prefEligible;
+  }
   const session = selected(), workspaceValue = $("workspace").value, roomValue = $("room").value;
   const selectedWorkspace = workspaces.find(item => item.workspaceId === workspaceValue);
   const selectedRoom = rooms.find(item => item.roomId === roomValue);
@@ -184,11 +255,14 @@ function clearRecommendation() {
 function showCatalogDetail() {
   const choice = catalogChoice();
   $("catalog-detail").textContent = choice ? [
-    templateLabel(choice), choice.description,
+    templateLabel(choice), templateDescription(choice),
     ...(hasGameBatch(choice) ? ["Bu alanda oyun geliştirme odalarınız zaten var. Odalar sayfasından açabilirsiniz."] : []),
-    "Gereken kaynak beyanları: " + (choice.requiredResources.join(", ") || "yok"),
-    ...choice.rooms.map(room => room.name + " · " + room.recommendedAgentRole + "\n" + room.purpose + "\nYetenek ipuçları: " + room.capabilityHints.join(", ")),
-    "Yetenek ipuçları erişim izni değildir.",
+    "Gerekli kaynak türleri (bu seçimde bağlı değil): " + (choice.requiredResources.map(resourceLabel).join(", ") || "tanımlı kaynak gereksinimi yok; bu, kaynakların bağlı olduğu anlamına gelmez"),
+    "Bu şablon kaynakların varlığını denetlemez. Oda düzenini oluşturur; rol ve yetenekler öneridir, erişim izni değildir.",
+    ...choice.rooms.map(room => {
+      const [name, purpose, role] = templateRoomDetails(choice.templateId, room);
+      return name + "\n" + purpose + "\nÖnerilen rol: " + role + "\nYetenek önerileri (doğrulanmadı): " + room.capabilityHints.map(capabilityLabel).join(", ");
+    }),
   ].join("\n\n") : "Şablon seçilmedi.";
 }
 function clearCatalog() {
@@ -920,7 +994,61 @@ function setupProviderDoctorReport(){
 }
 setupProviderDoctorReport();
 
+function resetWorkRecordPreference() {
+  workRecordKnown = false; workRecordLoading = false;
+  $("work-record-enabled").checked = false;
+  $("work-record-enabled").indeterminate = false;
+  $("work-record-status").textContent = "Önce yerel platform sahibi olarak bağlanın.";
+}
+async function refreshWorkRecordPreference() {
+  if (dirtyIdentity() || !isPlatformOwner() || workRecordLoading) return;
+  const started = generation;
+  workRecordKnown = false; workRecordLoading = true;
+  $("work-record-enabled").indeterminate = true;
+  $("work-record-status").textContent = "Tercih okunuyor…";
+  controls();
+  try {
+    const result = await api("GET", "/api/settings/work-record-instruction", undefined, {signal: AbortSignal.timeout(10000)});
+    if (typeof result?.enabled !== "boolean" || Object.keys(result).length !== 1) throw new Error();
+    $("work-record-enabled").checked = result.enabled;
+    $("work-record-enabled").indeterminate = false;
+    workRecordKnown = true;
+    $("work-record-status").textContent = result.enabled ? "Açık · Sonraki ACP görevlerinde geçerli." : "Kapalı · Otomatik not talimatı gönderilmez.";
+  } catch {
+    if (started === generation) $("work-record-status").textContent = "Tercih okunamadı. Yeniden oku ile kontrol edin.";
+  } finally {
+    if (started === generation) { workRecordLoading = false; controls(); }
+  }
+}
+on("work-record-refresh", refreshWorkRecordPreference);
+$("work-record-enabled").addEventListener("change", async () => {
+  if (dirtyIdentity() || !isPlatformOwner() || !workRecordKnown || workRecordLoading || busy || pending) return;
+  const started = generation, enabled = $("work-record-enabled").checked;
+  workRecordKnown = false; workRecordLoading = true;
+  $("work-record-enabled").indeterminate = true;
+  $("work-record-status").textContent = "Tercih kaydediliyor…"; controls();
+  try {
+    const result = await api("PUT", "/api/settings/work-record-instruction", { enabled }, {signal: AbortSignal.timeout(10000)});
+    const readback = await api("GET", "/api/settings/work-record-instruction", undefined, {signal: AbortSignal.timeout(10000)});
+    if (result?.enabled !== enabled || Object.keys(result).length !== 1 ||
+        readback?.enabled !== enabled || Object.keys(readback).length !== 1) throw new Error();
+    $("work-record-enabled").checked = readback.enabled;
+    $("work-record-enabled").indeterminate = false;
+    workRecordKnown = true;
+    $("work-record-status").textContent = enabled ? "Açık · Tercih kaydedildi ve doğrulandı." :
+      "Kapalı · Sonraki istemde otomatik kayıt durdurulur; mevcut notlar korunur.";
+  } catch {
+    if (started === generation) {
+      $("work-record-enabled").indeterminate = true;
+      $("work-record-status").textContent = "Tercihin açık mı kapalı mı olduğu doğrulanamadı. Tekrar yazılmadı; yeniden okuyun.";
+    }
+  } finally {
+    if (started === generation) { workRecordLoading = false; controls(); }
+  }
+});
+
 function resetIdentity() {
+  resetWorkRecordPreference();
   clearProviderDoctorReport();
   ++generation;
   actor = ""; token = ""; $("token").value = "";
@@ -962,10 +1090,16 @@ on("connect", async () => {
       }
       actor = identity.actorId;
       await loadWorkspaces();
+      if (isPlatformOwner()) void refreshWorkRecordPreference();
     } catch (error) {
       if (started === generation) {
         resetIdentity();
-        status("Bağlantı başarısız. Kimliği ve sunucu modunu kontrol edin.");
+        const detail = error instanceof Error && error.message.includes("Development identity mode is disabled.")
+          ? "Sunucu güvensiz geliştirme kimliğini kapatmış. Yerel Bearer anahtarı kullanın veya yalnızca yalıtılmış geliştirme ortamında bu modu açın."
+          : error instanceof Error && error.message.trim()
+            ? error.message
+            : "Sunucudan okunabilir bir hata açıklaması alınamadı.";
+        status("Bağlantı kurulamadı: " + detail, true);
       }
       throw error;
     }
@@ -3150,14 +3284,24 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
           new Set(choice.rooms.map(r => r.key)).size !== choice.rooms.length) {
         feedback.textContent = "Şablonun oda kimlikleri doğrulanamadı."; create.disabled = true; return;
       }
-      preview.append(box("small", "Gereken kaynaklar: " + (choice.requiredResources.join(", ") || "yok")));
+      preview.append(
+        box("small", templateDescription(choice)),
+        box("small", "Gerekli kaynak türleri (bu seçimde bağlı değil): " +
+          (choice.requiredResources.map(resourceLabel).join(", ") || "tanımlı kaynak gereksinimi yok; bu, kaynakların bağlı olduğu anlamına gelmez")),
+        box("small", "Bu seçim kaynakların varlığını denetlemez. Oda düzeni kurulur; aşağıdaki rol ve yetenekler yalnız öneridir, erişim izni değildir."),
+      );
       for (const room of choice.rooms) {
         const check = make("input", ""); check.type = "checkbox"; check.value = room.key; check.checked = true;
         // Existing game preset uses a fixed idempotency receipt for the full
         // batch; keep that compatibility rather than changing the key's scope.
         check.disabled = choice.versionId === "game-development@1";
         check.addEventListener("change", () => { create.disabled = !ready(); });
-        preview.append(make("label", "template-room-choice", check, box("", make("strong", "", room.name), box("small", room.purpose))));
+        const [roomName, purpose, role] = templateRoomDetails(choice.templateId, room);
+        preview.append(make("label", "template-room-choice", check,
+          box("", make("strong", "", roomName),
+            box("small", purpose),
+            box("small", "Önerilen rol: " + role),
+            box("small", "Yetenek önerileri (erişim sağlamaz): " + room.capabilityHints.map(capabilityLabel).join(", ")))));
       }
       if (hasGameBatch(choice)) feedback.textContent = "Oyun geliştirme odaları zaten var. Mevcut odaları kullanın.";
       create.disabled = !ready();
@@ -4031,7 +4175,7 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
     ["peer-title","Cihazlar ve paylaşım","chat","ağ p2p dosya konuk mesajlaşma oda kodu"],
     ["workspace-title","Alan ve oda","rooms","çalışma şablon katalog öneri yetki"],
     ["sessions-title","AI oturumları","bot","ajan bağlantı sağlayıcı gemini codex claude antigravity görev mesaj acp"],
-    ["prompt-title","İstemler ve izinler","shield","izin onay iptal prompt yanıt güvenlik"],
+    ["prompt-title","İstemler ve izinler","shield","izin onay iptal prompt yanıt güvenlik kayıt çalışma notu hatırlama otomatik"],
     ["inspection-title","Durum ve denetim","pulse","api kayıt yetki mcp sunucu adaptör sağlık kaynak ram rss bellek cpu performans api durumu"],
     ["context-title","Ortam ve gizlilik","screen","yapısal gözlem bağlam veri erişim"],
   ];
@@ -4724,12 +4868,16 @@ if (typeof document.querySelector === "function" && document.body && $("astra"))
       const shelf = box(
         "shelf",
         ...templates.map(([icon, label, key]) => {
+          const summary = box("small", templateSummaries.get(key) || "Hazır oda düzeni");
+          summary.id = "room-template-summary-" + key;
           const button = btn(
-            box("", box("symbol visual-" + icon, symbol(icon)), label),
+            box("", box("symbol visual-" + icon, symbol(icon)), label, summary),
             locked || !connected || (ws && !mayWrite(workspaceRole()))
               ? null
               : ws ? () => templateDialog(key) : () => createRoomDialog("workspace", key),
           );
+          button.setAttribute("aria-label", label);
+          button.setAttribute("aria-describedby", summary.id);
           button.dataset.roomTemplateId = key;
           return button;
         }),
