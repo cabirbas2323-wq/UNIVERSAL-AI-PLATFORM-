@@ -38,7 +38,7 @@ try{
  });
  const page=await context.newPage();page.on("pageerror",()=>errors.push("page error"));
  const getCount=(method,path)=>requests.filter(([m,p])=>m===method&&p===path).length;
- async function connectedWait(){await page.waitForFunction(()=>/Çalışma alanları yüklendi|Bağlantı başarısız|İşlem başarısız/.test(document.querySelector("#status").textContent),null,{timeout:8000});assert.match(await page.locator("#status").textContent(),/Çalışma alanları yüklendi/);}
+ async function connectedWait(){await page.waitForFunction(()=>/Çalışma alanları yüklendi|Bağlantı kurulamadı|İşlem başarısız/.test(document.querySelector("#status").textContent),null,{timeout:8000});assert.match(await page.locator("#status").textContent(),/Çalışma alanları yüklendi/);}
  await page.goto(origin+"/#settings");
  await page.locator("#actor").fill(owner);await page.locator("#connect").click();await connectedWait();
  assert.match(await page.locator("#signals").innerText(),/Geliştirme modu · güvensiz/);

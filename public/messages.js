@@ -5,7 +5,7 @@ import { createBrowserOwnerPeerRoom, joinBrowserGuestPeerRoom } from "/peer-sdk/
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
 import { createBrowserDeviceProofVault } from "/peer-sdk/device-proof-vault.js";
 import { requestApprovedDeviceGrant, DeviceGrantClientError } from "/peer-sdk/device-grant-client.js";
-import { installInternalNavigationGuard } from "/internal-navigation-guard.js";
+import { installInternalNavigationGuard, installPersistentMessagingNavigation } from "/internal-navigation-guard.js";
 
 const $ = (id) => document.getElementById(id);
 const TRUSTED_ORIGIN_KEY = "uap.messaging.trusted-origin.v1";
@@ -90,14 +90,16 @@ function applyTheme(notice) {
   themePicker.value = theme;
   themeStatus.textContent = notice;
 }
-function readTheme() {
+function readTheme(refresh = false) {
+  const version = themeVersion;
   UapAppearance.read().then(value => {
-    if (!themeVersion) { theme=value;applyTheme("Bu tarayıcıda kayıtlı"); }
-  }).catch(() => { if(!themeVersion)applyTheme("Sistem teması kullanılıyor; kayıtlı tercih okunamadı."); });
+    if (themeVersion === version && (refresh || !version)) { theme=value;applyTheme("Bu tarayıcıda kayıtlı"); }
+  }).catch(() => { if(!themeVersion && !refresh)applyTheme("Sistem teması kullanılıyor; kayıtlı tercih okunamadı."); });
 }
 UapAppearance.subscribe(() => { if(theme==="system")applyTheme("Sistem teması uygulandı."); });
 applyTheme("Sistem teması uygulanıyor…");
 readTheme();
+window.addEventListener("uap-local-dashboard-return", () => readTheme(true));
 themePicker.addEventListener("change", async () => {
   const next=themePicker.value;
   if(!["system","light","dark"].includes(next))return;
@@ -295,7 +297,9 @@ function configureConnectDialog(asOwner, currentSerial) {
   $("label").required = groupView ? !guestHasTrustedOrigin : asOwner;
   $("origin-field").hidden = guestHasTrustedOrigin;
   $("origin").required = asOwner || !guestHasTrustedOrigin;
-  $("origin").value = trustedOrigin;
+  // Suggest the user-provided pilot address without treating it as trusted.
+  // Users still need to verify and explicitly save its origin on this device.
+  $("origin").value = trustedOrigin || "https://uap-signaling-pilot.cabirbas2323.workers.dev";
   $("selected-origin").hidden = !guestHasTrustedOrigin;
   $("selected-origin").textContent = guestHasTrustedOrigin ? "Onaylı sinyal adresi · " + trustedOrigin : "";
   $("owner-fields").hidden = !asOwner;
@@ -485,6 +489,13 @@ if (groupView) {
 
 function startPairs() {
 const rooms = new Set();
+const navigation = installPersistentMessagingNavigation({
+  shouldKeep: () => rooms.size > 0,
+  onReturn: () => {
+    if (selected) selected.unread = 0;
+    draw();
+  },
+});
 installInternalNavigationGuard({
   shouldWarn: () => rooms.size > 0 || !!$("message").value || !!$("token").value || !!$("guest-code").value || $("setup").open || deviceGrantAttempt !== null,
   message: "Bu sekmede oda, davet veya taslak durumu var. Devam ederseniz geçici bilgiler temizlenir ve açık P2P odaları kapanır. Bu sayfada kalmak için İptal'i seçin.",
@@ -507,6 +518,7 @@ const participants = (room) =>
 const avatar = (role) => node("span", "avatar " + role, role === "owner" ? "O" : "M");
 const searchText = (s) => s.normalize("NFC").toLocaleLowerCase("tr");
 function directory() {
+  navigation.updateUnread([...rooms].reduce((sum, room) => sum + room.unread, 0));
   const live = [...rooms].filter(active);
   const online = live.filter(isReady);
   $("signal").textContent = "Bağlı oda · " + online.length;
@@ -774,7 +786,7 @@ $("connect").onsubmit = (e) => {
         room.sequence++;
         room.times.push(new Date().toLocaleTimeString("tr", { hour: "2-digit", minute: "2-digit" }));
         room.times = room.times.slice(-view.transcript.length);
-        if (selected !== room && view.transcript.at(-1).sender !== view.role) room.unread++;
+        if ((selected !== room || navigation.isHidden()) && view.transcript.at(-1).sender !== view.role) room.unread++;
       }
       if (selected === room) draw();
       else directory();

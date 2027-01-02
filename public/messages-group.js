@@ -2,6 +2,7 @@ import { capturePeerIcePolicy, peerRtcConfig } from "/peer-sdk/peer-ice-config.j
 import { PeerGroupController } from "/peer-sdk/peer-group-controller.js";
 import { BrowserOwnerPeerGroup } from "/peer-sdk/peer-owner-group.js";
 import { HttpSignalingProvider } from "/peer-sdk/http-signaling.js";
+import { installPersistentMessagingNavigation } from "/internal-navigation-guard.js";
 
 export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, renderIceChoice }) {
   const directory = $("directory"),
@@ -19,6 +20,11 @@ export function startGroup({ $, node, symbol, clearPreview, groupDeviceGrant, re
     pending = false,
     pendingAttempt = null,
     groupIcePolicy, recoveryDraftMembers = null, partialDraft = false;
+  let unread = 0;
+  const navigation = installPersistentMessagingNavigation({
+    shouldKeep: () => !!view?.active || !!view?.adding,
+    onReturn: () => { unread = 0; navigation.updateUnread(0); },
+  });
   back.href = "/messages";
   back.target = "_blank";
   back.rel = "noopener noreferrer";
@@ -137,6 +143,11 @@ function reportIceError() {
     for (const id of ["stun-url", "turn-url", "turn-user", "turn-secret", "turn-expiry"]) $(id).disabled = !!view?.active || !!view?.adding;
   }
   function render(next) {
+    const last = next.transcript.at(-1), prior = view?.transcript.at(-1);
+    if (!next.active) unread = 0;
+    else if (navigation.isHidden() && last?.sender !== "owner" && last &&
+      (next.transcript.length !== view?.transcript.length || last.text !== prior?.text || last.memberId !== prior?.memberId)) unread++;
+    navigation.updateUnread(unread);
     view = next;
     if (!view.active) groupIcePolicy = undefined;
     const focus = document.activeElement?.id;

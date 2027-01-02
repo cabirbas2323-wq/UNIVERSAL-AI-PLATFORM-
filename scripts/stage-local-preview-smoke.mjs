@@ -73,7 +73,7 @@ try{
 
  for(const path of ["docs/BLENDER_SCENE_SDK_TR.md","docs/ROOM_REFERENCES_TR.md","docs/ROOM_REPOSITORIES_TR.md","docs/ROOM_REPOSITORY_SDK_TR.md","docs/MCP_HOST_BRIDGE_TR.md","docs/MCP_HOST_REPOSITORIES_TR.md","docs/LOCAL_BEARER_IDENTITY_TR.md","docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
    "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/WINDOWS_PORTABLE_SETUP_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md","scripts/signaling-device-admin.mjs","scripts/acp-initialize-probe.mjs","public/room-references.js",
-   "dist/platform/session-label-contract.js","dist/platform/room-note-contract.js","dist/collaboration/device-enrollment-invite.js","dist/environment/browser-viewport-verification.js","dist/environment/context-control-states.js","dist/environment/context-game-state.js","dist/environment/game-destination-verification.js","dist/environment/local-game-context-tool.js","dist/environment/context-explanation.js","dist/collaboration/peer-text-send-tool.js","public/device-setup.html"])
+   "docs/WORK_RECORD_INSTRUCTION_TR.md","dist/platform/work-record-preference.js","dist/platform/session-label-contract.js","dist/platform/room-note-contract.js","dist/collaboration/device-enrollment-invite.js","dist/environment/browser-viewport-verification.js","dist/environment/context-control-states.js","dist/environment/context-game-state.js","dist/environment/game-destination-verification.js","dist/environment/local-game-context-tool.js","dist/environment/context-explanation.js","dist/collaboration/peer-text-send-tool.js","public/device-setup.html"])
    assert.ok(manifest.files.some(f=>f.path===path)&&existsSync(join(release,path)),"required current functionality/guide not staged");
  const listedDocs=new Set(JSON.parse(readFileSync(join(release,"PREVIEW-MANIFEST.json"),"utf8")).files.map(row=>row.path));
  for(const rel of listedDocs){
@@ -152,6 +152,40 @@ try{
  assert.equal(existsSync(join(privateDir,"data.sqlite")),false);
  await assert.rejects(fetch(base+"/api/identity",{signal:AbortSignal.timeout(1000)}));
  console.log("PASS actual staged prebuilt loopback Bearer launch, static UI, unauthorized denial and shutdown; no real account/DB");
+ // Exercise the actual packaged launcher with a disposable persistent owner
+ // profile. Only preference metadata belongs to it, not AI note contents.
+ const recordProfile=join(fixture,"synthetic record profile");
+ const {token:recordToken}=initializeLocalOwnerProfile(recordProfile);
+ const recordPref=join(recordProfile,"workspace.sqlite.work-record-preference.json");
+ const recordHash=hash(recordToken);
+ for(const [before,change] of [[false,true],[true,false],[false,undefined]]){
+  child=spawn(process.execPath,[launch,"--profile",recordProfile,"--port","0"],
+    {cwd:fixture,env,stdio:["ignore","pipe","pipe"],shell:false});
+  let out="",err="";child.stdout.on("data",part=>out+=String(part));child.stderr.on("data",part=>err+=String(part));
+  done=once(child,"exit");let profilePort;
+  for(let i=0;i<250&&!profilePort;i++){
+   profilePort=/listening on http:\/\/127\.0\.0\.1:(\d+)/.exec(out)?.[1];
+   if(child.exitCode!==null||child.signalCode!==null)break;
+   if(!profilePort)await new Promise(r=>setTimeout(r,40));
+  }
+  assert.ok(profilePort,"persistent packaged profile did not start");
+  const endpoint="http://127.0.0.1:"+profilePort+"/api/settings/work-record-instruction";
+  const pref=async(value)=>{
+   const res=await fetch(endpoint,{method:value===undefined?"GET":"PUT",headers:{Authorization:"Bearer "+recordToken,"content-type":"application/json"},
+    body:value===undefined?undefined:JSON.stringify({enabled:value}),signal:AbortSignal.timeout(5000)});
+   assert.equal(res.status,200);return res.json();
+  };
+  assert.deepEqual(await pref(),{enabled:before});
+  if(change!==undefined)assert.deepEqual(await pref(change),{enabled:change});
+  child.kill("SIGTERM");const timeout=setTimeout(()=>child.kill("SIGKILL"),5000);
+  let outcome;try{outcome=await done;}finally{clearTimeout(timeout);}
+  if(process.platform!=="win32")assert.deepEqual(outcome,[0,null]);
+  assert.ok(!out.includes(recordToken)&&!err.includes(recordToken)&&!out.includes(recordHash)&&!err.includes(recordHash));
+  const stored=change??before;assert.deepEqual(JSON.parse(readFileSync(recordPref,"utf8")),stored?["user_owner"]:[]);
+ }
+ assert.equal(existsSync(join(release,"workspace.sqlite.work-record-preference.json")),false);
+ console.log("PASS actual staged persistent launcher: preference survives enable/disable restarts, separate profile metadata, no note files copied");
+
 
  // Independent source fixture, never edit the real source checkout.
  const source=join(fixture,"synthetic source");mkdirSync(source);
@@ -159,17 +193,17 @@ try{
  for(const path of ["LICENSE","README-ONIZLEME.md","package.json","bun.lock","tsconfig.json","Start-UAP-Preview.cmd","Start-UAP-Preview.sh","Start-UAP-Setup.cmd","Start-UAP-Setup.sh","Start-UAP-Browser.cmd","Start-UAP-Browser.sh",
   "scripts/stage-local-preview.mjs","scripts/launch-local.mjs","scripts/local-owner-profile.mjs","scripts/local-profile-snapshot.mjs","scripts/local-setup-guide.mjs","scripts/sqlite-snapshot.mjs",
   "scripts/touchpoint_observer.py","scripts/acp-provider-doctor.mjs","scripts/acp-initialize-probe.mjs","scripts/signaling-device-admin.mjs","docs/QUICKSTART_LOCAL_TR.md","docs/LOCAL_LAUNCH_DIAGNOSTICS_TR.md",
-  "docs/SQLITE_SNAPSHOT_TR.md","docs/UI_NAVIGATION_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/ACP_MODEL_SELECTOR_TR.md","docs/ACP_PLAN_COUNTS_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md","docs/LOCAL_PROCESS_RESOURCES_TR.md",
+  "docs/SQLITE_SNAPSHOT_TR.md","docs/UI_NAVIGATION_TR.md","docs/ACP_SETUP.md","docs/ACP_PROVIDER_PREFLIGHT_TR.md","docs/ACP_MODEL_SELECTOR_TR.md","docs/ACP_PLAN_COUNTS_TR.md","docs/WORK_RECORD_INSTRUCTION_TR.md","docs/MCP_SETUP.md","docs/PREBUILT_PREVIEW_TR.md","docs/LOCAL_SETUP_GUIDE_TR.md","docs/LOCAL_PROCESS_RESOURCES_TR.md",
   "docs/BLENDER_SCENE_SDK_TR.md","docs/ROOM_REFERENCES_TR.md","docs/ROOM_REPOSITORIES_TR.md","docs/ROOM_REPOSITORY_SDK_TR.md","docs/MCP_HOST_BRIDGE_TR.md","docs/MCP_HOST_REPOSITORIES_TR.md","docs/LOCAL_BEARER_IDENTITY_TR.md","docs/ROOM_TASKS_TR.md","docs/ROOM_TASK_SDK_TR.md","docs/ROOM_NOTES_TR.md","docs/ROOM_NOTES_SDK_TR.md","docs/GAME_STATE_SDK_TR.md","docs/GAME_ENVIRONMENT_STREAM_TR.md","docs/PEER_OWNER_GROUP_TR.md","docs/SESSION_LABEL_TR.md","docs/STRUCTURAL_CONTEXT_API_TR.md","docs/STRUCTURAL_CONTEXT_GUIDANCE_TR.md","docs/STRUCTURAL_ACTION_VERIFICATION_TR.md","docs/HOST_STRUCTURAL_ACTION_RUNNER_TR.md","docs/DESKTOP_TOUCHPOINT_SETUP.md","docs/SESSION_LABEL_SDK_TR.md","docs/DEVICE_ENROLLMENT_INVITES_TR.md",
   "docs/BROWSER_OBSERVATION_SETUP.md","docs/MCP_FORK_PRESETS_TR.md","docs/PEER_SAFE_SETUP_TR.md","docs/PLAYWRIGHT_MCP_FIXTURE_TR.md","docs/WINDOWS_PORTABLE_SETUP_TR.md","docs/VISUAL_FALLBACK_TR.md","integrations/minecraft-bedrock/README.tr.md","docs/SIGNALING_DEVICE_ADMIN_TR.md","docs/DEVICE_WORKER_STAGING_README_TR.md","docs/CLOUDFLARE_SIGNALING_TR.md"]){
   const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});copyFileSync(join(root,...path.split("/")),target);
  }
- for(const path of [".env",".git/config","profile/auth.json","data.sqlite","test-logs/private.log","config.json"]){
+ for(const path of [".env",".git/config","profile/auth.json","data.sqlite","workspace.sqlite.work-record-preference.json","test-logs/private.log","config.json"]){
   const target=join(source,...path.split("/"));mkdirSync(dirname(target),{recursive:true});writeFileSync(target,marker);
  }
  const clonedEntry=join(source,"scripts","stage-local-preview.mjs"),cleanRelease=join(fixture,"clean synthetic release");
  stage(clonedEntry,cleanRelease);
- for(const path of [".env",".git","profile","data.sqlite","test-logs","config.json","src","dist/tests","node_modules"])assert.equal(existsSync(join(cleanRelease,path)),false);
+ for(const path of [".env",".git","profile","data.sqlite","workspace.sqlite.work-record-preference.json","test-logs","config.json","src","dist/tests","node_modules"])assert.equal(existsSync(join(cleanRelease,path)),false);
  const built=join(source,"dist","server.js"),original=readFileSync(built);
  writeFileSync(built,Buffer.concat([original,Buffer.from("\n// "+marker)]));
  rejects(clonedEntry,join(fixture,"stale-out"),"STALE_OR_CHANGED_DIST");writeFileSync(built,original);

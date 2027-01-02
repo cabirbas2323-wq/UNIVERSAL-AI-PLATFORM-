@@ -81,8 +81,12 @@ try{
   assert.equal(await focused(),"pref-search");
   await press("#disconnect");
   await page.locator("#actor").fill("");await press("#connect");
-  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Bağlantı başarısız"));
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Bağlantı kurulamadı"));
   assert.equal(await focused(),"identity-title","Failed connection keeps focus in its section");
+  assert.equal(await page.locator("#status").getAttribute("data-error"),"true","Connection error stays styled even when the explanation has no error keyword");
+  await page.locator("#actor").fill("user_owner");await press("#connect");
+  await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Çalışma alanları yüklendi"));
+  assert.equal(await page.locator("#status").getAttribute("data-error"),"false","Successful retry clears error styling");
   assert.deepEqual(errors,[]);
   console.log("PASS "+viewport.width+"x"+viewport.height+": named theme/search controls, skip to first setting, search empty/Escape/jump, focus ring, both themes, focus recovery and no focus stealing during in-flight identity read");
   await context.close();

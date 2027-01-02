@@ -209,6 +209,13 @@
     <section aria-labelledby="prompt-title">
       <h2 id="prompt-title">İstemler ve izinler</h2>
       <p class="hint pref-need">İstem göndermek veya izinleri incelemek için kendi AI oturumunuzu seçin.</p>
+      <fieldset id="work-record-preference">
+        <legend>Otomatik çalışma kaydı talimatı</legend>
+        <label for="work-record-enabled"><input id="work-record-enabled" type="checkbox" disabled aria-describedby="work-record-help work-record-status"> Kendi AI’ma kısa yerel kayıt tutma talimatı ver</label>
+        <p id="work-record-help" class="hint">Yalnız kendi yerel ACP oturumlarınıza, ilk ve sonraki görev istemleriyle iletilir. AI kendi izinli çalışma alanında, her sohbet ve ajan için ayrı kısa not tutar. UAP not dosyasını oluşturmaz, okumaz veya paylaşmaz. Sağlayıcının kendi alt ajanlarına iletmesi talimatla istenir; UAP bunu doğrulayamaz. Kapatınca sonraki istemde durdurma talimatı iletilir; mevcut notlar silinmez.</p>
+        <button id="work-record-refresh" type="button" disabled>Tercihi yeniden oku</button>
+        <p id="work-record-status" class="hint" role="status" aria-live="polite">Önce yerel platform sahibi olarak bağlanın.</p>
+      </fieldset>
       <div id="prompt-fields">
       <label for="prompt">Seçili kendi ACP oturumunuza istem</label><textarea id="prompt" maxlength="100000" rows="4"></textarea>
       <button id="ask" type="button">İstemi gönder</button>
