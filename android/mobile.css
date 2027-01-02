@@ -1,0 +1,22 @@
+/* Android-only touch targets layered over the existing messaging design. */
+body.android-wrapper button,
+body.android-wrapper select,
+body.android-wrapper input,
+body.android-wrapper summary,
+body.android-wrapper #rail a,
+body.android-wrapper .room,
+body.android-wrapper .member {
+  min-height: 48px;
+}
+body.android-wrapper textarea {
+  min-height: 48px;
+}
+body.android-wrapper button,
+body.android-wrapper a,
+body.android-wrapper summary {
+  touch-action: manipulation;
+}
+body.android-wrapper dialog {
+  max-height: min(90dvh, calc(100dvh - 24px));
+  overscroll-behavior: contain;
+}

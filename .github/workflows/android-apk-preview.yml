@@ -1,0 +1,99 @@
+name: Android APK preview
+
+on:
+  push:
+    branches: [dot/android-app-preview]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'public/messages.html'
+      - 'public/messages.js'
+      - '.github/workflows/android-apk-preview.yml'
+  workflow_dispatch:
+
+# A push to the open preview PR emits both events for the same commit.
+concurrency:
+  group: android-preview-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-debug-apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify x64 and grant this hosted runner access to KVM
+        shell: bash
+        run: |
+          test "$(uname -m)" = x86_64
+          test -c /dev/kvm || { echo "::error::Hosted VM has no KVM device"; exit 1; }
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          ls -l /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install official Android command line tools and SDK packages
+        shell: bash
+        env:
+          ANDROID_HOME: ${{ runner.temp }}/android-sdk
+          ANDROID_SDK_ROOT: ${{ runner.temp }}/android-sdk
+        run: |
+          mkdir -p "$ANDROID_HOME/cmdline-tools" "$RUNNER_TEMP/android-cli"
+          curl --fail --location --silent --show-error https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip --output "$RUNNER_TEMP/android-cli.zip"
+          unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$RUNNER_TEMP/android-cli"
+          mv "$RUNNER_TEMP/android-cli/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null
+          set -o pipefail
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'platform-tools' 'platforms;android-35' 'build-tools;35.0.0' 'emulator' 'system-images;android-35;google_apis;x86_64'
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$ANDROID_HOME" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+      - name: Require usable KVM before launching Android
+        shell: bash
+        run: |
+          "$ANDROID_HOME/emulator/emulator" -accel-check 2>&1 | tee "$RUNNER_TEMP/accel-check.txt"
+          grep -Ei 'KVM.*installed and usable' "$RUNNER_TEMP/accel-check.txt"
+      - name: Install locked Node dependencies
+        run: npm ci
+      - name: Build debug APK
+        run: android/gradlew --no-daemon -p android assembleDebug assembleDebugAndroidTest
+      - name: Write APK checksum
+        shell: bash
+        run: sha256sum android/app/build/outputs/apk/debug/app-debug.apk > android/app/build/outputs/apk/debug/SHA256SUMS.txt
+      - name: Launch Android emulator and run first-launch tests
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          disable-linux-hw-accel: false
+          emulator-options: -accel on -no-window -gpu swiftshader_indirect -skin 480x800 -noaudio -no-boot-anim
+          emulator-boot-timeout: 1500
+          disable-animations: true
+          script: bash android/tools/run-first-launch.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: UAP-Mesajlasma-debug
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/debug/SHA256SUMS.txt
+            ${{ runner.temp }}/uap-android-capture/*.png
+            ${{ runner.temp }}/uap-android-logcat.txt
+          if-no-files-found: warn
+          retention-days: 30

@@ -1,0 +1,42 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.cabirbas.uap.mobile'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.cabirbas.uap.mobile'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+        release { minifyEnabled false }
+    }
+}
+
+dependencies {
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test:core:1.6.1'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
+}
+
+tasks.register('buildPeerSdk', Exec) {
+    workingDir rootProject.projectDir.parentFile
+    commandLine 'npm', 'run', 'build'
+}
+
+tasks.register('stageMessagingAssets', Exec) {
+    workingDir projectDir
+    commandLine 'node', new File(rootProject.projectDir, 'tools/stage-assets.mjs').absolutePath,
+        rootProject.projectDir.parentFile.absolutePath
+    dependsOn buildPeerSdk
+}
+preBuild.dependsOn stageMessagingAssets
