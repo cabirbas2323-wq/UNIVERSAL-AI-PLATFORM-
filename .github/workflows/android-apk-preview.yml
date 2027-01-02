@@ -12,6 +12,11 @@ on:
       - '.github/workflows/android-apk-preview.yml'
   workflow_dispatch:
 
+# A push to the open preview PR emits both events for the same commit.
+concurrency:
+  group: android-preview-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -51,7 +56,7 @@ jobs:
       - name: Install locked Node dependencies
         run: npm ci
       - name: Build debug APK
-        run: android/gradlew --no-daemon -p android assembleDebug
+        run: android/gradlew --no-daemon -p android assembleDebug assembleDebugAndroidTest
       - name: Write APK checksum
         shell: bash
         run: sha256sum android/app/build/outputs/apk/debug/app-debug.apk > android/app/build/outputs/apk/debug/SHA256SUMS.txt
@@ -62,19 +67,10 @@ jobs:
           target: google_apis
           arch: x86_64
           profile: pixel_2
-          emulator-options: -no-window -gpu off -noaudio -no-boot-anim
+          emulator-options: -no-window -gpu swiftshader_indirect -skin 480x800 -noaudio -no-boot-anim
+          emulator-boot-timeout: 1500
           disable-animations: true
-          script: |
-            set +e
-            android/gradlew --no-daemon -p android connectedDebugAndroidTest
-            test_status=$?
-            adb logcat -d -t 2000 -v threadtime '*:W' > "$RUNNER_TEMP/uap-android-logcat.txt"
-            cat "$RUNNER_TEMP/uap-android-logcat.txt"
-            exit "$test_status"
-      - name: Save emulator first-launch screenshot
-        run: |
-          mkdir -p "$RUNNER_TEMP/uap-android-capture"
-          adb exec-out run-as com.cabirbas.uap.mobile.debug cat cache/android-first-launch.png > "$RUNNER_TEMP/uap-android-capture/android-first-launch.png"
+          script: bash android/tools/run-first-launch.sh
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -82,7 +78,7 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android/app/build/outputs/apk/debug/SHA256SUMS.txt
-            ${{ runner.temp }}/uap-android-capture/android-first-launch.png
+            ${{ runner.temp }}/uap-android-capture/*.png
             ${{ runner.temp }}/uap-android-logcat.txt
           if-no-files-found: warn
           retention-days: 30

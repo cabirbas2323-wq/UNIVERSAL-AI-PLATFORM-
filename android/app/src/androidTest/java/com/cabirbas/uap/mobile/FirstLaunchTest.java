@@ -37,24 +37,98 @@ public final class FirstLaunchTest {
         if (scenario != null) scenario.close();
     }
 
+    private File captureDir() {
+        String exported = InstrumentationRegistry.getArguments().getString("additionalTestOutputDir");
+        if (exported == null || exported.isEmpty()) {
+            return InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir();
+        }
+        File dir = new File(exported);
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new AssertionError("Cannot create test output directory");
+        return dir;
+    }
+
     private String js(String source) throws Exception {
         CountDownLatch done = new CountDownLatch(1);
         AtomicReference<String> result = new AtomicReference<>();
         Instrumentation instrumentation = InstrumentationRegistry.getInstrumentation();
-        instrumentation.runOnMainSync(() -> webView.evaluateJavascript(source, value -> {
-            result.set(value);
-            done.countDown();
-        }));
-        assertTrue("JavaScript evaluation timed out", done.await(10, TimeUnit.SECONDS));
+        CountDownLatch uiTurn = new CountDownLatch(1);
+        instrumentation.runOnMainSync(() -> {
+            webView.post(uiTurn::countDown);
+            webView.evaluateJavascript(source, value -> {
+                result.set(value);
+                done.countDown();
+            });
+        });
+        if (!done.await(10, TimeUnit.SECONDS)) {
+            fail("JavaScript evaluation timed out, UI post ran=" + (uiTurn.getCount() == 0));
+        }
         return result.get();
     }
 
+    // Independent probes so a failed control cannot suppress the packaged result.
+    @Test public void plainHtmlCallback() throws Exception {
+        scenario.onActivity(a -> webView.loadDataWithBaseURL(
+                "https://appassets.androidplatform.net/probe",
+                "<!doctype html><title>Control</title><p>Local WebView control</p>",
+                "text/html", "UTF-8", null));
+        probe("plain", "Control");
+    }
+
+    @Test public void packagedCallback() throws Exception {
+        probe("packaged", "Mesajlaşma | Universal AI Platform");
+    }
+
+    private void probe(String label, String title) throws Exception {
+        long start = SystemClock.uptimeMillis();
+        AtomicReference<String> state = new AtomicReference<>();
+        java.util.concurrent.atomic.AtomicBoolean ready = new java.util.concurrent.atomic.AtomicBoolean();
+        do {
+            scenario.onActivity(a -> {
+                boolean matches = title.equals(webView.getTitle());
+                int progress = webView.getProgress();
+                state.set(label + " progress=" + progress + " titleMatches=" + matches
+                        + " attached=" + webView.isAttachedToWindow()
+                        + " accelerated=" + webView.isHardwareAccelerated());
+                ready.set(matches && progress == 100);
+            });
+            if (ready.get()) break;
+            SystemClock.sleep(200);
+        } while (SystemClock.uptimeMillis() - start < 15000);
+        android.util.Log.i("UapProbe", state.get() + " elapsedMs=" + (SystemClock.uptimeMillis() - start));
+
+        // Preserve the pre-evaluation screen even if the renderer never replies.
+        Instrumentation inst = InstrumentationRegistry.getInstrumentation();
+        Bitmap image = inst.getUiAutomation().takeScreenshot();
+        boolean captured = false;
+        if (image != null) {
+            File path = new File(captureDir(), label + "-before-js.png");
+            try (FileOutputStream out = new FileOutputStream(path)) {
+                captured = image.compress(Bitmap.CompressFormat.PNG, 100, out);
+            } finally { image.recycle(); }
+        }
+        String reply = js("1 + 1");
+        android.util.Log.i("UapProbe", label + " callback=" + reply);
+        assertEquals(state.get(), "2", reply);
+        assertTrue(state.get(), ready.get());
+        assertEquals("true", js("document.title === " + org.json.JSONObject.quote(title)));
+        assertTrue(label + " screenshot unavailable", captured);
+    }
+
     private void waitForPage() throws Exception {
+        // RESUMED only describes the Activity. Avoid evaluating in the initial blank document.
         long until = SystemClock.uptimeMillis() + 15000;
+        java.util.concurrent.atomic.AtomicBoolean loaded = new java.util.concurrent.atomic.AtomicBoolean();
         while (SystemClock.uptimeMillis() < until) {
-            if ("true".equals(js("document.title === 'Mesajlaşma | Universal AI Platform'"))) return;
+            scenario.onActivity(a -> loaded.set(webView.getProgress() == 100
+                    && "Mesajlaşma | Universal AI Platform".equals(webView.getTitle())));
+            if (loaded.get()) break;
             SystemClock.sleep(200);
         }
+        assertTrue("Native WebView did not finish loading the packaged page", loaded.get());
+        do {
+            if ("true".equals(js("document.title === 'Mesajlaşma | Universal AI Platform'"))) return;
+            SystemClock.sleep(200);
+        } while (SystemClock.uptimeMillis() < until);
         fail("Packaged messaging page did not finish loading");
     }
 
@@ -67,7 +141,7 @@ public final class FirstLaunchTest {
 
         Bitmap screenshot = InstrumentationRegistry.getInstrumentation().getUiAutomation().takeScreenshot();
         assertNotNull("First launch screenshot should be available", screenshot);
-        File file = new File(InstrumentationRegistry.getInstrumentation().getTargetContext().getCacheDir(), "android-first-launch.png");
+        File file = new File(captureDir(), "android-first-launch.png");
         FileOutputStream output = new FileOutputStream(file);
         try { assertTrue(screenshot.compress(Bitmap.CompressFormat.PNG, 100, output)); }
         finally { output.close(); screenshot.recycle(); }
